@@ -52,3 +52,79 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("json: %s", data)
 	}
 }
+
+func TestStatusReportsStaleManagerPID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	identity, err := Identify(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := State{
+		Version:      1,
+		State:        "ready",
+		Host:         "host",
+		ManagerPID:   os.Getpid(),
+		ManagerToken: identity.StartToken + "-stale",
+	}
+	if err := Save(path, state); err != nil {
+		t.Fatal(err)
+	}
+
+	got := status(path, "fallback")
+	if got.State != "ready" || got.ManagerPID != state.ManagerPID || got.ManagerStartTime != state.ManagerToken || got.ManagerStatus != "stale" {
+		t.Fatalf("status: %+v", got)
+	}
+	data, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["managerPid"] != float64(state.ManagerPID) || result["managerStartTime"] != state.ManagerToken || result["managerStatus"] != "stale" {
+		t.Fatalf("json: %s", data)
+	}
+}
+
+func TestStatusReportsMatchingLiveManager(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	identity, err := Identify(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := State{
+		Version:      1,
+		State:        "ready",
+		Host:         "host",
+		ManagerPID:   os.Getpid(),
+		ManagerToken: identity.StartToken,
+	}
+	if err := Save(path, state); err != nil {
+		t.Fatal(err)
+	}
+
+	got := status(path, "fallback")
+	if got.State != "ready" || got.ManagerPID != state.ManagerPID || got.ManagerStartTime != identity.StartToken || got.ManagerStatus != "running" {
+		t.Fatalf("status: %+v", got)
+	}
+}
+
+func TestStatusReportsUnknownManagerIdentityWithoutBlocking(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	state := State{
+		Version:      1,
+		State:        "ready",
+		Host:         "host",
+		ManagerPID:   os.Getpid(),
+		ManagerToken: "malformed.token",
+	}
+	if err := Save(path, state); err != nil {
+		t.Fatal(err)
+	}
+
+	got := status(path, "fallback")
+	if got.State != "ready" || got.ManagerPID != state.ManagerPID || got.ManagerStatus != "unknown" {
+		t.Fatalf("status: %+v", got)
+	}
+}

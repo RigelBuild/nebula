@@ -51,6 +51,9 @@ const readProcStatus = (pid: number): string | undefined => {
 };
 // The status reader is injected so the State handling is testable without a live zombie.
 const aliveWith = (pid: number, readStatus: (pid: number) => string | undefined): boolean => {
+  // A zombie answers signal 0 but is dead: its state is Z until the parent reaps it.
+  const status = readStatus(pid);
+  if (status !== undefined && procState(status) === "Z") return false;
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 };
 const alive = (pid: number): boolean => aliveWith(pid, readProcStatus);

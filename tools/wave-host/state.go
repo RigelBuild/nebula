@@ -22,10 +22,13 @@ type State struct {
 }
 
 type Status struct {
-	State      string `json:"state"`
-	Host       string `json:"host"`
-	InstanceID string `json:"instanceId,omitempty"`
-	Reason     string `json:"reason,omitempty"`
+	State            string `json:"state"`
+	Host             string `json:"host"`
+	InstanceID       string `json:"instanceId,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	ManagerPID       int    `json:"managerPid,omitempty"`
+	ManagerStartTime string `json:"managerStartTime,omitempty"`
+	ManagerStatus    string `json:"managerStatus,omitempty"`
 }
 
 func validateState(state State) error {

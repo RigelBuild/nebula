@@ -21,7 +21,37 @@ func status(path, host string) Status {
 	if err != nil {
 		return Status{State: "blocked", Host: host, Reason: err.Error()}
 	}
-	return Status{State: state.State, Host: state.Host, InstanceID: state.InstanceID, Reason: state.Reason}
+
+	result := Status{
+		State:            state.State,
+		Host:             state.Host,
+		InstanceID:       state.InstanceID,
+		Reason:           state.Reason,
+		ManagerPID:       state.ManagerPID,
+		ManagerStartTime: state.ManagerToken,
+		ManagerStatus:    "unknown",
+	}
+	hasManagerPID := state.ManagerPID > 0
+	hasStartTime := state.ManagerToken != ""
+	hasValidStartTime := !isMalformedDottedToken(state.ManagerToken)
+	if !hasManagerPID || !hasStartTime || !hasValidStartTime {
+		return result
+	}
+
+	manager, err := Identify(state.ManagerPID)
+	if errors.Is(err, os.ErrNotExist) {
+		result.ManagerStatus = "stale"
+		return result
+	}
+	if err != nil {
+		return result
+	}
+	if sameStartToken(state.ManagerToken, manager.StartToken) {
+		result.ManagerStatus = "running"
+	} else {
+		result.ManagerStatus = "stale"
+	}
+	return result
 }
 
 func run(ctx context.Context, args []string, out, stderr io.Writer) int {

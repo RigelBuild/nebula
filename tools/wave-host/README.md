@@ -2,7 +2,10 @@
 
 `wave-host status --json [--state path]` reads local host state. The default
 state path is `~/agents/run/wave-host/state.json`. A missing file reports stopped;
-unreadable or invalid state reports blocked. The state store writes mode 0600
+unreadable or invalid state reports blocked. When a manager identity is recorded,
+status includes `managerPid`, `managerStartTime` (the recorded start token), and
+`managerStatus`: `running`, `stale`, or `unknown`. These fields are advisory;
+unreadable process identity never fails status. The state store writes mode 0600
 files in a mode 0700 directory, using sync and atomic rename.
 
 The platform seams identify a process by PID and start token, list children,

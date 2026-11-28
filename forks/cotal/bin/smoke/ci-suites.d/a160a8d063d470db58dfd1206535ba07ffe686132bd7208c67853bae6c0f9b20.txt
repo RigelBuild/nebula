@@ -1,0 +1,2 @@
+# The pidfd identity and signal test is a node:test file; the reaper smoke suite never reaches it.
+smoke:reaper-pidfd

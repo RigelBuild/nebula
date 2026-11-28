@@ -32,22 +32,22 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-
+import { checkPidfdSupport, readProcessIdentity, signalByPidfd } from "./reaper-pidfd.mjs";
+import { readFileSync } from "node:fs";
 /**
- * One live `nats-server` process, as `ps` reports it.
- * @typedef {{ pid: number, args: string }} NatsServerRow
+ * @typedef {{ pid: number, args: string, argv: string[], identity?: { command: string, startTime: string } }} NatsServerRow
  */
 
-/**
- * A broker this reaper claimed, with the dead owner whose pid the store dir carried.
- * @typedef {NatsServerRow & { owner: number }} ReapedBroker
- */
+/** A broker killed after its owner was found dead. */
+/** @typedef {{ pid: number, args: string, owner: number }} ReapedBroker */
+/** A broker the reaper could not signal. */
+/** @typedef {ReapedBroker & { error: string }} FailedBroker */
 
 /**
  * What one reap pass did, and what it deliberately made no claim on. `supported` is false on a
  * platform where the enumerator cannot look, so a caller can tell "nothing leaked" from "nothing was
  * looked at".
- * @typedef {{ inspected: number, reaped: ReapedBroker[], ownedLive: number, unparseable: number, unclaimable: number, supported: boolean }} ReapReport
+ * @typedef {{ inspected: number, reaped: ReapedBroker[], failed: FailedBroker[], ownedLive: number, unparseable: number, unclaimable: number, supported: boolean, unsupportedReason?: string }} ReapReport
  */
 
 /** The stable half of the token minted by `@cotal-ai/smoke-kit`. Duplicated as a literal on purpose:
@@ -56,7 +56,7 @@ import { createHash } from "node:crypto";
 export const SMOKE_BROKER_PREFIX = "cotal-smoke-broker-";
 
 /** The owner's pid, as the kit stamps it into the store dir: `cotal-smoke-broker-<pid>-<random>`. */
-const OWNER_RE = /cotal-smoke-broker-(\d+)-/;
+const OWNER_RE = /(?:^|[/\\])cotal-smoke-broker-(\d+)-/;
 
 /**
  * Every live `nats-server`, as `{ pid, args }`. POSIX only, via `ps`.
@@ -84,9 +84,23 @@ export function listNatsServers() {
     // Arguments can mention a broker path without running it. Use the kernel command name and
     // exclude dead processes; executable paths containing spaces remain intact in args.
     if (command !== "nats-server" || /^[ZX]/.test(state)) continue;
-    rows.push({ pid: Number(pid), args });
+    const target = Number(pid);
+    const identity = readProcessIdentity(target);
+    const argv = readProcessArgv(target);
+    const current = readProcessIdentity(target);
+    if (!identity || !current || identity.startTime !== current.startTime || identity.command !== current.command) continue;
+    rows.push({ pid: target, args, argv, identity });
   }
   return rows;
+}
+
+/** @param {number} pid @returns {string[]} */
+function readProcessArgv(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /** @param {number} pid */
@@ -140,40 +154,56 @@ export function reapSmokeBrokers({ dryRun = false, scope } = {}) {
   const digest = scope === undefined ? undefined
     : createHash("sha256").update(scope.trim()).digest().subarray(0, 16).toString("base64url");
   const ownerPattern = digest === undefined ? OWNER_RE
-    : new RegExp(`${SMOKE_BROKER_PREFIX}(\\d+)-s${digest}-`);
+    : new RegExp(`(?:^|[/\\\\])${SMOKE_BROKER_PREFIX}(\\d+)-s${digest}-`);
+  const pidfd = checkPidfdSupport();
+  if (!pidfd.supported) {
+    console.error(`[reaper] ${pidfd.error ?? `pidfd unsupported on ${process.platform}`}; smoke brokers NOT checked`);
+    return { inspected: 0, reaped: [], failed: [], ownedLive: 0, unparseable: 0, unclaimable: 0, supported: false, unsupportedReason: pidfd.error ?? "pidfd unsupported" };
+  }
   const rows = listNatsServers();
   if (rows === undefined) {
-    return { inspected: 0, reaped: [], ownedLive: 0, unparseable: 0, unclaimable: 0, supported: false };
+    return { inspected: 0, reaped: [], failed: [], ownedLive: 0, unparseable: 0, unclaimable: 0, supported: false, unsupportedReason: "process census unavailable" };
   }
 
-  const tokened = rows.filter((r) => r.args.includes(SMOKE_BROKER_PREFIX));
+  const tokened = rows.filter((r) => r.argv.some((arg) => OWNER_RE.test(arg)));
   /** @type {ReapedBroker[]} */
   const reaped = [];
+  /** @type {FailedBroker[]} */
+  const failed = [];
   let ownedLive = 0, unparseable = 0;
-  for (const { pid, args } of tokened) {
-    const owner = ownerPattern.exec(args);
+  for (const row of tokened) {
+    const { pid, args, argv, identity } = row;
+    const ownerArg = argv.find((arg) => OWNER_RE.test(arg));
+    if (ownerArg === undefined) continue;
+    const owner = ownerPattern.exec(ownerArg);
     if (!owner) {
       if (scope === undefined) unparseable++;
       continue; // Unknown owners and brokers outside this scope are not this suite's leaks.
     }
     if (alive(Number(owner[1]))) { ownedLive++; continue; } // someone is still using it
-    if (!alive(pid)) continue;
-    if (dryRun) { reaped.push({ pid, args, owner: Number(owner[1]) }); continue; }
-    try {
-      // SIGKILL, not SIGTERM. There is no tree to remove here, so nothing is racing a graceful
-      // flush, and a broker that already ignored its owner's teardown has earned the uncatchable one.
-      process.kill(pid, "SIGKILL");
-      reaped.push({ pid, args, owner: Number(owner[1]) });
-    } catch (e) {
-      console.error(`smoke broker reaper: could not kill pid ${pid}: ${/** @type {Error} */ (e).message}`);
+    if (!alive(pid)) continue; // the candidate exited after the process census
+    const current = readProcessIdentity(pid);
+    if (!current && !alive(pid)) continue;
+    if (!identity || !current) {
+      failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity unavailable; refusing to signal" });
+      continue;
     }
+    if (current.startTime !== identity.startTime || current.command !== identity.command || current.command !== "nats-server") {
+      failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity changed; refusing to signal" });
+      continue;
+    }
+    if (dryRun) { reaped.push({ pid, args, owner: Number(owner[1]) }); continue; }
+    const signal = signalByPidfd(pid, identity, [ownerArg]);
+    if (signal.status === "signaled") reaped.push({ pid, args, owner: Number(owner[1]) });
+    else if (signal.status === "failed") failed.push({ pid, args, owner: Number(owner[1]), error: signal.error ?? "pidfd signal failed" });
   }
   return {
     inspected: rows.length,
     reaped,
+    failed,
     ownedLive,
     unparseable,
-    unclaimable: rows.length - reaped.length,
+    unclaimable: rows.length - reaped.length - failed.length,
     supported: true,
   };
 }
@@ -187,15 +217,19 @@ export function reapSmokeBrokers({ dryRun = false, scope } = {}) {
  */
 export function reportReaped(label, result) {
   if (!result.supported) {
-    console.log(`  [reaper] not run on ${process.platform}: leaked smoke brokers are NOT checked here`);
+    console.log(`  [reaper] ${result.unsupportedReason ?? `pidfd unsupported on ${process.platform}`}: leaked smoke brokers are NOT checked here`);
     return;
   }
   if (result.reaped.length === 0) {
     const owned = result.ownedLive > 0 ? `, ${result.ownedLive} owned by a live process` : "";
     const old = result.unparseable > 0 ? `, ${result.unparseable} tokened with no owner recorded` : "";
     console.log(`  [reaper] no leaked smoke brokers after ${label} (${result.inspected} nats-server live, ${result.unclaimable} not claimed${owned}${old})`);
-    return;
+  } else {
+    console.log(`  [reaper] ✗ ${label} LEAKED ${result.reaped.length} broker(s) it had already been asked to own:`);
+    for (const { pid, args } of result.reaped) console.log(`  [reaper]   killed pid ${pid}: ${args.slice(0, 120)}`);
   }
-  console.log(`  [reaper] ✗ ${label} LEAKED ${result.reaped.length} broker(s) it had already been asked to own:`);
-  for (const { pid, args } of result.reaped) console.log(`  [reaper]   killed pid ${pid}: ${args.slice(0, 120)}`);
+  for (const { pid, error } of result.failed) {
+    console.error(`smoke broker reaper: could not kill pid ${pid}: ${error}`);
+  }
 }
+

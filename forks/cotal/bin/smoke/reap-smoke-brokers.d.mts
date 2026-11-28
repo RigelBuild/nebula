@@ -59,35 +59,38 @@ export function reapSmokeBrokers({ dryRun, scope }?: {
  */
 export function reportReaped(label: string, result: ReapReport): void;
 /**
- * One live `nats-server` process, as `ps` reports it.
- * @typedef {{ pid: number, args: string }} NatsServerRow
+ * @typedef {{ pid: number, args: string, argv: string[], identity?: { command: string, startTime: string } }} NatsServerRow
  */
-/**
- * A broker this reaper claimed, with the dead owner whose pid the store dir carried.
- * @typedef {NatsServerRow & { owner: number }} ReapedBroker
- */
+/** A broker killed after its owner was found dead. */
+/** @typedef {{ pid: number, args: string, owner: number }} ReapedBroker */
+/** A broker the reaper could not signal. */
+/** @typedef {ReapedBroker & { error: string }} FailedBroker */
 /**
  * What one reap pass did, and what it deliberately made no claim on. `supported` is false on a
  * platform where the enumerator cannot look, so a caller can tell "nothing leaked" from "nothing was
  * looked at".
- * @typedef {{ inspected: number, reaped: ReapedBroker[], ownedLive: number, unparseable: number, unclaimable: number, supported: boolean }} ReapReport
+ * @typedef {{ inspected: number, reaped: ReapedBroker[], failed: FailedBroker[], ownedLive: number, unparseable: number, unclaimable: number, supported: boolean, unsupportedReason?: string }} ReapReport
  */
 /** The stable half of the token minted by `@cotal-ai/smoke-kit`. Duplicated as a literal on purpose:
  *  this file runs from the CI runner before any workspace build, so it must not depend on a built
  *  package. The smoke suite asserts the two are equal, so the duplication cannot drift unnoticed. */
 export const SMOKE_BROKER_PREFIX: "cotal-smoke-broker-";
-/**
- * One live `nats-server` process, as `ps` reports it.
- */
 export type NatsServerRow = {
     pid: number;
     args: string;
+    argv: string[];
+    identity?: {
+        command: string;
+        startTime: string;
+    };
 };
-/**
- * A broker this reaper claimed, with the dead owner whose pid the store dir carried.
- */
-export type ReapedBroker = NatsServerRow & {
+export type ReapedBroker = {
+    pid: number;
+    args: string;
     owner: number;
+};
+export type FailedBroker = ReapedBroker & {
+    error: string;
 };
 /**
  * What one reap pass did, and what it deliberately made no claim on. `supported` is false on a
@@ -97,8 +100,10 @@ export type ReapedBroker = NatsServerRow & {
 export type ReapReport = {
     inspected: number;
     reaped: ReapedBroker[];
+    failed: FailedBroker[];
     ownedLive: number;
     unparseable: number;
     unclaimable: number;
     supported: boolean;
+    unsupportedReason?: string;
 };

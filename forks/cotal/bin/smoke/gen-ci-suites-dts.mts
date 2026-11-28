@@ -21,6 +21,18 @@ export const DECLARATIONS = [
     declaration: fileURLToPath(new URL("./live-suite.d.mts", import.meta.url)),
   },
   {
+    module: fileURLToPath(new URL("./reaper-pidfd.mjs", import.meta.url)),
+    declaration: fileURLToPath(new URL("./reaper-pidfd.d.mts", import.meta.url)),
+  },
+  {
+    module: fileURLToPath(new URL("./reap-seat-custodians.mjs", import.meta.url)),
+    declaration: fileURLToPath(new URL("./reap-seat-custodians.d.mts", import.meta.url)),
+  },
+  {
+    module: fileURLToPath(new URL("./shard-delegation.mjs", import.meta.url)),
+    declaration: fileURLToPath(new URL("./shard-delegation.d.mts", import.meta.url)),
+  },
+  {
     module: fileURLToPath(new URL("../../scripts/mutation-shard.mjs", import.meta.url)),
     declaration: fileURLToPath(new URL("../../scripts/mutation-shard.d.mts", import.meta.url)),
   },

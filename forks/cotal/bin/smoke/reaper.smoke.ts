@@ -71,26 +71,31 @@ check("procState is undefined for a status with no State line", procState("Name:
 
 console.log("\n── smoke broker reaper ─────────────────────────\n");
 
-// A real zombie, observed before the event loop reaps it. Node reaps a child only from the event loop, so
-// this stays synchronous between spawn and the State poll: the child sits in Z until the loop runs again.
+// A real zombie, observed synchronously before Node's event loop can reap it. The zombie-aware `alive()` predicate
+// treats State Z as dead even while signal 0 succeeds; yielding to the event loop then reaps the child.
 const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 if (process.platform === "linux") {
-  const { promise: exited, resolve: onExit } = Promise.withResolvers<void>();
   const corpse = spawn("sh", ["-c", "exit 0"], { stdio: "ignore" });
-  corpse.once("exit", () => onExit());
+  let spawnError: Error | undefined;
+  const exited = new Promise<boolean>((resolve) => {
+    corpse.once("error", (error) => { spawnError = error; resolve(false); });
+    corpse.once("exit", () => resolve(true));
+  });
+  const cpid = corpse.pid;
+  check("the child for the zombie check spawned", cpid !== undefined, spawnError?.message ?? "sh did not spawn a pid");
   try {
-    const cpid = corpse.pid;
-    if (cpid === undefined) throw new Error("sh did not spawn a pid");
-    const stateOf = (pid: number): string | undefined => { const s = readProcStatus(pid); return s === undefined ? undefined : procState(s); };
-    const deadline = Date.now() + 5_000;
-    let state = stateOf(cpid);
-    while (state !== "Z" && Date.now() < deadline) { sleepSync(5); state = stateOf(cpid); }
-    check("the exited child is observed as a zombie before the event loop reaps it", state === "Z", `state ${state ?? "unreadable"} for pid ${cpid}`);
-    check("alive() reads that zombie as dead", !alive(cpid), `alive=${alive(cpid)}`);
-    const reaped = await Promise.race([exited.then(() => true), wait(5_000).then(() => false)]);
-    check("the event loop reaps the zombie, and its pid is then gone", reaped && !alive(cpid), `reaped=${reaped}`);
+    if (cpid !== undefined) {
+      const stateOf = (pid: number): string | undefined => { const s = readProcStatus(pid); return s === undefined ? undefined : procState(s); };
+      const deadline = Date.now() + 5_000;
+      let state = stateOf(cpid);
+      while (state !== "Z" && Date.now() < deadline) { sleepSync(5); state = stateOf(cpid); }
+      check("the exited child is observed as a zombie before the event loop reaps it", state === "Z", `state ${state ?? "unreadable"} for pid ${cpid}`);
+      check("alive() reads that zombie as dead", !alive(cpid), `alive=${alive(cpid)}`);
+      const reaped = await Promise.race([exited, wait(5_000).then(() => false)]);
+      check("the event loop reaps the zombie, and its pid is then gone", reaped && !alive(cpid), `reaped=${reaped}`);
+    }
   } finally {
-    if (corpse.exitCode === null && corpse.signalCode === null) await killAndAwaitExit(corpse, "SIGKILL");
+    if (corpse.pid !== undefined && corpse.exitCode === null && corpse.signalCode === null) await killAndAwaitExit(corpse, "SIGKILL");
   }
 }
 

@@ -42,14 +42,54 @@ const check = (name: string, ok: boolean, detail = ""): void => {
   else { fail++; console.log(`  ✗ FAIL: ${name}${detail ? ` (${detail})` : ""}`); }
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const alive = (pid: number): boolean => {
+// The State letter of a /proc/<pid>/status body, or undefined when the body has no State line.
+const procState = (status: string): string | undefined => /^State:[ \t]+(\S)/m.exec(status)?.[1];
+// Linux only; undefined elsewhere and when the status cannot be read.
+const readProcStatus = (pid: number): string | undefined => {
+  if (process.platform !== "linux") return undefined;
+  try { return readFileSync(`/proc/${pid}/status`, "utf8"); } catch { return undefined; }
+};
+// The status reader is injected so the State handling is testable without a live zombie.
+const aliveWith = (pid: number, readStatus: (pid: number) => string | undefined): boolean => {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 };
+const alive = (pid: number): boolean => aliveWith(pid, readProcStatus);
 const suiteScope = `${process.env.SMOKE_BROKER_SCOPE?.trim() || "reaper-smoke"}-${process.pid}-${randomUUID()}`;
 const unrelatedScope = `${suiteScope}-unrelated-${randomUUID()}`;
 const scopeDigest = (scope: string): string => createHash("sha256").update(scope.trim()).digest().subarray(0, 16).toString("base64url");
 
+const statusWith = (state: string) => (): string => `Name:\tsh\nState:\t${state}\n`;
+check("a Z state reads as dead, though signal 0 still succeeds on this pid", !aliveWith(process.pid, statusWith("Z (zombie)")), "signal 0 succeeded");
+check("a live S state reads as alive", aliveWith(process.pid, statusWith("S (sleeping)")));
+check("an unreadable status falls back to signal 0", aliveWith(process.pid, () => undefined));
+check("a status with no State line falls back to signal 0", aliveWith(process.pid, () => "Name:\tsh\n"));
+check("procState reads the letter from a zombie status", procState("Name:\tsh\nState:\tZ (zombie)\n") === "Z");
+check("procState is undefined for a status with no State line", procState("Name:\tsh\n") === undefined);
+
 console.log("\n── smoke broker reaper ─────────────────────────\n");
+
+// A real zombie, observed before the event loop reaps it. Node reaps a child only from the event loop, so
+// this stays synchronous between spawn and the State poll: the child sits in Z until the loop runs again.
+const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+if (process.platform === "linux") {
+  const { promise: exited, resolve: onExit } = Promise.withResolvers<void>();
+  const corpse = spawn("sh", ["-c", "exit 0"], { stdio: "ignore" });
+  corpse.once("exit", () => onExit());
+  try {
+    const cpid = corpse.pid;
+    if (cpid === undefined) throw new Error("sh did not spawn a pid");
+    const stateOf = (pid: number): string | undefined => { const s = readProcStatus(pid); return s === undefined ? undefined : procState(s); };
+    const deadline = Date.now() + 5_000;
+    let state = stateOf(cpid);
+    while (state !== "Z" && Date.now() < deadline) { sleepSync(5); state = stateOf(cpid); }
+    check("the exited child is observed as a zombie before the event loop reaps it", state === "Z", `state ${state ?? "unreadable"} for pid ${cpid}`);
+    check("alive() reads that zombie as dead", !alive(cpid), `alive=${alive(cpid)}`);
+    const reaped = await Promise.race([exited.then(() => true), wait(5_000).then(() => false)]);
+    check("the event loop reaps the zombie, and its pid is then gone", reaped && !alive(cpid), `reaped=${reaped}`);
+  } finally {
+    if (corpse.exitCode === null && corpse.signalCode === null) await killAndAwaitExit(corpse, "SIGKILL");
+  }
+}
 
 // The reaper duplicates the prefix as a literal because it runs from the CI runner before any
 // workspace build. That duplication is only safe if it cannot drift, which is what this asserts.

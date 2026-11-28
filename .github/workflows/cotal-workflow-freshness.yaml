@@ -6,7 +6,6 @@ on:
       - 'forks/cotal/**'
       - 'tools/cotal-workflow/**'
       - '.github/workflows/**'
-      - '.github/workflows/workspace-native.yml'
 
 permissions: {}
 
@@ -38,3 +37,22 @@ jobs:
             printf 'Generated workflow files are untracked:\n%s\n' "$untracked" >&2
             exit 1
           fi
+      - name: Prove stale generated output is detected
+        run: |
+          set -eu
+          generated=.github/workflows/cotal.yaml
+          backup="$(mktemp)"
+          cp -p "$generated" "$backup"
+          restore() {
+            cp -p "$backup" "$generated"
+            rm -f "$backup"
+          }
+          trap restore EXIT
+          printf '\n# stale-output mutation proof\n' >> "$generated"
+          if git diff --quiet -- "$generated"; then
+            echo 'Stale workflow mutation was not detected' >&2
+            exit 1
+          fi
+          restore
+          trap - EXIT
+          git diff --exit-code -- "$generated"

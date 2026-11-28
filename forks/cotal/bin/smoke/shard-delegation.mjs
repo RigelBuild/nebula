@@ -32,10 +32,10 @@ export function suiteInvocation(input) {
 }
 
 /** Run the requested command with the delegated suite's privilege, outside its cgroup scope. */
-/** @param {{ delegated: boolean, bin: string, args: string[], path: string }} input @returns {{ bin: string, args: string[] }} */
+/** @param {{ delegated: boolean, bin: string, args: string[], path: string, pythonPath?: string }} input @returns {{ bin: string, args: string[] }} */
 export function reaperInvocation(input) {
   return input.delegated
-    ? { bin: "sudo", args: ["env", `PATH=${input.path}`, input.bin, ...input.args] }
+    ? { bin: "sudo", args: ["env", `PATH=${input.path}`, `COTAL_PYTHON3=${input.pythonPath ?? ""}`, input.bin, ...input.args] }
     : { bin: input.bin, args: input.args };
 }
 

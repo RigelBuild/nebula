@@ -223,8 +223,8 @@ check("non-Linux runs do not receive delegated execution", !isDelegatedShard({ .
 const managerInvocation = suiteInvocation({ delegated: true, bin: "pnpm", args: ["smoke:manager-stop-reap"], path: "/usr/bin", runMarker: "run-1", brokerScope: "scope-1" });
 check("delegated invocation uses systemd-run with Delegate=yes and the cgroup declaration", managerInvocation.bin === "sudo" && managerInvocation.args.includes("Delegate=yes") && managerInvocation.args.includes("COTAL_SEAT_CGROUP_DELEGATED=1"));
 check("delegated invocation retains the isolated broker scope and seat marker", managerInvocation.args.includes("SMOKE_BROKER_SCOPE=scope-1") && managerInvocation.args.includes("COTAL_RUN=run-1"));
-const privilegedReaper = reaperInvocation({ delegated: true, bin: "/usr/bin/node", args: ["reap-delegated-suite.mjs", "run-1", "scope-1"], path: "/usr/bin" });
-check("delegated cleanup runs its scoped reaper with the suite's privilege", privilegedReaper.bin === "sudo" && JSON.stringify(privilegedReaper.args) === JSON.stringify(["env", "PATH=/usr/bin", "/usr/bin/node", "reap-delegated-suite.mjs", "run-1", "scope-1"]));
+const privilegedReaper = reaperInvocation({ delegated: true, bin: "/usr/bin/node", args: ["reap-delegated-suite.mjs", "run-1", "scope-1"], path: "/usr/bin", pythonPath: "/usr/bin/python3" });
+check("delegated cleanup runs its scoped reaper with explicit Python path and suite privilege", privilegedReaper.bin === "sudo" && JSON.stringify(privilegedReaper.args) === JSON.stringify(["env", "PATH=/usr/bin", "COTAL_PYTHON3=/usr/bin/python3", "/usr/bin/node", "reap-delegated-suite.mjs", "run-1", "scope-1"]));
 const ordinaryReaper = reaperInvocation({ delegated: false, bin: process.execPath, args: ["reap-delegated-suite.mjs", "run-1", "scope-1"], path: "/usr/bin" });
 check("ordinary cleanup keeps its existing identity", ordinaryReaper.bin === process.execPath && ordinaryReaper.args[0] === "reap-delegated-suite.mjs");
 const ordinaryInvocation = suiteInvocation({ delegated: false, bin: "pnpm", args: ["smoke:manager-stop-spare-guard"], path: "/usr/bin", runMarker: "run-1", brokerScope: "scope-2" });

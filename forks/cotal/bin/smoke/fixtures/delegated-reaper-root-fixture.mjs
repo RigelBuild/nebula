@@ -60,7 +60,7 @@ try {
   if (dirname(dir) !== tmpdir() || !basename(dir).startsWith(expectedPrefix) || !existsSync(dir)) throw new Error("fixture dir is not the parent-created scoped directory");
   writeFileSync(join(dir, "server.conf"), `port: ${port}\njetstream { store_dir: "${join(dir, "js")}" }\n`);
   broker = spawn("nats-server", ["-c", join(dir, "server.conf")], { stdio: "ignore" });
-  const brokerRecord = await recordChild(broker, dir);
+  const brokerRecord = await recordChild(broker, join(dir, "server.conf"));
   custodian = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "--cotal-run", runMarker, "/tmp/dist/custodian.js"], { stdio: "ignore" });
   const custodianRecord = await recordChild(custodian, runMarker);
   const differentMarker = `${runMarker}-different-marker`;

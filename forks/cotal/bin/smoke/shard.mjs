@@ -38,6 +38,7 @@ import { poolSelection, runPool } from "./shard-pool.mjs";
 import { QUARANTINED } from "./ci-quarantine.mjs";
 import { DELEGATED_SUITE, delegationFallback, isDelegatedShard, reaperInvocation, suiteInvocation } from "./shard-delegation.mjs";
 import { fileURLToPath } from "node:url";
+import { resolvePython3Path } from "./reaper-pidfd.mjs";
 const DELEGATED_REAPER = fileURLToPath(new URL("./reap-delegated-suite.mjs", import.meta.url));
 
 const REPO = process.cwd();
@@ -239,7 +240,7 @@ async function main() {
     const r = await runSuite(invocation.bin, invocation.args);
     let delegatedLeaks;
     if (delegated) {
-      const reaper = reaperInvocation({ delegated, bin: process.execPath, args: [DELEGATED_REAPER, RUN_MARKER, scope], path: process.env.PATH ?? "" });
+      const reaper = reaperInvocation({ delegated, bin: process.execPath, args: [DELEGATED_REAPER, RUN_MARKER, scope], path: process.env.PATH ?? "", pythonPath: resolvePython3Path() });
       const reap = await runSuite(reaper.bin, reaper.args);
       const marker = reap.out.split("\n").find((line) => line.startsWith("__DELEGATED_REAP__"));
       if (marker) {

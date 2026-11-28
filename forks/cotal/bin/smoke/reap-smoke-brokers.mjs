@@ -33,15 +33,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { checkPidfdSupport, readProcessIdentity, signalByPidfd } from "./reaper-pidfd.mjs";
+import { readFileSync } from "node:fs";
 /**
- * One live `nats-server` process, as `{ pid, args, identity }` internally; public reports omit identity.
- * @typedef {{ pid: number, args: string, identity?: { command: string, startTime: string } }} NatsServerRow
+ * @typedef {{ pid: number, args: string, argv: string[], identity?: { command: string, startTime: string } }} NatsServerRow
  */
 
 /** A broker killed after its owner was found dead. */
-/** @typedef {NatsServerRow & { owner: number }} ReapedBroker */
+/** @typedef {{ pid: number, args: string, owner: number }} ReapedBroker */
 /** A broker the reaper could not signal. */
-/** @typedef {NatsServerRow & { owner: number, error: string }} FailedBroker */
+/** @typedef {ReapedBroker & { error: string }} FailedBroker */
 
 /**
  * What one reap pass did, and what it deliberately made no claim on. `supported` is false on a
@@ -56,7 +56,7 @@ import { checkPidfdSupport, readProcessIdentity, signalByPidfd } from "./reaper-
 export const SMOKE_BROKER_PREFIX = "cotal-smoke-broker-";
 
 /** The owner's pid, as the kit stamps it into the store dir: `cotal-smoke-broker-<pid>-<random>`. */
-const OWNER_RE = /cotal-smoke-broker-(\d+)-/;
+const OWNER_RE = /(?:^|[/\\])cotal-smoke-broker-(\d+)-/;
 
 /**
  * Every live `nats-server`, as `{ pid, args }`. POSIX only, via `ps`.
@@ -84,9 +84,23 @@ export function listNatsServers() {
     // Arguments can mention a broker path without running it. Use the kernel command name and
     // exclude dead processes; executable paths containing spaces remain intact in args.
     if (command !== "nats-server" || /^[ZX]/.test(state)) continue;
-    rows.push({ pid: Number(pid), args, identity: readProcessIdentity(Number(pid)) });
+    const target = Number(pid);
+    const identity = readProcessIdentity(target);
+    const argv = readProcessArgv(target);
+    const current = readProcessIdentity(target);
+    if (!identity || !current || identity.startTime !== current.startTime || identity.command !== current.command) continue;
+    rows.push({ pid: target, args, argv, identity });
   }
   return rows;
+}
+
+/** @param {number} pid @returns {string[]} */
+function readProcessArgv(pid) {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 /** @param {number} pid */
@@ -140,7 +154,7 @@ export function reapSmokeBrokers({ dryRun = false, scope } = {}) {
   const digest = scope === undefined ? undefined
     : createHash("sha256").update(scope.trim()).digest().subarray(0, 16).toString("base64url");
   const ownerPattern = digest === undefined ? OWNER_RE
-    : new RegExp(`${SMOKE_BROKER_PREFIX}(\\d+)-s${digest}-`);
+    : new RegExp(`(?:^|[/\\\\])${SMOKE_BROKER_PREFIX}(\\d+)-s${digest}-`);
   const pidfd = checkPidfdSupport();
   if (!pidfd.supported) {
     console.error(`[reaper] ${pidfd.error ?? `pidfd unsupported on ${process.platform}`}; smoke brokers NOT checked`);
@@ -151,26 +165,35 @@ export function reapSmokeBrokers({ dryRun = false, scope } = {}) {
     return { inspected: 0, reaped: [], failed: [], ownedLive: 0, unparseable: 0, unclaimable: 0, supported: false, unsupportedReason: "process census unavailable" };
   }
 
-  const tokened = rows.filter((r) => r.args.includes(SMOKE_BROKER_PREFIX));
+  const tokened = rows.filter((r) => r.argv.some((arg) => OWNER_RE.test(arg)));
   /** @type {ReapedBroker[]} */
   const reaped = [];
   /** @type {FailedBroker[]} */
   const failed = [];
   let ownedLive = 0, unparseable = 0;
   for (const row of tokened) {
-    const { pid, args, identity } = row;
-    const owner = ownerPattern.exec(args);
+    const { pid, args, argv, identity } = row;
+    const ownerArg = argv.find((arg) => OWNER_RE.test(arg));
+    if (ownerArg === undefined) continue;
+    const owner = ownerPattern.exec(ownerArg);
     if (!owner) {
       if (scope === undefined) unparseable++;
       continue; // Unknown owners and brokers outside this scope are not this suite's leaks.
     }
     if (alive(Number(owner[1]))) { ownedLive++; continue; } // someone is still using it
-    if (!alive(pid) || !identity || readProcessIdentity(pid)?.startTime !== identity.startTime) {
-      failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity unavailable or changed; refusing to signal" });
+    if (!alive(pid)) continue; // the candidate exited after the process census
+    const current = readProcessIdentity(pid);
+    if (!current && !alive(pid)) continue;
+    if (!identity || !current) {
+      failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity unavailable; refusing to signal" });
+      continue;
+    }
+    if (current.startTime !== identity.startTime || current.command !== identity.command) {
+      failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity changed; refusing to signal" });
       continue;
     }
     if (dryRun) { reaped.push({ pid, args, owner: Number(owner[1]) }); continue; }
-    const signal = signalByPidfd(pid, identity, [SMOKE_BROKER_PREFIX, owner[0]]);
+    const signal = signalByPidfd(pid, identity, [ownerArg]);
     if (signal.status === "signaled") reaped.push({ pid, args, owner: Number(owner[1]) });
     else if (signal.status === "failed") failed.push({ pid, args, owner: Number(owner[1]), error: signal.error ?? "pidfd signal failed" });
   }

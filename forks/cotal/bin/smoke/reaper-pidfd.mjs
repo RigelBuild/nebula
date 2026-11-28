@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
+import { delimiter, isAbsolute, resolve } from "node:path";
 
 const PROBE = `
 import os, signal, sys
@@ -50,6 +51,9 @@ try:
         stat = open(f"/proc/{pid}/stat", encoding="utf-8").read()
         argv = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\\0")
     except OSError as error:
+        if poller.poll(0):
+            print("gone")
+            raise SystemExit(0)
         print("process identity unavailable: " + str(error), file=sys.stderr)
         raise SystemExit(2)
     open_paren = stat.find("(")
@@ -57,11 +61,14 @@ try:
     fields = stat[close_paren + 2:].split() if close_paren >= 0 else []
     command = stat[open_paren + 1:close_paren] if open_paren >= 0 and close_paren > open_paren else ""
     start = fields[19] if len(fields) > 19 else ""
-    if start != expected_start or command != expected_comm or not all(any(marker in arg for arg in argv) for marker in markers):
+    if start != expected_start or command != expected_comm or not all(marker in argv for marker in markers):
         print("process identity changed since scan; refusing to signal", file=sys.stderr)
         raise SystemExit(2)
     try:
         send_pidfd_signal(pidfd, signal.SIGKILL)
+    except ProcessLookupError:
+        print("gone")
+        raise SystemExit(0)
     except OSError as error:
         if error.errno == errno.ENOSYS:
             print("pidfd unsupported: kernel does not implement pidfd_send_signal", file=sys.stderr)
@@ -76,14 +83,34 @@ finally:
     os.close(pidfd)
 `;
 
+/** @param {string | undefined} [searchPath] @returns {string | undefined} */
+export function resolvePython3Path(searchPath = process.env.PATH) {
+  if (searchPath === undefined) return undefined;
+  for (const directory of searchPath.split(delimiter)) {
+    const candidate = resolve(directory, "python3");
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* try the next PATH entry */ }
+  }
+  return undefined;
+}
+
+function configuredPython3Path() {
+  const configured = process.env.COTAL_PYTHON3;
+  if (configured !== undefined) return isAbsolute(configured) ? configured : undefined;
+  return resolvePython3Path();
+}
+
 /** @typedef {{ supported: boolean, error?: string }} PidfdSupport */
 /** @typedef {{ status: "signaled" | "gone" | "failed", error?: string }} PidfdSignalResult */
 /** @typedef {{ command: string, startTime: string }} ProcessIdentity */
 
 /** @returns {PidfdSupport} */
-export function checkPidfdSupport() {
+export function checkPidfdSupport({ pythonPath = configuredPython3Path() } = {}) {
   if (process.platform !== "linux") return { supported: false, error: `pidfd requires Linux; found ${process.platform}` };
-  const result = spawnSync("python3", ["-c", PROBE], { encoding: "utf8", timeout: 10_000 });
+  if (!pythonPath) return { supported: false, error: "pidfd unsupported: python3 was not found on PATH" };
+  const result = spawnSync(pythonPath, ["-c", PROBE], { encoding: "utf8", timeout: 10_000 });
   if (result.error) return { supported: false, error: `pidfd unsupported: could not run python3 helper: ${result.error.message}` };
   if (result.status === 0 && result.stdout.trim() === "supported") return { supported: true };
   return { supported: false, error: result.stderr.trim() || `pidfd support probe exited ${result.status}` };
@@ -108,6 +135,16 @@ export function readProcessIdentity(pid, { readStat = (target) => readFileSync(`
   if (process.platform !== "linux" || !Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try { return parseProcessIdentity(readStat(pid)); }
   catch { return undefined; }
+}
+
+/** @param {number} pid */
+function processExists(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(typeof error === "object" && error !== null && "code" in error && error.code === "ESRCH");
+  }
 }
 
 /** @param {import("node:child_process").ChildProcess} child */
@@ -142,22 +179,27 @@ export async function captureSpawnedIdentity(child, marker, { readIdentity = rea
  * @param {number} pid
  * @param {ProcessIdentity | undefined} identity
  * @param {string[]} markers
- * @param {{ beforeSignal?: (pid: number) => void, readIdentity?: (pid: number) => ProcessIdentity | undefined, runSignal?: typeof spawnSync, checkSupport?: typeof checkPidfdSupport }} [options]
+ * @param {{ beforeSignal?: (pid: number) => void, readIdentity?: (pid: number) => ProcessIdentity | undefined, runSignal?: typeof spawnSync, checkSupport?: typeof checkPidfdSupport, pythonPath?: string }} [options]
  * @returns {PidfdSignalResult}
  */
-export function signalByPidfd(pid, identity, markers, { beforeSignal, readIdentity = readProcessIdentity, runSignal = spawnSync, checkSupport = checkPidfdSupport } = {}) {
+export function signalByPidfd(pid, identity, markers, { beforeSignal, readIdentity = readProcessIdentity, runSignal = spawnSync, checkSupport = checkPidfdSupport, pythonPath = configuredPython3Path() } = {}) {
   if (process.platform !== "linux") return { status: "failed", error: `pidfd unsupported on ${process.platform}` };
-  if (!Number.isSafeInteger(pid) || pid <= 0 || !identity?.startTime || !/^\d+$/.test(identity.startTime) || !identity.command || markers.length === 0 || markers.some((marker) => !marker)) {
-    return { status: "failed", error: "missing process identity; refusing to signal" };
-  }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || markers.length === 0 || markers.some((marker) => !marker)) return { status: "failed", error: "missing process identity; refusing to signal" };
   beforeSignal?.(pid);
   const current = readIdentity(pid);
-  if (!current || current.startTime !== identity.startTime || current.command !== identity.command) {
+  if (!current) return processExists(pid)
+    ? { status: "failed", error: "process identity unavailable; refusing to signal" }
+    : { status: "gone" };
+  if (!identity?.startTime || !/^\d+$/.test(identity.startTime) || !identity.command) {
+    return { status: "failed", error: "missing process identity; refusing to signal" };
+  }
+  if (current.startTime !== identity.startTime || current.command !== identity.command) {
     return { status: "failed", error: "process identity changed since scan; refusing to signal" };
   }
-  const support = checkSupport();
+  if (!pythonPath) return { status: "failed", error: "pidfd unsupported: python3 was not found on PATH" };
+  const support = checkSupport({ pythonPath });
   if (!support.supported) return { status: "failed", error: support.error ?? "pidfd unsupported" };
-  const result = runSignal("python3", ["-c", SIGNAL, String(pid), identity.startTime, identity.command, JSON.stringify(markers)], {
+  const result = runSignal(pythonPath, ["-c", SIGNAL, String(pid), identity.startTime, identity.command, JSON.stringify(markers)], {
     encoding: "utf8", timeout: 10_000,
   });
   if (result.error) return { status: "failed", error: `pidfd unsupported: could not run python3 helper: ${result.error.message}` };

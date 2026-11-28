@@ -23,10 +23,11 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SMOKE_BROKER_PREFIX as KIT_PREFIX, SMOKE_BROKER_TOKEN, freePort, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { SMOKE_BROKER_PREFIX, listNatsServers, reapSmokeBrokers } from "./reap-smoke-brokers.mjs";
+import { resolvePython3Path } from "./reaper-pidfd.mjs";
 import { reapRunCustodians } from "./reap-seat-custodians.mjs";
 // A NAMESPACE import for the reporter, deliberately: a named import of every export makes this
 // suite die at LOAD when a mutation renames one, which turns a graded row into an unexplained
@@ -66,7 +67,7 @@ for (let attempt = 0; attempt < 50 && custodianPid !== undefined; attempt++) {
 try {
   const fakePythonDir = mkdtempSync(join(tmpdir(), "reaper-denied-custodian-"));
   const fakePython = join(fakePythonDir, "python3");
-  const originalPath = process.env.PATH;
+  const originalPython = process.env.COTAL_PYTHON3;
   try {
     writeFileSync(fakePython, [
       "#!/bin/sh",
@@ -78,15 +79,15 @@ try {
       "exit 1",
       "",
     ].join("\n"), { mode: 0o755 });
-    process.env.PATH = originalPath === undefined ? fakePythonDir : `${fakePythonDir}${delimiter}${originalPath}`;
+    process.env.COTAL_PYTHON3 = fakePython;
     const report = reapRunCustodians(expectedMarker);
     const denied = custodianPid === undefined ? undefined : report.failed.find((row) => row.pid === custodianPid);
     check("a denied custodian reap records its pid instead of throwing or claiming success", report.supported && denied !== undefined && !report.reaped.some((row) => row.pid === custodianPid));
     check("custodian failure retains the pidfd permission error for reporting", denied?.error.includes("permission denied") === true, denied?.error);
     check("the simulated pidfd denial does not signal the fixture", custodianPid !== undefined && alive(custodianPid));
   } finally {
-    if (originalPath === undefined) delete process.env.PATH;
-    else process.env.PATH = originalPath;
+    if (originalPython === undefined) delete process.env.COTAL_PYTHON3;
+    else process.env.COTAL_PYTHON3 = originalPython;
     rmSync(fakePythonDir, { recursive: true, force: true });
   }
 } finally {
@@ -249,7 +250,7 @@ const armKey = (arm: DeclaredShape): string =>
 // These are values, not types.
 const NAMED_ARMS: Readonly<Record<string, string>> = {
   "reapSmokeBrokers#0#object{dryRun:union(boolean|undefined),scope:union(string|undefined)}": "{ dryRun: true }",
-  "reportReaped#1#object{failed:array<object{args:string,error:string,identity:union(object{command:string,startTime:string}|undefined),owner:number,pid:number}>,inspected:number,ownedLive:number,reaped:array<object{args:string,identity:union(object{command:string,startTime:string}|undefined),owner:number,pid:number}>,supported:boolean,unclaimable:number,unparseable:number,unsupportedReason:union(string|undefined)}": "report",
+  "reportReaped#1#object{failed:array<object{args:string,error:string,owner:number,pid:number}>,inspected:number,ownedLive:number,reaped:array<object{args:string,owner:number,pid:number}>,supported:boolean,unclaimable:number,unparseable:number,unsupportedReason:union(string|undefined)}": "report",
 };
 // And the arms that are COMPILED but not RUN, each named with the reason it cannot be run.
 // `reapSmokeBrokers` is the one export here that does something, and its parameter is optional, so
@@ -634,7 +635,7 @@ try {
   check("root verification is available or the delegated route is not required", sudoAvailable || !rootRequired, sudoDetail);
   if (sudoAvailable) {
     const expectedRootDir = mkdtempSync(join(tmpdir(), `cotal-smoke-broker-2147483647-s${scopeDigest(delegatedScope)}-`));
-    const fixture = spawn("sudo", ["-n", "env", `PATH=${process.env.PATH ?? ""}`, `TMPDIR=${tmpdir()}`, process.execPath, fixturePath, delegatedRun, delegatedScope, expectedRootDir], {
+    const fixture = spawn("sudo", ["-n", "env", `PATH=${process.env.PATH ?? ""}`, `COTAL_PYTHON3=${resolvePython3Path() ?? ""}`, `TMPDIR=${tmpdir()}`, process.execPath, fixturePath, delegatedRun, delegatedScope, expectedRootDir], {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let fixtureOutput = "";
@@ -647,6 +648,7 @@ try {
     let rootBrokerPid: number | undefined;
     let rootCustodianPid: number | undefined;
     let rootDifferentMarkerCustodianPid: number | undefined;
+    let rootFixtureStarted = false;
     try {
       let reportLine: string | undefined;
       for (let attempt = 0; attempt < 150 && reportLine === undefined && fixtureStartupError === undefined && fixture.exitCode === null; attempt++) {
@@ -682,7 +684,7 @@ try {
         throw new Error("root fixture returned incomplete or invalid process details");
       }
       check("fixture proves the test processes are root-owned", true);
-      const privilegedReaper = sudo(["env", `PATH=${process.env.PATH ?? ""}`, `TMPDIR=${tmpdir()}`, process.execPath,
+      const privilegedReaper = sudo(["env", `PATH=${process.env.PATH ?? ""}`, `COTAL_PYTHON3=${resolvePython3Path() ?? ""}`, `TMPDIR=${tmpdir()}`, process.execPath,
         fileURLToPath(new URL("./reap-delegated-suite.mjs", import.meta.url)), delegatedRun, delegatedScope]);
       const marker = (privilegedReaper.stdout ?? "").split("\n").find((line) => line.startsWith("__DELEGATED_REAP__"));
       const reapReport = marker ? JSON.parse(marker.slice("__DELEGATED_REAP__".length)) as {
@@ -760,7 +762,7 @@ try {
 
   const deniedPythonDir = mkdtempSync(join(tmpdir(), "reaper-denied-broker-"));
   const deniedPython = join(deniedPythonDir, "python3");
-  const originalPath = process.env.PATH;
+  const originalPython = process.env.COTAL_PYTHON3;
   const deniedBrokerPid = orphanPid;
   let deniedBrokerReport;
   try {
@@ -774,11 +776,11 @@ try {
       "exit 1",
       "",
     ].join("\n"), { mode: 0o755 });
-    process.env.PATH = originalPath === undefined ? deniedPythonDir : `${deniedPythonDir}${delimiter}${originalPath}`;
+    process.env.COTAL_PYTHON3 = deniedPython;
     deniedBrokerReport = reapSmokeBrokers({ scope: suiteScope });
   } finally {
-    if (originalPath === undefined) delete process.env.PATH;
-    else process.env.PATH = originalPath;
+    if (originalPython === undefined) delete process.env.COTAL_PYTHON3;
+    else process.env.COTAL_PYTHON3 = originalPython;
     rmSync(deniedPythonDir, { recursive: true, force: true });
   }
   const deniedBroker = deniedBrokerReport?.failed.find((row) => row.pid === deniedBrokerPid);

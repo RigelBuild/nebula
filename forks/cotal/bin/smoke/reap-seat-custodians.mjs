@@ -70,6 +70,8 @@ export function listCustodians() {
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     const pid = Number(e);
+    const identity = readProcessIdentity(pid);
+    if (!identity) continue;
     let cmdline;
     try {
       cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
@@ -79,7 +81,9 @@ export function listCustodians() {
     const argv = cmdline.split("\0").filter((s) => s.length > 0);
     if (!argv.some((a) => a.endsWith("/dist/custodian.js"))) continue;
     const at = argv.indexOf(RUN_MARKER_FLAG);
-    rows.push({ pid, run: at < 0 ? undefined : argv[at + 1], identity: readProcessIdentity(pid) });
+    const current = readProcessIdentity(pid);
+    if (!current || current.command !== identity.command || current.startTime !== identity.startTime) continue;
+    rows.push({ pid, run: at < 0 ? undefined : argv[at + 1], identity });
   }
   return rows;
 }

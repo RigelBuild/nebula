@@ -59,13 +59,12 @@ export function reapSmokeBrokers({ dryRun, scope }?: {
  */
 export function reportReaped(label: string, result: ReapReport): void;
 /**
- * One live `nats-server` process, as `{ pid, args, identity }` internally; public reports omit identity.
- * @typedef {{ pid: number, args: string, identity?: { command: string, startTime: string } }} NatsServerRow
+ * @typedef {{ pid: number, args: string, argv: string[], identity?: { command: string, startTime: string } }} NatsServerRow
  */
 /** A broker killed after its owner was found dead. */
-/** @typedef {NatsServerRow & { owner: number }} ReapedBroker */
+/** @typedef {{ pid: number, args: string, owner: number }} ReapedBroker */
 /** A broker the reaper could not signal. */
-/** @typedef {NatsServerRow & { owner: number, error: string }} FailedBroker */
+/** @typedef {ReapedBroker & { error: string }} FailedBroker */
 /**
  * What one reap pass did, and what it deliberately made no claim on. `supported` is false on a
  * platform where the enumerator cannot look, so a caller can tell "nothing leaked" from "nothing was
@@ -76,22 +75,21 @@ export function reportReaped(label: string, result: ReapReport): void;
  *  this file runs from the CI runner before any workspace build, so it must not depend on a built
  *  package. The smoke suite asserts the two are equal, so the duplication cannot drift unnoticed. */
 export const SMOKE_BROKER_PREFIX: "cotal-smoke-broker-";
-/**
- * One live `nats-server` process, as `{ pid, args, identity }` internally; public reports omit identity.
- */
 export type NatsServerRow = {
     pid: number;
     args: string;
+    argv: string[];
     identity?: {
         command: string;
         startTime: string;
     };
 };
-export type ReapedBroker = NatsServerRow & {
+export type ReapedBroker = {
+    pid: number;
+    args: string;
     owner: number;
 };
-export type FailedBroker = NatsServerRow & {
-    owner: number;
+export type FailedBroker = ReapedBroker & {
     error: string;
 };
 /**

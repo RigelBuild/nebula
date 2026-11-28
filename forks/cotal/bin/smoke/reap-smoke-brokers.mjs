@@ -188,7 +188,7 @@ export function reapSmokeBrokers({ dryRun = false, scope } = {}) {
       failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity unavailable; refusing to signal" });
       continue;
     }
-    if (current.startTime !== identity.startTime || current.command !== identity.command) {
+    if (current.startTime !== identity.startTime || current.command !== identity.command || current.command !== "nats-server") {
       failed.push({ pid, args, owner: Number(owner[1]), error: "broker identity changed; refusing to signal" });
       continue;
     }

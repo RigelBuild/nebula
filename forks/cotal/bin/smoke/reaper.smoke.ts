@@ -691,8 +691,8 @@ try {
         brokers: { reaped: number[]; failed: Array<{ pid: number; error: string }> };
         custodians: { reaped: number[]; failed: Array<{ pid: number; error: string }> };
       } : undefined;
-      check("privileged reaper kills and reports root-owned custodian", reapReport?.custodians.reaped.includes(rootCustodianPid) === true && !alive(rootCustodianPid));
-      check("privileged reaper kills and counts root-owned broker", reapReport?.brokers.reaped.includes(rootBrokerPid) === true && !alive(rootBrokerPid));
+      check("privileged reaper kills and reports root-owned custodian", rootCustodianPid !== undefined && reapReport?.custodians.reaped.includes(rootCustodianPid) === true && !alive(rootCustodianPid));
+      check("privileged reaper kills and counts root-owned broker", rootBrokerPid !== undefined && reapReport?.brokers.reaped.includes(rootBrokerPid) === true && !alive(rootBrokerPid));
       check("different-marker custodian survives the privileged reaper", rootDifferentMarkerCustodianPid !== undefined && alive(rootDifferentMarkerCustodianPid) && !reapReport?.custodians.reaped.includes(rootDifferentMarkerCustodianPid), `pid ${rootDifferentMarkerCustodianPid}`);
       check("privileged reaper has no permission-denied leftovers", reapReport?.brokers.failed.length === 0 && reapReport.custodians.failed.length === 0, privilegedReaper.stderr ?? "");
       check("privileged reaping exits cleanly for successfully killed processes", privilegedReaper.status === 0, privilegedReaper.stderr ?? "");

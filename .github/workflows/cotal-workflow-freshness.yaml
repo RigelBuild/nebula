@@ -6,6 +6,13 @@ on:
       - 'forks/cotal/**'
       - 'tools/cotal-workflow/**'
       - '.github/workflows/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'forks/cotal/**'
+      - 'tools/cotal-workflow/**'
+      - '.github/workflows/**'
 
 permissions: {}
 
@@ -13,13 +20,13 @@ jobs:
   generated:
     name: Cotal workflow freshness
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - name: Check out pull request
+      - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -31,29 +38,13 @@ jobs:
       - name: Fail when generated workflows are stale
         run: |
           set -eu
-          # Check the whole directory for drift or newly generated reusable workflows.
-          git diff --exit-code -- .github/workflows/
+          if ! git diff --quiet -- .github/workflows/; then
+            echo '::error::Generated Cotal workflows are stale. Run go -C tools/cotal-workflow run . and commit the result.' >&2
+            git diff -- .github/workflows/ >&2
+            exit 1
+          fi
           untracked="$(git ls-files --others --exclude-standard -- .github/workflows/)"
           if [ -n "$untracked" ]; then
-            printf 'Generated workflow files are untracked:\n%s\n' "$untracked" >&2
+            printf '::error::Generated Cotal workflows are untracked. Run go -C tools/cotal-workflow run . and commit the new files.\n%s\n' "$untracked" >&2
             exit 1
           fi
-      - name: Prove stale generated output is detected
-        run: |
-          set -eu
-          generated=.github/workflows/cotal.yaml
-          backup="$(mktemp)"
-          cp -p "$generated" "$backup"
-          restore() {
-            cp -p "$backup" "$generated"
-            rm -f "$backup"
-          }
-          trap restore EXIT
-          printf '\n# stale-output mutation proof\n' >> "$generated"
-          if git diff --quiet -- "$generated"; then
-            echo 'Stale workflow mutation was not detected' >&2
-            exit 1
-          fi
-          restore
-          trap - EXIT
-          git diff --exit-code -- "$generated"

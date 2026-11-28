@@ -147,7 +147,7 @@ function processExists(pid) {
   }
 }
 
-/** @param {import("node:child_process").ChildProcess} child */
+/** @param {import("node:child_process").ChildProcess} child @returns {Promise<void>} */
 function killOwnedChildAndWait(child) {
   return new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) return resolve();

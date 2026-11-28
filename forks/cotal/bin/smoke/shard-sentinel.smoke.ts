@@ -75,10 +75,12 @@ function runShippedShard(scripts: Record<string, string>, extraArgs: string[] = 
   }
 }
 
-function runDelegatedFixture() {
+type FixtureProcesses = { brokerPid?: number; custodianPid?: number; brokerDir?: string; runMarker?: string; brokerScope?: string; delegated?: string };
+
+function runDelegatedFixture(): { status: number | null; timedOut: boolean; out: string; fixture: FixtureProcesses | undefined } {
   const dir = mkdtempSync(join(tmpdir(), "cotal-delegated-shard-"));
   const fixtureReportPath = join(dir, "fixture-processes.json");
-  let fixtureProcesses: { brokerPid?: number; custodianPid?: number; brokerDir?: string } = {};
+  let fixtureProcesses: FixtureProcesses = {};
   const runMarker = `delegated-run-${process.pid}`;
   const brokerScope = `delegated-scope-${process.pid}-${randomUUID()}`;
   try {

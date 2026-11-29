@@ -10,6 +10,27 @@ rumdl, and Biome. Moon registers each tool project from its own `moon.yml`.
 Fork project manifests live inside each fork tree at `forks/<name>/moon.yml`
 and are registered by the `forks/*/moon.yml` glob in `.moon/workspace.yml`.
 
+The flake exports `packages.<system>.rumdl`, `packages.<system>.biome`, and
+`packages.<system>.rumdl-base-config`. Import `devenvModules.default` to add
+rumdl and Biome to PATH and set `RUMDL_BASE_CONFIG` to the shared config file.
+The opt-in `devenvModules.go` module adds the Go analysis tools and shared Go
+commands, including `code-shape-gate`. Set `meissa.go.toolchain` to the Go
+package used by the project; the analyzers are rebuilt with that toolchain.
+The reusable `lib.goAnalysis` function takes `{ pkgs, goToolchain }` and returns
+the four analyzer packages.
+
+The exported `code-shape-gate` rejects Biome versions other than 2.6.8 when the
+gate runs. Keep Nebula's `nixpkgs` input on a revision that provides this
+version.
+
+```nix
+{ inputs, pkgs, ... }:
+{
+  imports = [ inputs.nebula.devenvModules.default inputs.nebula.devenvModules.go ];
+  meissa.go.toolchain = pkgs.go;
+}
+```
+
 ## CI
 
 GitHub Actions runs advisory, affected-project CI on Linux x86_64, Linux ARM64,

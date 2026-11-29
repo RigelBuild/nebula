@@ -262,17 +262,39 @@
             cp ${./tools/rumdl-base-config/base.toml} "$out/rumdl/base.toml"
           '';
         };
+      toolchainPackagesFor = system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        {
+          rumdl = pkgs.rumdl;
+          biome = pkgs.biome;
+        };
+      goAnalysisFor = { pkgs, goToolchain }:
+        import ./tools/nix/toolchain/go-analysis.nix { inherit pkgs goToolchain; };
+
     in
     {
-      # Source builds come first, then nix2container and released packages.
-      # A release manifest entry wins over any source build with the same name.
+      # Source builds come first, followed by local tools and released packages.
+      # A release manifest entry wins over a source build with the same name.
       packages = forAllSystems (
         system:
         commandPackagesFor system
         // nix2containerFor system
+        // toolchainPackagesFor system
         // rumdlBaseConfigFor system
         // packagesFor manifest system
       );
+
+      devenvModules.default = import ./tools/nix/modules/default.nix {
+        toolchain = self.packages;
+      };
+      devenvModules.go = import ./tools/nix/modules/go.nix {
+        goAnalysis = self.lib.goAnalysis;
+        toolchain = self.packages;
+      };
+      lib.goAnalysis = goAnalysisFor;
+
 
       # Eval-only check: a release-manifest entry must win over the source
       # build. The fixture is an attrset, so the check reads no file and
@@ -462,7 +484,7 @@
               }
               touch $out
             '';
-        });
+        } // import ./tools/nix/checks.nix { inherit self pkgs system; });
 
       # Nix libraries. lib.nix2container takes the caller's pkgs and returns the
       # attrset upstream exposes as packages.<system>.nix2container. It has no

@@ -131,6 +131,9 @@ def _make_provider(
     scopes: str | None = None,
     client_secret: str | None = None,
     auth_methods: Any = "__unset__",
+    allowed_emails: str = "",
+    allowed_domains: str = "",
+    public_url_configured: bool = False,
 ):
     """Construct a provider with discovery + JWKS stubbed (no network).
 
@@ -139,7 +142,11 @@ def _make_provider(
     doc (pass a list, or ``None`` to omit the key entirely); left unset, the
     discovery doc carries no auth-methods key (the absent-key default).
     """
-    kwargs: dict[str, Any] = {"issuer": _ISSUER, "client_id": _CLIENT_ID}
+    kwargs: dict[str, Any] = {
+        "issuer": _ISSUER, "client_id": _CLIENT_ID,
+        "allowed_emails": allowed_emails, "allowed_domains": allowed_domains,
+        "public_url_configured": public_url_configured,
+    }
     if scopes is not None:
         kwargs["scopes"] = scopes
     if client_secret is not None:
@@ -687,6 +694,38 @@ class TestVerifySession:
         token = _mint_id_token(rsa_keypair, ttl_seconds=-600)
         assert provider.verify_session(access_token=token) is None
 
+    def test_verified_allowed_email_returns_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=" ALICE@example.com ")
+        token = _mint_id_token(rsa_keypair, extra_claims={"email_verified": True})
+
+        session = provider.verify_session(access_token=token)
+
+        assert session is not None
+        assert session.email == "alice@example.com"
+
+    def test_verified_disallowed_email_returns_none(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails="allowed@example.com")
+        token = _mint_id_token(rsa_keypair, extra_claims={"email_verified": True})
+
+        assert provider.verify_session(access_token=token) is None
+
+    def test_unverified_allowed_email_returns_none(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails="alice@example.com")
+        token = _mint_id_token(rsa_keypair, extra_claims={"email_verified": False})
+
+        assert provider.verify_session(access_token=token) is None
+
+    def test_verified_allowed_domain_returns_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_domains="EXAMPLE.COM")
+        token = _mint_id_token(rsa_keypair, extra_claims={"email_verified": True})
+
+        assert provider.verify_session(access_token=token) is not None
+
+    def test_public_url_requires_an_email_allowlist(self):
+        with pytest.raises(ValueError, match="requires an OIDC allowed email or domain"):
+            oidc_plugin.SelfHostedOIDCProvider(
+                issuer=_ISSUER, client_id=_CLIENT_ID, public_url_configured=True)
+
     def test_wrong_audience_returns_none(self, provider, rsa_keypair):
         # A wrong-audience token is a confirmed denial: the IdP answered (JWKS fetched,
         # token parsed) but the token isn't ours. verify_session must return None so the
@@ -753,6 +792,9 @@ class TestPluginRegister:
             "HERMES_DASHBOARD_OIDC_CLIENT_ID",
             "HERMES_DASHBOARD_OIDC_SCOPES",
             "HERMES_DASHBOARD_OIDC_CLIENT_SECRET",
+            "HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS",
+            "HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS",
+            "HERMES_DASHBOARD_PUBLIC_URL",
         ):
             monkeypatch.delenv(var, raising=False)
 
@@ -789,6 +831,30 @@ class TestPluginRegister:
         assert registered._scopes == "openid profile email"
         assert oidc_plugin.LAST_SKIP_REASON == ""
 
+    def test_allowlists_and_public_url_from_env_are_registered(self, patch_config, monkeypatch):
+        patch_config(None)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", "alice@example.com")
+        monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.example.com")
+
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == frozenset({"alice@example.com"})
+
+    def test_public_url_without_allowlist_does_not_register(self, patch_config, monkeypatch):
+        patch_config(None)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
+        monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.example.com")
+
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+
+        ctx.register_dashboard_auth_provider.assert_not_called()
+        assert "requires an OIDC allowed email or domain" in oidc_plugin.LAST_SKIP_REASON
 
     def test_env_overrides_config(self, patch_config, monkeypatch):
         patch_config(

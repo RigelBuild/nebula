@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 
-from hermes_cli.dashboard_auth import LoginStart, ProviderError, Session
+from hermes_cli.dashboard_auth import InvalidCodeError, LoginStart, ProviderError, Session
 from plugins.dashboard_auth._shared import (
     DEFAULT_TOKEN_LEEWAY_SECONDS,
     JSON_HEADERS,
@@ -45,6 +45,11 @@ _TAG = "dashboard-auth-self-hosted"
 
 # ``openid`` is mandatory (no ID token without it); profile/email populate display_name/email.
 _DEFAULT_SCOPES = "openid profile email"
+
+def _parse_allowlist(raw: str) -> tuple[str, ...]:
+    """Parse a comma-separated email/domain allowlist, normalizing case and whitespace."""
+    return tuple(
+        dict.fromkeys(item.strip().casefold() for item in raw.split(",") if item.strip()))
 
 # RS256 is the OIDC default; ES256 is common on modern IDPs (Zitadel, newer Keycloak).
 # HS256 is deliberately excluded: it implies a shared secret we don't hold in the
@@ -86,10 +91,13 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
     # Class-level default so partially-constructed instances (object.__new__ in
     # tests) still verify with the standard clock-skew leeway.
     _id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS
+    _allowed_emails: frozenset[str] = frozenset()
+    _allowed_domains: frozenset[str] = frozenset()
 
     def __init__(
         self, *, issuer: str, client_id: str, scopes: str = _DEFAULT_SCOPES, client_secret: str = "",
-        id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS,
+        id_token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS, allowed_emails: str = "", allowed_domains: str = "",
+        public_url_configured: bool = False,
     ) -> None:
         if not issuer:
             raise ValueError("issuer is required")
@@ -107,6 +115,10 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         # Empty/whitespace secret ⇒ public client, so a provisioned-but-blank secret
         # can't flip us into a broken confidential mode.
         self._client_secret = (client_secret or "").strip()
+        self._allowed_emails = frozenset(_parse_allowlist(allowed_emails))
+        self._allowed_domains = frozenset(_parse_allowlist(allowed_domains))
+        if public_url_configured and not (self._allowed_emails or self._allowed_domains):
+            raise ValueError("public dashboard URL requires an OIDC allowed email or domain")
         # Discovery + JWKS resolve lazily so registration never hits the network
         # (the IDP may be down at boot; fail per-request instead).
         self._discovery: dict[str, Any] | None = None
@@ -263,9 +275,21 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
 
     def _verify_id_token(self, id_token: str) -> dict[str, Any]:
         issuer = self._get_discovery()["issuer"]
-        return verify_jwt(
+        claims = verify_jwt(
             id_token, self._get_jwks_client(), algorithms=list(_ALLOWED_ID_TOKEN_ALGS),
             audience=self._client_id, issuer=issuer, label="ID token", leeway=self._id_token_leeway)
+        if not (self._allowed_emails or self._allowed_domains):
+            return claims
+        if claims.get("email_verified") is not True:
+            raise InvalidCodeError("OIDC ID token email is not verified")
+        email = claims.get("email")
+        if not isinstance(email, str) or email.count("@") != 1:
+            raise InvalidCodeError("OIDC ID token has no valid verified email")
+        email = email.strip().casefold()
+        local, _, domain = email.partition("@")
+        if not local or not domain or (email not in self._allowed_emails and domain not in self._allowed_domains):
+            raise InvalidCodeError("OIDC ID token email is not allowed")
+        return claims
 
     _claims_for = _verify_id_token
 
@@ -295,6 +319,7 @@ def _load_config_oauth_section() -> dict:
 def _settings() -> dict:
     """Resolve SelfHostedOIDCProvider kwargs; the skip reason names BOTH configuration surfaces."""
     oidc_cfg = _load_config_oauth_section()
+    dashboard_cfg = load_config_section(logger, _TAG, "dashboard")
 
     def setting(env_name: str, cfg_key: str) -> str:
         return resolve_env_or_cfg(env_name, oidc_cfg.get(cfg_key))
@@ -314,7 +339,11 @@ def _settings() -> dict:
         # Credential: canonical home is the env var / ~/.hermes/.env. Empty ⇒ public client.
         "client_secret": setting("HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "client_secret"),
         # Clock-skew tolerance for ID-token exp/nbf/iat (config.yaml only; default 60s, 0 = strict).
-        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway"))}
+        "id_token_leeway": parse_leeway(oidc_cfg.get("id_token_leeway")),
+        "allowed_emails": resolve_env_or_cfg("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", ""),
+        "allowed_domains": resolve_env_or_cfg("HERMES_DASHBOARD_OIDC_ALLOWED_DOMAINS", ""),
+        "public_url_configured": bool(resolve_env_or_cfg(
+            "HERMES_DASHBOARD_PUBLIC_URL", dashboard_cfg.get("public_url")))}
 
 
 def register(ctx) -> None:

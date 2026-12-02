@@ -15,6 +15,7 @@
  * Run: pnpm smoke:manager-reconcile-ownership   (needs nats-server + node on PATH; boots its own broker)
  */
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,6 +200,37 @@ try {
   check("boot sweep does not drive a static terminal", terminalCalls === 0, { terminalCalls });
   check("boot sweep does not mark the holder principal retired", !M.retiredPrincipals.has(principalKey(DEV_OWNER, identity.id).key));
   check("boot sweep does not write the missing seat record JSON", !existsSync(join(workspaceRoot, ".cotal", "seat-records", space, `${alias}.json`)) && readSeatRecord(workspaceRoot, space, alias) === undefined);
+
+  // A released runtime reference can outlive its slot row. The startup sweep must report that
+  // orphan without treating the absence of a row as permission to retire the running seat.
+  const orphanAlias = "missing-slot-agent";
+  const orphanUid = mintLifecycleUid();
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const orphanRef = { kind: "holder", id: `fixture-${orphanUid}` };
+  writeReleasedSeatReference(workspaceRoot, space, orphanAlias, { version: "cotal-released-seat/v1", lifecycleUid: orphanUid, ...orphanRef });
+  let stopped = 0;
+  let reaped = 0;
+  const originalError = console.error;
+  const diagnostics: string[] = [];
+  try {
+    (mgr as unknown as { runtime: unknown }).runtime = {
+      kind: "holder", streamsTerminal: false,
+      spawn: () => { throw new Error("unexpected spawn"); },
+      adopt: () => ({ ...fakeHandle(orphanAlias), reference: orphanRef, status: () => child.exitCode === null && child.signalCode === null ? "running" : "exited", stop: () => { stopped++; child.kill(); } }),
+      reap: async () => { reaped++; child.kill(); return { outcome: "reaped" }; },
+    };
+    check("missing-slot fixture has a running seat and no slot row", child.pid !== undefined && child.exitCode === null && child.signalCode === null && (await readSlot(orphanAlias)) === undefined);
+    terminalCalls = 0;
+    console.error = (...args: unknown[]) => { diagnostics.push(args.map(String).join(" ")); };
+    await M.reconcileStaticLifecycles();
+    console.error = originalError;
+    check("startup sweep diagnoses the runtime reference with no slot", diagnostics.some((line) => line.includes(orphanAlias) && /slot/i.test(line)), diagnostics);
+    check("startup sweep leaves the untracked seat running", child.exitCode === null && child.signalCode === null && stopped === 0 && reaped === 0, { stopped, reaped, exitCode: child.exitCode, signalCode: child.signalCode });
+    check("startup sweep does not retire the untracked lifecycle", terminalCalls === 0 && (await readSlot(orphanAlias)) === undefined && existsSync(join(workspaceRoot, ".cotal", "seat-records", space, `${orphanAlias}.runtime-ref`)), { terminalCalls });
+  } finally {
+    console.error = originalError;
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
 } finally {
   await mgr.stop({ withAgents: true }).catch(() => {});
   await broker.stop().catch(() => {});

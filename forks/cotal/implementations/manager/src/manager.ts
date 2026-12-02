@@ -13105,6 +13105,34 @@ export class Manager {
         sweep.error = rejectionText(error);
         throw error;
       }
+      // A released reference is not authority to reap or retire a seat. Report it when no slot row
+      // matches its alias and lifecycle, and leave the seat untouched.
+      if (!postAdoption) {
+        const slotUids = new Map<string, string>();
+        for (const row of slotRows) slotUids.set(row.alias, row.lifecycleUid);
+        const releasedDir = join(this.workspaceRoot, ".cotal", "seat-records", this.space);
+        if (existsSync(releasedDir)) {
+          let releasedFiles: string[];
+          try {
+            releasedFiles = readdirSync(releasedDir);
+          } catch (error) {
+            console.error(`! released seat references could not be checked for missing slots (${rejectionText(error)})`);
+            releasedFiles = [];
+          }
+          for (const file of releasedFiles) {
+            if (!file.endsWith(".runtime-ref")) continue;
+            const name = file.slice(0, -".runtime-ref".length);
+            if (!name) continue;
+            try {
+              const reference = readReleasedSeatReference(this.workspaceRoot, this.space, name);
+              if (reference && slotUids.get(name) !== reference.lifecycleUid)
+                console.error(`! ${name}: released seat reference lifecycle ${reference.lifecycleUid} has no matching static slot row; leaving the seat running and lifecycle unretired`);
+            } catch (error) {
+              console.error(`! ${name}: released seat reference could not be checked against a static slot (${rejectionText(error)})`);
+            }
+          }
+        }
+      }
       let retiredSlots = 0;
       let preservedForeign = 0;
       let preservedAdopted = 0;

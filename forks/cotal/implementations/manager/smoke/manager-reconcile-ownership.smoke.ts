@@ -15,7 +15,7 @@
  * Run: pnpm smoke:manager-reconcile-ownership   (needs nats-server + node on PATH; boots its own broker)
  */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@nats-io/transport-node";
@@ -36,8 +36,11 @@ import {
   type LaunchSpec,
   type Presence,
   type StaticManagedSlotRow,
+  gateObserve,
 } from "@cotal-ai/core";
 import { staticLifecycleTransport, readStaticSlot, activateStaticLifecycle, casStaticSlot } from "../src/static-lifecycle.js";
+import { agentLifecycleSecretFilePaths, agentSecretKeyForFile, workspaceSecretStore } from "@cotal-ai/workspace";
+import { readSeatRecord, writeReleasedSeatReference } from "../src/resume.js";
 import { bootBroker } from "./_boot-broker.js";
 import { requestDeliveryAdminZeroMemberships } from "./_fake-delivery-admin.js";
 
@@ -103,13 +106,27 @@ const writeActiveSlot = async (alias: string, ownerInstanceId: string | undefine
   return { actor: id.id, uid };
 };
 
-const readSlotPhase = async (alias: string): Promise<string | undefined> => {
+const readSlot = async (alias: string): Promise<StaticManagedSlotRow | undefined> => {
   const creds = await mintCreds(auth, newIdentity(), "provisioner");
   const nc = await connect({ servers: SERVERS, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: 0 });
   try {
     const kvm = new Kvm(nc);
     const t = staticLifecycleTransport(await kvm.open(recordsBucket(space)), await kvm.open(epAuthBucket(space)));
-    return (await readStaticSlot(t, DEV_OWNER, alias))?.row.phase;
+    return (await readStaticSlot(t, DEV_OWNER, alias))?.row;
+  } finally {
+    await nc.drain().catch(() => nc.close());
+  }
+};
+
+const readIssuanceGateState = async (uid: string, actor: string, alias: string): Promise<string | undefined> => {
+  const creds = await mintCreds(auth, newIdentity(), "lifecycle-executor", {
+    lifecycleExecutor: { owner: DEV_OWNER, actor, lifecycleUid: uid, alias },
+  });
+  const nc = await connect({ servers: SERVERS, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: 0 });
+  try {
+    const kvm = new Kvm(nc);
+    const t = staticLifecycleTransport(await kvm.open(recordsBucket(space)), await kvm.open(epAuthBucket(space)));
+    return (await gateObserve(t, uid))?.row.state;
   } finally {
     await nc.drain().catch(() => nc.close());
   }
@@ -123,23 +140,65 @@ try {
   await writeActiveSlot("legacy-agent", undefined);
 
   check("all three slots are ACTIVE before reconcile",
-    (await readSlotPhase("own-agent")) === "active" && (await readSlotPhase("sibling-agent")) === "active" && (await readSlotPhase("legacy-agent")) === "active");
+    (await readSlot("own-agent"))?.phase === "active" && (await readSlot("sibling-agent"))?.phase === "active" && (await readSlot("legacy-agent"))?.phase === "active");
 
   await M.reconcileStaticLifecycles();
 
   // THE DEMOTION: a sibling manager's active row is NOT this instance's to adjudicate — it survives.
   check("the SIBLING instance's active row SURVIVES reconcile (not swept-terminalized) — the demotion",
-    (await readSlotPhase("sibling-agent")) === "active", { phase: await readSlotPhase("sibling-agent") });
+    (await readSlot("sibling-agent"))?.phase === "active", { phase: (await readSlot("sibling-agent"))?.phase });
   check("the sibling's principal is NOT added to this manager's retirement/refusal index",
     !M.retiredPrincipals.has(principalKey(DEV_OWNER, sibling.actor).key));
 
   // OWN + LEGACY rows (no live agent backing them) ARE this instance's to reconcile → terminalized.
   check("this instance's OWN dead-but-active row is reconciled (terminalized)",
-    await until(async () => (await readSlotPhase("own-agent")) === "retired", 30_000), { phase: await readSlotPhase("own-agent") });
+    await until(async () => (await readSlot("own-agent"))?.phase === "retired", 30_000), { phase: (await readSlot("own-agent"))?.phase });
   check("a LEGACY row (pre-3b-2, no owner) is reconciled as the single-manager past",
-    await until(async () => (await readSlotPhase("legacy-agent")) === "retired", 30_000), { phase: await readSlotPhase("legacy-agent") });
+    await until(async () => (await readSlot("legacy-agent"))?.phase === "retired", 30_000), { phase: (await readSlot("legacy-agent"))?.phase });
   check("the OWN row's principal IS in the refusal index after its terminal",
     M.retiredPrincipals.has(principalKey(DEV_OWNER, own.actor).key));
+
+  // An active holder can outlive the manager even when its seat JSON was never written.
+  const alias = "holder-agent";
+  const identity = newIdentity();
+  const uid = mintLifecycleUid();
+  const reference = { kind: "holder", id: `${alias}:101:1:102:2` };
+  const lifecycleCreds = await mintCreds(auth, newIdentity(), "lifecycle-executor", { lifecycleExecutor: { owner: DEV_OWNER, actor: identity.id, lifecycleUid: uid, alias } });
+  const lifecycleNc = await connect({ servers: SERVERS, ...standaloneConnectOpts({ creds: lifecycleCreds, tls: false }), maxReconnectAttempts: 0 });
+  try {
+    const kvm = new Kvm(lifecycleNc);
+    const transport = staticLifecycleTransport(await kvm.open(recordsBucket(space)), await kvm.open(epAuthBucket(space)));
+    await activateStaticLifecycle(transport, { owner: DEV_OWNER, alias, actor: identity.id, lifecycleUid: uid, managerInstance: "smoke", ownerInstanceId: SELF });
+    const slot = await readStaticSlot(transport, DEV_OWNER, alias);
+    if (!slot) throw new Error("holder fixture slot was not created");
+    await casStaticSlot(transport, { ...slot.row, phase: "active", runtime: reference }, slot.revision);
+  } finally {
+    await lifecycleNc.drain().catch(() => lifecycleNc.close());
+  }
+  const credsPath = agentLifecycleSecretFilePaths(workspaceRoot, space, alias, uid).creds;
+  await workspaceSecretStore(workspaceRoot).put(agentSecretKeyForFile(credsPath, space), await mintCreds(auth, identity, "agent", { lifecycleUid: uid }));
+  writeReleasedSeatReference(workspaceRoot, space, alias, { version: "cotal-released-seat/v1", lifecycleUid: uid, ...reference });
+  check("holder fixture has no seat record", !existsSync(join(workspaceRoot, ".cotal", "seat-records", space, `${alias}.json`)));
+  const adoptedReferences: unknown[] = [];
+  const holderHandle = { ...fakeHandle(alias), kind: "holder", reference };
+  (mgr as unknown as { runtime: unknown }).runtime = {
+    kind: "holder", streamsTerminal: false, spawn: () => { throw new Error("unexpected spawn"); },
+    adopt: (ref: unknown) => { adoptedReferences.push(ref); return holderHandle; },
+  };
+  let terminalCalls = 0;
+  const internals = mgr as unknown as { attemptStaticReconcile: (...args: unknown[]) => Promise<unknown> };
+  const attempt = internals.attemptStaticReconcile.bind(mgr);
+  internals.attemptStaticReconcile = (...args) => { terminalCalls++; return attempt(...args); };
+  await M.reconcileStaticLifecycles();
+  check("boot sweep does not adopt a holder with no matching seat record", adoptedReferences.length === 0 && !M.agents.has(alias));
+  const holderSlot = await readSlot(alias);
+  check("boot sweep leaves the holder slot active with its runtime reference intact",
+    holderSlot?.phase === "active" && JSON.stringify(holderSlot.runtime) === JSON.stringify(reference), { phase: holderSlot?.phase, runtime: holderSlot?.runtime });
+  const holderGateState = await readIssuanceGateState(uid, identity.id, alias);
+  check("boot sweep leaves the holder issuance gate open", holderGateState === "open", { state: holderGateState });
+  check("boot sweep does not drive a static terminal", terminalCalls === 0, { terminalCalls });
+  check("boot sweep does not mark the holder principal retired", !M.retiredPrincipals.has(principalKey(DEV_OWNER, identity.id).key));
+  check("boot sweep does not write the missing seat record JSON", !existsSync(join(workspaceRoot, ".cotal", "seat-records", space, `${alias}.json`)) && readSeatRecord(workspaceRoot, space, alias) === undefined);
 } finally {
   await mgr.stop({ withAgents: true }).catch(() => {});
   await broker.stop().catch(() => {});

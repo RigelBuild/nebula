@@ -187,6 +187,43 @@ await check("spawn passes the private launcher to holder and records both proces
   }
 });
 
+await check("adopt returns a handle for both verified live identities without starting another seat", () => {
+  const f = fixture();
+  try {
+    const spawned = f.spawn();
+    assert.ok(spawned.reference);
+    const adopted = f.runtime.adopt(spawned.reference);
+    assert.equal(adopted.name, seatName);
+    assert.equal(adopted.pid, spawned.pid);
+    assert.deepEqual(adopted.reference, spawned.reference);
+    assert.equal(adopted.status(), "running");
+    assert.equal(f.calls.length, 1);
+    adopted.interrupt();
+    assert.deepEqual(f.calls[1]?.args, ["interrupt", "--name", seatName]);
+  } finally {
+    f.cleanup();
+  }
+});
+
+await check("adopt refuses malformed, missing, reused and unreadable identities", () => {
+  const f = fixture();
+  const reference = { kind: "holder", id: `${seatName}:101:11:202:22` };
+  assert.throws(() => f.runtime.adopt({ kind: "holder", id: "bad" }));
+  assert.throws(() => f.runtime.adopt({ kind: "other", id: reference.id }));
+  f.proc.delete(101);
+  assert.throws(() => f.runtime.adopt(reference));
+  f.proc.set(101, stat(101, 12));
+  assert.throws(() => f.runtime.adopt(reference));
+  f.proc.set(101, stat(101, 11));
+  f.proc.set(202, "unreadable");
+  assert.throws(() => f.runtime.adopt(reference));
+  f.proc.set(202, stat(202, 23));
+  assert.throws(() => f.runtime.adopt(reference));
+  f.proc.set(202, stat(202, 22).replace(") S ", ") Z "));
+  assert.throws(() => f.runtime.adopt(reference));
+  assert.equal(f.calls.length, 0);
+});
+
 await check("startup confirmation is refused before calling the holder", () => {
   const f = fixture();
   try {

@@ -57,7 +57,7 @@
             nativeBuildInputs =
               [ pkgs.bun ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ]
-              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.darwin.autoSignDarwinBinariesHook ];
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools pkgs.darwin.autoSignDarwinBinariesHook ];
             dontStrip = true;
             buildPhase = ''
               export HOME="$TMPDIR"

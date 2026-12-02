@@ -45,31 +45,38 @@
           # bun build --compile appends its payload to a copy of bun's runtime.
           # On Linux this is an ELF that links glibc and names a /nix/store
           # interpreter. Point it at the standard loader for the target architecture
-          # and drop the RPATH. Darwin outputs are Mach-O and need no patchelf.
-          # patchelf preserves the appended payload; dontStrip prevents strip from
-          # rewriting it. CD's check-asset gate declares the NEEDED sonames in
-          # component.cue.
+          # and drop the RPATH. Darwin outputs are Mach-O; rewrite Bun's ICU load
+          # command to the system library so the release does not depend on the store.
+          # patchelf and install_name_tool preserve the appended payload; dontStrip
+          # prevents strip from rewriting it. CD's check-asset gate validates the
+          # runtime libraries declared in component.cue.
           cotal-presence-probe = pkgs.stdenvNoCC.mkDerivation {
             pname = "cotal-presence-probe";
             version = "0.1.0";
             src = ./.;
             nativeBuildInputs =
               [ pkgs.bun ]
-              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.patchelf ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.cctools pkgs.darwin.autoSignDarwinBinariesHook ];
             dontStrip = true;
             buildPhase = ''
               export HOME="$TMPDIR"
               cp -R ${deps}/node_modules ./node_modules
               bun build --compile --outfile cotal-presence-probe main.ts
             '';
-            postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              patchelf --set-interpreter ${
-                if pkgs.stdenv.hostPlatform.isAarch64 then
-                  "/lib/ld-linux-aarch64.so.1"
-                else
-                  "/lib64/ld-linux-x86-64.so.2"
-              } --remove-rpath "$out/bin/cotal-presence-probe"
-            '';
+            postFixup =
+              pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                patchelf --set-interpreter ${
+                  if pkgs.stdenv.hostPlatform.isAarch64 then
+                    "/lib/ld-linux-aarch64.so.1"
+                  else
+                    "/lib64/ld-linux-x86-64.so.2"
+                } --remove-rpath "$out/bin/cotal-presence-probe"
+              ''
+              + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+                install_name_tool -change "${pkgs.darwin.ICU}/lib/libicucore.A.dylib" \
+                  /usr/lib/libicucore.A.dylib "$out/bin/cotal-presence-probe"
+              '';
             installPhase = ''
               install -Dm755 cotal-presence-probe "$out/bin/cotal-presence-probe"
             '';

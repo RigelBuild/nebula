@@ -74,6 +74,16 @@
               + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
                 install_name_tool -change "${pkgs.darwin.ICU}/lib/libicucore.A.dylib" \
                   /usr/lib/libicucore.A.dylib "$out/bin/trunk-mq-mcp"
+                otool_output="$(otool -L "$out/bin/trunk-mq-mcp")"
+                printf '%s\n' "$otool_output"
+                if ! printf '%s\n' "$otool_output" | grep -Fq '/usr/lib/libicucore.A.dylib'; then
+                  echo "trunk-mq-mcp does not link the system ICU library" >&2
+                  exit 1
+                fi
+                if printf '%s\n' "$otool_output" | grep -Eiq '/nix/store/[^[:space:]]*icu[^[:space:]]*'; then
+                  echo "trunk-mq-mcp still links an ICU library from the Nix store" >&2
+                  exit 1
+                fi
               '';
             installPhase = ''
               install -Dm755 trunk-mq-mcp "$out/bin/trunk-mq-mcp"

@@ -12161,7 +12161,7 @@ export class Manager {
     try {
       record = readSeatRecord(this.workspaceRoot, this.space, row.alias);
     } catch (error) {
-      console.error(`! ${row.alias}: ${rejectionText(error)}; the lifecycle is retired, not restarted`);
+      console.error(`! ${row.alias}: ${rejectionText(error)}; its seat record cannot be used`);
       return undefined;
     }
     if (record === undefined) return undefined;
@@ -13105,6 +13105,34 @@ export class Manager {
         sweep.error = rejectionText(error);
         throw error;
       }
+      // A released reference is not authority to reap or retire a seat. Report it when no slot row
+      // matches its alias and lifecycle, and leave the seat untouched.
+      if (!postAdoption) {
+        const slotUids = new Map<string, string>();
+        for (const row of slotRows) slotUids.set(row.alias, row.lifecycleUid);
+        const releasedDir = join(this.workspaceRoot, ".cotal", "seat-records", this.space);
+        if (existsSync(releasedDir)) {
+          let releasedFiles: string[];
+          try {
+            releasedFiles = readdirSync(releasedDir);
+          } catch (error) {
+            console.error(`! released seat references could not be checked for missing slots (${rejectionText(error)})`);
+            releasedFiles = [];
+          }
+          for (const file of releasedFiles) {
+            if (!file.endsWith(".runtime-ref")) continue;
+            const name = file.slice(0, -".runtime-ref".length);
+            if (!name) continue;
+            try {
+              const reference = readReleasedSeatReference(this.workspaceRoot, this.space, name);
+              if (reference && slotUids.get(name) !== reference.lifecycleUid)
+                console.error(`! ${name}: released seat reference lifecycle ${reference.lifecycleUid} has no matching static slot row; leaving the seat running and lifecycle unretired`);
+            } catch (error) {
+              console.error(`! ${name}: released seat reference could not be checked against a static slot (${rejectionText(error)})`);
+            }
+          }
+        }
+      }
       let retiredSlots = 0;
       let preservedForeign = 0;
       let preservedAdopted = 0;
@@ -13163,6 +13191,14 @@ export class Manager {
             restartRows.push({ row, record });
             continue;
           }
+        }
+        // A runtime reference alone does not identify the original launch metadata. In particular,
+        // the slot does not record the spawner, source, working directory, or start time. Do not
+        // turn missing or damaged metadata into authority to reap a potentially live seat.
+        if (row.phase === "active" && !adopted && row.runtime !== undefined && !this.seatRecordFor(row)) {
+          console.error(`! ${row.alias}: cannot recover the seat ${row.runtime.kind}:${row.runtime.id}: its matching seat record is unavailable and the slot does not prove its launch metadata; leaving the lifecycle unretired`);
+          deferredSlots++;
+          continue;
         }
         if (planStaticSlotResume(row, adopted) === "none") continue;
         const flight = this.staticReconcileItems.get(this.staticReconcileKey(row))?.flight;

@@ -198,36 +198,8 @@ export class HolderRuntime implements Runtime {
         holder: { pid: holderPid, startTime: holderRecord.startTime },
         agent: { pid: agentPid, startTime: agentRecord.startTime },
       };
-      const status = (): "running" | "exited" => {
-        const state = this.status(identities);
-        if (state === "exited") cleanupLauncher();
-        return state;
-      };
       cleanupLauncher();
-      return {
-        name,
-        kind: "holder",
-        reference,
-        pid: agentPid,
-        status,
-        stop: (opts) => {
-          if (this.areGone(identities)) return;
-          try {
-            if (opts?.graceful === false) this.forceStop(name, identities);
-            else this.stopUnit(name, identities);
-          } catch (error) {
-            if (!this.areGone(identities)) throw error;
-          }
-        },
-        interrupt: () => this.exec(holder, ["interrupt", "--name", name], { encoding: "utf8", timeout: START_TIMEOUT_MS }),
-        waitForExit: async () => {
-          while (status() !== "exited") await this.sleep(POLL_MS);
-        },
-        ...(this.platform === "darwin" ? {} : { waitForWorkExit: () => this.waitForUnitWorkExit(name, agentScope) }),
-        attach: () => {
-          throw new Error("holder runtime: attach with wave-seat-holder attach");
-        },
-      };
+      return this.handle(name, reference, identities, holder, agentScope, cleanupLauncher);
     } catch (error) {
       if (holderAcceptedStart) {
         try { this.stopSeatJob(name); } catch { /* the original start failure is primary */ }
@@ -237,6 +209,57 @@ export class HolderRuntime implements Runtime {
     } finally {
       if (!holderAcceptedStart) cleanupLauncher();
     }
+  }
+
+  adopt(reference: RuntimeReference): AgentHandle {
+    const parsed = parseReference(reference);
+    if (parsed === undefined) throw new Error("holder runtime: invalid reference");
+    const identities = { holder: parsed.holder, agent: parsed.agent };
+    if (this.processState(identities.holder) !== "alive" || this.processState(identities.agent) !== "alive")
+      throw new Error(`holder runtime: could not verify live process identities for seat ${parsed.name}`);
+    const holder = this.command();
+    if (holder === undefined) throw new Error("holder runtime: COTAL_HOLDER_COMMAND is not set");
+    const agentScope = this.platform === "darwin" ? undefined : this.agentRunScope(identities.agent.pid);
+    return this.handle(parsed.name, reference, identities, holder, agentScope);
+  }
+
+  private handle(
+    name: string,
+    reference: RuntimeReference,
+    identities: { holder: ProcessIdentity; agent: ProcessIdentity },
+    holder: string,
+    agentScope?: string,
+    onExit?: () => void,
+  ): AgentHandle {
+    const status = (): "running" | "exited" => {
+      const state = this.status(identities);
+      if (state === "exited") onExit?.();
+      return state;
+    };
+    return {
+      name,
+      kind: "holder",
+      reference,
+      pid: identities.agent.pid,
+      status,
+      stop: (opts) => {
+        if (this.areGone(identities)) return;
+        try {
+          if (opts?.graceful === false) this.forceStop(name, identities);
+          else this.stopUnit(name, identities);
+        } catch (error) {
+          if (!this.areGone(identities)) throw error;
+        }
+      },
+      interrupt: () => this.exec(holder, ["interrupt", "--name", name], { encoding: "utf8", timeout: START_TIMEOUT_MS }),
+      waitForExit: async () => {
+        while (status() !== "exited") await this.sleep(POLL_MS);
+      },
+      ...(this.platform === "darwin" ? {} : { waitForWorkExit: () => this.waitForUnitWorkExit(name, agentScope) }),
+      attach: () => {
+        throw new Error("holder runtime: attach with wave-seat-holder attach");
+      },
+    };
   }
 
   async reap(reference: RuntimeReference): Promise<HolderReapEvidence> {

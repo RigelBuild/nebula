@@ -22,6 +22,80 @@ func TestUnmeasuredExtensions(t *testing.T) {
 	}
 }
 
+func TestMainFindingsAgainstBase(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		baseLines, headLines int
+		addViolation         bool
+		want                 int
+		wantPath             string
+	}{
+		{
+			name:         "touching_existing_violation_without_worsening",
+			baseLines:    501,
+			headLines:    501,
+			addViolation: false,
+			want:         0,
+			wantPath:     "large.go",
+		},
+		{
+			name:         "adding_a_violation",
+			baseLines:    0,
+			headLines:    501,
+			addViolation: true,
+			want:         1,
+			wantPath:     "new.go",
+		},
+		{
+			name:         "worsening_an_existing_violation",
+			baseLines:    501,
+			headLines:    502,
+			addViolation: false,
+			want:         1,
+			wantPath:     "large.go",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newFixtureRepo(t)
+			writeConfigFiles(t, root, validConfig, "files: {}\n")
+			if tc.baseLines > 0 {
+				trackedFile(t, root, "large.go", strings.Repeat("base\n", tc.baseLines))
+			}
+			commitFiles(t, root)
+
+			headPath := "large.go"
+			if tc.addViolation {
+				headPath = "new.go"
+			}
+			trackedFile(t, root, headPath, strings.Repeat("head\n", tc.headLines))
+			if tc.addViolation {
+				command := exec.CommandContext(t.Context(), "git", "-C", root, "add", "--all")
+				output, err := command.CombinedOutput()
+				if err != nil {
+					t.Fatalf("git add: %v: %s", err, output)
+				}
+			}
+
+			var stdout, stderr strings.Builder
+			code := Main(t.Context(), []string{root}, func(key string) string {
+				if key == "GATE_BASE" {
+					return "HEAD"
+				}
+				return ""
+			}, &stdout, &stderr)
+			if code != tc.want {
+				t.Fatalf("code=%d stdout=%q stderr=%q want=%d", code, stdout.String(), stderr.String(), tc.want)
+			}
+			if tc.want == 0 && stdout.Len() != 0 {
+				t.Fatalf("unexpected findings: %q", stdout.String())
+			}
+			if tc.want == 1 && !strings.Contains(stdout.String(), tc.wantPath+" files value=") {
+				t.Fatalf("finding for %s missing: %q", tc.wantPath, stdout.String())
+			}
+		})
+	}
+}
+
 func TestMainBaseModes(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, head, ref string

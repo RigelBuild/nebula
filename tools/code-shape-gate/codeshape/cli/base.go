@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/RigelBuild/nebula/tools/code-shape-gate/codeshape"
+)
+
+func resolveMergeBase(ctx context.Context, root, ref string) (string, error) {
+	commit, err := gitOutput(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve base commit %q: %w", ref, err)
+	}
+	mergeBase, err := gitOutput(ctx, root, "merge-base", "HEAD", string(commit))
+	if err != nil {
+		return "", fmt.Errorf("find merge base with %q: %w", ref, err)
+	}
+	return string(mergeBase), nil
+}
+
+func measureBaseFindings(
+	ctx context.Context,
+	root, commit string,
+	config codeshape.Config,
+) ([]codeshape.Finding, error) {
+	parent, err := os.MkdirTemp("", "code-shape-gate-base-")
+	if err != nil {
+		return nil, fmt.Errorf("create base worktree directory: %w", err)
+	}
+	baseRoot := filepath.Join(parent, "repo")
+	output, err := gitOutput(ctx, root, "worktree", "add", "--detach", baseRoot, commit)
+	worktreeAdded := err == nil
+	if err != nil {
+		err = fmt.Errorf("create base worktree at %q: %w: %s", commit, err, string(output))
+	}
+	var findings []codeshape.Finding
+	var snapshot codeshape.Snapshot
+	if err == nil {
+		var inventoryErr error
+		snapshot, inventoryErr = codeshape.Inventory(ctx, baseRoot, config)
+		if inventoryErr != nil {
+			err = fmt.Errorf("inventory base: %w", inventoryErr)
+		}
+	}
+	if err == nil {
+		policy, _, collectErr := collectMeasurements(ctx, baseRoot, config, &snapshot, io.Discard)
+		if collectErr != nil {
+			err = fmt.Errorf("collect base measurements: %w", collectErr)
+		} else {
+			findings = codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
+			findings = append(findings, policy...)
+			codeshape.SortFindings(findings)
+		}
+	}
+	if worktreeAdded {
+		//nolint:gosec // Fixed git argv; no shell.
+		command := exec.CommandContext(context.WithoutCancel(ctx), "git", "worktree", "remove", "--force", baseRoot)
+		command.Dir = root
+		output, removeErr := command.CombinedOutput()
+		if removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove base worktree: %w: %s", removeErr, strings.TrimSpace(string(output))))
+		}
+	}
+	removeErr := os.RemoveAll(parent)
+	if removeErr != nil {
+		err = errors.Join(err, fmt.Errorf("remove base worktree directory: %w", removeErr))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return findings, nil
+}
+
+func gitOutput(ctx context.Context, root string, args ...string) ([]byte, error) {
+	//nolint:gosec // Fixed git argv; no shell.
+	command := exec.CommandContext(ctx, "git", args...)
+	command.Dir = root
+	output, err := command.CombinedOutput()
+	return []byte(strings.TrimSpace(string(output))), err
+}
+
+func onlyNewOrWorsened(findings, base []codeshape.Finding) []codeshape.Finding {
+	baseValues := make(map[findingIdentity]int, len(base))
+	for _, finding := range base {
+		identity := findingIdentity{path: finding.Path, metric: finding.Metric}
+		if previous, exists := baseValues[identity]; !exists || finding.Value > previous {
+			baseValues[identity] = finding.Value
+		}
+	}
+	current := findings[:0]
+	for _, finding := range findings {
+		previous, exists := baseValues[findingIdentity{path: finding.Path, metric: finding.Metric}]
+		if !exists || finding.Value > previous {
+			current = append(current, finding)
+		}
+	}
+	return current
+}
+
+type findingIdentity struct {
+	path   string
+	metric codeshape.Metric
+}
+
+func staleAllowlistFindings(
+	config codeshape.Config,
+	allow codeshape.Allowlist,
+	snapshot codeshape.Snapshot,
+) []codeshape.Finding {
+	all := codeshape.Judge(config, allow, codeshape.EmptyAllowlist(), snapshot)
+	stale := make([]codeshape.Finding, 0, len(all))
+	for _, finding := range all {
+		if finding.Fix == "remove the stale allowlist entry" ||
+			finding.Fix == "remove the allowlist entry after splitting or shrinking" {
+			stale = append(stale, finding)
+		}
+	}
+	return stale
+}

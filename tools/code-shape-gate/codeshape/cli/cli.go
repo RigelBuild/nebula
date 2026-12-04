@@ -51,7 +51,8 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 		return 2
 	}
 	var base codeshape.Allowlist
-	if baseRef := env("GATE_BASE"); baseRef != "" {
+	baseRef := env("GATE_BASE")
+	if baseRef != "" {
 		base, err = loadBaseAllowlist(ctx, root, baseRef)
 		if err != nil {
 			writeOutput(stderr, "code-shape-gate: %v\n", err)
@@ -69,15 +70,34 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 		return 2
 	}
 	preserved := separateUnmeasured(&allow, unmeasured)
-	baseFindings := codeshape.JudgeBaseEntries(codeshape.Allowlist{
+	basePolicyFindings := codeshape.JudgeBaseEntries(codeshape.Allowlist{
 		Files: nil, Dirs: nil, Functions: preserved, Present: true,
 	}, base)
 	if writeMode {
 		return writeUpdated(root, config, allow, base, snapshot, seed, stdout, stderr,
-			preserved, suppressions, baseFindings)
+			preserved, suppressions, basePolicyFindings)
 	}
-	findings := append(codeshape.Judge(config, allow, base, snapshot), suppressions...)
-	findings = append(findings, baseFindings...)
+	if baseRef == "" {
+		findings := append(codeshape.Judge(config, allow, base, snapshot), suppressions...)
+		findings = append(findings, basePolicyFindings...)
+		return printGateFindings(stdout, stderr, findings)
+	}
+	mergeBase, err := resolveMergeBase(ctx, root, baseRef)
+	if err != nil {
+		writeOutput(stderr, "code-shape-gate: %v\n", err)
+		return 2
+	}
+	measuredBaseFindings, err := measureBaseFindings(ctx, root, mergeBase, config)
+	if err != nil {
+		writeOutput(stderr, "code-shape-gate: measure base: %v\n", err)
+		return 2
+	}
+	headFindings := codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
+	headFindings = append(headFindings, suppressions...)
+	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings)
+	findings = append(findings, staleAllowlistFindings(config, allow, snapshot)...)
+	findings = append(findings, codeshape.JudgeBaseEntries(allow, base)...)
+	findings = append(findings, basePolicyFindings...)
 	return printGateFindings(stdout, stderr, findings)
 }
 

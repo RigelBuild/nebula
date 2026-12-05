@@ -62,20 +62,20 @@ func runGolangci(
 		lines,
 		statements,
 	)
-	temporary, err := os.CreateTemp("", "code-shape-golangci-*.yml")
+	temporaryDir, err := os.MkdirTemp("", "code-shape-golangci-*")
+	if err != nil {
+		return golangciReport{}, fmt.Errorf("create golangci-lint temporary directory: %w", err)
+	}
+	defer os.RemoveAll(temporaryDir)
+	temporary, err := os.CreateTemp(temporaryDir, "config-*.yml")
 	if err != nil {
 		return golangciReport{}, fmt.Errorf("create golangci-lint config: %w", err)
 	}
-	report, runErr := runGolangciWithConfig(ctx, binary, root, module, goos, linter, configuration, temporary)
-	removeErr := os.Remove(temporary.Name())
-	if removeErr != nil {
-		removeErr = fmt.Errorf("remove golangci-lint config: %w", removeErr)
-	}
-	return report, errors.Join(runErr, removeErr)
+	return runGolangciWithConfig(ctx, binary, root, module, goos, linter, configuration, temporary, temporaryDir)
 }
 
 func runGolangciWithConfig(
-	ctx context.Context, binary, root, module, goos, linter, configuration string, temporary *os.File,
+	ctx context.Context, binary, root, module, goos, linter, configuration string, temporary *os.File, temporaryDir string,
 ) (golangciReport, error) {
 	var err error
 	_, err = temporary.WriteString(configuration)
@@ -90,6 +90,9 @@ func runGolangciWithConfig(
 	if err != nil {
 		return golangciReport{}, fmt.Errorf("close golangci-lint config: %w", err)
 	}
+	// golangci-lint uses os.TempDir()/golangci-lint.lock as a host-wide run lock.
+	// Each invocation gets a private temp directory so runs retain the lock but
+	// do not contend with independent code-shape-gate invocations.
 	//nolint:gosec // G204: execute the configured golangci-lint binary
 	command := exec.CommandContext(ctx, binary, "run", "--config", temporary.Name(), "--enable-only", linter,
 		"--output.json.path", "stdout", "--path-mode", "abs", "--show-stats=false", "--uniq-by-line=false",
@@ -99,7 +102,7 @@ func runGolangciWithConfig(
 	if err != nil {
 		return golangciReport{}, err
 	}
-	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOLANGCI_LINT_CACHE="+cache)
+	command.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "TMPDIR="+temporaryDir, "TMP="+temporaryDir, "TEMP="+temporaryDir, "GOLANGCI_LINT_CACHE="+cache)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr

@@ -458,3 +458,40 @@ func TestGolangciCacheDirDefaultsToUserCache(t *testing.T) {
 		t.Fatalf("cache dir %q, want %q", dir, want)
 	}
 }
+
+func TestRunGolangciUsesUniqueTempAndPreservesFindings(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "golangci-lint")
+	log := filepath.Join(dir, "lockdirs")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = --version ]; then echo 'golangci-lint has version 2.15.0'; exit 0; fi\n" +
+		"printf '%s\\n' \"$TMPDIR\" >> '" + log + "'\n" +
+		"printf '%s' '{\"Issues\":[{\"FromLinter\":\"gocognit\",\"Text\":\"cognitive complexity 5 of func\",\"Pos\":{\"Filename\":\"x.go\",\"Line\":1,\"Column\":1}}],\"Report\":{\"Linters\":[{\"Name\":\"gocognit\",\"Enabled\":true}]}}'\n" +
+		"exit 1\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	for range 2 {
+		report, err := runGolangci(t.Context(), binary, root, ".", runtime.GOOS, "gocognit", 0, 0, testConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Issues) != 1 {
+			t.Fatalf("runGolangci() returned %d issues, want 1", len(report.Issues))
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := strings.Fields(string(data))
+	if len(paths) != 2 || paths[0] == paths[1] {
+		t.Fatalf("golangci-lint TMPDIRs = %v, want two unique directories", paths)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("temporary directory %q remains after run: %v", path, err)
+		}
+	}
+}

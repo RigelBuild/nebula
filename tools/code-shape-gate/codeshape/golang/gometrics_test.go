@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RigelBuild/nebula/tools/code-shape-gate/codeshape"
@@ -528,5 +529,60 @@ func TestRunGolangciReturnsTempDirRemovalError(t *testing.T) {
 	_, err := runGolangci(t.Context(), binary, root, ".", runtime.GOOS, "gocognit", 0, 0, testConfig())
 	if err == nil || !strings.Contains(err.Error(), "remove golangci-lint temporary directory") {
 		t.Fatalf("runGolangci() error = %v, want temporary directory removal error", err)
+	}
+}
+
+// TestRunGolangciConcurrentInvocationsDoNotRefuse runs two golangci-lint invocations at the same time. The fake
+// linter models the host lock os.TempDir()/golangci-lint.lock as an exclusive create, so a shared TMPDIR makes
+// the second run refuse. Each run then waits in a file barrier until the other has started, so the runs overlap
+// by construction rather than by timing. Both runs must return a nil error and their own findings.
+func TestRunGolangciConcurrentInvocationsDoNotRefuse(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "golangci-lint")
+	arrived := filepath.Join(dir, "arrived-")
+	script := "#!/bin/sh\n" +
+		"name=$(basename \"$(pwd -P)\")\n" +
+		"set -C\n" +
+		"if ! printf '' > \"$TMPDIR/golangci-lint.lock\"; then exit 2; fi\n" +
+		"touch '" + arrived + "'\"$name\"\n" +
+		"waited=0\n" +
+		"while [ ! -e '" + arrived + "a' ] || [ ! -e '" + arrived + "b' ]; do\n" +
+		"  waited=$((waited + 1))\n" +
+		"  if [ \"$waited\" -gt 200 ]; then exit 3; fi\n" +
+		"  sleep 0.05\n" +
+		"done\n" +
+		"rm -f \"$TMPDIR/golangci-lint.lock\"\n" +
+		"printf '{\"Issues\":[{\"FromLinter\":\"gocognit\",\"Text\":\"cognitive complexity 5 of func\",\"Pos\":{\"Filename\":\"%s/x.go\",\"Line\":1,\"Column\":1}}],\"Report\":{\"Linters\":[{\"Name\":\"gocognit\",\"Enabled\":true}]}}' \"$name\"\n" +
+		"exit 1\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	modules := []string{"a", "b"}
+	for _, module := range modules {
+		if err := os.Mkdir(filepath.Join(root, module), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reports := make([]golangciReport, len(modules))
+	errs := make([]error, len(modules))
+	var wg sync.WaitGroup
+	for i, module := range modules {
+		wg.Go(func() {
+			reports[i], errs[i] = runGolangci(
+				t.Context(), binary, root, module, runtime.GOOS, "gocognit", 0, 0, testConfig())
+		})
+	}
+	wg.Wait()
+	for i, module := range modules {
+		if errs[i] != nil {
+			t.Fatalf("runGolangci(%q) error = %v, want nil", module, errs[i])
+		}
+		if len(reports[i].Issues) != 1 {
+			t.Fatalf("runGolangci(%q) returned %d issues, want 1", module, len(reports[i].Issues))
+		}
+		if got, want := reports[i].Issues[0].Pos.Filename, module+"/x.go"; got != want {
+			t.Errorf("runGolangci(%q) issue file = %q, want %q", module, got, want)
+		}
 	}
 }

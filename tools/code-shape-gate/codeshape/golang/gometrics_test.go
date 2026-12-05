@@ -495,3 +495,38 @@ func TestRunGolangciUsesUniqueTempAndPreservesFindings(t *testing.T) {
 		}
 	}
 }
+
+// TestRunGolangciReturnsTempDirRemovalError pins that a failed removal of the
+// per-invocation temporary directory is returned, not dropped. The fake linter
+// makes its own temporary directory unwritable, so removing the config file in
+// it fails with permission denied. Cleanup restores write access so t.TempDir
+// can remove the tree.
+func TestRunGolangciReturnsTempDirRemovalError(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("TMPDIR", base)
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "golangci-lint")
+	record := filepath.Join(dir, "tmpdir")
+	script := "#!/bin/sh\n" +
+		"printf '%s' \"$TMPDIR\" > '" + record + "'\n" +
+		"chmod 0555 \"$TMPDIR\"\n" +
+		"printf '%s' '{\"Issues\":[],\"Report\":{\"Linters\":[{\"Name\":\"gocognit\",\"Enabled\":true}]}}'\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		data, err := os.ReadFile(record)
+		if err != nil {
+			return
+		}
+		err = os.Chmod(string(data), 0o700)
+		if err != nil {
+			t.Errorf("restore temporary directory mode: %v", err)
+		}
+	})
+	root := t.TempDir()
+	_, err := runGolangci(t.Context(), binary, root, ".", runtime.GOOS, "gocognit", 0, 0, testConfig())
+	if err == nil || !strings.Contains(err.Error(), "remove golangci-lint temporary directory") {
+		t.Fatalf("runGolangci() error = %v, want temporary directory removal error", err)
+	}
+}

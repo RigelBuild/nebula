@@ -46,12 +46,13 @@ type golangciReport struct {
 	} `json:"Report"`
 }
 
+//nolint:nonamedreturns // the deferred removal joins its error into the result
 func runGolangci(
 	ctx context.Context,
 	binary, root, module, goos, linter string,
 	lines, statements int,
 	cfg codeshape.Config,
-) (golangciReport, error) {
+) (report golangciReport, err error) {
 	configuration := fmt.Sprintf(
 		"version: '2'\nlinters:\n  default: none\n  enable:\n    - %s\n"+
 			"  settings:\n    gocognit:\n      min-complexity: %d\n    funlen:\n"+
@@ -66,7 +67,12 @@ func runGolangci(
 	if err != nil {
 		return golangciReport{}, fmt.Errorf("create golangci-lint temporary directory: %w", err)
 	}
-	defer os.RemoveAll(temporaryDir)
+	defer func() {
+		removeErr := os.RemoveAll(temporaryDir)
+		if removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove golangci-lint temporary directory: %w", removeErr))
+		}
+	}()
 	temporary, err := os.CreateTemp(temporaryDir, "config-*.yml")
 	if err != nil {
 		return golangciReport{}, fmt.Errorf("create golangci-lint config: %w", err)

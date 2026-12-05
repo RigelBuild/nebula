@@ -129,11 +129,23 @@ func judgeFunctions(cfg Config, values, entries map[Metric]map[string][]Entry) [
 }
 
 // JudgeBaseEntries rejects new or raised allowlist entries against the base.
+// A head that adds the reseed marker, while the base lacks it, may add and raise entries.
+// A head that carries the marker while the base also carries it fails.
 func JudgeBaseEntries(allow, base Allowlist) []Finding {
 	if !base.Present {
 		return nil
 	}
 	findings := []Finding{}
+	if allow.Reseed != nil && base.Reseed != nil {
+		findings = append(findings, Finding{
+			Path: "tools/code-shape-gate/allowlist.cue", Metric: MetricReseed,
+			Value: 1, Limit: 0,
+			Fix: "remove the one-time reseed marker: later pull requests must not carry it",
+		})
+	}
+	if allow.Reseed != nil && base.Reseed == nil {
+		return findings
+	}
 	for _, group := range []struct {
 		metric     Metric
 		head, base map[string]Entry

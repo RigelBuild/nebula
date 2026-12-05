@@ -71,7 +71,7 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 	}
 	preserved := separateUnmeasured(&allow, unmeasured)
 	basePolicyFindings := codeshape.JudgeBaseEntries(codeshape.Allowlist{
-		Files: nil, Dirs: nil, Functions: preserved, Present: true,
+		Files: nil, Dirs: nil, Functions: preserved, Reseed: allow.Reseed, Present: true,
 	}, base)
 	if writeMode {
 		return writeUpdated(root, config, allow, base, snapshot, seed, stdout, stderr,
@@ -277,6 +277,7 @@ func rewriteAllowlist(
 		Files:     make(map[string]codeshape.Entry, len(allow.Files)),
 		Dirs:      make(map[string]codeshape.Entry, len(allow.Dirs)),
 		Functions: make(codeshape.FunctionMeasurements),
+		Reseed:    allow.Reseed,
 		Present:   true,
 	}
 	maps.Copy(updated.Files, allow.Files)

@@ -30,7 +30,14 @@ type Allowlist struct {
 	Files     map[string]Entry              `json:"files,omitempty"`
 	Dirs      map[string]Entry              `json:"dirs,omitempty"`
 	Functions map[Metric]map[string][]Entry `json:"functions,omitempty"`
+	Reseed    *Reseed                       `json:"reseed,omitempty"`
 	Present   bool                          `json:"-"`
+}
+
+// Reseed is the one-time marker that lets a re-seed pull request add and raise entries.
+type Reseed struct {
+	Once  bool   `json:"once"`
+	Issue string `json:"issue"`
 }
 
 // EmptyAllowlist creates an empty allowlist.

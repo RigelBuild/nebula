@@ -89,8 +89,30 @@ func TestMemoryPressureHigh(t *testing.T) {
 		},
 		{
 			name:     "warning memory pressure",
-			sample:   sample{PressureLevel: 2, SwapUsedMB: 493.44, SwapTotalMB: 2048},
+			sample:   sample{PressureLevel: 2, FreePct: 25, SwapUsedMB: 493.44, SwapTotalMB: 2048},
 			wantHigh: true,
+		},
+		{
+			name:   "level 2 desktop load free 45",
+			sample: sample{PressureLevel: 2, FreePct: 45},
+		},
+		{
+			name:   "level 2 desktop load free 35",
+			sample: sample{PressureLevel: 2, FreePct: 35},
+		},
+		{
+			name:     "level 2 free at threshold",
+			sample:   sample{PressureLevel: 2, FreePct: 30},
+			wantHigh: true,
+		},
+		{
+			name:     "level 2 real pressure",
+			sample:   sample{PressureLevel: 2, FreePct: 20},
+			wantHigh: true,
+		},
+		{
+			name:   "level 1 low free memory",
+			sample: sample{PressureLevel: 1, FreePct: 20},
 		},
 		{
 			name:   "high swap with normal pressure",
@@ -271,7 +293,7 @@ func TestProcessSamplePressureTrigger(t *testing.T) {
 		wantAlerts int
 	}{
 		{name: "high swap with normal pressure", current: sample{PressureLevel: 1, SwapUsedMB: 1800, SwapTotalMB: 2000}},
-		{name: "warning pressure", current: sample{PressureLevel: 2}, wantAlerts: 1},
+		{name: "warning pressure", current: sample{PressureLevel: 2, FreePct: 25}, wantAlerts: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := t.TempDir()

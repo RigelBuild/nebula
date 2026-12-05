@@ -26,6 +26,7 @@ const (
 	webhookURL               = "http://127.0.0.1:8644/webhooks/alerts"
 	webhookTimeout           = 10 * time.Second
 	alertThreshold           = 5
+	memoryPressureFreeMaxPct = 30
 	retention                = 7 * 24 * time.Hour
 	processLimit             = 15
 	alertSummaryProcessLimit = 3
@@ -419,9 +420,9 @@ func postAlert(envelope Envelope, secret string, now time.Time, sender alertSend
 	return nil
 }
 
-// macOS keeps swap allocated when memory is not tight, so swap is recorded but never triggers.
+// Level 2 alone fires on normal desktop load, so free memory must also be low.
 func memoryPressureHigh(current sample) bool {
-	return current.PressureLevel >= 2
+	return current.PressureLevel >= 2 && current.FreePct <= memoryPressureFreeMaxPct
 }
 
 func processSample(directory string, current sample, secretPath string, sender alertSender) error {

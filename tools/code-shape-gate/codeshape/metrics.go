@@ -15,6 +15,7 @@ const (
 	MetricTSCognitive  Metric = "ts-cognitive"
 	MetricTSLines      Metric = "ts-lines"
 	MetricUnmeasured   Metric = "unmeasured"
+	MetricReseed       Metric = "reseed"
 )
 
 // FunctionMeasurements maps each metric and source path to individual functions.

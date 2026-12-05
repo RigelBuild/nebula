@@ -150,6 +150,28 @@ func TestLoadMissingFiles(t *testing.T) {
 	}
 }
 
+func TestLoadReseedMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name, allowlist string
+		valid           bool
+	}{
+		{name: "marker with once and RIG issue", allowlist: "reseed: {once: true, issue: \"RIG-13356\"}\nfiles: {}\n", valid: true},
+		{name: "marker without once", allowlist: "reseed: {issue: \"RIG-13356\"}\nfiles: {}\n", valid: false},
+		{name: "once false", allowlist: "reseed: {once: false, issue: \"RIG-13356\"}\nfiles: {}\n", valid: false},
+		{name: "issue not a RIG id", allowlist: "reseed: {once: true, issue: \"13356\"}\nfiles: {}\n", valid: false},
+		{name: "unknown field", allowlist: "reseed: {once: true, issue: \"RIG-13356\", twice: true}\nfiles: {}\n", valid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newFixtureRepo(t)
+			writeConfigFiles(t, root, validConfig, tc.allowlist)
+			_, _, err := Load(root)
+			if (err == nil) != tc.valid {
+				t.Fatalf("Load error = %v, want valid=%v", err, tc.valid)
+			}
+		})
+	}
+}
+
 const validConfig = "fileLimit: 500\ndirLimit: 10\nextensions: [\".go\", \".cue\"]\nexclude: []\n" +
 	"functions: {go: {cognitive: 20, lines: 60, statements: 40}, ts: {cognitive: 15, lines: 50}}\n"
 

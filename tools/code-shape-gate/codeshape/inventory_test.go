@@ -163,6 +163,44 @@ func TestInventoryGeneratedAndExcluded(t *testing.T) {
 			t.Fatalf("exclude applied incorrectly: %#v", snapshot)
 		}
 	})
+	t.Run("nested exclude glob skips its tree and keeps siblings", func(t *testing.T) {
+		root := newFixtureRepo(t)
+		trackedFile(t, root, "infra/pulumi/platform/azure/sdks/v1/a/big.go", strings.Repeat("line\n", 501))
+		trackedFile(t, root, "infra/pulumi/platform/azure/sdks/small.go", "line\n")
+		trackedFile(t, root, "infra/pulumi/platform/azure/exact/big.go", strings.Repeat("line\n", 501))
+		commitFiles(t, root)
+		config := testConfig()
+		config.Exclude = []string{"infra/pulumi/platform/azure/sdks/**"}
+		snapshot, err := Inventory(t.Context(), root, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := snapshot.Files["infra/pulumi/platform/azure/exact/big.go"]; !exists {
+			t.Fatalf("glob excluded a sibling tree: %#v", snapshot)
+		}
+		for path := range snapshot.Files {
+			if strings.HasPrefix(path, "infra/pulumi/platform/azure/sdks/") {
+				t.Fatalf("excluded file counted: %q", path)
+			}
+		}
+		if snapshot.Dirs["infra/pulumi/platform/azure/sdks"] != 0 || snapshot.Dirs["infra/pulumi/platform/azure/sdks/v1/a"] != 0 {
+			t.Fatalf("excluded directories counted: %#v", snapshot.Dirs)
+		}
+	})
+	t.Run("exact path exclude still skips one file", func(t *testing.T) {
+		root := newFixtureRepo(t)
+		trackedFile(t, root, "pkg/large.go", strings.Repeat("line\n", 501))
+		commitFiles(t, root)
+		config := testConfig()
+		config.Exclude = []string{"pkg/large.go"}
+		snapshot, err := Inventory(t.Context(), root, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := snapshot.Files["pkg/large.go"]; exists || snapshot.Dirs["pkg"] != 0 {
+			t.Fatalf("exact exclude applied incorrectly: %#v", snapshot)
+		}
+	})
 }
 
 func TestPhysicalLinesLongLine(t *testing.T) {

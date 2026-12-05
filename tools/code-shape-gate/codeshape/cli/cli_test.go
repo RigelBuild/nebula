@@ -150,6 +150,78 @@ func TestMainRelativeRoot(t *testing.T) {
 	}
 }
 
+func TestMainReseedMarker(t *testing.T) {
+	const marker = "reseed: {once: true, issue: \"RIG-13356\"}\n"
+	for _, tc := range []struct {
+		name, base, head string
+		lines, want      int
+		wantOut          string
+	}{
+		{name: "marker allows add of existing violator", lines: 501, base: "files: {}\n",
+			head: marker + "files: \"large.go\": {value: 501, reason: \"split by concern\"}\n", want: 0},
+		{name: "no marker refuses add of existing violator", lines: 501, base: "files: {}\n",
+			head: "files: \"large.go\": {value: 501, reason: \"split by concern\"}\n", want: 1,
+			wantOut: "large.go files value=501"},
+		{name: "marker allows raise", lines: 502,
+			base: "files: \"large.go\": {value: 501, reason: \"split by concern\"}\n",
+			head: marker + "files: \"large.go\": {value: 502, reason: \"split by concern\"}\n", want: 0},
+		{name: "no marker refuses raise", lines: 502,
+			base: "files: \"large.go\": {value: 501, reason: \"split by concern\"}\n",
+			head: "files: \"large.go\": {value: 502, reason: \"split by concern\"}\n", want: 1,
+			wantOut: "large.go files value=502"},
+		{name: "later PR carrying marker fails", base: marker + "files: {}\n",
+			head: marker + "files: {}\n", want: 1, wantOut: "reseed value="},
+		{name: "later PR carrying marker fails even when adding", lines: 501,
+			base: marker + "files: {}\n",
+			head: marker + "files: \"large.go\": {value: 501, reason: \"split by concern\"}\n", want: 1,
+			wantOut: "reseed value="},
+		{name: "marker removed later passes", base: marker + "files: {}\n",
+			head: "files: {}\n", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newFixtureRepo(t)
+			writeConfigFiles(t, root, validConfig, tc.base)
+			if tc.lines > 0 {
+				trackedFile(t, root, "large.go", strings.Repeat("line\n", tc.lines))
+			}
+			commitFiles(t, root)
+			writeConfigFiles(t, root, validConfig, tc.head)
+			var stdout, stderr strings.Builder
+			code := Main(t.Context(), []string{root}, func(key string) string {
+				if key == "GATE_BASE" {
+					return "HEAD"
+				}
+				return ""
+			}, &stdout, &stderr)
+			if code != tc.want {
+				t.Fatalf("code=%d stdout=%q stderr=%q want=%d", code, stdout.String(), stderr.String(), tc.want)
+			}
+			if tc.wantOut != "" && !strings.Contains(stdout.String(), tc.wantOut) {
+				t.Fatalf("stdout=%q missing %q", stdout.String(), tc.wantOut)
+			}
+		})
+	}
+}
+
+func TestMainReseedWriteKeepsMarker(t *testing.T) {
+	root := newFixtureRepo(t)
+	writeConfigFiles(t, root, validConfig, "reseed: {once: true, issue: \"RIG-13356\"}\n"+
+		"files: \"gone.go\": {value: 501, reason: \"split by concern\"}\n")
+	commitFiles(t, root)
+	var stdout, stderr strings.Builder
+	code := Main(t.Context(), []string{"--write", root}, func(string) string { return "" }, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	data, err := os.ReadFile(filepath.Join(root, "tools", "code-shape-gate", "allowlist.cue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "reseed: {once: true, issue: \"RIG-13356\"}") {
+		t.Fatalf("--write dropped the marker: %q", data)
+	}
+}
+
 func TestMainRejectsEscapingAllowlist(t *testing.T) {
 	root := newFixtureRepo(t)
 	writeConfigFiles(t, root, validConfig, "files: {}\n")

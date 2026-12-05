@@ -18,7 +18,13 @@
 
 #Metric: "go-cognitive" | "go-lines" | "go-statements" | "ts-cognitive" | "ts-lines"
 
+#Reseed: close({
+	once!: true
+	issue!: string & =~"^RIG-[0-9]+$"
+})
+
 #Allowlist: close({
+	reseed?: #Reseed
 	files?: [string]: #Entry
 	dirs?: [string]: #Entry
 	functions?: [#Metric]: [string]: [...#FunctionEntry]

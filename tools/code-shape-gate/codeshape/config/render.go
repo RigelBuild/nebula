@@ -13,6 +13,7 @@ import (
 // Render serializes the T1 file and directory entries in stable key order.
 func Render(allow codeshape.Allowlist) []byte {
 	var output strings.Builder
+	writeReseed(&output, allow.Reseed)
 	writeEntries(&output, "files", allow.Files)
 	writeEntries(&output, "dirs", allow.Dirs)
 	writeFunctionEntries(&output, allow.Functions)
@@ -57,4 +58,11 @@ func writeFunctionEntries(output *strings.Builder, functions map[codeshape.Metri
 		}
 		output.WriteString("}\n")
 	}
+}
+
+func writeReseed(output *strings.Builder, reseed *codeshape.Reseed) {
+	if reseed == nil {
+		return
+	}
+	output.WriteString("reseed: {once: true, issue: " + strconv.Quote(reseed.Issue) + "}\n")
 }

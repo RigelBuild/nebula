@@ -106,7 +106,7 @@ func TestMainBaseModes(t *testing.T) {
 			head: `files: "large.go": {value: 502, reason: "split by concern"}`, ref: "HEAD", want: 1},
 		{name: "lowered", base: `files: "large.go": {value: 503, reason: "split by concern"}`,
 			head: `files: "large.go": {value: 502, reason: "split by concern"}`, ref: "HEAD", want: 0},
-		{name: "invalid ref", base: "files: {}\n", head: "files: {}\n", ref: "missing-ref", want: 2},
+		{name: "invalid ref", base: "files: {}\n", head: "files: {}\n", ref: "missing-ref", want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := newFixtureRepo(t)
@@ -131,6 +131,123 @@ func TestMainBaseModes(t *testing.T) {
 				t.Fatalf("git diagnostic missing: %q", stderr.String())
 			}
 		})
+	}
+}
+
+func gitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), "git", args...)
+	command.Dir = dir
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func hasCommit(t *testing.T, dir, sha string) bool {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), "git", "cat-file", "-e", sha+"^{commit}")
+	command.Dir = dir
+	return command.Run() == nil
+}
+
+// shallowOriginFixture returns a bare origin with main (tip) and hidden (its
+// parent), and a depth-1 clone of main. The clone lacks hidden's commit until a
+// test fetches it.
+func shallowOriginFixture(t *testing.T) (origin, clone, hidden string) {
+	t.Helper()
+	dir := t.TempDir()
+	origin = filepath.Join(dir, "origin.git")
+	gitTest(t, dir, "init", "-q", "--bare", origin)
+	seed := newFixtureRepo(t)
+	writeConfigFiles(t, seed, validConfig, "files: {}\n")
+	commitFiles(t, seed)
+	gitTest(t, seed, "push", "-q", origin, "HEAD:refs/heads/hidden")
+	writeConfigFiles(t, seed, validConfig, "files: {}\ndirs: {}\n")
+	commitFiles(t, seed)
+	gitTest(t, seed, "push", "-q", origin, "HEAD:refs/heads/main")
+	hidden = gitTest(t, origin, "rev-parse", "refs/heads/hidden")
+	clone = filepath.Join(dir, "clone")
+	gitTest(t, dir, "clone", "-q", "--depth", "1", "--branch", "main", "file://"+origin, clone)
+	return origin, clone, hidden
+}
+
+func TestMainBaseFetchesMissingRefAtDepthOne(t *testing.T) {
+	_, clone, hidden := shallowOriginFixture(t)
+	if hasCommit(t, clone, hidden) {
+		t.Fatal("fixture: base commit already present in shallow clone")
+	}
+	var stdout, stderr strings.Builder
+	code := Main(t.Context(), []string{clone}, func(key string) string {
+		if key == "GATE_BASE" {
+			return hidden
+		}
+		return ""
+	}, &stdout, &stderr)
+	if !hasCommit(t, clone, hidden) {
+		t.Fatalf("base commit not fetched at depth 1: code=%d stderr=%q", code, stderr.String())
+	}
+	// The base SHA is fetched, but the shallow clone shares no history with it,
+	// so the gate exits 2 naming the SHA, and never guesses another base.
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), hidden) ||
+		!strings.Contains(stderr.String(), "no common ancestor") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestMainBaseMissingSHAFailsNamingIt(t *testing.T) {
+	_, clone, _ := shallowOriginFixture(t)
+	const missing = "1234567890abcdef1234567890abcdef12345678"
+	var stdout, stderr strings.Builder
+	code := Main(t.Context(), []string{clone}, func(key string) string {
+		if key == "GATE_BASE" {
+			return missing
+		}
+		return ""
+	}, &stdout, &stderr)
+	// origin/main exists here, but a named non-main base must never fall back to it.
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), missing) {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+// A tree SHA fetches, but it is not a commit. The gate must read the base as a
+// commit and fail naming the ref, not measure against the tree (RIG-15736 box 3).
+func TestMainBaseTreeShaFailsAsNotACommit(t *testing.T) {
+	origin, clone, _ := shallowOriginFixture(t)
+	tree := gitTest(t, origin, "rev-parse", "refs/heads/main^{tree}")
+	var stdout, stderr strings.Builder
+	code := Main(t.Context(), []string{clone}, func(key string) string {
+		if key == "GATE_BASE" {
+			return tree
+		}
+		return ""
+	}, &stdout, &stderr)
+	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), tree) ||
+		strings.Contains(stderr.String(), "not a tree") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestResolveBaseNonMainNeverUsesOriginMain(t *testing.T) {
+	_, clone, _ := shallowOriginFixture(t)
+	const missing = "no-such-ref"
+	commit, err := resolveBase(t.Context(), clone, missing)
+	if err == nil || commit != "" || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("commit=%q err=%v", commit, err)
+	}
+}
+
+func TestResolveBaseLiteralMainFallsBackToOriginMain(t *testing.T) {
+	origin, clone, _ := shallowOriginFixture(t)
+	mainTip := gitTest(t, origin, "rev-parse", "refs/heads/main")
+	gitTest(t, origin, "update-ref", "-d", "refs/heads/main")
+	gitTest(t, clone, "checkout", "-q", "--detach")
+	gitTest(t, clone, "branch", "-D", "main")
+	commit, err := resolveBase(t.Context(), clone, "main")
+	if err != nil || commit != mainTip {
+		t.Fatalf("commit=%q err=%v want=%s", commit, err, mainTip)
 	}
 }
 

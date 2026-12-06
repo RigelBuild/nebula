@@ -1,20 +1,5 @@
-// The nebula CI workflow. .github/workflows/ci.yaml is rendered from this file.
-//
-// Edit this file, then run `go run . -out ../../.github/workflows/ci.yaml` in
-// tools/ci-workflow. The test fails when the checked-in ci.yaml is not the
-// render of this file, so a hand edit to ci.yaml fails it.
-//
-// Rendering rules (render.go):
-//   - A string without newlines is a plain scalar. An empty or number-like
-//     string ('1.27.4', '0') is single-quoted.
-//   - A multi-line string that ends in one newline is a literal block (|).
-//     CUE drops the newline before a closing """, so a blank line before the
-//     closing """ keeps it.
-//   - A multi-line string without a trailing newline is a folded block (>-).
-//   - A #comment field becomes comment lines above its mapping's first key,
-//     or above its list item's dash.
-//   - A list of plain strings is flow style, as in [main].
-//   - Top-level keys are separated by one blank line.
+// .github/workflows/ci.yaml is rendered from this file by tools/ci-workflow.
+// Regenerate with `go run . -out ../../.github/workflows/ci.yaml`; never hand-edit ci.yaml.
 
 #Permissions: close({[string]: string})
 

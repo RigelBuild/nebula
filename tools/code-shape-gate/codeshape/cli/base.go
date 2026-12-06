@@ -15,13 +15,62 @@ import (
 	"github.com/RigelBuild/nebula/tools/code-shape-gate/codeshape"
 )
 
-func resolveMergeBase(ctx context.Context, root, ref string) (string, error) {
-	commit, err := gitOutput(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
-	if err != nil {
-		return "", fmt.Errorf("resolve base commit %q: %w", ref, err)
+// resolveBase returns the commit that ref names in this checkout. It tries ref
+// as given. If that fails, it fetches ref at depth 1 from origin and reads the
+// result as a commit. Only the literal main then tries origin/main. Any other
+// ref fails, naming ref; it is never replaced by another base.
+func resolveBase(ctx context.Context, root, ref string) (string, error) {
+	commit, err := verifyCommit(ctx, root, ref)
+	if err == nil {
+		return commit, nil
 	}
-	mergeBase, err := gitOutput(ctx, root, "merge-base", "HEAD", string(commit))
+	err = fetchBaseDepthOne(ctx, root, ref)
+	if err == nil {
+		commit, err = verifyCommit(ctx, root, "FETCH_HEAD")
+		if err == nil {
+			return commit, nil
+		}
+		err = fmt.Errorf("fetched %q is not a commit: %w", ref, err)
+	}
+	if ref == "main" {
+		commit, err = verifyCommit(ctx, root, "origin/main")
+		if err == nil {
+			return commit, nil
+		}
+	}
+	return "", fmt.Errorf("base %q is not a commit here and origin did not supply one: %w", ref, err)
+}
+
+func verifyCommit(ctx context.Context, root, rev string) (string, error) {
+	commit, err := gitOutput(ctx, root, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
+		return "", fmt.Errorf("resolve %q as a commit: %w", rev, err)
+	}
+	return string(commit), nil
+}
+
+// fetchBaseDepthOne fetches ref from origin at depth 1, leaving it in
+// FETCH_HEAD. It never deepens history.
+func fetchBaseDepthOne(ctx context.Context, root, ref string) error {
+	output, err := gitOutput(ctx, root, "fetch", "--depth=1", "--end-of-options", "origin", ref)
+	if err != nil {
+		return fmt.Errorf("fetch %q from origin: %w: %s", ref, err, string(output))
+	}
+	return nil
+}
+
+// resolveMergeBase returns the merge base of HEAD and commit. ref is the name
+// the user gave; it appears only in error messages.
+func resolveMergeBase(ctx context.Context, root, ref, commit string) (string, error) {
+	mergeBase, err := gitOutput(ctx, root, "merge-base", "HEAD", commit)
+	if err != nil {
+		exitError, ok := errors.AsType[*exec.ExitError](err)
+		if ok && exitError.ExitCode() == 1 {
+			return "", fmt.Errorf(
+				"base %q has no common ancestor with HEAD: this checkout has no history that reaches it (shallow clone)",
+				ref,
+			)
+		}
 		return "", fmt.Errorf("find merge base with %q: %w", ref, err)
 	}
 	return string(mergeBase), nil

@@ -52,8 +52,14 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 	}
 	var base codeshape.Allowlist
 	baseRef := env("GATE_BASE")
+	var baseCommit string
 	if baseRef != "" {
-		base, err = loadBaseAllowlist(ctx, root, baseRef)
+		baseCommit, err = resolveBase(ctx, root, baseRef)
+		if err != nil {
+			writeOutput(stderr, "code-shape-gate: %v\n", err)
+			return 1
+		}
+		base, err = loadBaseAllowlist(ctx, root, baseCommit)
 		if err != nil {
 			writeOutput(stderr, "code-shape-gate: %v\n", err)
 			return 2
@@ -82,7 +88,7 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 		findings = append(findings, basePolicyFindings...)
 		return printGateFindings(stdout, stderr, findings)
 	}
-	mergeBase, err := resolveMergeBase(ctx, root, baseRef)
+	mergeBase, err := resolveMergeBase(ctx, root, baseRef, baseCommit)
 	if err != nil {
 		writeOutput(stderr, "code-shape-gate: %v\n", err)
 		return 2

@@ -1,3 +1,4 @@
+@experiment(aliasv2)
 package main
 
 // #Config is the caller's whole profile file. Every deployment value is a
@@ -9,7 +10,7 @@ package main
 	coAuthor: string & !=""
 	// coAuthorByOwner optionally overrides coAuthor for a GitHub owner.
 	coAuthorByOwner?: {
-		[Owner=string]: string & !=""
+		[string]~(Owner, _): string & !=""
 	}
 	// reviewer is the login requested as reviewer on tracking-fork PRs.
 	reviewer: string & !=""
@@ -29,7 +30,7 @@ package main
 	devenvNixpkgs: string & !=""
 	// default supplies repository policy when repos has no matching entry.
 	default?: #Repo
-	repos: [Name=string]: #Repo & {name: Name}
+	repos: [string]~(Name, _): #Repo & {name: Name}
 }
 
 #Repo: {

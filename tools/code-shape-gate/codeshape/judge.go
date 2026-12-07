@@ -3,6 +3,7 @@
 package codeshape
 
 import (
+	"regexp"
 	"sort"
 )
 
@@ -129,8 +130,8 @@ func judgeFunctions(cfg Config, values, entries map[Metric]map[string][]Entry) [
 }
 
 // JudgeBaseEntries rejects new or raised allowlist entries against the base.
+// An entry passes a raise or add only when its reason cites a ruling issue (RIG-<n>).
 // A head that adds the reseed marker, while the base lacks it, may add and raise entries.
-// A head that carries the marker while the base also carries it fails.
 func JudgeBaseEntries(allow, base Allowlist) []Finding {
 	if !base.Present {
 		return nil
@@ -152,7 +153,7 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 	}{{MetricFiles, allow.Files, base.Files}, {MetricDirs, allow.Dirs, base.Dirs}} {
 		for path, entry := range group.head {
 			previous, exists := group.base[path]
-			if !exists || entry.Value > previous.Value {
+			if (!exists || entry.Value > previous.Value) && !ruledRaise(entry) {
 				findings = append(findings, Finding{
 					Path: DisplayPath(group.metric, path), Metric: group.metric,
 					Value: entry.Value, Limit: previous.Value,
@@ -165,7 +166,7 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 		for path, entries := range paths {
 			for _, entry := range entries {
 				previous, exists := functionEntry(base.Functions[metric][path], entry.ID)
-				if !exists || entry.Value > previous.Value {
+				if (!exists || entry.Value > previous.Value) && !ruledRaise(entry) {
 					findings = append(findings, Finding{
 						Path: path + "#" + entry.ID, Metric: metric,
 						Value: entry.Value, Limit: previous.Value,
@@ -176,6 +177,14 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 		}
 	}
 	return findings
+}
+
+// ruledKey matches a ruling issue key such as RIG-17187.
+var ruledKey = regexp.MustCompile(`\bRIG-[0-9]+\b`)
+
+// ruledRaise reports whether an entry's reason cites a ruling issue key.
+func ruledRaise(entry Entry) bool {
+	return ruledKey.MatchString(entry.Reason)
 }
 
 func functionEntry(entries []Entry, id string) (Entry, bool) {

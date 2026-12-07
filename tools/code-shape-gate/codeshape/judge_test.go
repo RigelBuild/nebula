@@ -91,6 +91,44 @@ func TestJudgeBase(t *testing.T) {
 			t.Fatalf("missing raised-entry finding: %#v", findings)
 		}
 	})
+	t.Run("base rejects raised entry without a ruling key", func(t *testing.T) {
+		allow := Allowlist{
+			Files: map[string]Entry{"large.go": {ID: "", Value: 502, Reason: "split by concern"}},
+			Dirs:  map[string]Entry{}, Functions: nil, Present: false,
+		}
+		base := Allowlist{
+			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "split by concern"}},
+			Dirs:  map[string]Entry{}, Functions: nil, Present: true,
+		}
+		findings := Judge(config, allow, base, Snapshot{
+			Files:     map[string]int{"large.go": 502},
+			Dirs:      map[string]int{},
+			Functions: nil,
+		})
+		if !hasFinding(findings, "large.go", MetricFiles, 502, 501, "do not add") {
+			t.Fatalf("keyless raise must fail: %#v", findings)
+		}
+	})
+	t.Run("base allows raised entry that cites a ruling key", func(t *testing.T) {
+		allow := Allowlist{
+			Files: map[string]Entry{"large.go": {ID: "", Value: 502, Reason: "runtime-reconnect (RIG-17187)"}},
+			Dirs:  map[string]Entry{}, Functions: nil, Present: false,
+		}
+		base := Allowlist{
+			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "split by concern"}},
+			Dirs:  map[string]Entry{}, Functions: nil, Present: true,
+		}
+		findings := Judge(config, allow, base, Snapshot{
+			Files:     map[string]int{"large.go": 502},
+			Dirs:      map[string]int{},
+			Functions: nil,
+		})
+		for _, f := range findings {
+			if strings.Contains(f.Fix, "do not add") {
+				t.Fatalf("ruled raise must pass, got blocking finding: %#v", findings)
+			}
+		}
+	})
 	t.Run("base absence is head only", func(t *testing.T) {
 		allow := Allowlist{
 			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "split by concern"}},

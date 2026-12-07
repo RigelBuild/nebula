@@ -100,7 +100,7 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 	}
 	headFindings := codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
 	headFindings = append(headFindings, suppressions...)
-	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings)
+	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, allow, base)
 	findings = append(findings, staleAllowlistFindings(config, allow, snapshot)...)
 	findings = append(findings, codeshape.JudgeBaseEntries(allow, base)...)
 	findings = append(findings, basePolicyFindings...)

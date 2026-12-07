@@ -154,7 +154,7 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 	}{{MetricFiles, allow.Files, base.Files}, {MetricDirs, allow.Dirs, base.Dirs}} {
 		for path, entry := range group.head {
 			previous, exists := group.base[path]
-			if (!exists || entry.Value > previous.Value) && !ruledRaise(entry, previous, exists) {
+			if (!exists || entry.Value > previous.Value) && !RuledRaise(entry, previous, exists) {
 				findings = append(findings, Finding{
 					Path: DisplayPath(group.metric, path), Metric: group.metric,
 					Value: entry.Value, Limit: previous.Value,
@@ -167,7 +167,7 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 		for path, entries := range paths {
 			for _, entry := range entries {
 				previous, exists := functionEntry(base.Functions[metric][path], entry.ID)
-				if (!exists || entry.Value > previous.Value) && !ruledRaise(entry, previous, exists) {
+				if (!exists || entry.Value > previous.Value) && !RuledRaise(entry, previous, exists) {
 					findings = append(findings, Finding{
 						Path: path + "#" + entry.ID, Metric: metric,
 						Value: entry.Value, Limit: previous.Value,
@@ -183,8 +183,8 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 // ruledKey matches a ruling issue key such as RIG-17187.
 var ruledKey = regexp.MustCompile(`\bRIG-[0-9]+\b`)
 
-// ruledRaise reports whether a raised or added entry cites a ruling key the base entry does not.
-func ruledRaise(entry, previous Entry, exists bool) bool {
+// RuledRaise reports whether a raised or added entry cites a ruling key the base entry does not.
+func RuledRaise(entry, previous Entry, exists bool) bool {
 	known := map[string]bool{}
 	if exists {
 		for _, key := range ruledKey.FindAllString(previous.Reason, -1) {

@@ -137,7 +137,9 @@ func gitOutput(ctx context.Context, root string, args ...string) ([]byte, error)
 	return []byte(strings.TrimSpace(string(output))), err
 }
 
-func onlyNewOrWorsened(findings, base []codeshape.Finding) []codeshape.Finding {
+// onlyNewOrWorsened keeps head findings that are new or worse than the base.
+// A worsened finding is dropped when its head row is a ruled raise that covers the measured value.
+func onlyNewOrWorsened(findings, base []codeshape.Finding, allow, baseAllow codeshape.Allowlist) []codeshape.Finding {
 	baseValues := make(map[findingIdentity]int, len(base))
 	for _, finding := range base {
 		identity := findingIdentity{path: finding.Path, metric: finding.Metric}
@@ -146,13 +148,61 @@ func onlyNewOrWorsened(findings, base []codeshape.Finding) []codeshape.Finding {
 		}
 	}
 	current := findings[:0]
+	raised := ruledRaisedValues(allow, baseAllow)
 	for _, finding := range findings {
-		previous, exists := baseValues[findingIdentity{path: finding.Path, metric: finding.Metric}]
-		if !exists || finding.Value > previous {
-			current = append(current, finding)
+		identity := findingIdentity{path: finding.Path, metric: finding.Metric}
+		previous, exists := baseValues[identity]
+		if exists && finding.Value <= previous {
+			continue
 		}
+		if value, ruled := raised[identity]; exists && ruled && finding.Value <= value {
+			continue
+		}
+		current = append(current, finding)
 	}
 	return current
+}
+
+// ruledRaisedValues maps each head allowlist row that is a ruled raise to its
+// recorded value, keyed by the finding path and metric that row governs.
+func ruledRaisedValues(allow, baseAllow codeshape.Allowlist) map[findingIdentity]int {
+	raised := make(map[findingIdentity]int)
+	for path, entry := range allow.Files {
+		previous, exists := baseAllow.Files[path]
+		if codeshape.RuledRaise(entry, previous, exists) {
+			identity := findingIdentity{path: codeshape.DisplayPath(codeshape.MetricFiles, path), metric: codeshape.MetricFiles}
+			raised[identity] = entry.Value
+		}
+	}
+	for path, entry := range allow.Dirs {
+		previous, exists := baseAllow.Dirs[path]
+		if codeshape.RuledRaise(entry, previous, exists) {
+			identity := findingIdentity{path: codeshape.DisplayPath(codeshape.MetricDirs, path), metric: codeshape.MetricDirs}
+			raised[identity] = entry.Value
+		}
+	}
+	for metric, paths := range allow.Functions {
+		for path, entries := range paths {
+			for _, entry := range entries {
+				previous, exists := baseFunctionRow(baseAllow.Functions[metric][path], entry.ID)
+				if codeshape.RuledRaise(entry, previous, exists) {
+					identity := findingIdentity{path: path + "#" + entry.ID, metric: metric}
+					raised[identity] = entry.Value
+				}
+			}
+		}
+	}
+	return raised
+}
+
+// baseFunctionRow returns the base row for a function ID, if one exists.
+func baseFunctionRow(entries []codeshape.Entry, id string) (codeshape.Entry, bool) {
+	for _, entry := range entries {
+		if entry.ID == id {
+			return entry, true
+		}
+	}
+	return codeshape.Entry{}, false
 }
 
 type findingIdentity struct {

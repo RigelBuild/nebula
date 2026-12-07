@@ -91,13 +91,13 @@ func TestJudgeBase(t *testing.T) {
 			t.Fatalf("missing raised-entry finding: %#v", findings)
 		}
 	})
-	t.Run("base rejects raised entry without a ruling key", func(t *testing.T) {
+	t.Run("base rejects a raise that reuses the base ruling key", func(t *testing.T) {
 		allow := Allowlist{
-			Files: map[string]Entry{"large.go": {ID: "", Value: 502, Reason: "split by concern"}},
+			Files: map[string]Entry{"large.go": {ID: "", Value: 502, Reason: "runtime-reconnect (RIG-17187)"}},
 			Dirs:  map[string]Entry{}, Functions: nil, Present: false,
 		}
 		base := Allowlist{
-			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "split by concern"}},
+			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "earlier raise (RIG-17187)"}},
 			Dirs:  map[string]Entry{}, Functions: nil, Present: true,
 		}
 		findings := Judge(config, allow, base, Snapshot{
@@ -106,10 +106,10 @@ func TestJudgeBase(t *testing.T) {
 			Functions: nil,
 		})
 		if !hasFinding(findings, "large.go", MetricFiles, 502, 501, "do not add") {
-			t.Fatalf("keyless raise must fail: %#v", findings)
+			t.Fatalf("a raise reusing the base key must fail: %#v", findings)
 		}
 	})
-	t.Run("base allows raised entry that cites a ruling key", func(t *testing.T) {
+	t.Run("base allows a raise that cites a new ruling key", func(t *testing.T) {
 		allow := Allowlist{
 			Files: map[string]Entry{"large.go": {ID: "", Value: 502, Reason: "runtime-reconnect (RIG-17187)"}},
 			Dirs:  map[string]Entry{}, Functions: nil, Present: false,
@@ -123,9 +123,27 @@ func TestJudgeBase(t *testing.T) {
 			Dirs:      map[string]int{},
 			Functions: nil,
 		})
+		if len(findings) != 0 {
+			t.Fatalf("ruled raise must pass with no findings: %#v", findings)
+		}
+	})
+	t.Run("base allows a function raise that cites a new ruling key", func(t *testing.T) {
+		allow := Allowlist{
+			Files: map[string]Entry{}, Dirs: map[string]Entry{}, Present: false,
+			Functions: map[Metric]map[string][]Entry{MetricGoCognitive: {"f.go": {{ID: "work", Value: 31, Reason: "ruled raise (RIG-17187)"}}}},
+		}
+		base := Allowlist{
+			Files: map[string]Entry{}, Dirs: map[string]Entry{}, Present: true,
+			Functions: map[Metric]map[string][]Entry{MetricGoCognitive: {"f.go": {{ID: "work", Value: 30, Reason: "split by concern"}}}},
+		}
+		findings := Judge(config, allow, base, Snapshot{
+			Files:     map[string]int{},
+			Dirs:      map[string]int{},
+			Functions: map[Metric]map[string][]Entry{MetricGoCognitive: {"f.go": {{ID: "work", Value: 31, Reason: "ruled raise (RIG-17187)"}}}},
+		})
 		for _, f := range findings {
 			if strings.Contains(f.Fix, "do not add") {
-				t.Fatalf("ruled raise must pass, got blocking finding: %#v", findings)
+				t.Fatalf("ruled function raise must pass: %#v", findings)
 			}
 		}
 	})

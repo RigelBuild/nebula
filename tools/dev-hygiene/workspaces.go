@@ -181,6 +181,7 @@ func (s skipSummary) add(reason string, bytes int64) {
 const (
 	skipOrphanedStore = "orphaned-store"
 	skipDirMissing    = "directory missing"
+	skipBroken        = "broken: no repo pointer"
 	skipJJInspect     = "jj inspect failed"
 )
 
@@ -272,6 +273,13 @@ func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, 
 		return kept{}, false, fmt.Errorf("resolve %s: %w", dir, err)
 	}
 	secondary, err := secondaryWorkspace(resolved)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A .jj dir with no repo pointer is a broken workspace: report it and go on with the sweep.
+		out.printf("workspace %s: skipped: %s\n", resolved, skipBroken)
+		bytes, sizeErr := dirSize(resolved)
+		skips.add(skipBroken, bytes)
+		return kept{root: resolved, line: resolved + ": not inspected (" + skipBroken + ")", key: reportKeyOf(resolved, nil)}, true, sizeErr
+	}
 	if err != nil {
 		return kept{}, false, err
 	}

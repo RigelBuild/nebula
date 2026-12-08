@@ -17,7 +17,6 @@ pending: {
 	"forks/cla-github-action": issue:                  "RIG-12303"
 	"forks/hermes-agent": issue:                       "RIG-12299"
 	"forks/virtual": issue:                            "RIG-12303"
-	"forks/wails": issue:                              "RIG-12303"
 	"tools/docs-bundle": issue:                        "RIG-10796"
 }
 

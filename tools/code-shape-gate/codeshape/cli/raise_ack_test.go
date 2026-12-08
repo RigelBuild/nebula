@@ -78,6 +78,13 @@ func TestGateBaseDirRaiseNeedsAckLine(t *testing.T) {
 			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
 		}
 	})
+	t.Run("ruling key that differs from the row fails", func(t *testing.T) {
+		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-1")
+		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
+		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
+			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
+		}
+	})
 	t.Run("two matching lines fail", func(t *testing.T) {
 		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-16250", "Allowlist-raise: wide 12 RIG-16250")
 		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))

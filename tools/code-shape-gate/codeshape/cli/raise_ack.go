@@ -14,6 +14,13 @@ import (
 // raiseAckPrefix starts a PR body line that acknowledges one ruled raise of a directory row.
 const raiseAckPrefix = "Allowlist-raise:"
 
+// raiseAck is one acknowledgement line: the ruling key it cites and the direct file count it
+// declares.
+type raiseAck struct {
+	ruling string
+	count  int
+}
+
 // acknowledgedRaises returns allow without the ruled directory rows that the PR body does not
 // acknowledge, so onlyNewOrWorsened keeps their measured findings. With an empty bodyPath the
 // check is off and allow is returned unchanged. A bodyPath that cannot be read is an error, so
@@ -34,7 +41,8 @@ func acknowledgedRaises(
 	kept.Dirs = make(map[string]codeshape.Entry, len(allow.Dirs))
 	for key, entry := range allow.Dirs {
 		previous, exists := base.Dirs[key]
-		if codeshape.RuledRaise(entry, previous, exists) && !acknowledgedDir(key, snapshot, acks) {
+		if codeshape.RuledRaise(entry, previous, exists) &&
+			!acknowledgedDir(key, entry, previous, exists, snapshot, acks) {
 			continue
 		}
 		kept.Dirs[key] = entry
@@ -42,10 +50,10 @@ func acknowledgedRaises(
 	return kept, nil
 }
 
-// raiseAcks maps each directory named by an acknowledgement line to the counts it declares.
+// raiseAcks maps each directory named by an acknowledgement line to the lines that declare it.
 // A line that does not match the exact shape is ignored and acknowledges nothing.
-func raiseAcks(body string) map[string][]int {
-	acks := map[string][]int{}
+func raiseAcks(body string) map[string][]raiseAck {
+	acks := map[string][]raiseAck{}
 	for line := range strings.Lines(body) {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), raiseAckPrefix)
 		if !ok {
@@ -59,7 +67,7 @@ func raiseAcks(body string) map[string][]int {
 		if err != nil {
 			continue
 		}
-		acks[fields[0]] = append(acks[fields[0]], count)
+		acks[fields[0]] = append(acks[fields[0]], raiseAck{ruling: fields[2], count: count})
 	}
 	return acks
 }
@@ -74,9 +82,21 @@ func validRuling(ruling string) bool {
 	return err == nil
 }
 
-// acknowledgedDir reports whether the PR body acknowledges the directory at key with exactly one
-// line whose count equals the directory's direct file count at head.
-func acknowledgedDir(key string, snapshot codeshape.Snapshot, acks map[string][]int) bool {
-	counts := acks[codeshape.DisplayPath(codeshape.MetricDirs, key)]
-	return len(counts) == 1 && counts[0] == snapshot.Dirs[key]
+// acknowledgedDir reports whether the PR body acknowledges the ruled raise of the directory at key
+// with exactly one line. That line's count must equal the directory's direct file count at head,
+// and its ruling key must be the key RuledRaise sees on the row.
+func acknowledgedDir(
+	key string, entry, previous codeshape.Entry, exists bool,
+	snapshot codeshape.Snapshot, acks map[string][]raiseAck,
+) bool {
+	lines := acks[codeshape.DisplayPath(codeshape.MetricDirs, key)]
+	return len(lines) == 1 && lines[0].count == snapshot.Dirs[key] &&
+		citesRaiseKey(lines[0].ruling, entry, previous, exists)
+}
+
+// citesRaiseKey reports whether ruling is a key the row cites that the base row does not. It asks
+// RuledRaise about a one-key reason: the key is new against previous, and entry already cites it.
+func citesRaiseKey(ruling string, entry, previous codeshape.Entry, exists bool) bool {
+	ack := codeshape.Entry{ID: "", Value: 0, Reason: ruling}
+	return codeshape.RuledRaise(ack, previous, exists) && !codeshape.RuledRaise(ack, entry, true)
 }

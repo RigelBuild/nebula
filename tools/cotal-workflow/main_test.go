@@ -1,0 +1,167 @@
+package main
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+const (
+	testRepo   = "../.."
+	testSrcDir = testRepo + "/" + forkWorkflowDir
+	testOutDir = testRepo + "/.github/workflows"
+)
+
+// TestCheckedInWorkflowsMatchGenerator proves the checked-in root workflows are
+// exactly what the generator produces from the current fork source.
+func TestCheckedInWorkflowsMatchGenerator(t *testing.T) {
+	for _, g := range generated {
+		want, err := g.render(readFile(t, filepath.Join(testSrcDir, g.source)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(testOutDir, g.name)); got != want {
+			t.Errorf("%s is stale; regenerate with: go -C tools/cotal-workflow run .", g.name)
+		}
+	}
+}
+
+func TestGenerationIsDeterministic(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	if err := generate(testSrcDir, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := generate(testSrcDir, second); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range generated {
+		if readFile(t, filepath.Join(first, g.name)) != readFile(t, filepath.Join(second, g.name)) {
+			t.Errorf("%s differs between two runs", g.name)
+		}
+	}
+}
+
+func TestRootTriggersScopedToFork(t *testing.T) {
+	on := mapOf(t, loadYAML(t, filepath.Join(testOutDir, ciName))["on"], "on")
+	want := triggerPaths()
+	for _, event := range []string{"pull_request", "push"} {
+		body := mapOf(t, on[event], event)
+		if got := stringsOf(t, body["paths"], event+" paths"); !slices.Equal(got, want) {
+			t.Errorf("%s paths = %q, want %q", event, got, want)
+		}
+	}
+	if !slices.Contains(want, forkDir+"/**") {
+		t.Errorf("trigger paths %q do not include %s/**", want, forkDir)
+	}
+	srcOn := mapOf(t, loadYAML(t, filepath.Join(testSrcDir, ciSource))["on"], "source on")
+	if !reflect.DeepEqual(on["workflow_dispatch"], srcOn["workflow_dispatch"]) {
+		t.Errorf("workflow_dispatch = %v, want source %v", on["workflow_dispatch"], srcOn["workflow_dispatch"])
+	}
+}
+
+// TestLocalReusableWorkflowsResolve proves every local reusable-workflow call
+// names a generated file under the root .github/workflows.
+func TestLocalReusableWorkflowsResolve(t *testing.T) {
+	names := make([]string, 0, len(generated))
+	for _, g := range generated {
+		names = append(names, g.name)
+	}
+	refs := 0
+	for _, g := range generated {
+		for id, job := range jobsOf(t, loadYAML(t, filepath.Join(testOutDir, g.name))) {
+			uses, ok := job["uses"].(string)
+			if !ok || !strings.HasPrefix(uses, "./") {
+				continue
+			}
+			refs++
+			rel := strings.TrimPrefix(uses, "./")
+			if filepath.Dir(rel) != ".github/workflows" || !slices.Contains(names, filepath.Base(rel)) {
+				t.Errorf("%s job %s: %s is not a generated root workflow", g.name, id, uses)
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(testRepo, rel)); err != nil {
+				t.Errorf("%s job %s: %s does not resolve: %v", g.name, id, uses, err)
+			}
+		}
+	}
+	if refs == 0 {
+		t.Fatal("no local reusable workflow reference found; the rewrite would be inert")
+	}
+}
+
+// TestJobGraphPreserved proves the generated CI keeps the fork's job ids, needs,
+// matrices, and conditions.
+func TestJobGraphPreserved(t *testing.T) {
+	src := jobsOf(t, loadYAML(t, filepath.Join(testSrcDir, ciSource)))
+	out := jobsOf(t, loadYAML(t, filepath.Join(testOutDir, ciName)))
+	if got, want := slices.Sorted(maps.Keys(out)), slices.Sorted(maps.Keys(src)); !slices.Equal(got, want) {
+		t.Fatalf("job ids = %q, want %q", got, want)
+	}
+	for id, s := range src {
+		for _, key := range []string{"name", "needs", "if", "strategy", "with", "timeout-minutes", "runs-on"} {
+			if !reflect.DeepEqual(s[key], out[id][key]) {
+				t.Errorf("job %s %s = %v, want %v", id, key, out[id][key], s[key])
+			}
+		}
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func loadYAML(t *testing.T, path string) map[string]any {
+	t.Helper()
+	doc := map[string]any{}
+	if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return doc
+}
+
+func mapOf(t *testing.T, v any, what string) map[string]any {
+	t.Helper()
+	m, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("%s is %T, want a mapping", what, v)
+	}
+	return m
+}
+
+func stringsOf(t *testing.T, v any, what string) []string {
+	t.Helper()
+	list, ok := v.([]any)
+	if !ok {
+		t.Fatalf("%s is %T, want a list", what, v)
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		s, ok := item.(string)
+		if !ok {
+			t.Fatalf("%s has %T item, want a string", what, item)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func jobsOf(t *testing.T, doc map[string]any) map[string]map[string]any {
+	t.Helper()
+	raw := mapOf(t, doc["jobs"], "jobs")
+	jobs := make(map[string]map[string]any, len(raw))
+	for id, v := range raw {
+		jobs[id] = mapOf(t, v, "job "+id)
+	}
+	return jobs
+}

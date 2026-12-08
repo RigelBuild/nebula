@@ -196,6 +196,7 @@ func idleFakeWorkspace(t *testing.T, snapshot string) (root, dir, argsFile strin
 case "$*" in
 *"workspace list"*) printf 'ws\t%s\n' '`+dir+`' ;;
 *"trunk() ~ root()"*) printf 'trunk-id\n' ;;
+*"workspace update-stale"*) ;;
 *--ignore-working-copy*) ;;
 *) `+snapshot+` ;;
 esac
@@ -292,7 +293,7 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dirtyChecks, queries int
+	var dirtyChecks, queries, updates int
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		readOnly := strings.Contains(line, "--ignore-working-copy")
 		switch {
@@ -300,6 +301,12 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 			dirtyChecks++
 			if readOnly {
 				t.Errorf("dirty check must snapshot, got %q", line)
+			}
+		case strings.Contains(line, "workspace update-stale"):
+			// update-stale runs once, before the dirty check, and must not carry --ignore-working-copy.
+			updates++
+			if readOnly {
+				t.Errorf("update-stale must not ignore the working copy, got %q", line)
 			}
 		case strings.Contains(line, "workspace list"), strings.Contains(line, "file list"), strings.Contains(line, unlandedRevsetFor("trunk-id")), strings.Contains(line, "trunk() ~ root()"):
 			queries++
@@ -310,8 +317,8 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 			t.Errorf("unexpected jj call %q", line)
 		}
 	}
-	if dirtyChecks != 1 || queries != 4 {
-		t.Fatalf("jj calls: %d dirty checks, %d queries, want 1 and 4:\n%s", dirtyChecks, queries, raw)
+	if dirtyChecks != 1 || queries != 4 || updates != 1 {
+		t.Fatalf("jj calls: %d dirty checks, %d queries, %d update-stale, want 1, 4, and 1:\n%s", dirtyChecks, queries, updates, raw)
 	}
 }
 

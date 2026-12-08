@@ -32,6 +32,7 @@ const gateConfigFile = "release-pending.cue"
 // runtime-tarball is an asset that a named CD side path uploads.
 var publishedKinds = map[string]bool{
 	"github-action":      true,
+	"go-module":          true,
 	"terraform-provider": true,
 	"image":              true,
 	"runtime-tarball":    true,
@@ -209,6 +210,11 @@ func TestReleaseGate(t *testing.T) {
 		{
 			name:       "published form",
 			components: map[string]string{"forks/cla-action": `published: {kind: "github-action", ref: "owner/action@v1"}`},
+			config:     none,
+		},
+		{
+			name:       "wails go-module tag form is published",
+			components: map[string]string{"forks/wails": `published: {kind: "go-module", ref: "github.com/wailsapp/wails/v3"}`},
 			config:     none,
 		},
 		{

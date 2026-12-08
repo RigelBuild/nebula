@@ -53,43 +53,49 @@ func Inventory(home string, lay layout.Layout, now time.Time) (Report, error) {
 			report.Rows = append(report.Rows, item)
 			continue
 		}
+		var rowErr error
 		if row.Kind == copyUnknown {
-			err := walkRow(absHome, row, func(path string, info fs.FileInfo) error {
-				size, err := checkEntry(absHome, path, info)
-				item.Bytes += size
-				return err
-			})
-			item.Readable = err == nil
-			if err != nil {
-				item.Error = err.Error()
-				failures = append(failures, fmt.Errorf("inventory %s: %w", row.Path, err))
-			}
-			report.Rows = append(report.Rows, item)
-			continue
+			rowErr = inventoryUnknown(absHome, row, &item)
+		} else {
+			rowErr = inventoryCopy(absHome, row, &item, &report.TotalBytes)
 		}
-		err := walkRow(absHome, row, func(path string, info fs.FileInfo) error {
-			size, err := checkEntry(absHome, path, info)
-			if err != nil {
-				return err
-			}
-			if size > maxBytes-report.TotalBytes {
-				return fmt.Errorf("copy rows exceed %d bytes", maxBytes)
-			}
-			item.Bytes += size
-			report.TotalBytes += size
-			return nil
-		})
-		item.Readable = err == nil
-		if err != nil {
-			item.Error = err.Error()
-			if strings.HasPrefix(row.Path, layout.StagingDir+"/") {
+		item.Readable = rowErr == nil
+		if rowErr != nil {
+			item.Error = rowErr.Error()
+			if row.Kind == layout.Copy && strings.HasPrefix(row.Path, layout.StagingDir+"/") {
 				item.Error = "needs staging: " + item.Error
 			}
-			failures = append(failures, fmt.Errorf("inventory %s: %w", row.Path, err))
+			failures = append(failures, fmt.Errorf("inventory %s: %w", row.Path, rowErr))
 		}
 		report.Rows = append(report.Rows, item)
 	}
 	return report, errors.Join(failures...)
+}
+
+// inventoryUnknown sums the readable bytes under one discovered child. It records no total.
+func inventoryUnknown(absHome string, row Row, item *RowReport) error {
+	return walkRow(absHome, row, func(path string, info fs.FileInfo) error {
+		size, err := checkEntry(absHome, path, info)
+		item.Bytes += size
+		return err
+	})
+}
+
+// inventoryCopy sums the readable bytes under one copy row and adds them to total.
+// It fails once the running total would pass maxBytes.
+func inventoryCopy(absHome string, row Row, item *RowReport, total *int64) error {
+	return walkRow(absHome, row, func(path string, info fs.FileInfo) error {
+		size, err := checkEntry(absHome, path, info)
+		if err != nil {
+			return err
+		}
+		if size > maxBytes-*total {
+			return fmt.Errorf("copy rows exceed %d bytes", maxBytes)
+		}
+		item.Bytes += size
+		*total += size
+		return nil
+	})
 }
 
 // expandRows returns the layout rows plus one unknown copy row for each child

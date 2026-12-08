@@ -293,6 +293,17 @@ func TestInventoryReportsAllRows(t *testing.T) {
 	if err == nil {
 		t.Fatal("missing rows accepted")
 	}
+	found := reportedRows(report)
+	for _, key := range []string{"unknown", "discovered", "missing", "staging", "retire", "rebuild"} {
+		if !found[key] {
+			t.Errorf("missing report entry %s", key)
+		}
+	}
+}
+
+// reportedRows names the report entries TestInventoryReportsAllRows expects.
+// Each check is independent, so one row can satisfy more than one key.
+func reportedRows(report Report) map[string]bool {
 	found := map[string]bool{}
 	for _, item := range report.Rows {
 		if item.Row.Path == "example/unlisted" && item.Row.Kind == copyUnknown && item.Readable {
@@ -314,11 +325,7 @@ func TestInventoryReportsAllRows(t *testing.T) {
 			found["rebuild"] = true
 		}
 	}
-	for _, key := range []string{"unknown", "discovered", "missing", "staging", "retire", "rebuild"} {
-		if !found[key] {
-			t.Errorf("missing report entry %s", key)
-		}
-	}
+	return found
 }
 
 func TestInventoryReportsByteCounts(t *testing.T) {

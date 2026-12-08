@@ -35,34 +35,42 @@ func TestProbeStatus(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			phasePath := filepath.Join(root, "phase")
-			if test.phase != "" {
-				if err := os.WriteFile(phasePath, []byte(test.phase), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			statusPath := filepath.Join(root, "gateway_state.json")
-			if test.status != "" {
-				data, err := json.Marshal(map[string]any{
-					"pid":           os.Getpid(),
-					"start_time":    test.startTime,
-					"updated_at":    now.Format(time.RFC3339Nano),
-					"gateway_state": test.status,
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(statusPath, data, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			phasePath, statusPath := writeProbeFixture(t, now, test.phase, test.status, test.startTime)
 			err := probeStatus(test.kind, phasePath, statusPath, now)
 			if (err != nil) != test.wantError {
 				t.Fatalf("probeStatus() error = %v, wantError %t", err, test.wantError)
 			}
 		})
 	}
+}
+
+// writeProbeFixture writes the phase file and the gateway status file under a fresh temp directory.
+// An empty phase or status leaves that file absent, and startTime is the process start time the status records.
+func writeProbeFixture(t *testing.T, now time.Time, phase, status string, startTime int64) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	phasePath := filepath.Join(root, "phase")
+	if phase != "" {
+		if err := os.WriteFile(phasePath, []byte(phase), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statusPath := filepath.Join(root, "gateway_state.json")
+	if status != "" {
+		data, err := json.Marshal(map[string]any{
+			"pid":           os.Getpid(),
+			"start_time":    startTime,
+			"updated_at":    now.Format(time.RFC3339Nano),
+			"gateway_state": status,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statusPath, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return phasePath, statusPath
 }
 
 func TestProbeStatusRequiresRecentStatus(t *testing.T) {

@@ -55,50 +55,63 @@ func scanTree(root string, prefixes []string) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("transfer root %s is not a directory", prefix)
 		}
 		if err := filepath.WalkDir(fullPath, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return fmt.Errorf("walk transfer path %s: %w", path, walkErr)
-			}
-			relative, err := filepath.Rel(root, path)
-			if err != nil {
-				return fmt.Errorf("make transfer path relative: %w", err)
-			}
-			relative = filepath.ToSlash(relative)
-			if err := validateRelativePath(relative); err != nil {
-				return err
-			}
-			if _, ok := seen[relative]; ok {
-				return nil
-			}
-			if relative == rewriteTempRoot {
-				return filepath.SkipDir
-			}
-			if strings.HasPrefix(relative, rewriteTempRoot+"/") {
-				return nil
-			}
-			if relative == dataRoot+"/lost+found" {
-				info, err := os.Lstat(path)
-				if err != nil {
-					return fmt.Errorf("stat lost+found: %w", err)
-				}
-				stat, ok := info.Sys().(*fileStat)
-				if !info.IsDir() || !ok || stat.Uid != 0 || stat.Gid != 0 {
-					return errors.New("lost+found must be a root-owned directory")
-				}
-				return filepath.SkipDir
-			}
-			item, err := manifestEntry(path, relative)
-			if err != nil {
-				return err
-			}
-			seen[relative] = struct{}{}
-			manifest.Entries = append(manifest.Entries, item)
-			return nil
+			return scanEntry(root, seen, &manifest, path, entry, walkErr)
 		}); err != nil {
 			return Manifest{}, err
 		}
 	}
 	sortManifest(&manifest)
 	return manifest, nil
+}
+
+// scanEntry handles one path that the tree walk visits under root. It records a manifest entry
+// for a regular transfer path and skips the rewrite temp root, the root-owned lost+found, and
+// any path already seen.
+func scanEntry(root string, seen map[string]struct{}, manifest *Manifest, path string, entry fs.DirEntry, walkErr error) error {
+	if walkErr != nil {
+		return fmt.Errorf("walk transfer path %s: %w", path, walkErr)
+	}
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return fmt.Errorf("make transfer path relative: %w", err)
+	}
+	relative = filepath.ToSlash(relative)
+	if err := validateRelativePath(relative); err != nil {
+		return err
+	}
+	if _, ok := seen[relative]; ok {
+		return nil
+	}
+	if relative == rewriteTempRoot {
+		return filepath.SkipDir
+	}
+	if strings.HasPrefix(relative, rewriteTempRoot+"/") {
+		return nil
+	}
+	if relative == dataRoot+"/lost+found" {
+		return checkLostFound(path)
+	}
+	item, err := manifestEntry(path, relative)
+	if err != nil {
+		return err
+	}
+	seen[relative] = struct{}{}
+	manifest.Entries = append(manifest.Entries, item)
+	return nil
+}
+
+// checkLostFound accepts the filesystem's lost+found directory only when it is a root-owned
+// directory, and then skips it.
+func checkLostFound(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("stat lost+found: %w", err)
+	}
+	stat, ok := info.Sys().(*fileStat)
+	if !info.IsDir() || !ok || stat.Uid != 0 || stat.Gid != 0 {
+		return errors.New("lost+found must be a root-owned directory")
+	}
+	return filepath.SkipDir
 }
 
 func clearRewriteTemp(rootFD int) error {

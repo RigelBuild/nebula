@@ -72,9 +72,7 @@ func TestScanReservedDirectories(t *testing.T) {
 			if tc.name == "lost+found" && os.Getuid() != 0 {
 				t.Skip("lost+found must be root-owned")
 			}
-			if err := os.WriteFile(filepath.Join(dir, "ignored"), []byte("x"), 0600); err != nil {
-				t.Fatal(err)
-			}
+			writeIgnoredFile(t, dir)
 			m, err := scanTree(root, []string{dataRoot})
 			if err != nil {
 				t.Fatal(err)
@@ -85,6 +83,14 @@ func TestScanReservedDirectories(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// writeIgnoredFile writes the file that the reserved-directory scan must not report under dir.
+func writeIgnoredFile(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "ignored"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

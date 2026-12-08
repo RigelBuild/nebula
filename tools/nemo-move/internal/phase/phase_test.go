@@ -26,39 +26,57 @@ func TestReadAndRequireOwner(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "phase")
-			if test.isDir {
-				if err := os.Mkdir(path, 0700); err != nil {
-					t.Fatal(err)
-				}
-			} else if !test.missing {
-				if err := os.WriteFile(path, test.contents, 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-
+			path := makePhaseFixture(t, test.contents, test.missing, test.isDir)
 			value, readErr := Read(path)
-			if test.missing || test.isDir {
-				if readErr == nil {
-					t.Fatal("Read() error = nil, want read failure")
-				}
-			} else {
-				if readErr != nil {
-					t.Fatalf("Read() error = %v", readErr)
-				}
-				if value != test.wantValue {
-					t.Fatalf("Read() = %q, want exact bytes %q", value, test.wantValue)
-				}
-			}
-
-			err := RequireOwner(path)
-			if test.wantOwner && err != nil {
-				t.Fatalf("RequireOwner() error = %v", err)
-			}
-			if !test.wantOwner && err == nil {
-				t.Fatal("RequireOwner() accepted non-owner phase")
-			}
+			checkRead(t, value, readErr, test.missing || test.isDir, test.wantValue)
+			checkOwner(t, path, test.wantOwner)
 		})
+	}
+}
+
+// makePhaseFixture returns a phase path under a fresh temp directory. It writes
+// contents unless missing is set, and creates a directory in its place when isDir is set.
+func makePhaseFixture(t *testing.T, contents []byte, missing, isDir bool) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "phase")
+	if isDir {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else if !missing {
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+// checkRead asserts the read fails when wantFailure is set, and otherwise returns the exact value.
+func checkRead(t *testing.T, value Value, readErr error, wantFailure bool, wantValue Value) {
+	t.Helper()
+	if wantFailure {
+		if readErr == nil {
+			t.Fatal("Read() error = nil, want read failure")
+		}
+		return
+	}
+	if readErr != nil {
+		t.Fatalf("Read() error = %v", readErr)
+	}
+	if value != wantValue {
+		t.Fatalf("Read() = %q, want exact bytes %q", value, wantValue)
+	}
+}
+
+// checkOwner asserts RequireOwner accepts the phase only when wantOwner is set.
+func checkOwner(t *testing.T, path string, wantOwner bool) {
+	t.Helper()
+	err := RequireOwner(path)
+	if wantOwner && err != nil {
+		t.Fatalf("RequireOwner() error = %v", err)
+	}
+	if !wantOwner && err == nil {
+		t.Fatal("RequireOwner() accepted non-owner phase")
 	}
 }
 
@@ -89,29 +107,39 @@ func TestWriteAtomicPersistenceFailures(t *testing.T) {
 			if err == nil {
 				t.Fatal("writeAtomic() error = nil, want injected persistence failure")
 			}
-
-			got, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read final file: %v", err)
-			}
-			want := []byte("old")
-			if test.newFinal {
-				want = []byte("new")
-			}
-			if string(got) != string(want) {
-				t.Fatalf("final file = %q, want %q", got, want)
-			}
-
-			entries, err := os.ReadDir(dir)
-			if err != nil {
-				t.Fatalf("read parent directory: %v", err)
-			}
-			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), ".phase.tmp-") {
-					t.Fatalf("temporary file %q remains after failed write", entry.Name())
-				}
-			}
+			checkFinalFile(t, path, test.newFinal)
+			assertNoTempFiles(t, dir)
 		})
+	}
+}
+
+// checkFinalFile asserts the final phase file holds the new bytes when newFinal is set, and the old bytes otherwise.
+func checkFinalFile(t *testing.T, path string, newFinal bool) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read final file: %v", err)
+	}
+	want := []byte("old")
+	if newFinal {
+		want = []byte("new")
+	}
+	if string(got) != string(want) {
+		t.Fatalf("final file = %q, want %q", got, want)
+	}
+}
+
+// assertNoTempFiles fails if a failed write left a phase temporary file in dir.
+func assertNoTempFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read parent directory: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".phase.tmp-") {
+			t.Fatalf("temporary file %q remains after failed write", entry.Name())
+		}
 	}
 }
 

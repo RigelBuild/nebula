@@ -47,18 +47,8 @@ func (r exportRemote) Run(ctx context.Context, name string, args ...string) (str
 		if err := os.RemoveAll(stage); err != nil {
 			return "", err
 		}
-		text, err := exampleLayoutJSON()
-		if err != nil {
+		if err := prepareStagingCredentials(stage); err != nil {
 			return "", err
-		}
-		lay, err := layout.FromJSON(text)
-		if err != nil {
-			return "", err
-		}
-		for _, account := range lay.Google.Accounts {
-			if err := os.MkdirAll(filepath.Join(stage, account, "credentials"), 0o700); err != nil {
-				return "", err
-			}
 		}
 		return "", nil
 	}
@@ -66,6 +56,25 @@ func (r exportRemote) Run(ctx context.Context, name string, args ...string) (str
 		return "", errors.New("sudo unavailable")
 	}
 	return "", errors.New("unexpected remote command")
+}
+
+// prepareStagingCredentials creates the per-account credential directories under the staging
+// root, using the example layout's Google accounts.
+func prepareStagingCredentials(stage string) error {
+	text, err := exampleLayoutJSON()
+	if err != nil {
+		return err
+	}
+	lay, err := layout.FromJSON(text)
+	if err != nil {
+		return err
+	}
+	for _, account := range lay.Google.Accounts {
+		if err := os.MkdirAll(filepath.Join(stage, account, "credentials"), 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r exportRemote) StreamReader(_ context.Context, _ string, _ ...string) (io.ReadCloser, error) {

@@ -342,36 +342,41 @@ func TestVerifyMacStoppedFailsForLoadedJobOrProcess(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runner := func(_ context.Context, _ string, args ...string) (string, error) {
-				command := args[len(args)-1]
-				switch {
-				case strings.HasPrefix(command, "/bin/launchctl print-disabled gui/"):
-					return `"com.example.agent" => disabled
-"com.example.agent.chrome" => disabled
-"com.example.agent.dashboard" => disabled`, nil
-				case command == "/bin/launchctl print-disabled system":
-					output := formatDisabledJobs(map[string]bool{
-						"com.example.agent.mcp-workspace": true,
-						"com.example.agent.mcp-personal":  true,
-						"com.example.agent.tunnel":        test.enabledJob != "com.example.agent.tunnel",
-					}, systemDomain)
-					return output, nil
-				case strings.HasPrefix(command, "/bin/sh -c "):
-					if test.loaded != "" && strings.Contains(command, test.loaded) {
-						return "loaded", nil
-					}
-					return "absent", nil
-				case command == "/bin/ps -axo pid=,command=":
-					return test.processes, nil
-				default:
-					return "", fmt.Errorf("unexpected command %q", command)
-				}
-			}
-			err := verifyMacStopped(t.Context(), "example@192.0.2.10", testSSHPath, testStopConfig, 501, runner)
+			err := verifyMacStopped(t.Context(), "example@192.0.2.10", testSSHPath, testStopConfig, 501, verifyStoppedRunner(test.loaded, test.enabledJob, test.processes))
 			if err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("verifyMacStopped() error = %v, want %q", err, test.wantError)
 			}
 		})
+	}
+}
+
+// verifyStoppedRunner answers the launchd and process probes for one verifyMacStopped case.
+// loaded names the one job that still reports loaded, enabledJob the one job left enabled, and
+// processes the Nemo process list.
+func verifyStoppedRunner(loaded, enabledJob, processes string) commandRunner {
+	return func(_ context.Context, _ string, args ...string) (string, error) {
+		command := args[len(args)-1]
+		switch {
+		case strings.HasPrefix(command, "/bin/launchctl print-disabled gui/"):
+			return `"com.example.agent" => disabled
+"com.example.agent.chrome" => disabled
+"com.example.agent.dashboard" => disabled`, nil
+		case command == "/bin/launchctl print-disabled system":
+			return formatDisabledJobs(map[string]bool{
+				"com.example.agent.mcp-workspace": true,
+				"com.example.agent.mcp-personal":  true,
+				"com.example.agent.tunnel":        enabledJob != "com.example.agent.tunnel",
+			}, systemDomain), nil
+		case strings.HasPrefix(command, "/bin/sh -c "):
+			if loaded != "" && strings.Contains(command, loaded) {
+				return "loaded", nil
+			}
+			return "absent", nil
+		case command == "/bin/ps -axo pid=,command=":
+			return processes, nil
+		default:
+			return "", fmt.Errorf("unexpected command %q", command)
+		}
 	}
 }
 
@@ -428,132 +433,6 @@ func TestStopMacLastQuietAlreadyStoppedAndRerun(t *testing.T) {
 	}
 }
 
-type macStopFake struct {
-	loaded               map[string]bool
-	disabled             map[string]bool
-	sudoAvailable        bool
-	failSystemInspection bool
-	processes            string
-	bootouts             int
-	disables             int
-	quietWrites          int
-	quietExists          bool
-}
-
-func newMacStopFake(sudoAvailable bool) *macStopFake {
-	fake := &macStopFake{
-		loaded:        make(map[string]bool, len(testLaunchdJobs)),
-		disabled:      make(map[string]bool, len(testLaunchdJobs)),
-		sudoAvailable: sudoAvailable,
-	}
-	for _, job := range testLaunchdJobs {
-		fake.loaded[job.label] = true
-	}
-	return fake
-}
-
-func (fake *macStopFake) run(_ context.Context, name string, args ...string) (string, error) {
-	if name != testSSHPath {
-		return "", fmt.Errorf("SSH executable = %q, want %q", name, testSSHPath)
-	}
-	command := args[len(args)-1]
-	switch {
-	case command == "/usr/bin/id -u":
-		return "501\n", nil
-	case strings.Contains(command, "printf reachable"):
-		return "reachable", nil
-	case command == "sudo -n true":
-		return fake.sudoResult()
-	case strings.HasPrefix(command, "/bin/launchctl print-disabled gui/"):
-		return formatDisabledJobs(fake.disabled, guiDomain), nil
-	case command == "/bin/launchctl print-disabled system":
-		return formatDisabledJobs(fake.disabled, systemDomain), nil
-	case strings.Contains(command, "nemo-move/last-quiet"):
-		if !fake.quietExists || strings.Contains(command, "if true;") {
-			fake.quietExists = true
-			fake.quietWrites++
-		}
-		return "", nil
-	case strings.HasPrefix(command, "/bin/sh -c "):
-		return fake.probe(command)
-	case strings.Contains(command, "launchctl bootout "):
-		return fake.applyJobState(command, true)
-	case strings.Contains(command, "launchctl disable "):
-		return fake.applyJobState(command, false)
-	case command == "/bin/ps -axo pid=,command=":
-		return fake.processes, nil
-	default:
-		return "", fmt.Errorf("unexpected command %q", command)
-	}
-}
-
-func (fake *macStopFake) applyJobState(command string, bootout bool) (string, error) {
-	job, ok := findCommandJob(command)
-	if !ok {
-		return "", fmt.Errorf("unrecognized launchctl command %q", command)
-	}
-	if bootout {
-		fake.loaded[job.label] = false
-		fake.bootouts++
-		return "", nil
-	}
-	fake.disabled[job.label] = true
-	fake.disables++
-	return "", nil
-}
-
-func (fake *macStopFake) sudoResult() (string, error) {
-	if !fake.sudoAvailable {
-		return "", errors.New("sudo requires an interactive session")
-	}
-	return "", nil
-}
-
-func (fake *macStopFake) probe(command string) (string, error) {
-	job, ok := findProbeJob(command)
-	if !ok {
-		return "exit:113", nil
-	}
-	if fake.failSystemInspection && job.domain == systemDomain {
-		return "exit:1", errors.New("SSH transport failed")
-	}
-	if fake.loaded[job.label] {
-		return "loaded", nil
-	}
-	return "absent", nil
-}
-
-func findProbeJob(command string) (launchdJob, bool) {
-	for _, job := range testLaunchdJobs {
-		if command == launchdJobProbeCommand(serviceDomain(job, 501)) {
-			return job, true
-		}
-	}
-	return launchdJob{}, false
-}
-
-func findCommandJob(command string) (launchdJob, bool) {
-	var matched launchdJob
-	found := false
-	for _, job := range testLaunchdJobs {
-		if strings.HasSuffix(command, "/"+job.label) && (!found || len(job.label) > len(matched.label)) {
-			matched = job
-			found = true
-		}
-	}
-	return matched, found
-}
-
-func formatDisabledJobs(disabled map[string]bool, domain string) string {
-	var lines []string
-	for _, job := range testLaunchdJobs {
-		if job.domain == domain && disabled[job.label] {
-			lines = append(lines, fmt.Sprintf("%q => disabled", job.label))
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func TestStopMacRerunsAfterInteractiveSystemShutdown(t *testing.T) {
 	fake := newMacStopFake(false)
 	firstErr := stopMac(t.Context(), "example@192.0.2.10", testSSHPath, testStopConfig, fake.run)
@@ -578,14 +457,5 @@ func TestStopMacRerunsAfterInteractiveSystemShutdown(t *testing.T) {
 	fake.processes = ""
 	if err := stopMac(t.Context(), "example@192.0.2.10", testSSHPath, testStopConfig, fake.run); err != nil {
 		t.Fatalf("rerun after interactive system shutdown: %v", err)
-	}
-}
-
-func (fake *macStopFake) markSystemJobsStopped() {
-	for _, job := range testLaunchdJobs {
-		if job.domain == systemDomain {
-			fake.loaded[job.label] = false
-			fake.disabled[job.label] = true
-		}
 	}
 }

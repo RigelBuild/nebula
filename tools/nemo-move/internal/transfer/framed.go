@@ -25,34 +25,9 @@ func writeFramedArchive(source io.Reader, output io.Writer) (result error) {
 
 func writeFramedArchiveTo(source io.Reader, output io.Writer, spoolDir string, finish func() error) (result error) {
 	reader := bufio.NewReader(source)
-	line, err := reader.ReadBytes('\n')
+	manifest, err := readFramedManifest(reader)
 	if err != nil {
-		return fmt.Errorf("read manifest roots: %w", err)
-	}
-	var manifest Manifest
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
-		return fmt.Errorf("decode manifest roots: %w", err)
-	}
-	for {
-		line, err = reader.ReadBytes('\n')
-		if err != nil {
-			return fmt.Errorf("read manifest entry: %w", err)
-		}
-		if string(line) == "null\n" {
-			break
-		}
-		var entry ManifestEntry
-		decoder := json.NewDecoder(bytes.NewReader(line))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&entry); err != nil {
-			return fmt.Errorf("decode manifest entry: %w", err)
-		}
-		if err := validateManifestEntry(entry); err != nil {
-			return err
-		}
-		manifest.Entries = append(manifest.Entries, entry)
+		return err
 	}
 	if err := validateManifestRoots(manifest); err != nil {
 		return err
@@ -60,24 +35,9 @@ func writeFramedArchiveTo(source io.Reader, output io.Writer, spoolDir string, f
 	if err := validateManifestPaths(manifest); err != nil {
 		return err
 	}
-	if spoolDir == "" {
-		spoolDir = os.TempDir()
-	}
-	var total uint64
-	for _, entry := range manifest.Entries {
-		if entry.Type == fileType {
-			if entry.Size < 0 || uint64(entry.Size) > uint64(maxInventoryBytes)-total {
-				return errors.New("invalid manifest total")
-			}
-			total += uint64(entry.Size)
-		}
-	}
-	var stat unix.Statfs_t
-	if err := unix.Statfs(spoolDir, &stat); err != nil {
-		return fmt.Errorf("check spool free space: %w", err)
-	}
-	if stat.Bsize <= 0 || total > stat.Bavail*uint64(stat.Bsize) {
-		return errors.New("insufficient spool free space")
+	spoolDir, err = checkSpoolSpace(spoolDir, manifest)
+	if err != nil {
+		return err
 	}
 	spool, err := os.CreateTemp(spoolDir, "nemo-move-verified-*")
 	if err != nil {
@@ -103,6 +63,65 @@ func writeFramedArchiveTo(source io.Reader, output io.Writer, spoolDir string, f
 		return fmt.Errorf("rewind archive: %w", err)
 	}
 	return emitArchive(output, data, spool)
+}
+
+// checkSpoolSpace resolves the spool directory and checks that it has room for the
+// manifest's file bytes. An empty spoolDir means the system temp directory.
+func checkSpoolSpace(spoolDir string, manifest Manifest) (string, error) {
+	if spoolDir == "" {
+		spoolDir = os.TempDir()
+	}
+	var total uint64
+	for _, entry := range manifest.Entries {
+		if entry.Type == fileType {
+			if entry.Size < 0 || uint64(entry.Size) > uint64(maxInventoryBytes)-total {
+				return "", errors.New("invalid manifest total")
+			}
+			total += uint64(entry.Size)
+		}
+	}
+	var stat unix.Statfs_t
+	if err := unix.Statfs(spoolDir, &stat); err != nil {
+		return "", fmt.Errorf("check spool free space: %w", err)
+	}
+	if stat.Bsize <= 0 || total > stat.Bavail*uint64(stat.Bsize) {
+		return "", errors.New("insufficient spool free space")
+	}
+	return spoolDir, nil
+}
+
+// readFramedManifest reads the roots line and the entry lines that precede the source
+// archive. A line reading "null" ends the manifest.
+func readFramedManifest(reader *bufio.Reader) (Manifest, error) {
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return Manifest{}, fmt.Errorf("read manifest roots: %w", err)
+	}
+	var manifest Manifest
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
+		return Manifest{}, fmt.Errorf("decode manifest roots: %w", err)
+	}
+	for {
+		line, err = reader.ReadBytes('\n')
+		if err != nil {
+			return Manifest{}, fmt.Errorf("read manifest entry: %w", err)
+		}
+		if string(line) == "null\n" {
+			return manifest, nil
+		}
+		var entry ManifestEntry
+		decoder := json.NewDecoder(bytes.NewReader(line))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&entry); err != nil {
+			return Manifest{}, fmt.Errorf("decode manifest entry: %w", err)
+		}
+		if err := validateManifestEntry(entry); err != nil {
+			return Manifest{}, err
+		}
+		manifest.Entries = append(manifest.Entries, entry)
+	}
 }
 
 func verifyAndSpool(source io.Reader, spool io.Writer, manifest *Manifest) error {

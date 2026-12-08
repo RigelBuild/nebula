@@ -82,18 +82,7 @@ func TestReplaceJournalsNoDefaultsAfterInitialization(t *testing.T) {
 	for _, existing := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "existing"}[existing], func(t *testing.T) {
 			root := t.TempDir()
-			dir := filepath.Join(root, pageRoot)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, ".initialized"), nil, 0o444); err != nil {
-				t.Fatal(err)
-			}
-			if existing {
-				if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("preserved"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			dir := writeInitializedJournalDir(t, root, existing)
 			t.Cleanup(useTestJournalLocker())
 			if err := ReplaceJournals(root, Manifest{}, testLayout.Journals.Names); err != nil {
 				t.Fatal(err)
@@ -110,6 +99,25 @@ func TestReplaceJournalsNoDefaultsAfterInitialization(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeInitializedJournalDir creates the paging directory under root with its initialization
+// marker. When existing is set, it also writes a journal whose contents must survive a rerun.
+func writeInitializedJournalDir(t *testing.T, root string, existing bool) string {
+	t.Helper()
+	dir := filepath.Join(root, pageRoot)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".initialized"), nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if existing {
+		if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("preserved"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func TestReplaceJournalsRejectsSymlink(t *testing.T) {
@@ -133,59 +141,14 @@ func TestReplaceJournalsRejectsSymlink(t *testing.T) {
 func TestReplaceJournalOrderAndFailures(t *testing.T) {
 	for _, fail := range []string{"", "get-old", "own", "unlock", "get-new", "lock", "verify"} {
 		t.Run(fail, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("old"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "pages.jsonl.incoming"), []byte("new"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			dir := writeOrderFixture(t)
 			fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer unix.Close(fd)
-			var calls []string
-			var newFlag uint32
-			gets := 0
-			ops := journalOps{
-				get: func(uintptr) (uint32, error) {
-					gets++
-					step := "verify"
-					if gets == 1 {
-						step = "get-old"
-					} else if gets == 2 {
-						step = "get-new"
-					}
-					calls = append(calls, step)
-					if fail == step {
-						return 0, errors.New(step)
-					}
-					if gets == 1 {
-						return appendFlag, nil
-					}
-					return newFlag, nil
-				},
-				set: func(_ uintptr, flag uint32) error {
-					step := "lock"
-					if flag&appendFlag == 0 {
-						step = "unlock"
-					}
-					calls = append(calls, step)
-					if fail == step {
-						return errors.New(step)
-					}
-					newFlag = flag
-					return nil
-				},
-				own: func(int, int, int) error {
-					calls = append(calls, "own")
-					if fail == "own" {
-						return errors.New("own")
-					}
-					return nil
-				},
-			}
+			fake := newJournalFake(fail)
+			ops := fake.ops
 			err = replaceJournal(fd, "pages.jsonl", true, ops)
 			if fail != "" {
 				if err == nil {
@@ -196,18 +159,91 @@ func TestReplaceJournalOrderAndFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Join(calls, ","); got != "get-old,own,unlock,get-new,lock,verify" {
-				t.Fatalf("order: %s", got)
-			}
-			content, err := os.ReadFile(filepath.Join(dir, "pages.jsonl"))
-			if err != nil || string(content) != "new" {
-				t.Fatalf("content %q: %v", content, err)
-			}
-			if newFlag&appendFlag == 0 {
-				t.Fatal("not locked")
-			}
+			checkReplaceOrder(t, dir, fake)
 		})
 	}
+}
+
+// checkReplaceOrder checks a replaceJournal run that succeeded: the journal operations ran in
+// the expected order, the incoming content replaced the old journal, and the result is locked.
+func checkReplaceOrder(t *testing.T, dir string, fake *journalFake) {
+	t.Helper()
+	if got := strings.Join(fake.calls, ","); got != "get-old,own,unlock,get-new,lock,verify" {
+		t.Fatalf("order: %s", got)
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "pages.jsonl"))
+	if err != nil || string(content) != "new" {
+		t.Fatalf("content %q: %v", content, err)
+	}
+	if fake.newFlag&appendFlag == 0 {
+		t.Fatal("not locked")
+	}
+}
+
+// writeOrderFixture creates a directory holding an existing journal and its incoming
+// replacement, and returns the directory.
+func writeOrderFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pages.jsonl.incoming"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// journalFake records the journalOps calls that replaceJournal makes, in order. It fails
+// the step named by fail, and it keeps the flags that set stores.
+type journalFake struct {
+	ops     journalOps
+	calls   []string
+	newFlag uint32
+}
+
+func newJournalFake(fail string) *journalFake {
+	fake := &journalFake{}
+	gets := 0
+	fake.ops = journalOps{
+		get: func(uintptr) (uint32, error) {
+			gets++
+			step := "verify"
+			if gets == 1 {
+				step = "get-old"
+			} else if gets == 2 {
+				step = "get-new"
+			}
+			fake.calls = append(fake.calls, step)
+			if fail == step {
+				return 0, errors.New(step)
+			}
+			if gets == 1 {
+				return appendFlag, nil
+			}
+			return fake.newFlag, nil
+		},
+		set: func(_ uintptr, flag uint32) error {
+			step := "lock"
+			if flag&appendFlag == 0 {
+				step = "unlock"
+			}
+			fake.calls = append(fake.calls, step)
+			if fail == step {
+				return errors.New(step)
+			}
+			fake.newFlag = flag
+			return nil
+		},
+		own: func(int, int, int) error {
+			fake.calls = append(fake.calls, "own")
+			if fail == "own" {
+				return errors.New("own")
+			}
+			return nil
+		},
+	}
+	return fake
 }
 
 func TestReplaceJournalFirstInit(t *testing.T) {
@@ -253,21 +289,7 @@ func TestReplaceJournalKernel(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		f, err := os.Open(path)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer f.Close()
-		flags, err := getFileFlags(f.Fd())
-		if err == nil {
-			err = setFileFlags(f.Fd(), flags&^appendFlag)
-		}
-		if err != nil {
-			t.Error(err)
-		}
-	})
+	t.Cleanup(restoreAppendFlag(t, path))
 	if err := os.WriteFile(filepath.Join(dir, ".initialized"), nil, 0o444); err != nil {
 		t.Fatal(err)
 	}
@@ -298,5 +320,25 @@ func TestReplaceJournalKernel(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "new" {
 		t.Fatalf("content %q: %v", data, err)
+	}
+}
+
+// restoreAppendFlag returns a cleanup that clears the append-only flag on path, so the
+// temporary directory can be removed.
+func restoreAppendFlag(t *testing.T, path string) func() {
+	return func() {
+		f, err := os.Open(path)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer f.Close()
+		flags, err := getFileFlags(f.Fd())
+		if err == nil {
+			err = setFileFlags(f.Fd(), flags&^appendFlag)
+		}
+		if err != nil {
+			t.Error(err)
+		}
 	}
 }

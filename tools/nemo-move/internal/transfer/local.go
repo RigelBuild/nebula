@@ -170,35 +170,49 @@ func verifyAsRuntimeUser(ctx context.Context, root string, manifest Manifest, la
 		if entry.Path == rewriteTempRoot {
 			continue
 		}
-		path := filepath.Join(root, filepath.FromSlash(entry.Path))
-		switch entry.Type {
-		case fileType:
-			file, err := os.Open(path) //nolint:gosec // The manifest paths are validated.
-			if err != nil {
-				return fmt.Errorf("open file %s: %w", entry.Path, err)
-			}
-			_, readErr := io.Copy(io.Discard, file)
-			if err := errors.Join(readErr, file.Close()); err != nil {
-				return fmt.Errorf("read file %s: %w", entry.Path, err)
-			}
-			if entry.Mode&0o111 != 0 {
-				if err := syscall.Access(path, 1); err != nil {
-					return fmt.Errorf("executable check at %s: %w", entry.Path, err)
-				}
-			}
-		case directoryType:
-			if _, err := os.ReadDir(path); err != nil {
-				return fmt.Errorf("list directory %s: %w", entry.Path, err)
-			}
-		case symlinkType:
-			if err := verifyLink(root, path, manifest.Roots); err != nil {
-				return fmt.Errorf("resolve symlink %s: %w", entry.Path, err)
-			}
+		if err := verifyRuntimeEntry(root, manifest.Roots, entry); err != nil {
+			return err
 		}
 	}
 	if !hasRoot(manifest, dataRoot) {
 		return nil
 	}
+	return verifyDataRoot(ctx, root, lay, run)
+}
+
+// verifyRuntimeEntry checks that one manifest entry under root can be read by the runtime user:
+// a file opens and reads, an executable file is executable, a directory lists, and a symlink resolves.
+func verifyRuntimeEntry(root string, roots []string, entry ManifestEntry) error {
+	path := filepath.Join(root, filepath.FromSlash(entry.Path))
+	switch entry.Type {
+	case fileType:
+		file, err := os.Open(path) //nolint:gosec // The manifest paths are validated.
+		if err != nil {
+			return fmt.Errorf("open file %s: %w", entry.Path, err)
+		}
+		_, readErr := io.Copy(io.Discard, file)
+		if err := errors.Join(readErr, file.Close()); err != nil {
+			return fmt.Errorf("read file %s: %w", entry.Path, err)
+		}
+		if entry.Mode&0o111 != 0 {
+			if err := syscall.Access(path, 1); err != nil {
+				return fmt.Errorf("executable check at %s: %w", entry.Path, err)
+			}
+		}
+	case directoryType:
+		if _, err := os.ReadDir(path); err != nil {
+			return fmt.Errorf("list directory %s: %w", entry.Path, err)
+		}
+	case symlinkType:
+		if err := verifyLink(root, path, roots); err != nil {
+			return fmt.Errorf("resolve symlink %s: %w", entry.Path, err)
+		}
+	}
+	return nil
+}
+
+// verifyDataRoot checks the Google token files and the Jujutsu repositories under the data root.
+func verifyDataRoot(ctx context.Context, root string, lay layout.Layout, run CommandRunner) error {
 	if err := verifyGoogleTokens(root, lay); err != nil {
 		return err
 	}

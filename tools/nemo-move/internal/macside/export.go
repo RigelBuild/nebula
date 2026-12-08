@@ -89,12 +89,7 @@ func export(home string, lay layout.Layout, w io.Writer, expected *Manifest) (Ma
 	}
 	manifest := Manifest{Roots: []string{"opt/data"}, Entries: []ManifestEntry{}}
 	seen := map[string]bool{}
-	expectedEntries := make(map[string]ManifestEntry)
-	if expected != nil {
-		for _, entry := range expected.Entries {
-			expectedEntries[entry.Path] = entry
-		}
-	}
+	expectedEntries := expectedByPath(expected)
 	tw := tar.NewWriter(w)
 	for _, row := range lay.Rows {
 		if row.Kind != layout.Copy || filepath.IsAbs(row.Path) {
@@ -103,19 +98,7 @@ func export(home string, lay layout.Layout, w io.Writer, expected *Manifest) (Ma
 		if err := addAncestors(tw, row.Dest, &manifest, seen); err != nil {
 			return Manifest{}, err
 		}
-		err := walkRow(home, row, func(path string, info fs.FileInfo) error {
-			entry, err := archiveEntry(tw, home, row, path, info)
-			if err != nil {
-				return err
-			}
-			if expected != nil && expectedEntries[entry.Path] != entry {
-				return fmt.Errorf("source changed during export: %s", entry.Path)
-			}
-			seen[entry.Path] = true
-			manifest.Entries = append(manifest.Entries, entry)
-			return nil
-		})
-		if err != nil {
+		if err := exportRow(tw, home, row, &manifest, seen, expectedEntries, expected != nil); err != nil {
 			return Manifest{}, fmt.Errorf("export %s: %w", row.Path, err)
 		}
 	}
@@ -123,10 +106,8 @@ func export(home string, lay layout.Layout, w io.Writer, expected *Manifest) (Ma
 		return Manifest{}, err
 	}
 	if expected != nil {
-		for _, entry := range manifest.Entries {
-			if expectedEntries[entry.Path] != entry {
-				return Manifest{}, fmt.Errorf("source changed during export: %s", entry.Path)
-			}
+		if err := checkExpected(manifest.Entries, expectedEntries); err != nil {
+			return Manifest{}, err
 		}
 	}
 	sort.Strings(manifest.Roots)
@@ -137,6 +118,45 @@ func export(home string, lay layout.Layout, w io.Writer, expected *Manifest) (Ma
 		return Manifest{}, fmt.Errorf("close archive: %w", err)
 	}
 	return manifest, nil
+}
+
+// exportRow archives every entry under one copy row, appending each to manifest.
+// When checking is true, each entry must match its expected manifest entry.
+func exportRow(tw *tar.Writer, home string, row Row, manifest *Manifest, seen map[string]bool, expectedEntries map[string]ManifestEntry, checking bool) error {
+	return walkRow(home, row, func(path string, info fs.FileInfo) error {
+		entry, err := archiveEntry(tw, home, row, path, info)
+		if err != nil {
+			return err
+		}
+		if checking && expectedEntries[entry.Path] != entry {
+			return fmt.Errorf("source changed during export: %s", entry.Path)
+		}
+		seen[entry.Path] = true
+		manifest.Entries = append(manifest.Entries, entry)
+		return nil
+	})
+}
+
+// expectedByPath indexes the expected manifest by path. A nil manifest yields an empty index.
+func expectedByPath(expected *Manifest) map[string]ManifestEntry {
+	index := make(map[string]ManifestEntry)
+	if expected == nil {
+		return index
+	}
+	for _, entry := range expected.Entries {
+		index[entry.Path] = entry
+	}
+	return index
+}
+
+// checkExpected rejects any written entry that differs from its expected manifest entry.
+func checkExpected(entries []ManifestEntry, expectedEntries map[string]ManifestEntry) error {
+	for _, entry := range entries {
+		if expectedEntries[entry.Path] != entry {
+			return fmt.Errorf("source changed during export: %s", entry.Path)
+		}
+	}
+	return nil
 }
 
 func addAncestors(tw *tar.Writer, dest string, manifest *Manifest, seen map[string]bool) error {

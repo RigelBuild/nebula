@@ -96,6 +96,47 @@ func TestMainFindingsAgainstBase(t *testing.T) {
 	}
 }
 
+// runRaisedGrowthGate grows large.go to headLines past its base value of 501, raises its
+// head allowlist row to raised with reason, and runs the GATE_BASE gate.
+func runRaisedGrowthGate(t *testing.T, headLines, raised int, reason string) (int, string, string) {
+	t.Helper()
+	root := newFixtureRepo(t)
+	writeConfigFiles(t, root, validConfig, `files: "large.go": {value: 501, reason: "split by concern"}`)
+	trackedFile(t, root, "large.go", strings.Repeat("base\n", 501))
+	commitFiles(t, root)
+	writeConfigFiles(t, root, validConfig, fmt.Sprintf(`files: "large.go": {value: %d, reason: "%s"}`, raised, reason))
+	trackedFile(t, root, "large.go", strings.Repeat("head\n", headLines))
+	var stdout, stderr strings.Builder
+	code := Main(t.Context(), []string{root}, func(key string) string {
+		if key == "GATE_BASE" {
+			return "HEAD"
+		}
+		return ""
+	}, &stdout, &stderr)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestGateBaseGrowUnderNewKeyRaisedToMeasuredPasses(t *testing.T) {
+	code, stdout, stderr := runRaisedGrowthGate(t, 502, 502, "split by concern RIG-17353")
+	if code != 0 || stdout != "" {
+		t.Fatalf("code=%d stdout=%q stderr=%q want=0", code, stdout, stderr)
+	}
+}
+
+func TestGateBaseGrowBeyondRaisedValueFails(t *testing.T) {
+	code, stdout, stderr := runRaisedGrowthGate(t, 503, 502, "split by concern RIG-17353")
+	if code != 1 || !strings.Contains(stdout, "large.go files value=503 limit=500") {
+		t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
+	}
+}
+
+func TestGateBaseKeylessGrowFails(t *testing.T) {
+	code, stdout, stderr := runRaisedGrowthGate(t, 502, 502, "split by concern")
+	if code != 1 || !strings.Contains(stdout, "large.go files value=502 limit=500") {
+		t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
+	}
+}
+
 func TestMainBaseModes(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, head, ref string

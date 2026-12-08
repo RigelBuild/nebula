@@ -112,6 +112,43 @@ func TestJobGraphPreserved(t *testing.T) {
 	}
 }
 
+// TestSmokeSeatCgroupOnShardOneOnly proves the smoke job runs the delegated seat
+// cgroup step on matrix shard 1 and on no other shard, and keeps the shard matrix.
+func TestSmokeSeatCgroupOnShardOneOnly(t *testing.T) {
+	smoke, ok := jobsOf(t, loadYAML(t, filepath.Join(testOutDir, ciName)))["smoke"]
+	if !ok {
+		t.Fatal("smoke job not found")
+	}
+	strategy := mapOf(t, smoke["strategy"], "smoke strategy")
+	matrix := mapOf(t, strategy["matrix"], "smoke matrix")
+	if got := matrix["shard"]; !reflect.DeepEqual(got, []any{0, 1, 2, 3}) {
+		t.Errorf("smoke matrix shard = %v, want [0 1 2 3]", got)
+	}
+	steps, ok := smoke["steps"].([]any)
+	if !ok {
+		t.Fatalf("smoke steps is %T, want a list", smoke["steps"])
+	}
+	var cgroup []map[string]any
+	for _, raw := range steps {
+		entry := mapOf(t, raw, "smoke step")
+		if run, _ := entry["run"].(string); strings.Contains(run, "smoke:seat-cgroup") {
+			cgroup = append(cgroup, entry)
+		}
+	}
+	if len(cgroup) != 1 {
+		t.Fatalf("smoke job has %d seat cgroup steps, want 1", len(cgroup))
+	}
+	if got := cgroup[0]["if"]; got != "${{ matrix.shard == 1 }}" {
+		t.Errorf("seat cgroup step if = %v, want shard 1 only", got)
+	}
+	run, _ := cgroup[0]["run"].(string)
+	for _, want := range []string{"COTAL_SEAT_CGROUP_DELEGATED=1", "COTAL_SEAT_CGROUP_REQUIRE=1", "COTAL_SEAT_SMOKE_AGENT_UID="} {
+		if !strings.Contains(run, want) {
+			t.Errorf("seat cgroup step run lacks %q", want)
+		}
+	}
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

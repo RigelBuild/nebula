@@ -69,6 +69,7 @@ var ciSteps = []step{
 	replaceText("$GITHUB_SHA:bin/smoke/", "$GITHUB_SHA:"+forkDir+"/bin/smoke/"),
 	replaceText("--workflow "+ciSource, "--workflow "+ciName),
 	replaceText("./.github/workflows/"+nativeSource, "./.github/workflows/"+nativeName),
+	smokeSeatCgroup,
 }
 
 var nativeSteps = []step{
@@ -311,6 +312,32 @@ func packagePaths(lines []string) ([]string, error) {
 		out[i] = line
 	}
 	return out, require(n, "packages/ path")
+}
+
+// smokeSeatCgroup adds the delegated seat cgroup step to the smoke job, gated to
+// matrix shard 1. The seat cgroup cells need a delegated scope and a distinct
+// agent uid, so the step mirrors the unit job's run. Shards 0, 2 and 3 never
+// receive it, and the shard matrix is left as the fork wrote it.
+func smokeSeatCgroup(lines []string) ([]string, error) {
+	const block = `      # Seat cgroup cells need a delegated scope and a distinct agent uid. Only shard 1 runs
+      # them; the other shards stay unprivileged. REQUIRE turns any skipped cell into a failure.
+      - name: Seat cgroup custody (distinct uid, shard 1)
+        if: ${{ matrix.shard == 1 }}
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cotal-seat-agent
+          d="$GITHUB_WORKSPACE"; while [ "$d" != / ]; do sudo chmod o+x "$d"; d="$(dirname "$d")"; done
+          sudo env "PATH=$PATH" COTAL_SEAT_CGROUP_DELEGATED=1 COTAL_SEAT_CGROUP_REQUIRE=1 COTAL_SEAT_SMOKE_AGENT_UID="$(id -u cotal-seat-agent)" pnpm smoke:seat-cgroup
+`
+	smoke := slices.Index(lines, "  smoke:")
+	live := slices.Index(lines, "  live:")
+	if smoke < 0 || live < smoke {
+		return nil, errors.New("no smoke job ahead of the live job")
+	}
+	at := live
+	if lines[at-1] == "" {
+		at--
+	}
+	return slices.Concat(lines[:at], splitLines(block), lines[at:]), nil
 }
 
 func replaceLine(from, to string) step {

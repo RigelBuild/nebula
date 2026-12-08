@@ -486,7 +486,12 @@ class SessionAuthority:
             return
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
-        live = self.sessions[ref.session_id]
+        live = self.sessions.get(ref.session_id)
+        if live is None:
+            import logging
+            logging.getLogger(__name__).warning(
+                'Skipping drain of session %s: it has no live entry after failed recovery', ref.session_id)
+            return
         live.rescan = True
         if live.task is None or live.task.done():
             live.task = asyncio.create_task(self._drain(ref))

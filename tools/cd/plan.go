@@ -23,9 +23,12 @@ const manifestFile = "release-manifest.json"
 
 // Artifact kinds in component.cue. kindGo is built with go build in the project
 // directory; kindNix is built with nix build .#<attr> in the project directory.
+// kindClosure is a whole nix store closure, built with nix build .#<attr>; it
+// names no binaries.
 const (
-	kindGo  = "binary"
-	kindNix = "nix"
+	kindGo      = "binary"
+	kindNix     = "nix"
+	kindClosure = "closure"
 )
 
 var errNotDescendant = errors.New("HEAD does not descend from the previous release source")
@@ -39,6 +42,12 @@ var (
 	errMainNotGo     = errors.New("main needs a go artifact")
 	errMainPath      = errors.New("main must be a path inside the project")
 	errNixWindows    = errors.New("nix artifact cannot name windows-amd64")
+)
+
+var (
+	errClosureAttr     = errors.New("closure artifact needs an attr")
+	errClosureBinaries = errors.New("closure artifact cannot name binaries")
+	errClosureWindows  = errors.New("closure artifact cannot name windows-amd64")
 )
 
 // defaultSystems are the release systems an artifact gets when it names none.
@@ -56,9 +65,9 @@ type Binary struct {
 	Package string `json:"package"`
 	Project string `json:"project"`
 	Version string `json:"version"`
-	// Kind is how CD builds the package: kindGo or kindNix.
+	// Kind is how CD builds the package: kindGo, kindNix or kindClosure.
 	Kind string `json:"kind"`
-	// Attr is the flake attribute a kindNix package builds: nix build .#<attr>.
+	// Attr is the flake attribute a kindNix or kindClosure package builds: nix build .#<attr>.
 	Attr string `json:"attr,omitempty"`
 	// Main is the package a Go artifact builds: "." or ./<dir>, relative to the project.
 	Main string `json:"main,omitempty"`
@@ -105,7 +114,7 @@ func makePlan(ctx context.Context, repo string) (Plan, error) {
 	var binaries []Binary
 	notBuiltProjects := map[string]bool{}
 	for _, b := range listed {
-		if b.Kind == kindNix {
+		if b.Kind == kindNix || b.Kind == kindClosure {
 			binaries = append(binaries, b)
 			continue
 		}
@@ -302,7 +311,7 @@ func componentBinaries(ctx *cue.Context, m string) ([]Binary, error) {
 		if err := checkSystems(m, name, a.Kind, a.Systems); err != nil {
 			return nil, err
 		}
-		if a.Kind != kindGo && a.Kind != kindNix {
+		if a.Kind != kindGo && a.Kind != kindNix && a.Kind != kindClosure {
 			continue
 		}
 		b, err := binaryFor(m, name, c.Release.Base, project, upstreamRev, a)
@@ -317,6 +326,27 @@ func componentBinaries(ctx *cue.Context, m string) ([]Binary, error) {
 // binaryFor validates one binary artifact and returns its plan entry. The checks
 // are the ones listBinaries always made, in the same order.
 func binaryFor(m, name, base, project, upstreamRev string, a componentArtifact) (Binary, error) {
+	if a.Kind == kindClosure {
+		if base == "" {
+			return Binary{}, fmt.Errorf("%s: closure artifact %q needs release.base", m, name)
+		}
+		if a.Attr == "" {
+			return Binary{}, fmt.Errorf("%w: %s: artifact %q", errClosureAttr, m, name)
+		}
+		if len(a.Binaries) > 0 {
+			return Binary{}, fmt.Errorf("%w: %s: artifact %q", errClosureBinaries, m, name)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(m), "flake.nix")); err != nil {
+			return Binary{}, fmt.Errorf("%w: %s: %w", errNixFlake, m, err)
+		}
+		if len(a.RuntimeDeps) > 0 {
+			return Binary{}, fmt.Errorf("%w: %s: artifact %q", errRuntimeNotNix, m, name)
+		}
+		if a.Main != "" {
+			return Binary{}, fmt.Errorf("%w: %s: artifact %q", errMainNotGo, m, name)
+		}
+		return Binary{Package: name, Project: project, Version: base, Kind: kindClosure, Attr: a.Attr, UpstreamRev: upstreamRev, Systems: a.Systems}, nil
+	}
 	if base == "" || len(a.Binaries) == 0 {
 		return Binary{}, fmt.Errorf("%s: binary artifact %q needs release.base and binaries", m, name)
 	}
@@ -344,7 +374,7 @@ func binaryFor(m, name, base, project, upstreamRev string, a componentArtifact) 
 }
 
 // checkSystems fails an artifact that names a system outside releaseSystems, or
-// names windows-amd64 on a nix artifact. A nix build has no Windows target, so
+// names windows-amd64 on a nix or closure artifact. A nix build has no Windows target, so
 // that name is refused at plan time.
 func checkSystems(m, name, kind string, systems []string) error {
 	for _, s := range systems {
@@ -353,6 +383,9 @@ func checkSystems(m, name, kind string, systems []string) error {
 		}
 		if kind == kindNix && s == windowsAMD64 {
 			return fmt.Errorf("%w: %s: artifact %q", errNixWindows, m, name)
+		}
+		if kind == kindClosure && s == windowsAMD64 {
+			return fmt.Errorf("%w: %s: artifact %q", errClosureWindows, m, name)
 		}
 	}
 	return nil

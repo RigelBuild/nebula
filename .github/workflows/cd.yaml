@@ -620,6 +620,7 @@ jobs:
           CGO_ENABLED: '0'
           TAG: ${{ needs.plan.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag=$TAG
           held=$(find "$RUNNER_TEMP/in" -path '*/held/*' -type f -exec cat {} + | sort -u | paste -sd, -)

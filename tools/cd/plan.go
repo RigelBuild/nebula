@@ -3,12 +3,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -39,6 +41,7 @@ var (
 	errMainNotGo     = errors.New("main needs a go artifact")
 	errMainPath      = errors.New("main must be a path inside the project")
 	errNixWindows    = errors.New("nix artifact cannot name windows-amd64")
+	errNoRepoSlug    = errors.New("GITHUB_REPOSITORY is empty; cannot check GitHub Releases")
 )
 
 // defaultSystems are the release systems an artifact gets when it names none.
@@ -388,22 +391,85 @@ func readUpstreamRev(file string) (string, error) {
 	return u.Commit, nil
 }
 
-// newestRelease returns the newest nebula-* tag and its manifest, or "" with no tag.
-func newestRelease(ctx context.Context, repo string) (string, Manifest, string, error) {
-	tags, err := git(ctx, repo, "tag", "--list", "nebula-*", "--sort=-v:refname")
-	if err != nil || tags == "" {
-		return "", Manifest{}, "", err
+// releaseExists reports whether GitHub has a Release for tag in the repository
+// slug. Tests replace it; production uses ghReleaseExists.
+var releaseExists = ghReleaseExists
+
+// ghReleaseExists asks gh for the Release of tag. Only "release not found" means
+// the tag is unpublished. Every other failure, such as bad credentials or a
+// network error, is returned, so a lookup error never reads as unpublished.
+func ghReleaseExists(ctx context.Context, slug, tag string) (bool, error) {
+	command := exec.CommandContext(ctx, "gh", "release", "view", tag, "--repo", slug, "--json", "tagName") //nolint:gosec // Fixed binary, no shell.
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Run(); err != nil {
+		if strings.Contains(stderr.String(), "release not found") {
+			return false, nil
+		}
+		return false, fmt.Errorf("gh release view %s: %w: %s", tag, err, strings.TrimSpace(stderr.String()))
 	}
-	tag := lines(tags)[0]
+	return true, nil
+}
+
+// releaseSlug returns the GitHub repository whose Releases the planner checks.
+// GitHub Actions sets GITHUB_REPOSITORY on every run; an empty value fails, never a guess.
+func releaseSlug() (string, error) {
+	slug := os.Getenv("GITHUB_REPOSITORY")
+	if slug == "" {
+		return "", errNoRepoSlug
+	}
+	return slug, nil
+}
+
+// newestTags returns the nebula-* tags, newest first, whether or not they have a Release.
+func newestTags(ctx context.Context, repo string) ([]string, error) {
+	tags, err := git(ctx, repo, "tag", "--list", "nebula-*", "--sort=-v:refname")
+	if err != nil {
+		return nil, err
+	}
+	return lines(tags), nil
+}
+
+// manifestAt reads the release manifest committed at tag, and its raw bytes.
+func manifestAt(ctx context.Context, repo, tag string) (Manifest, string, error) {
 	raw, err := git(ctx, repo, "show", tag+":"+manifestFile)
 	if err != nil {
-		return "", Manifest{}, "", err
+		return Manifest{}, "", err
 	}
 	var m Manifest
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return "", Manifest{}, "", fmt.Errorf("decode %s manifest: %w", tag, err)
+		return Manifest{}, "", fmt.Errorf("decode %s manifest: %w", tag, err)
 	}
-	return tag, m, raw, nil
+	return m, raw, nil
+}
+
+// newestRelease returns the newest nebula-* tag that has a GitHub Release, with
+// its manifest and the raw manifest, or "" with no published tag. A tag with no
+// Release is an attempt that has not finished, so it is skipped.
+func newestRelease(ctx context.Context, repo string) (string, Manifest, string, error) {
+	tags, err := newestTags(ctx, repo)
+	if err != nil || len(tags) == 0 {
+		return "", Manifest{}, "", err
+	}
+	slug, err := releaseSlug()
+	if err != nil {
+		return "", Manifest{}, "", err
+	}
+	for _, tag := range tags {
+		published, err := releaseExists(ctx, slug, tag)
+		if err != nil {
+			return "", Manifest{}, "", err
+		}
+		if !published {
+			continue
+		}
+		m, raw, err := manifestAt(ctx, repo, tag)
+		if err != nil {
+			return "", Manifest{}, "", err
+		}
+		return tag, m, raw, nil
+	}
+	return "", Manifest{}, "", nil
 }
 
 func writeJSON(out string, stdout io.Writer, v any) error {

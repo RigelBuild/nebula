@@ -312,3 +312,56 @@ jobs:
         env:
           CGO_ENABLED: '0'
         run: go -C tools/ref-gate run . --config ref-gate.config.json
+  cotal-changes:
+    name: Cotal changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+    steps:
+      - name: Check out approved source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find changed Cotal paths
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          run=false
+          if grep -Eq '^(forks/cotal/|tools/cotal-workflow/|\.github/workflows/(cotal\.yaml|cotal-workspace-native\.yaml)$)' <<<"$changed"; then
+            run=true
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+  cotal-generated:
+    name: Cotal generated workflows are current
+    needs: cotal-changes
+    if: needs.cotal-changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out approved source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Regenerate and compare the root Cotal workflows
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          go -C tools/cotal-workflow run .
+          git diff --exit-code -- .github/workflows/cotal.yaml .github/workflows/cotal-workspace-native.yaml

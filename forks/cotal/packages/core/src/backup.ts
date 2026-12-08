@@ -422,10 +422,18 @@ export function validatePersistentConsumerInventory(
       const ackFloor = info.ack_floor.stream_seq;
       if (!Number.isSafeInteger(ackFloor) || ackFloor < 0)
         throw new Error(`${stream}/${info.name} has an invalid contiguous ACK floor`);
+      const delivered = info.delivered.stream_seq;
+      if (!Number.isSafeInteger(delivered) || delivered < 0)
+        throw new Error(`${stream}/${info.name} has an invalid delivered sequence`);
+      // A New durable that has never delivered reports the sequence before its creation frontier in
+      // delivered.stream_seq (2.12.12 and 2.14.4 agree). nats-server 2.12.12 reports ack_floor 0 there,
+      // while 2.14.4 reports the same frontier minus one. Once it has delivered, delivered.stream_seq runs
+      // past unacked messages, so only the ACK floor is safe.
+      const undelivered = info.delivered.consumer_seq === 0;
       const creationLowerBound = info.config.deliver_policy === DeliverPolicy.StartSequence
         ? info.config.opt_start_seq!
         : info.config.deliver_policy === DeliverPolicy.New
-        ? Math.max(1, ackFloor + 1)
+        ? (undelivered ? delivered + 1 : Math.max(1, ackFloor + 1))
         : 1;
       const checkpoint: PersistentConsumerCheckpoint = {
         stream,

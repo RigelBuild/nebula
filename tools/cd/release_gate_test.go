@@ -33,20 +33,30 @@ const kindGoModule = "go-module"
 const gateConfigFile = "release-pending.cue"
 
 // publishedKinds are the forms a component can take instead of a Release. A
-// runtime-tarball is an asset that a named CD side path uploads.
+// source form names a reason in place of a ref.
 var publishedKinds = map[string]bool{
-	"github-action":      true,
-	"go-module":          true,
-	"terraform-provider": true,
-	"image":              true,
-	"runtime-tarball":    true,
+	"action":           true,
+	"go-module":        true,
+	"provider-archive": true,
+	"source":           true,
+	"image":            true,
+}
+
+// sidePathKinds are the asset kinds a named CD side path uploads. A
+// runtime-tarball is one such asset. A source form is never a side path.
+var sidePathKinds = map[string]bool{
+	"action":           true,
+	"provider-archive": true,
+	"image":            true,
+	"runtime-tarball":  true,
 }
 
 var (
-	errArtifactKind = errors.New("unknown artifact kind")
-	errPublished    = errors.New("published needs a known kind and a ref")
-	errSidePath     = errors.New("sidePaths entry needs a known kind and a ref")
-	errGateOverlap  = errors.New("project is both pending and on a sidePath")
+	errArtifactKind    = errors.New("unknown artifact kind")
+	errPublished       = errors.New("published needs a known kind and a ref")
+	errPublishedSource = errors.New("source needs a reason and no ref")
+	errSidePath        = errors.New("sidePaths entry needs a known kind and a ref")
+	errGateOverlap     = errors.New("project is both pending and on a sidePath")
 )
 
 // gateConfig is the decoded release-pending.cue.
@@ -78,8 +88,27 @@ type componentForm struct {
 }
 
 type publishedForm struct {
-	Kind string `json:"kind"`
-	Ref  string `json:"ref"`
+	Kind   string `json:"kind"`
+	Ref    string `json:"ref"`
+	Reason string `json:"reason"`
+}
+
+// checkPublished rejects a published form the gate cannot ship. A source form
+// names a reason and no ref. Every other kind names a ref.
+func checkPublished(p *publishedForm) error {
+	if !publishedKinds[p.Kind] {
+		return fmt.Errorf("%w: kind %q, ref %q", errPublished, p.Kind, p.Ref)
+	}
+	if p.Kind == "source" {
+		if p.Reason == "" || p.Ref != "" {
+			return fmt.Errorf("%w: reason %q, ref %q", errPublishedSource, p.Reason, p.Ref)
+		}
+		return nil
+	}
+	if p.Ref == "" {
+		return fmt.Errorf("%w: kind %q, ref %q", errPublished, p.Kind, p.Ref)
+	}
+	return nil
 }
 
 // componentShips reports whether one component.cue ships a release, images, or a
@@ -101,8 +130,10 @@ func componentShips(data []byte) (bool, error) {
 			}
 		}
 	}
-	if c.Published != nil && (!publishedKinds[c.Published.Kind] || c.Published.Ref == "") {
-		return false, fmt.Errorf("%w: kind %q, ref %q", errPublished, c.Published.Kind, c.Published.Ref)
+	if c.Published != nil {
+		if err := checkPublished(c.Published); err != nil {
+			return false, err
+		}
 	}
 	return released || c.Published != nil || len(c.Images) > 0, nil
 }
@@ -152,7 +183,7 @@ func checkReleaseGate(repo string, cfg gateConfig) error {
 	}
 	for _, project := range slices.Sorted(maps.Keys(cfg.SidePaths)) {
 		side := cfg.SidePaths[project]
-		if !publishedKinds[side.Kind] || side.Ref == "" {
+		if !sidePathKinds[side.Kind] || side.Ref == "" {
 			errs = append(errs, fmt.Errorf("%s: %w: kind %q, ref %q", project, errSidePath, side.Kind, side.Ref))
 		}
 		if !seen[project] {
@@ -213,13 +244,70 @@ func TestReleaseGate(t *testing.T) {
 		},
 		{
 			name:       "published form",
-			components: map[string]string{"forks/cla-action": `published: {kind: "github-action", ref: "owner/action@v1"}`},
+			components: map[string]string{"forks/cla-action": `published: {kind: "action", ref: "owner/action@v1"}`},
 			config:     none,
 		},
 		{
 			name:       "wails go-module release ships as a release",
 			components: map[string]string{"forks/wails": `release: {base: "3.1.0", artifacts: {wails: {kind: "go-module", dir: "v3", registryVersion: "full", channels: ["go-module"]}}}`},
 			config:     none,
+		},
+		{
+			name:       "action with no ref is rejected",
+			components: map[string]string{"forks/x": `published: {kind: "action"}`},
+			config:     none,
+			wantErr:    []string{"published needs a known kind"},
+		},
+		{
+			name:       "provider-archive with a ref is accepted",
+			components: map[string]string{"forks/tf": `published: {kind: "provider-archive", ref: "rigelbuild/terraform-provider-x"}`},
+			config:     none,
+		},
+		{
+			name:       "provider-archive with no ref is rejected",
+			components: map[string]string{"forks/tf": `published: {kind: "provider-archive"}`},
+			config:     none,
+			wantErr:    []string{"published needs a known kind"},
+		},
+		{
+			name:       "image with a ref is accepted",
+			components: map[string]string{"forks/img": `published: {kind: "image", ref: "ghcr.io/rigelbuild/img"}`},
+			config:     none,
+		},
+		{
+			name:       "source with a reason and no ref is accepted",
+			components: map[string]string{"forks/src": `published: {kind: "source", reason: "upstream is the source of record"}`},
+			config:     none,
+		},
+		{
+			name:       "source with no reason is rejected",
+			components: map[string]string{"forks/src": `published: {kind: "source"}`},
+			config:     none,
+			wantErr:    []string{"source needs a reason and no ref"},
+		},
+		{
+			name:       "source with a ref but no reason is rejected",
+			components: map[string]string{"forks/src": `published: {kind: "source", ref: "owner/repo"}`},
+			config:     none,
+			wantErr:    []string{"source needs a reason and no ref"},
+		},
+		{
+			name:       "source with a ref and a reason is rejected",
+			components: map[string]string{"forks/src": `published: {kind: "source", ref: "owner/repo", reason: "upstream is the source of record"}`},
+			config:     none,
+			wantErr:    []string{"source needs a reason and no ref"},
+		},
+		{
+			name:       "github-action is no longer a known kind",
+			components: map[string]string{"forks/x": `published: {kind: "github-action", ref: "owner/action@v1"}`},
+			config:     none,
+			wantErr:    []string{"published needs a known kind"},
+		},
+		{
+			name:       "terraform-provider is no longer a known kind",
+			components: map[string]string{"forks/x": `published: {kind: "terraform-provider", ref: "x"}`},
+			config:     none,
+			wantErr:    []string{"published needs a known kind"},
 		},
 		{
 			name:       "allowlisted pending",
@@ -276,7 +364,7 @@ func TestReleaseGate(t *testing.T) {
 		},
 		{
 			name:       "published with no ref fails",
-			components: map[string]string{"forks/x": `published: {kind: "github-action"}`},
+			components: map[string]string{"forks/x": `published: {kind: "action"}`},
 			config:     none,
 			wantErr:    []string{"published needs a known kind"},
 		},
@@ -293,9 +381,21 @@ func TestReleaseGate(t *testing.T) {
 		},
 		{
 			name:       "stale sidePath entry that now ships",
-			components: map[string]string{"forks/cotal": `published: {kind: "github-action", ref: "owner/action@v1"}`},
+			components: map[string]string{"forks/cotal": `published: {kind: "action", ref: "owner/action@v1"}`},
 			config:     `pending: {}` + "\n" + `sidePaths: {"forks/cotal": {kind: "runtime-tarball", ref: "cd.yaml runtime job"}}` + "\n",
 			wantErr:    []string{"forks/cotal/component.cue: ships now", "remove forks/cotal from release-pending.cue"},
+		},
+		{
+			name:       "sidePath cannot be a source form",
+			components: map[string]string{"forks/cotal": `id: "cotal"`},
+			config:     `pending: {}` + "\n" + `sidePaths: {"forks/cotal": {kind: "source", ref: "x"}}` + "\n",
+			wantErr:    []string{"sidePaths entry needs a known kind"},
+		},
+		{
+			name:       "runtime-tarball is not a published form",
+			components: map[string]string{"forks/x": `published: {kind: "runtime-tarball", ref: "x"}`},
+			config:     none,
+			wantErr:    []string{"published needs a known kind"},
 		},
 		{
 			name:       "sidePath with an unknown kind fails",

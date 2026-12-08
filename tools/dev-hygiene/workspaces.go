@@ -612,6 +612,11 @@ func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches
 			err = errors.Join(err, restore())
 		}
 	}()
+	// A stale working copy (its operation lost or rewritten from another workspace) fails every snapshot until it is
+	// updated. update-stale is a no-op when the copy is not stale, and it keeps unsaved edits, so run it first.
+	if _, updErr := jj(ctx, ws.Root, "workspace", "update-stale"); updErr != nil {
+		return fmt.Sprintf("update stale working copy: %v", updErr), nil
+	}
 	// The dirty query snapshots first, so unsaved edits are seen; it alone runs without --ignore-working-copy.
 	// A refused snapshot exits 0 with a warning, so stderr is read too.
 	dirty, err := jj(ctx, ws.Root, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")

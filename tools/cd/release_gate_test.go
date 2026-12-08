@@ -123,7 +123,7 @@ func componentShips(data []byte) (bool, error) {
 	if c.Release != nil {
 		for _, name := range slices.Sorted(maps.Keys(c.Release.Artifacts)) {
 			switch kind := c.Release.Artifacts[name].Kind; kind {
-			case kindGo, kindNix, kindLibrary, kindGoModule:
+			case kindGo, kindNix, kindClosure, kindLibrary, kindGoModule:
 				released = true
 			default:
 				return false, fmt.Errorf("%w: artifact %q has kind %q", errArtifactKind, name, kind)
@@ -230,6 +230,11 @@ func TestReleaseGate(t *testing.T) {
 		{
 			name:       "compliant nix release",
 			components: map[string]string{"forks/beta": `release: {base: "1.0.0", artifacts: {beta: {kind: "nix", attr: "beta", binaries: ["beta"]}}}`},
+			config:     none,
+		},
+		{
+			name:       "compliant closure release",
+			components: map[string]string{"forks/hermes-agent": `release: {base: "1.0.0", artifacts: {hermes: {kind: "closure", attr: "release-closure"}}}`},
 			config:     none,
 		},
 		{

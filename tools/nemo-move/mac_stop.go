@@ -160,6 +160,7 @@ func resolveSSHPath(path string, lookPath func(string) (string, error)) (string,
 	return resolved, nil
 }
 
+// stopMac checks the Mac's user launchd domain, stops its GUI jobs, then stops the system jobs.
 func stopMac(ctx context.Context, target, sshPath string, cfg macStopConfig, runCmd commandRunner) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -171,17 +172,9 @@ func stopMac(ctx context.Context, target, sshPath string, cfg macStopConfig, run
 	if !filepath.IsAbs(sshPath) {
 		return errors.New("SSH executable must be an absolute path")
 	}
-	uidOutput, err := runRemote(ctx, target, sshPath, runCmd, "/usr/bin/id -u")
+	uid, err := remoteUserDomain(ctx, target, sshPath, host, user, runCmd)
 	if err != nil {
-		return fmt.Errorf("read remote user id on %s: %w", host, err)
-	}
-	uid, err := strconv.Atoi(strings.TrimSpace(uidOutput))
-	if err != nil || uid < 1 {
-		return fmt.Errorf("invalid user id %q returned by %s", strings.TrimSpace(uidOutput), host)
-	}
-	gui := fmt.Sprintf("gui/%d", uid)
-	if err := requireLaunchdDomain(ctx, target, sshPath, runCmd, gui); err != nil {
-		return fmt.Errorf("cannot reach user launchd domain %s on %s; log into the macOS GUI session for %s and retry: %w", gui, host, user, err)
+		return err
 	}
 	activity, err := macHasNemoActivity(ctx, target, sshPath, cfg.jobs, runCmd, uid)
 	if err != nil {
@@ -199,22 +192,51 @@ func stopMac(ctx context.Context, target, sshPath string, cfg macStopConfig, run
 			return err
 		}
 	}
-	sudoAvailable := true
-	if _, err := runRemote(ctx, target, sshPath, runCmd, "sudo -n true"); err != nil {
-		sudoAvailable = false
+	if !sudoAvailable(ctx, target, sshPath, runCmd) {
+		return stopMacWithoutSudo(ctx, target, sshPath, cfg, uid, runCmd)
 	}
-	if !sudoAvailable {
-		if err := verifyMacSystemStopped(ctx, target, sshPath, cfg.jobs, uid, runCmd); err != nil {
-			if errors.Is(err, errSystemJobsRemain) {
-				return manualSystemShutdownError(target, cfg.jobs, err)
-			}
-			return err
-		}
-		if err := verifyMacStopped(ctx, target, sshPath, cfg, uid, runCmd); err != nil {
-			return err
-		}
-		return recordLastQuiet(ctx, target, sshPath, runCmd, false)
+	return stopMacSystemJobs(ctx, target, sshPath, cfg, uid, runCmd)
+}
+
+// remoteUserDomain reads the Mac user id and confirms its GUI launchd domain is reachable.
+func remoteUserDomain(ctx context.Context, target, sshPath, host, user string, runCmd commandRunner) (int, error) {
+	uidOutput, err := runRemote(ctx, target, sshPath, runCmd, "/usr/bin/id -u")
+	if err != nil {
+		return 0, fmt.Errorf("read remote user id on %s: %w", host, err)
 	}
+	uid, err := strconv.Atoi(strings.TrimSpace(uidOutput))
+	if err != nil || uid < 1 {
+		return 0, fmt.Errorf("invalid user id %q returned by %s", strings.TrimSpace(uidOutput), host)
+	}
+	gui := fmt.Sprintf("gui/%d", uid)
+	if err := requireLaunchdDomain(ctx, target, sshPath, runCmd, gui); err != nil {
+		return 0, fmt.Errorf("cannot reach user launchd domain %s on %s; log into the macOS GUI session for %s and retry: %w", gui, host, user, err)
+	}
+	return uid, nil
+}
+
+// sudoAvailable reports whether sudo runs without a password on the Mac.
+func sudoAvailable(ctx context.Context, target, sshPath string, runCmd commandRunner) bool {
+	_, err := runRemote(ctx, target, sshPath, runCmd, "sudo -n true")
+	return err == nil
+}
+
+// stopMacWithoutSudo verifies that system jobs are already stopped when sudo is unavailable.
+func stopMacWithoutSudo(ctx context.Context, target, sshPath string, cfg macStopConfig, uid int, runCmd commandRunner) error {
+	if err := verifyMacSystemStopped(ctx, target, sshPath, cfg.jobs, uid, runCmd); err != nil {
+		if errors.Is(err, errSystemJobsRemain) {
+			return manualSystemShutdownError(target, cfg.jobs, err)
+		}
+		return err
+	}
+	if err := verifyMacStopped(ctx, target, sshPath, cfg, uid, runCmd); err != nil {
+		return err
+	}
+	return recordLastQuiet(ctx, target, sshPath, runCmd, false)
+}
+
+// stopMacSystemJobs stops the system launchd jobs through sudo, then verifies the Mac is quiet.
+func stopMacSystemJobs(ctx context.Context, target, sshPath string, cfg macStopConfig, uid int, runCmd commandRunner) error {
 	for _, job := range cfg.jobs {
 		if job.domain != systemDomain {
 			continue
@@ -286,18 +308,25 @@ func stopJob(ctx context.Context, target, sshPath, domain string, job launchdJob
 		return fmt.Errorf("check launchd job %s: %w", domain, err)
 	}
 	if loaded {
-		command := "/bin/launchctl bootout " + domain
-		if job.domain == systemDomain {
-			command = "sudo -n " + command
-		}
-		if _, err := runRemote(ctx, target, sshPath, runCmd, command); err != nil {
+		if err := runLaunchdCommand(ctx, target, sshPath, runCmd, job, jobs, "/bin/launchctl bootout "+domain); err != nil {
 			if job.domain == systemDomain {
-				return manualSystemShutdownError(target, jobs, err)
+				return err
 			}
 			return fmt.Errorf("boot out launchd job %s: %w", domain, err)
 		}
 	}
-	command := "/bin/launchctl disable " + domain
+	if err := runLaunchdCommand(ctx, target, sshPath, runCmd, job, jobs, "/bin/launchctl disable "+domain); err != nil {
+		if job.domain == systemDomain {
+			return err
+		}
+		return fmt.Errorf("disable launchd job %s: %w", domain, err)
+	}
+	return nil
+}
+
+// runLaunchdCommand runs one launchctl command on the Mac, through sudo for a system job.
+// A failed system command is reported as a manual shutdown step.
+func runLaunchdCommand(ctx context.Context, target, sshPath string, runCmd commandRunner, job launchdJob, jobs []launchdJob, command string) error {
 	if job.domain == systemDomain {
 		command = "sudo -n " + command
 	}
@@ -305,30 +334,9 @@ func stopJob(ctx context.Context, target, sshPath, domain string, job launchdJob
 		if job.domain == systemDomain {
 			return manualSystemShutdownError(target, jobs, err)
 		}
-		return fmt.Errorf("disable launchd job %s: %w", domain, err)
+		return err
 	}
 	return nil
-}
-
-func launchdJobProbeCommand(domain string) string {
-	printCommand := "/bin/launchctl print " + transfer.ShellQuote(domain)
-	script := printCommand + " >/dev/null 2>&1; status=$?; if [ \"$status\" -eq 0 ]; then printf loaded; elif [ \"$status\" -eq 113 ]; then printf absent; else printf 'exit:%s' \"$status\"; fi"
-	return "/bin/sh -c " + transfer.ShellQuote(script)
-}
-
-func launchdJobLoaded(ctx context.Context, target, sshPath, domain string, runCmd commandRunner) (bool, error) {
-	output, err := runRemote(ctx, target, sshPath, runCmd, launchdJobProbeCommand(domain))
-	if err != nil {
-		return false, err
-	}
-	switch strings.TrimSpace(output) {
-	case "loaded":
-		return true, nil
-	case "absent":
-		return false, nil
-	default:
-		return false, fmt.Errorf("launchctl print %s failed with %s", domain, strings.TrimSpace(output))
-	}
 }
 
 func manualSystemShutdownError(target string, jobs []launchdJob, err error) error {
@@ -358,6 +366,27 @@ func readDisabledServices(ctx context.Context, target, sshPath, domain string, r
 		disabled[label] = true
 	}
 	return disabled, nil
+}
+
+func launchdJobProbeCommand(domain string) string {
+	printCommand := "/bin/launchctl print " + transfer.ShellQuote(domain)
+	script := printCommand + " >/dev/null 2>&1; status=$?; if [ \"$status\" -eq 0 ]; then printf loaded; elif [ \"$status\" -eq 113 ]; then printf absent; else printf 'exit:%s' \"$status\"; fi"
+	return "/bin/sh -c " + transfer.ShellQuote(script)
+}
+
+func launchdJobLoaded(ctx context.Context, target, sshPath, domain string, runCmd commandRunner) (bool, error) {
+	output, err := runRemote(ctx, target, sshPath, runCmd, launchdJobProbeCommand(domain))
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(output) {
+	case "loaded":
+		return true, nil
+	case "absent":
+		return false, nil
+	default:
+		return false, fmt.Errorf("launchctl print %s failed with %s", domain, strings.TrimSpace(output))
+	}
 }
 
 func verifyMacSystemStopped(ctx context.Context, target, sshPath string, jobs []launchdJob, uid int, runCmd commandRunner) error {
@@ -394,23 +423,8 @@ func verifyMacStopped(ctx context.Context, target, sshPath string, cfg macStopCo
 		return fmt.Errorf("verify disabled system jobs: %w", err)
 	}
 	for _, job := range cfg.jobs {
-		domain := serviceDomain(job, uid)
-		loaded, err := launchdJobLoaded(ctx, target, sshPath, domain, runCmd)
-		if err != nil {
-			if job.domain == systemDomain {
-				return fmt.Errorf("verify system launchd job %s: %w", domain, err)
-			}
-			return fmt.Errorf("verify launchd job %s: %w", domain, err)
-		}
-		if loaded {
-			return fmt.Errorf("nemo stop incomplete: launchd job %s remains loaded", domain)
-		}
-		disabled := guiDisabled
-		if job.domain == systemDomain {
-			disabled = systemDisabled
-		}
-		if !disabled[job.label] {
-			return fmt.Errorf("nemo stop incomplete: launchd job %s is not disabled", domain)
+		if err := verifyJobStopped(ctx, target, sshPath, job, uid, guiDisabled, systemDisabled, runCmd); err != nil {
+			return err
 		}
 	}
 	processes, err := runRemote(ctx, target, sshPath, runCmd, "/bin/ps -axo pid=,command=")
@@ -421,6 +435,29 @@ func verifyMacStopped(ctx context.Context, target, sshPath string, cfg macStopCo
 		if strings.Contains(processes, needle) {
 			return fmt.Errorf("nemo stop incomplete: a process remains matching %q", needle)
 		}
+	}
+	return nil
+}
+
+// verifyJobStopped checks one launchd job is no longer loaded and is disabled in its domain.
+func verifyJobStopped(ctx context.Context, target, sshPath string, job launchdJob, uid int, guiDisabled, systemDisabled map[string]bool, runCmd commandRunner) error {
+	domain := serviceDomain(job, uid)
+	loaded, err := launchdJobLoaded(ctx, target, sshPath, domain, runCmd)
+	if err != nil {
+		if job.domain == systemDomain {
+			return fmt.Errorf("verify system launchd job %s: %w", domain, err)
+		}
+		return fmt.Errorf("verify launchd job %s: %w", domain, err)
+	}
+	if loaded {
+		return fmt.Errorf("nemo stop incomplete: launchd job %s remains loaded", domain)
+	}
+	disabled := guiDisabled
+	if job.domain == systemDomain {
+		disabled = systemDisabled
+	}
+	if !disabled[job.label] {
+		return fmt.Errorf("nemo stop incomplete: launchd job %s is not disabled", domain)
 	}
 	return nil
 }

@@ -89,39 +89,9 @@ func TestFramedExtractPreservesSourceAndVerifiesRewrittenManifest(t *testing.T) 
 		{Path: "opt/data/config.yaml", Type: fileType, Mode: 0o600, Size: int64(len(content)), SHA256: hex.EncodeToString(hash[:])},
 		{Path: "opt/data/link", Type: symlinkType, Mode: 0o777, Size: int64(len(target)), Target: target},
 	}
-	var source bytes.Buffer
-	enc := json.NewEncoder(&source)
-	if err := enc.Encode(Manifest{Roots: []string{dataRoot}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if err := enc.Encode(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := io.WriteString(&source, "null\n"); err != nil {
-		t.Fatal(err)
-	}
-	w := tar.NewWriter(&source)
-	for _, header := range []*tar.Header{
-		{Name: entries[0].Path, Typeflag: tar.TypeDir, Mode: 0o700},
-		{Name: entries[1].Path, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(content))},
-		{Name: entries[2].Path, Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: target},
-	} {
-		if err := w.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if header.Typeflag == tar.TypeReg {
-			if _, err := w.Write(content); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	source := buildFramedSource(t, content, target, entries)
 	var archive bytes.Buffer
-	if err := writeFramedArchive(&source, &archive); err != nil {
+	if err := writeFramedArchive(source, &archive); err != nil {
 		t.Fatal(err)
 	}
 	sourceManifest, err := ReadArchiveManifest(bytes.NewReader(archive.Bytes()))
@@ -150,6 +120,45 @@ func TestFramedExtractPreservesSourceAndVerifiesRewrittenManifest(t *testing.T) 
 	if dest.Entries[1].SHA256 == entries[1].SHA256 || dest.Entries[2].Target != link {
 		t.Fatalf("destination manifest not rewritten: %+v", dest)
 	}
+}
+
+// buildFramedSource writes the source stream for a framed export: a roots line, the
+// manifest entries and a null terminator, then the tar payload of one directory, one file
+// with the given content, and one symlink to target.
+func buildFramedSource(t *testing.T, content []byte, target string, entries []ManifestEntry) *bytes.Buffer {
+	t.Helper()
+	source := new(bytes.Buffer)
+	enc := json.NewEncoder(source)
+	if err := enc.Encode(Manifest{Roots: []string{dataRoot}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err := enc.Encode(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(source, "null\n"); err != nil {
+		t.Fatal(err)
+	}
+	w := tar.NewWriter(source)
+	for _, header := range []*tar.Header{
+		{Name: entries[0].Path, Typeflag: tar.TypeDir, Mode: 0o700},
+		{Name: entries[1].Path, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(content))},
+		{Name: entries[2].Path, Typeflag: tar.TypeSymlink, Mode: 0o777, Linkname: target},
+	} {
+		if err := w.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag == tar.TypeReg {
+			if _, err := w.Write(content); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return source
 }
 
 func TestRewriteLink(t *testing.T) {

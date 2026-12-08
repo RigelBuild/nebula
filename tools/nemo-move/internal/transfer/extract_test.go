@@ -118,18 +118,7 @@ func TestExtractEmptyJournalManifestRerun(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			dir := filepath.Join(root, pageRoot)
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if tc.initialized {
-				if err := os.WriteFile(filepath.Join(dir, ".initialized"), nil, 0o444); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("existing"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
+			writeJournalFixture(t, root, tc.initialized)
 			t.Cleanup(useTestJournalLocker())
 			page := ManifestEntry{Path: pageRoot, Type: directoryType, Mode: 0o755}
 			archive := extractionArchive(t, Manifest{Roots: []string{pageRoot}, Entries: []ManifestEntry{page}}, &tar.Header{Name: pageRoot, Typeflag: tar.TypeDir, Mode: 0o755})
@@ -145,6 +134,25 @@ func TestExtractEmptyJournalManifestRerun(t *testing.T) {
 				t.Fatalf("manifest entries = %+v", got.Entries)
 			}
 		})
+	}
+}
+
+// writeJournalFixture creates the paging directory under root. When initialized, it also
+// writes the initialization marker and an existing journal, as a previous run leaves behind.
+func writeJournalFixture(t *testing.T, root string, initialized bool) {
+	t.Helper()
+	dir := filepath.Join(root, pageRoot)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !initialized {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".initialized"), nil, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pages.jsonl"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

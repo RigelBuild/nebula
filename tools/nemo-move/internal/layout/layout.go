@@ -149,48 +149,80 @@ func (l Layout) GoogleRoot() string {
 
 // Validate checks the invariants the CUE schema cannot express.
 func (l Layout) Validate() error {
+	if err := l.validateRows(); err != nil {
+		return err
+	}
+	if err := l.validateGoogle(); err != nil {
+		return err
+	}
+	if err := l.validateJournals(); err != nil {
+		return err
+	}
+	return l.validateProcesses()
+}
+
+func (l Layout) validateRows() error {
 	if len(l.Rows) == 0 {
 		return errors.New("layout has no rows")
 	}
 	seen := make(map[string]bool, len(l.Rows))
 	for _, row := range l.Rows {
-		if row.Path == "." {
-			return errors.New("row path must name a directory under the source home")
-		}
-		if err := checkRelative(row.Path); err != nil {
-			return fmt.Errorf("row path: %w", err)
-		}
-		if seen[row.Path] {
-			return fmt.Errorf("duplicate row %s", row.Path)
-		}
-		seen[row.Path] = true
-		switch row.Kind {
-		case Copy:
-			if row.Dest != "/opt/data" && !strings.HasPrefix(row.Dest, "/opt/data/") {
-				return fmt.Errorf("copy row %s: dest %q is outside /opt/data", row.Path, row.Dest)
-			}
-		case Rebuild, Retire:
-		default:
-			return fmt.Errorf("row %s: unknown kind %q", row.Path, row.Kind)
-		}
-		for _, name := range row.Skip {
-			if err := checkRelative(name); err != nil {
-				return fmt.Errorf("row %s skip: %w", row.Path, err)
-			}
-		}
-		for _, discover := range row.Discover {
-			if discover.Dir != "." {
-				if err := checkRelative(discover.Dir); err != nil {
-					return fmt.Errorf("row %s discover: %w", row.Path, err)
-				}
-			}
-			for _, name := range discover.Known {
-				if err := checkName(name); err != nil {
-					return fmt.Errorf("row %s discover known: %w", row.Path, err)
-				}
-			}
+		if err := validateRow(row, seen); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// validateRow checks one row and records its path in seen, which catches duplicates.
+func validateRow(row Row, seen map[string]bool) error {
+	if row.Path == "." {
+		return errors.New("row path must name a directory under the source home")
+	}
+	if err := checkRelative(row.Path); err != nil {
+		return fmt.Errorf("row path: %w", err)
+	}
+	if seen[row.Path] {
+		return fmt.Errorf("duplicate row %s", row.Path)
+	}
+	seen[row.Path] = true
+	switch row.Kind {
+	case Copy:
+		if row.Dest != "/opt/data" && !strings.HasPrefix(row.Dest, "/opt/data/") {
+			return fmt.Errorf("copy row %s: dest %q is outside /opt/data", row.Path, row.Dest)
+		}
+	case Rebuild, Retire:
+	default:
+		return fmt.Errorf("row %s: unknown kind %q", row.Path, row.Kind)
+	}
+	for _, name := range row.Skip {
+		if err := checkRelative(name); err != nil {
+			return fmt.Errorf("row %s skip: %w", row.Path, err)
+		}
+	}
+	for _, discover := range row.Discover {
+		if err := validateDiscover(row.Path, discover); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDiscover(rowPath string, discover Discover) error {
+	if discover.Dir != "." {
+		if err := checkRelative(discover.Dir); err != nil {
+			return fmt.Errorf("row %s discover: %w", rowPath, err)
+		}
+	}
+	for _, name := range discover.Known {
+		if err := checkName(name); err != nil {
+			return fmt.Errorf("row %s discover known: %w", rowPath, err)
+		}
+	}
+	return nil
+}
+
+func (l Layout) validateGoogle() error {
 	if !path.IsAbs(l.Google.Source) {
 		return fmt.Errorf("google source %q is not absolute", l.Google.Source)
 	}
@@ -205,6 +237,10 @@ func (l Layout) Validate() error {
 			return fmt.Errorf("google account: %w", err)
 		}
 	}
+	return nil
+}
+
+func (l Layout) validateJournals() error {
 	if !path.IsAbs(l.Journals.Dir) {
 		return fmt.Errorf("journal dir %q is not absolute", l.Journals.Dir)
 	}
@@ -219,6 +255,10 @@ func (l Layout) Validate() error {
 			return fmt.Errorf("journal name %q does not end in .jsonl", name)
 		}
 	}
+	return nil
+}
+
+func (l Layout) validateProcesses() error {
 	if len(l.Processes) == 0 {
 		return errors.New("layout has no processes")
 	}

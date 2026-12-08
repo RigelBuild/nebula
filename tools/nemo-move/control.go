@@ -305,35 +305,45 @@ func canonicalMap(v map[string]any) (map[string]any, error) {
 func matchesWanted(want, got any) bool {
 	switch w := want.(type) {
 	case map[string]any:
-		g, ok := got.(map[string]any)
-		if !ok {
-			return got == nil && len(w) == 0
-		}
-		for key, value := range g {
-			if _, named := w[key]; !named && !apiDefaults[key] && !isEmptyObject(value) {
-				return false
-			}
-		}
-		for key, value := range w {
-			if !matchesWanted(value, g[key]) {
-				return false
-			}
-		}
-		return true
+		return matchesWantedMap(w, got)
 	case []any:
-		g, ok := got.([]any)
-		if !ok || len(g) != len(w) {
-			return false
-		}
-		for i := range w {
-			if !matchesWanted(w[i], g[i]) {
-				return false
-			}
-		}
-		return true
+		return matchesWantedSlice(w, got)
 	default:
 		return want == got
 	}
+}
+
+// matchesWantedMap reports whether got carries every field of want and no extra non-default field.
+func matchesWantedMap(w map[string]any, got any) bool {
+	g, ok := got.(map[string]any)
+	if !ok {
+		return got == nil && len(w) == 0
+	}
+	for key, value := range g {
+		if _, named := w[key]; !named && !apiDefaults[key] && !isEmptyObject(value) {
+			return false
+		}
+	}
+	for key, value := range w {
+		if !matchesWanted(value, g[key]) {
+			return false
+		}
+	}
+	return true
+}
+
+// matchesWantedSlice reports whether got is a slice of the same length whose elements match want.
+func matchesWantedSlice(w []any, got any) bool {
+	g, ok := got.([]any)
+	if !ok || len(g) != len(w) {
+		return false
+	}
+	for i := range w {
+		if !matchesWanted(w[i], g[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func isEmptyObject(v any) bool {

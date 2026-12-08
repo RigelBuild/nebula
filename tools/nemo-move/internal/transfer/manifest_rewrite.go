@@ -78,21 +78,11 @@ func rewriteFile(source io.Reader, entry ManifestEntry, rewrite bool, tempDir, s
 	if err := rewriteText(input, output, sourceHome, lay); err != nil {
 		return nil, entry, err
 	}
-	hash = sha256.New()
-	if _, err := output.Seek(0, io.SeekStart); err != nil {
-		return nil, entry, err
-	}
-	if _, err := io.Copy(hash, output); err != nil {
-		return nil, entry, err
-	}
-	size, err := output.Seek(0, io.SeekEnd)
+	size, digest, err := measureRewritten(output)
 	if err != nil {
 		return nil, entry, err
 	}
-	if _, err := output.Seek(0, io.SeekStart); err != nil {
-		return nil, entry, err
-	}
-	entry.Size, entry.SHA256 = size, hex.EncodeToString(hash.Sum(nil))
+	entry.Size, entry.SHA256 = size, digest
 	if err := input.Close(); err != nil {
 		return nil, entry, err
 	}
@@ -102,6 +92,26 @@ func rewriteFile(source io.Reader, entry ManifestEntry, rewrite bool, tempDir, s
 	keep = true
 	outputKept = true
 	return output, entry, nil
+}
+
+// measureRewritten returns the size and SHA-256 hex digest of the rewritten output, then
+// rewinds it to the start so the caller can read it.
+func measureRewritten(output *os.File) (int64, string, error) {
+	hash := sha256.New()
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		return 0, "", err
+	}
+	if _, err := io.Copy(hash, output); err != nil {
+		return 0, "", err
+	}
+	size, err := output.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, "", err
+	}
+	if _, err := output.Seek(0, io.SeekStart); err != nil {
+		return 0, "", err
+	}
+	return size, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func isRewriteText(source io.Reader) (bool, error) {
@@ -136,44 +146,67 @@ func rewriteTextWithBoundaries(source io.Reader, output io.Writer, sourceHome st
 		if err != nil {
 			return err
 		}
-		matched := false
-		if first[0] == '/' {
-			for _, prefix := range prefixes {
-				data, peekErr := r.Peek(len(prefix.source) + 1)
-				if peekErr != nil && !errors.Is(peekErr, io.EOF) {
-					return peekErr
-				}
-				if !bytes.HasPrefix(data, []byte(prefix.source)) {
-					continue
-				}
-				boundary := len(data) == len(prefix.source)
-				if len(data) > len(prefix.source) {
-					next := data[len(prefix.source)]
-					boundary = next == '/' || !isPathByte(next)
-				}
-				if !boundary {
-					continue
-				}
-				if _, err := r.Discard(len(prefix.source)); err != nil {
-					return err
-				}
-				if _, err := w.WriteString(prefix.dest); err != nil {
-					return err
-				}
-				matched = true
-				break
-			}
+		matched, err := replaceHomePrefix(r, w, first[0], prefixes)
+		if err != nil {
+			return err
 		}
 		if !matched {
-			b, err := r.ReadByte()
-			if err != nil {
-				return err
-			}
-			if err := w.WriteByte(b); err != nil {
+			if err := copyByte(r, w); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// replaceHomePrefix replaces the first home prefix that starts at the reader's position. It
+// does nothing unless the next byte is '/'. It reports whether a prefix was replaced.
+func replaceHomePrefix(r *bufio.Reader, w *bufio.Writer, first byte, prefixes []homePrefix) (bool, error) {
+	if first != '/' {
+		return false, nil
+	}
+	for _, prefix := range prefixes {
+		done, err := replacePrefix(r, w, prefix)
+		if err != nil || done {
+			return done, err
+		}
+	}
+	return false, nil
+}
+
+// replacePrefix writes prefix.dest and consumes prefix.source when the reader holds that
+// source at a path boundary. It reports whether the prefix matched.
+func replacePrefix(r *bufio.Reader, w *bufio.Writer, prefix homePrefix) (bool, error) {
+	data, peekErr := r.Peek(len(prefix.source) + 1)
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) {
+		return false, peekErr
+	}
+	if !bytes.HasPrefix(data, []byte(prefix.source)) {
+		return false, nil
+	}
+	boundary := len(data) == len(prefix.source)
+	if len(data) > len(prefix.source) {
+		next := data[len(prefix.source)]
+		boundary = next == '/' || !isPathByte(next)
+	}
+	if !boundary {
+		return false, nil
+	}
+	if _, err := r.Discard(len(prefix.source)); err != nil {
+		return false, err
+	}
+	if _, err := w.WriteString(prefix.dest); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// copyByte moves one byte from the reader to the writer unchanged.
+func copyByte(r *bufio.Reader, w *bufio.Writer) error {
+	b, err := r.ReadByte()
+	if err != nil {
+		return err
+	}
+	return w.WriteByte(b)
 }
 
 func isPathByte(b byte) bool {

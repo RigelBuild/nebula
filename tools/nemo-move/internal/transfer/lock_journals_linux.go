@@ -54,18 +54,9 @@ func setFileFlags(fd uintptr, flags uint32) error {
 // On first run, with no journal in the manifest and no initialized directory,
 // it creates each name in defaults as an empty journal.
 func ReplaceJournals(root string, manifest Manifest, defaults []string) (resultErr error) {
-	var journals []string
-	for _, entry := range manifest.Entries {
-		if entry.Type == fileType && strings.HasPrefix(entry.Path, pageRoot+"/") {
-			if err := validateRelativePath(entry.Path); err != nil {
-				return err
-			}
-			name := strings.TrimPrefix(entry.Path, pageRoot+"/")
-			if strings.Contains(name, "/") || !strings.HasSuffix(name, ".jsonl") {
-				return fmt.Errorf("invalid journal %s", entry.Path)
-			}
-			journals = append(journals, name)
-		}
+	journals, err := journalNames(manifest)
+	if err != nil {
+		return err
 	}
 	rootFD, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -113,6 +104,25 @@ func ReplaceJournals(root string, manifest Manifest, defaults []string) (resultE
 	return nil
 }
 
+// journalNames returns the file name of each paging journal the manifest carries.
+// It refuses a journal path that is not a plain .jsonl name directly under the page root.
+func journalNames(manifest Manifest) ([]string, error) {
+	var journals []string
+	for _, entry := range manifest.Entries {
+		if entry.Type == fileType && strings.HasPrefix(entry.Path, pageRoot+"/") {
+			if err := validateRelativePath(entry.Path); err != nil {
+				return nil, err
+			}
+			name := strings.TrimPrefix(entry.Path, pageRoot+"/")
+			if strings.Contains(name, "/") || !strings.HasSuffix(name, ".jsonl") {
+				return nil, fmt.Errorf("invalid journal %s", entry.Path)
+			}
+			journals = append(journals, name)
+		}
+	}
+	return journals, nil
+}
+
 type journalOps struct {
 	get func(uintptr) (uint32, error)
 	set func(uintptr, uint32) error
@@ -147,13 +157,8 @@ func replaceJournal(dir int, name string, initialized bool, ops journalOps) (res
 		}
 	}
 	if !initialized && old < 0 {
-		fd, createErr := unix.Openat(dir, name+".incoming", unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
-		if createErr == nil {
-			if closeErr := unix.Close(fd); closeErr != nil {
-				return closeErr
-			}
-		} else if !errors.Is(createErr, unix.EEXIST) {
-			return createErr
+		if err := createIncomingJournal(dir, name); err != nil {
+			return err
 		}
 	}
 	incoming, err := unix.Openat(dir, name+".incoming", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -201,6 +206,28 @@ func replaceJournal(dir int, name string, initialized bool, ops journalOps) (res
 		return err
 	}
 	installed = true
+	if err := setIncomingAppendOnly(ops, incoming); err != nil {
+		return err
+	}
+	return unix.Fsync(dir)
+}
+
+// createIncomingJournal creates the empty staging journal name.incoming when it does not
+// exist yet. An existing staging journal is left as it is.
+func createIncomingJournal(dir int, name string) error {
+	fd, createErr := unix.Openat(dir, name+".incoming", unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_WRONLY|unix.O_CLOEXEC, 0o600)
+	if createErr != nil {
+		if errors.Is(createErr, unix.EEXIST) {
+			return nil
+		}
+		return createErr
+	}
+	return unix.Close(fd)
+}
+
+// setIncomingAppendOnly marks the installed journal append-only and checks that the flag
+// took effect, then syncs it to disk.
+func setIncomingAppendOnly(ops journalOps, incoming int) error {
 	newFlags, err := ops.get(uintptr(incoming))
 	if err != nil {
 		return err
@@ -215,8 +242,5 @@ func replaceJournal(dir int, name string, initialized bool, ops journalOps) (res
 	if newFlags&appendFlag == 0 {
 		return errors.New("journal append flag not set")
 	}
-	if err := unix.Fsync(incoming); err != nil {
-		return err
-	}
-	return unix.Fsync(dir)
+	return unix.Fsync(incoming)
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,23 +10,12 @@ import (
 	"os"
 	"os/exec" //nolint:depguard // Resolves the operator-selected SSH executable.
 	"os/signal"
-	"path/filepath"
-	"reflect"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/RigelBuild/nebula/tools/nemo-move/internal/layout"
-	"github.com/RigelBuild/nebula/tools/nemo-move/internal/macside"
 	"github.com/RigelBuild/nebula/tools/nemo-move/internal/phase"
 	"github.com/RigelBuild/nebula/tools/nemo-move/internal/transfer"
-)
-
-const (
-	defaultPhasePath = "/control/phase"
-	statusPath       = "/opt/data/gateway_state.json"
-	statusStaleAfter = 120 * time.Second
 )
 
 func main() {
@@ -64,23 +52,7 @@ func run(ctx context.Context, args []string) error {
 	case "verify":
 		return verify(ctx, args[1:])
 	case "verify-stream":
-		if len(args) != 2 {
-			return errors.New("verify-stream requires the layout JSON")
-		}
-		lay, err := layout.FromJSON(args[1])
-		if err != nil {
-			return err
-		}
-		file, err := os.CreateTemp("", "nemo-move-manifest-*.json")
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(file, os.Stdin)
-		closeErr := file.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return errors.Join(err, os.Remove(file.Name()))
-		}
-		return errors.Join(transfer.Verify(ctx, "10000", "/", file.Name(), lay), os.Remove(file.Name()))
+		return verifyStream(ctx, args[1:])
 	case "verify-as-user":
 		if len(args) != 3 {
 			return errors.New("verify-as-user requires a root and the layout JSON")
@@ -103,124 +75,25 @@ func run(ctx context.Context, args []string) error {
 	}
 }
 
-func maintSide(args []string, stdout io.Writer, controlDir string) error {
-	if len(args) == 0 {
-		return errors.New("maint-side requires an operation")
+// verifyStream copies a manifest from stdin to a temporary file and verifies the transfer against it.
+func verifyStream(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return errors.New("verify-stream requires the layout JSON")
 	}
-	cutoverPath := filepath.Join(controlDir, "cutover.json")
-	restorePath := filepath.Join(controlDir, "restore-prepare.json")
-	phasePath := filepath.Join(controlDir, "phase")
-	switch args[0] {
-	case "extract":
-		if len(args) != 3 {
-			return errors.New("extract requires the source home and the layout JSON")
-		}
-		lay, err := layout.FromJSON(args[2])
-		if err != nil {
-			return err
-		}
-		manifest, err := transfer.Extract(os.Stdin, "/", transfer.Options{SourceHome: args[1], Layout: lay})
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(stdout).Encode(manifest)
-	case "phase-read":
-		if len(args) != 1 {
-			return errors.New("phase-read takes no arguments")
-		}
-		value, err := phase.Read(phasePath)
-		if err != nil {
-			value = phase.Blocked
-		}
-		_, err = io.WriteString(stdout, string(value))
-		return err
-	case "phase-write":
-		if len(args) != 2 || (args[1] != "owner" && args[1] != "blocked") {
-			return errors.New("phase-write requires owner or blocked")
-		}
-		return phase.WriteAtomic(phasePath, phase.Value(args[1]))
-	case "cutover-read":
-		if len(args) != 1 {
-			return errors.New("cutover-read takes no arguments")
-		}
-		record, err := phase.ReadCutover(cutoverPath)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(stdout).Encode(record)
-	case "cutover-write":
-		if len(args) != 3 {
-			return errors.New("cutover-write requires run ID and state")
-		}
-		return phase.WriteCutover(cutoverPath, phase.CutoverRecord{RunID: args[1], State: args[2]})
-	case "restore-read":
-		if len(args) != 1 {
-			return errors.New("restore-read takes no arguments")
-		}
-		record, err := phase.ReadRestorePrepare(restorePath)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(stdout).Encode(record)
-	case "restore-write":
-		if len(args) != 4 {
-			return errors.New("restore-write requires backup names and nonce")
-		}
-		return phase.WriteRestorePrepare(restorePath, phase.RestorePrepareRecord{BackupData: args[1], BackupControl: args[2], Nonce: args[3]})
-	default:
-		return fmt.Errorf("unknown maint-side operation %q", args[0])
-	}
-}
-
-func macSide(args []string, stdout io.Writer) (result error) {
-	if len(args) != 2 {
-		return errors.New("mac-side requires inventory or export and the layout JSON")
-	}
-	lay, err := layout.FromJSON(args[1])
+	lay, err := layout.FromJSON(args[0])
 	if err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
+	file, err := os.CreateTemp("", "nemo-move-manifest-*.json")
 	if err != nil {
-		return fmt.Errorf("resolve home: %w", err)
+		return err
 	}
-	switch args[0] {
-	case "inventory":
-		report, inventoryErr := macside.Inventory(home, lay, time.Now())
-		return errors.Join(inventoryErr, json.NewEncoder(stdout).Encode(report))
-	case "export":
-		manifest, err := macside.Export(home, lay, io.Discard)
-		if err != nil {
-			return err
-		}
-		encoder := json.NewEncoder(stdout)
-		if err := encoder.Encode(struct {
-			Roots []string `json:"roots"`
-		}{Roots: manifest.Roots}); err != nil {
-			return fmt.Errorf("write manifest roots: %w", err)
-		}
-		for _, entry := range manifest.Entries {
-			if err := encoder.Encode(entry); err != nil {
-				return fmt.Errorf("write manifest entry: %w", err)
-			}
-		}
-		if _, err := io.WriteString(stdout, "null\n"); err != nil {
-			return fmt.Errorf("write manifest terminator: %w", err)
-		}
-		second, err := macside.ExportChecked(home, lay, stdout, manifest)
-		if err != nil {
-			return err
-		}
-		if !reflect.DeepEqual(manifest, second) {
-			return errors.New("source changed during export")
-		}
-		return nil
-	default:
-		return fmt.Errorf("unknown mac-side command %q", args[0])
+	_, copyErr := io.Copy(file, os.Stdin)
+	closeErr := file.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return errors.Join(err, os.Remove(file.Name()))
 	}
+	return errors.Join(transfer.Verify(ctx, "10000", "/", file.Name(), lay), os.Remove(file.Name()))
 }
 
 func lockJournals(args []string) error {
@@ -424,93 +297,4 @@ func waitForOwnerObserved(ctx context.Context, phasePath string, interval time.D
 		case <-timer.C:
 		}
 	}
-}
-
-func probe(args []string) error {
-	if len(args) == 0 {
-		return errors.New("probe requires startup, live, or ready")
-	}
-	kind := args[0]
-	if kind != "startup" && kind != "live" && kind != "ready" {
-		return fmt.Errorf("unknown probe %q", kind)
-	}
-	flags := flag.NewFlagSet("probe", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	phasePath := flags.String("phase", defaultPhasePath, "phase file")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
-	}
-	if flags.NArg() != 0 {
-		return errors.New("probe takes no positional arguments")
-	}
-	return probeStatus(kind, *phasePath, statusPath, time.Now())
-}
-
-func probeStatus(kind, phasePath, runtimeStatusPath string, now time.Time) error {
-	value, readErr := phase.Read(phasePath)
-	if readErr != nil || value != phase.Owner {
-		if kind == "ready" {
-			return errors.New("not ready: phase is not owner")
-		}
-		return nil
-	}
-	data, err := os.ReadFile(runtimeStatusPath) //nolint:gosec // probeStatus receives the fixed container status path; the parameter isolates tests.
-	if err != nil {
-		return fmt.Errorf("read gateway status: %w", err)
-	}
-	var status struct {
-		PID          int    `json:"pid"`
-		StartTime    *int64 `json:"start_time"`
-		UpdatedAt    string `json:"updated_at"`
-		GatewayState string `json:"gateway_state"`
-	}
-	if err := json.Unmarshal(data, &status); err != nil {
-		return fmt.Errorf("decode gateway status: %w", err)
-	}
-	if status.PID <= 0 || status.StartTime == nil || *status.StartTime <= 0 {
-		return errors.New("gateway process identity is unavailable")
-	}
-	processStart, err := readProcessStartTime(status.PID)
-	if err != nil {
-		return fmt.Errorf("read gateway process start time: %w", err)
-	}
-	containerStart, err := readProcessStartTime(1)
-	if err != nil {
-		return fmt.Errorf("read container start time: %w", err)
-	}
-	if processStart != *status.StartTime || processStart < containerStart {
-		return errors.New("gateway process identity does not match this container")
-	}
-	updatedAt, err := time.Parse(time.RFC3339Nano, status.UpdatedAt)
-	if err != nil {
-		return fmt.Errorf("parse gateway update time: %w", err)
-	}
-	if updatedAt.After(now) || now.Sub(updatedAt) > statusStaleAfter {
-		return errors.New("gateway status is stale")
-	}
-	if status.GatewayState == "startup_failed" {
-		return errors.New("gateway process is not healthy")
-	}
-	return nil
-}
-
-// readProcessStartTime reads Linux /proc stat field 22, Hermes' Linux fingerprint.
-func readProcessStartTime(pid int) (int64, error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, err
-	}
-	_, commandAndFields, found := bytes.CutLast(data, []byte(")"))
-	if !found {
-		return 0, errors.New("process stat has no command terminator")
-	}
-	fields := strings.Fields(string(commandAndFields))
-	if len(fields) <= 19 {
-		return 0, errors.New("process stat has no start time")
-	}
-	startTime, err := strconv.ParseInt(fields[19], 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parse process start time: %w", err)
-	}
-	return startTime, nil
 }

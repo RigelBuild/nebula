@@ -35,29 +35,9 @@ func TestExportFrameExtractRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var framed, archive bytes.Buffer
-	encoder := json.NewEncoder(&framed)
-	if err := encoder.Encode(struct {
-		Roots []string `json:"roots"`
-	}{manifest.Roots}); err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range manifest.Entries {
-		if err := encoder.Encode(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := framed.WriteString("null\n"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := framed.Write(source.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-	if err := transfer.FrameForTest(&framed, &archive); err != nil {
-		t.Fatal(err)
-	}
+	archive := frameExport(t, manifest, source.Bytes())
 	root := t.TempDir()
-	if _, err := transfer.ExtractForTest(&archive, root); err != nil {
+	if _, err := transfer.ExtractForTest(archive, root); err != nil {
 		t.Fatal(err)
 	}
 	for _, account := range lay.Google.Accounts {
@@ -73,4 +53,32 @@ func TestExportFrameExtractRoundTrip(t *testing.T) {
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("journal mode = %o", info.Mode().Perm())
 	}
+}
+
+// frameExport frames a manifest and its source bytes into the archive that extraction reads.
+func frameExport(t *testing.T, manifest macside.Manifest, source []byte) *bytes.Buffer {
+	t.Helper()
+	var framed bytes.Buffer
+	archive := new(bytes.Buffer)
+	encoder := json.NewEncoder(&framed)
+	if err := encoder.Encode(struct {
+		Roots []string `json:"roots"`
+	}{manifest.Roots}); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range manifest.Entries {
+		if err := encoder.Encode(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := framed.WriteString("null\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := framed.Write(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := transfer.FrameForTest(&framed, archive); err != nil {
+		t.Fatal(err)
+	}
+	return archive
 }

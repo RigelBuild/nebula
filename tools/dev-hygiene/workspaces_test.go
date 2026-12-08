@@ -422,3 +422,48 @@ func TestInspectionKeepsIdleClock(t *testing.T) {
 		t.Fatalf("inspection moved the activity clock to %s\nverdicts:\n%s", scan.newest, lastSweepLog)
 	}
 }
+
+// staleCheckout points a secondary's working-copy operation at one the store no longer has, as an interrupted
+// update leaves it. Test-only: it writes jj's on-disk checkout file in a temp copy, the fallback proof named in the PR.
+func staleCheckout(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, jjDir, "working_copy", "checkout")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Protobuf layout: field 2 is the 64-byte operation id, then the workspace name.
+	const opLen = 64
+	if len(raw) < 2+opLen || raw[0] != 0x12 || raw[1] != opLen {
+		t.Fatalf("unexpected checkout layout: % x", raw[:min(len(raw), 4)])
+	}
+	for i := 2; i < 2+opLen; i++ {
+		raw[i] = 0xaa
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStaleWorkspaceIsUpdatedThenClassified checks a workspace whose operation the store lost is updated with
+// update-stale and then classified, not skipped as not inspected. Unsaved edits survive the update.
+func TestStaleWorkspaceIsUpdatedThenClassified(t *testing.T) {
+	ancient := time.Now().Add(-100 * time.Hour)
+	f := newJJFixture(t)
+	dir := f.secondary("stale-update")
+	mustWrite(t, filepath.Join(dir, "work.txt"), "unsaved edit\n")
+	backdate(t, dir, ancient)
+	staleCheckout(t, dir)
+	kept := sweep(t, sweepConfig(f, false), nil)
+	if !keptFor(kept, dir) {
+		t.Fatalf("stale workspace not kept for a report: kept %+v\nverdicts:\n%s", kept, lastSweepLog)
+	}
+	for _, k := range kept {
+		if k.root == dir && strings.Contains(k.line, "not inspected") {
+			t.Fatalf("stale workspace skipped, not classified: %q\nverdicts:\n%s", k.line, lastSweepLog)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "work.txt")); err != nil || string(got) != "unsaved edit\n" {
+		t.Fatalf("unsaved edit lost by the update: %q, %v", got, err)
+	}
+}

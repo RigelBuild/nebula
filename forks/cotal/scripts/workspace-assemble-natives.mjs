@@ -19,7 +19,7 @@ for (const { platform, arch, variable, dir } of inputs) {
   assert(dir, `${variable} must name the native builder artifact directory`);
   const receipt = verifyNative(platform, arch, dir, source);
   for (const path of sourceFiles) {
-    const committed = execFileSync("git", ["show", `${source}:packages/workspace/${path}`], { cwd: repo });
+    const committed = execFileSync("git", ["show", `${source}:forks/cotal/packages/workspace/${path}`], { cwd: repo });
     assert.equal(receipt.sourceHashes[path], sha256(committed), "native identity input differs from the committed source");
   }
   receipts.set(`${platform}-${arch}`, receipt);

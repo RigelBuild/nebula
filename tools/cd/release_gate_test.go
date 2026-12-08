@@ -25,6 +25,10 @@ import (
 // artifacts are all libraries still ships a release.
 const kindLibrary = "library"
 
+// kindGoModule is an artifact a Go module proxy serves. A component whose
+// artifact is a go-module still ships a release.
+const kindGoModule = "go-module"
+
 // gateConfigFile holds the gate's allowlist and side paths, beside this test.
 const gateConfigFile = "release-pending.cue"
 
@@ -90,7 +94,7 @@ func componentShips(data []byte) (bool, error) {
 	if c.Release != nil {
 		for _, name := range slices.Sorted(maps.Keys(c.Release.Artifacts)) {
 			switch kind := c.Release.Artifacts[name].Kind; kind {
-			case kindGo, kindNix, kindLibrary:
+			case kindGo, kindNix, kindLibrary, kindGoModule:
 				released = true
 			default:
 				return false, fmt.Errorf("%w: artifact %q has kind %q", errArtifactKind, name, kind)
@@ -213,8 +217,8 @@ func TestReleaseGate(t *testing.T) {
 			config:     none,
 		},
 		{
-			name:       "wails go-module tag form is published",
-			components: map[string]string{"forks/wails": `published: {kind: "go-module", ref: "github.com/wailsapp/wails/v3"}`},
+			name:       "wails go-module release ships as a release",
+			components: map[string]string{"forks/wails": `release: {base: "3.1.0", artifacts: {wails: {kind: "go-module", dir: "v3", registryVersion: "full", channels: ["go-module"]}}}`},
 			config:     none,
 		},
 		{

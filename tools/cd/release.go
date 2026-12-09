@@ -21,6 +21,7 @@ import (
 const (
 	githubAPIURL           = "https://api.github.com"
 	defaultReleaseAttempts = 5
+	releasePageSize        = 20
 	maxReleaseListBytes    = 16 << 20
 	maxReleasePages        = 100
 	secondaryRateLimitWait = 60 * time.Second
@@ -180,7 +181,7 @@ func (p releasePublisher) findDraft(ctx context.Context, endpoint, tag string) (
 		return githubRelease{}, false, fmt.Errorf("parse GitHub releases URL: %w", err)
 	}
 	query := listURL.Query()
-	query.Set("per_page", "100")
+	query.Set("per_page", strconv.Itoa(releasePageSize))
 	for page := 1; page <= maxReleasePages; page++ {
 		query.Set("page", strconv.Itoa(page))
 		listURL.RawQuery = query.Encode()
@@ -201,7 +202,7 @@ func (p releasePublisher) findDraft(ctx context.Context, endpoint, tag string) (
 				return release, true, nil
 			}
 		}
-		if len(releases) < 100 {
+		if len(releases) < releasePageSize {
 			return githubRelease{}, false, nil
 		}
 	}

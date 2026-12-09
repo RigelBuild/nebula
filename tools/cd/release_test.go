@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -285,12 +286,12 @@ func TestReleasePublisherResumesDraftFromPaginatedReleaseList(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
 			pages = append(pages, r.URL.Query().Get("page"))
-			if r.URL.Query().Get("per_page") != "100" {
-				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			if got, want := r.URL.Query().Get("per_page"), strconv.Itoa(releasePageSize); got != want {
+				t.Errorf("per_page = %q, want %q", got, want)
 			}
 			switch r.URL.Query().Get("page") {
 			case "1":
-				releases := make([]map[string]string, 100)
+				releases := make([]map[string]string, releasePageSize)
 				for i := range releases {
 					releases[i] = map[string]string{"tag_name": fmt.Sprintf("other-%d", i)}
 				}
@@ -328,6 +329,38 @@ func TestReleasePublisherResumesDraftFromPaginatedReleaseList(t *testing.T) {
 		t.Fatalf("release create requests = %d, want 0", creates)
 	}
 }
+func TestReleasePublisherStopsAtDraftOnFirstPage(t *testing.T) {
+	var pages []string
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/tools/releases" {
+			http.NotFound(w, r)
+			return
+		}
+		pages = append(pages, r.URL.Query().Get("page"))
+		if got, want := r.URL.Query().Get("per_page"), strconv.Itoa(releasePageSize); got != want {
+			t.Errorf("per_page = %q, want %q", got, want)
+		}
+		writeReleaseJSON(t, w, http.StatusOK, []map[string]any{{
+			"id": 7, "tag_name": "v1", "upload_url": server.URL + "/releases/7/assets{?name,label}",
+			"draft": true,
+		}})
+	}))
+	defer server.Close()
+	publisher := newReleaseTestPublisher(t, server, 5, nil)
+
+	release, found, err := publisher.findDraft(t.Context(), server.URL+"/repos/acme/tools/releases", "v1")
+	if err != nil {
+		t.Fatalf("find draft: %v", err)
+	}
+	if !found || release.ID != 7 {
+		t.Fatalf("find draft = (%v, %t), want release 7", release, found)
+	}
+	if want := []string{"1"}; !reflect.DeepEqual(pages, want) {
+		t.Fatalf("release pages = %v, want %v", pages, want)
+	}
+}
+
 func TestReleasePublisherDecodesReleaseListLargerThanOneMiB(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -358,10 +391,10 @@ func TestReleasePublisherStopsAfterReleasePageBound(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
 			pages++
-			if r.URL.Query().Get("per_page") != "100" {
-				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			if got, want := r.URL.Query().Get("per_page"), strconv.Itoa(releasePageSize); got != want {
+				t.Errorf("per_page = %q, want %q", got, want)
 			}
-			releases := make([]map[string]string, 100)
+			releases := make([]map[string]string, releasePageSize)
 			for i := range releases {
 				releases[i] = map[string]string{"tag_name": fmt.Sprintf("other-%d", i)}
 			}
@@ -380,8 +413,8 @@ func TestReleasePublisherStopsAfterReleasePageBound(t *testing.T) {
 	if err == nil {
 		t.Fatal("publish error = nil, want release page bound error")
 	}
-	if pages != 100 {
-		t.Fatalf("release pages = %d, want bounded at 100", pages)
+	if pages != maxReleasePages {
+		t.Fatalf("release pages = %d, want bounded at %d", pages, maxReleasePages)
 	}
 	if creates != 0 {
 		t.Fatalf("release create requests = %d, want 0", creates)
@@ -427,8 +460,9 @@ func TestDecodeReleasesRejectsResponseOverSizeLimit(t *testing.T) {
 	if err == nil {
 		t.Fatalf("decodeReleases() = %v, nil; want size-limit error", releases)
 	}
-	if !strings.Contains(err.Error(), "release list exceeds") {
-		t.Fatalf("decodeReleases() error = %v, want size-limit error", err)
+	want := fmt.Sprintf("release list exceeds %d bytes", maxReleaseListBytes)
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("decodeReleases() error = %v, want %q", err, want)
 	}
 }
 

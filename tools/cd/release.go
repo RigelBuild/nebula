@@ -21,6 +21,8 @@ import (
 const (
 	githubAPIURL           = "https://api.github.com"
 	defaultReleaseAttempts = 5
+	maxReleaseListBytes    = 16 << 20
+	maxReleasePages        = 100
 	secondaryRateLimitWait = 60 * time.Second
 )
 
@@ -179,7 +181,7 @@ func (p releasePublisher) findDraft(ctx context.Context, endpoint, tag string) (
 	}
 	query := listURL.Query()
 	query.Set("per_page", "100")
-	for page := 1; ; page++ {
+	for page := 1; page <= maxReleasePages; page++ {
 		query.Set("page", strconv.Itoa(page))
 		listURL.RawQuery = query.Encode()
 		response, err := p.request(ctx, http.MethodGet, listURL.String(), nil, "application/json")
@@ -203,6 +205,7 @@ func (p releasePublisher) findDraft(ctx context.Context, endpoint, tag string) (
 			return githubRelease{}, false, nil
 		}
 	}
+	return githubRelease{}, false, fmt.Errorf("GitHub release list exceeds %d pages", maxReleasePages)
 }
 
 func (p releasePublisher) createDraft(ctx context.Context, endpoint, tag, commit, title, notes string) (githubRelease, error) {
@@ -243,9 +246,30 @@ func decodeRelease(body io.Reader) (githubRelease, error) {
 }
 
 func decodeReleases(body io.Reader) ([]githubRelease, error) {
-	var releases []githubRelease
-	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&releases); err != nil {
+	limited := &io.LimitedReader{R: body, N: maxReleaseListBytes + 1}
+	decoder := json.NewDecoder(limited)
+	releases := []githubRelease{}
+	if err := decoder.Decode(&releases); err != nil {
+		if limited.N == 0 {
+			return nil, fmt.Errorf("release list exceeds %d bytes", maxReleaseListBytes)
+		}
 		return nil, err
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if limited.N == 0 {
+			return nil, fmt.Errorf("release list exceeds %d bytes", maxReleaseListBytes)
+		}
+		if err == nil {
+			return nil, errors.New("release list contains multiple JSON values")
+		}
+		return nil, err
+	}
+	if limited.N == 0 {
+		return nil, fmt.Errorf("release list exceeds %d bytes", maxReleaseListBytes)
+	}
+	if releases == nil {
+		return nil, errors.New("release list is null")
 	}
 	return releases, nil
 }

@@ -328,6 +328,109 @@ func TestReleasePublisherResumesDraftFromPaginatedReleaseList(t *testing.T) {
 		t.Fatalf("release create requests = %d, want 0", creates)
 	}
 }
+func TestReleasePublisherDecodesReleaseListLargerThanOneMiB(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/tools/releases" {
+			http.NotFound(w, r)
+			return
+		}
+		writeReleaseJSON(t, w, http.StatusOK, []map[string]any{{
+			"id": 7, "tag_name": "v1", "upload_url": server.URL + "/repos/acme/tools/releases/7/assets{?name,label}",
+			"draft": true, "body": strings.Repeat("x", 1<<20), "assets": []map[string]string{},
+		}})
+	}))
+	defer server.Close()
+	publisher := newReleaseTestPublisher(t, server, 5, nil)
+
+	release, found, err := publisher.findDraft(t.Context(), server.URL+"/repos/acme/tools/releases", "v1")
+	if err != nil {
+		t.Fatalf("find draft: %v", err)
+	}
+	if !found || release.ID != 7 {
+		t.Fatalf("find draft = (%v, %t), want release 7", release, found)
+	}
+}
+func TestReleasePublisherStopsAfterReleasePageBound(t *testing.T) {
+	var pages int
+	var creates int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
+			pages++
+			if r.URL.Query().Get("per_page") != "100" {
+				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			}
+			releases := make([]map[string]string, 100)
+			for i := range releases {
+				releases[i] = map[string]string{"tag_name": fmt.Sprintf("other-%d", i)}
+			}
+			writeReleaseJSON(t, w, http.StatusOK, releases)
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/tools/releases":
+			creates++
+			http.Error(w, "unexpected release create", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	publisher := newReleaseTestPublisher(t, server, 5, nil)
+
+	err := publisher.publish(t.Context(), "acme/tools", "v1", "commit", "v1", "notes", nil)
+	if err == nil {
+		t.Fatal("publish error = nil, want release page bound error")
+	}
+	if pages != 100 {
+		t.Fatalf("release pages = %d, want bounded at 100", pages)
+	}
+	if creates != 0 {
+		t.Fatalf("release create requests = %d, want 0", creates)
+	}
+}
+func TestReleasePublisherDoesNotCreateReleaseWhenListIsTruncated(t *testing.T) {
+	var lists int
+	var creates int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
+			lists++
+			if _, err := io.WriteString(w, `[{"id":7,"tag_name":"v1"`); err != nil {
+				t.Errorf("write truncated release list: %v", err)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/tools/releases":
+			creates++
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	publisher := newReleaseTestPublisher(t, server, 5, nil)
+
+	err := publisher.publish(t.Context(), "acme/tools", "v1", "commit", "v1", "notes", nil)
+	if err == nil || !strings.Contains(err.Error(), "decode GitHub releases: unexpected EOF") {
+		t.Fatalf("publish error = %v, want truncated release-list error", err)
+	}
+	if lists != 1 || creates != 0 {
+		t.Fatalf("release requests = (%d list, %d create), want (1, 0)", lists, creates)
+	}
+}
+func TestDecodeReleasesRejectsTruncatedResponse(t *testing.T) {
+	releases, err := decodeReleases(strings.NewReader(`[{"id":7,"tag_name":"v1"`))
+	if err == nil {
+		t.Fatalf("decodeReleases() = %v, nil; want truncation error", releases)
+	}
+}
+
+func TestDecodeReleasesRejectsResponseOverSizeLimit(t *testing.T) {
+	body := `[{}]` + strings.Repeat(" ", maxReleaseListBytes)
+	releases, err := decodeReleases(strings.NewReader(body))
+	if err == nil {
+		t.Fatalf("decodeReleases() = %v, nil; want size-limit error", releases)
+	}
+	if !strings.Contains(err.Error(), "release list exceeds") {
+		t.Fatalf("decodeReleases() error = %v, want size-limit error", err)
+	}
+}
 
 func TestReleasePublisherReturnsReleaseListErrors(t *testing.T) {
 	var creates int

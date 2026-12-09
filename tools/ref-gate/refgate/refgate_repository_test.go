@@ -359,7 +359,7 @@ func TestMainEndToEndRepositoryConfig(t *testing.T) {
 	}
 
 	code, stdout, stderr := run()
-	if code != 1 || stdout != "" || stderr != "docs/page.md:1: see " + former + "/x for details\nSee README.md.\n" {
+	if code != 1 || stdout != "" || stderr != "docs/page.md:1: see "+former+"/x for details\nSee README.md.\n" {
 		t.Fatalf("staged sealed reference run = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 

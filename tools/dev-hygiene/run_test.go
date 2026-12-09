@@ -196,6 +196,7 @@ func idleFakeWorkspace(t *testing.T, snapshot string) (root, dir, argsFile strin
 case "$*" in
 *"workspace list"*) printf 'ws\t%s\n' '`+dir+`' ;;
 *"trunk() ~ root()"*) printf 'trunk-id\n' ;;
+*"workspace update-stale"*) ;;
 *--ignore-working-copy*) ;;
 *) `+snapshot+` ;;
 esac
@@ -208,7 +209,7 @@ esac
 // fail the run.
 func TestSnapshotErrorSkipsWorkspace(t *testing.T) {
 	isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: The working copy is stale' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: snapshot failed' >&2; exit 1")
 	cotal, _ := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -228,7 +229,7 @@ func TestSnapshotErrorSkipsWorkspace(t *testing.T) {
 // TestSkippedWorkspaceReportedOnce checks a workspace jj cannot inspect is sent to the report recipient as not inspected, once.
 func TestSkippedWorkspaceReportedOnce(t *testing.T) {
 	isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: The working copy is stale' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: snapshot failed' >&2; exit 1")
 	cotal, argsFile := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -258,7 +259,7 @@ func TestSkippedWorkspaceReportedOnce(t *testing.T) {
 // TestSkipReasonIsOneLine checks a multi-line jj error becomes one report line, so one workspace is one list line.
 func TestSkipReasonIsOneLine(t *testing.T) {
 	home := isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "printf 'Error: The working copy is stale\\nHint: Run jj workspace update-stale\\n' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "printf 'Error: snapshot failed\\nHint: Retry snapshot\\n' >&2; exit 1")
 	cotal, _ := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -274,7 +275,7 @@ func TestSkipReasonIsOneLine(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "stale; Hint: Run jj workspace update-stale") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "snapshot failed; Hint: Retry snapshot") {
 		t.Fatalf("skip reason not one line: %q", lines)
 	}
 }
@@ -292,7 +293,7 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dirtyChecks, queries int
+	var dirtyChecks, queries, updates int
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
 		readOnly := strings.Contains(line, "--ignore-working-copy")
 		switch {
@@ -300,6 +301,11 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 			dirtyChecks++
 			if readOnly {
 				t.Errorf("dirty check must snapshot, got %q", line)
+			}
+		case strings.Contains(line, "workspace update-stale"):
+			updates++
+			if readOnly {
+				t.Errorf("update-stale must not ignore the working copy, got %q", line)
 			}
 		case strings.Contains(line, "workspace list"), strings.Contains(line, "file list"), strings.Contains(line, unlandedRevsetFor("trunk-id")), strings.Contains(line, "trunk() ~ root()"):
 			queries++
@@ -310,8 +316,37 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 			t.Errorf("unexpected jj call %q", line)
 		}
 	}
-	if dirtyChecks != 1 || queries != 4 {
-		t.Fatalf("jj calls: %d dirty checks, %d queries, want 1 and 4:\n%s", dirtyChecks, queries, raw)
+	if dirtyChecks != 1 || queries != 4 || updates != 0 {
+		t.Fatalf("jj calls: %d dirty checks, %d queries, %d update-stale, want 1, 4, and 0 for a healthy workspace:\n%s", dirtyChecks, queries, updates, raw)
+	}
+}
+
+func TestMissingWorkingCopyOperationRecovers(t *testing.T) {
+	_, dir, _ := idleFakeWorkspace(t, ":")
+	argsFile := filepath.Join(t.TempDir(), "jj-args")
+	marker := filepath.Join(t.TempDir(), "recovered")
+	bin := fakeBin(t, "jj", `printf '%s\n' "$*" >> '`+argsFile+`'
+case "$*" in
+*"workspace list"*) printf 'ws\t%s\n' '`+dir+`' ;;
+*"workspace update-stale"*) touch '`+marker+`' ;;
+*"@ & ~empty()"*) if [ ! -f '`+marker+`' ]; then echo "Could not read working copy's operation" >&2; exit 1; fi ;;
+*"trunk() ~ root()"*) printf 'trunk-id\n' ;;
+esac
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ws := workspace{Root: dir}
+	reason, err := inspectWorkspace(t.Context(), &ws, treeScan{}, make(patchCache))
+	if err != nil || reason != "" || ws.Clean || !strings.Contains(strings.Join(ws.Notes, ","), "stale working copy recovered") {
+		t.Fatalf("recovery: workspace %+v, reason %q, error %v", ws, reason, err)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(calls) < 4 || !strings.Contains(calls[1], "@ & ~empty()") ||
+		!strings.Contains(calls[2], "workspace update-stale") || !strings.Contains(calls[3], "@ & ~empty()") {
+		t.Fatalf("expected dirty check, update-stale, dirty check; got %s", raw)
 	}
 }
 

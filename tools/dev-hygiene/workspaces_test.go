@@ -422,3 +422,32 @@ func TestInspectionKeepsIdleClock(t *testing.T) {
 		t.Fatalf("inspection moved the activity clock to %s\nverdicts:\n%s", scan.newest, lastSweepLog)
 	}
 }
+
+// TestStaleWorkspaceIsKeptDirty preserves an unsaved edit when a secondary becomes stale after its primary rebases it.
+func TestStaleWorkspaceIsKeptDirty(t *testing.T) {
+	ancient := time.Now().Add(-100 * time.Hour)
+	f := newJJFixture(t)
+	dir := f.secondary("stale-update")
+	mustWrite(t, filepath.Join(dir, "README.md"), "unsaved edit\n")
+	f.jj(f.primary, "rebase", "-r", "stale-update@", "-d", "root()")
+	stale, staleErr := jj(t.Context(), dir, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")
+	if staleErr == nil || !strings.Contains(stale.stderr, "The working copy is stale") {
+		t.Fatalf("expected stale working copy error, got stdout %q, stderr %q, error %v", stale.stdout, stale.stderr, staleErr)
+	}
+	backdate(t, dir, ancient)
+	kept := sweep(t, sweepConfig(f, false), nil)
+	if !keptFor(kept, dir) {
+		t.Fatalf("stale workspace not kept for a report: kept %+v\nverdicts:\n%s", kept, lastSweepLog)
+	}
+	for _, k := range kept {
+		if k.root == dir && strings.Contains(k.line, "not inspected") {
+			t.Fatalf("stale workspace skipped, not classified: %q\nverdicts:\n%s", k.line, lastSweepLog)
+		}
+		if k.root == dir && (!strings.Contains(k.line, "dirty") || !strings.Contains(k.line, "stale working copy") || strings.Contains(k.line, "reclaimable")) {
+			t.Fatalf("stale workspace was not reported dirty: %q\nverdicts:\n%s", k.line, lastSweepLog)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "README.md")); err != nil || string(got) != "unsaved edit\n" {
+		t.Fatalf("workspace edit changed during stale inspection: %q, %v", got, err)
+	}
+}

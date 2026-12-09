@@ -150,6 +150,7 @@ const (
 	workspaceMarker = ".dev-hygiene-name"
 	// snapshotRefused is jj's stderr warning for a new file over snapshot.max-new-file-size. The exit code is 0.
 	snapshotRefused = "Refused to snapshot"
+	// missingWorkingCopyOperation is jj's error when the working-copy operation cannot be read.
 	missingWorkingCopyOperation = "Could not read working copy's operation"
 )
 

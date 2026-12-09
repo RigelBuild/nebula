@@ -209,7 +209,7 @@ esac
 // fail the run.
 func TestSnapshotErrorSkipsWorkspace(t *testing.T) {
 	isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: The working copy is stale' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: snapshot failed' >&2; exit 1")
 	cotal, _ := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -229,7 +229,7 @@ func TestSnapshotErrorSkipsWorkspace(t *testing.T) {
 // TestSkippedWorkspaceReportedOnce checks a workspace jj cannot inspect is sent to the report recipient as not inspected, once.
 func TestSkippedWorkspaceReportedOnce(t *testing.T) {
 	isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: The working copy is stale' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "echo 'Error: snapshot failed' >&2; exit 1")
 	cotal, argsFile := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -259,7 +259,7 @@ func TestSkippedWorkspaceReportedOnce(t *testing.T) {
 // TestSkipReasonIsOneLine checks a multi-line jj error becomes one report line, so one workspace is one list line.
 func TestSkipReasonIsOneLine(t *testing.T) {
 	home := isolateHome(t)
-	root, dir, _ := idleFakeWorkspace(t, "printf 'Error: The working copy is stale\\nHint: Run jj workspace update-stale\\n' >&2; exit 1")
+	root, dir, _ := idleFakeWorkspace(t, "printf 'Error: snapshot failed\\nHint: Retry snapshot\\n' >&2; exit 1")
 	cotal, _ := recordingCotal(t)
 	var stdout, stderr bytes.Buffer
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
@@ -275,7 +275,7 @@ func TestSkipReasonIsOneLine(t *testing.T) {
 			lines = append(lines, line)
 		}
 	}
-	if len(lines) != 1 || !strings.Contains(lines[0], "stale; Hint: Run jj workspace update-stale") {
+	if len(lines) != 1 || !strings.Contains(lines[0], "snapshot failed; Hint: Retry snapshot") {
 		t.Fatalf("skip reason not one line: %q", lines)
 	}
 }

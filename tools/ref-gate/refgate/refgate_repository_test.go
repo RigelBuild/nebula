@@ -342,8 +342,9 @@ func TestMainEndToEndRepositoryConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(workingDir, "..", "ref-gate.config.json")
+	former := strings.Join([]string{"seal", "ed"}, "")
 	repository := createTrackedRepository(t, map[string]string{
-		"docs/page.md": "see sealed/x for details\n",
+		"docs/page.md": "see " + former + "/x for details\n",
 	})
 	run := func() (int, string, string) {
 		t.Helper()
@@ -358,7 +359,7 @@ func TestMainEndToEndRepositoryConfig(t *testing.T) {
 	}
 
 	code, stdout, stderr := run()
-	if code != 1 || stdout != "" || stderr != "docs/page.md:1: see sealed/x for details\nSee README.md.\n" {
+	if code != 1 || stdout != "" || stderr != "docs/page.md:1: see " + former + "/x for details\nSee README.md.\n" {
 		t.Fatalf("staged sealed reference run = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 

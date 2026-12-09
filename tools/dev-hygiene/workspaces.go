@@ -150,6 +150,7 @@ const (
 	workspaceMarker = ".dev-hygiene-name"
 	// snapshotRefused is jj's stderr warning for a new file over snapshot.max-new-file-size. The exit code is 0.
 	snapshotRefused = "Refused to snapshot"
+	missingWorkingCopyOperation = "Could not read working copy's operation"
 )
 
 // kept is a workspace left in place that needs a human decision. line is its DM text; key names it in the reported set.
@@ -612,11 +613,27 @@ func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches
 			err = errors.Join(err, restore())
 		}
 	}()
-	// The dirty query snapshots first, so unsaved edits are seen; it alone runs without --ignore-working-copy.
-	// A refused snapshot exits 0 with a warning, so stderr is read too.
-	dirty, err := jj(ctx, ws.Root, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")
-	if err != nil {
-		return fmt.Sprintf("check working copy: %v", err), nil
+	// Snapshot before stale recovery, which can overwrite unsaved edits. A refused snapshot exits 0 with a warning.
+	dirty, dirtyErr := jj(ctx, ws.Root, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")
+	if dirtyErr != nil {
+		if strings.Contains(dirty.stderr, "The working copy is stale") {
+			// Updating a stale working copy can overwrite unsnapshotted edits.
+			ws.Clean = false
+			ws.Notes = append(ws.Notes, "dirty", "stale working copy")
+			return "", nil
+		}
+		if !strings.Contains(dirty.stderr, missingWorkingCopyOperation) {
+			return fmt.Sprintf("check working copy: %v", dirtyErr), nil
+		}
+		if _, updErr := jj(ctx, ws.Root, "workspace", "update-stale"); updErr != nil {
+			return fmt.Sprintf("update stale working copy: %v", updErr), nil
+		}
+		ws.Clean = false
+		ws.Notes = append(ws.Notes, "stale working copy recovered")
+		dirty, err = jj(ctx, ws.Root, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")
+		if err != nil {
+			return fmt.Sprintf("check working copy after stale recovery: %v", err), nil
+		}
 	}
 	if strings.TrimSpace(dirty.stdout) != "" {
 		ws.Clean = false

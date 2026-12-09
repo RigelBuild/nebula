@@ -670,7 +670,7 @@ jobs:
           fi
           git push origin "$COMMIT:refs/tags/$TAG"
       # Resume works only through "Re-run failed jobs"; a full re-run fails in plan because the half-done tag has no Release.
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ steps.publish.outputs.tag }}
@@ -685,6 +685,7 @@ jobs:
           if [ -n "$held" ]; then notes="$notes"$'\n\n'"Held (previous asset kept): $held"; fi
           not_built=$(jq -r '.notBuilt | join(", ")' "$RUNNER_TEMP/in/plan/plan.json")
           if [ -n "$not_built" ]; then notes="$notes"$'\n\n'"Not built by CD (no build step for this toolchain): $not_built"; fi
+          printf '%s\n' "$notes" > "$RUNNER_TEMP/release-notes.txt"
           mkdir -p "$RUNNER_TEMP/runtime"
           runtime_files=()
           for rt in cotal-runtime hevy-mcp-runtime; do
@@ -699,31 +700,10 @@ jobs:
             fi
           done
           release_assets=("$RUNNER_TEMP/release-manifest.json" "$RUNNER_TEMP/SHA256SUMS" "${files[@]}" "${runtime_files[@]}")
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber "${release_assets[@]}"
-            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then gh release edit "$TAG" --draft=false; fi
-          else
-            retry_delays=(5 15 45)
-            for attempt in 0 1 2 3; do
-              if [ "$attempt" -gt 0 ]; then
-                sleep "${retry_delays[$((attempt - 1))]}"
-                # A failed create may have succeeded remotely; check before retrying.
-                if gh release view "$TAG" >/dev/null 2>&1; then
-                  gh release upload "$TAG" --clobber "${release_assets[@]}"
-                  if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then gh release edit "$TAG" --draft=false; fi
-                  exit 0
-                fi
-              fi
-              if gh release create "$TAG" --verify-tag --title "$TAG" --notes "$notes" \
-                "${release_assets[@]}"; then
-                exit 0
-              fi
-              if [ "$attempt" -eq 3 ]; then
-                echo "::error::Failed to create GitHub Release $TAG after 4 attempts"
-                exit 1
-              fi
-            done
-          fi
+          publish_args=(publish-release -repository "$GITHUB_REPOSITORY" -tag "$TAG" -commit "$COMMIT" \
+            -title "$TAG" -notes-file "$RUNNER_TEMP/release-notes.txt")
+          for asset in "${release_assets[@]}"; do publish_args+=(-asset "$asset"); done
+          "$RUNNER_TEMP/cd" "${publish_args[@]}"
 
   sync-out:
     name: Sync out (jj-hooks, homebrew-tap)

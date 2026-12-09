@@ -5,16 +5,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 )
 
-var errUsage = errors.New("usage: cd <plan|manifest|guard|publish|release-files|check-asset> [flags]")
+var errUsage = errors.New("usage: cd <plan|manifest|guard|publish|publish-release|release-files|check-asset> [flags]")
 
 func main() {
 	// The process root context: main is the one place a root context is created.
@@ -82,6 +84,36 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		}
 		_, err = fmt.Fprintln(stdout, commit)
 		return err
+	case "publish-release":
+		repository := flags.String("repository", "", "GitHub repository in owner/name form")
+		tag := flags.String("tag", "", "release tag")
+		commit := flags.String("commit", "", "release target commit")
+		title := flags.String("title", "", "release title")
+		notesFile := flags.String("notes-file", "", "release notes file")
+		attempts := flags.Int("attempts", defaultReleaseAttempts, "secondary rate-limit attempts")
+		var assets []string
+		flags.Func("asset", "release asset path (repeatable)", func(value string) error {
+			assets = append(assets, value)
+			return nil
+		})
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 || *repository == "" || *tag == "" || *commit == "" || *title == "" || *notesFile == "" {
+			return errUsage
+		}
+		notes, err := os.ReadFile(*notesFile)
+		if err != nil {
+			return fmt.Errorf("read release notes: %w", err)
+		}
+		notes = bytes.TrimSuffix(notes, []byte("\n"))
+		publisher := releasePublisher{
+			client:      http.DefaultClient,
+			apiURL:      githubAPIURL,
+			token:       os.Getenv("GH_TOKEN"),
+			maxAttempts: *attempts,
+		}
+		return publisher.publish(ctx, *repository, *tag, *commit, *title, string(notes), assets)
 	case "release-files":
 		manifest := flags.String("manifest", manifestFile, "release manifest")
 		assets := flags.String("assets", "", "directory holding the assets")

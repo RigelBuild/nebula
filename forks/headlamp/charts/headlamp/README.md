@@ -44,6 +44,53 @@ $ helm install my-headlamp headlamp/headlamp \
   --set config.oidc.issuerURL=https://your-issuer-url
 ```
 
+For mounted credentials, pass `-oidc-client-id-file` and
+`-oidc-client-secret-file` through `config.extraArgs`, or set their
+`HEADLAMP_CONFIG_OIDC_CLIENT_ID_FILE` and `HEADLAMP_CONFIG_OIDC_CLIENT_SECRET_FILE`
+environment variables. File-backed client IDs also satisfy the Cluster Inventory
+and Cluster API discovery checks; the issuer URL is still required. Remove direct
+credential settings that generate flags when switching to files, because direct
+flags take precedence.
+
+For discovery validation, direct client-ID flags in `config.extraArgs` override
+file-backed IDs and other client-ID settings. The last direct flag wins, including
+an empty value; an empty ID cannot fall back to a credential file and is rejected
+when discovery is enabled.
+
+Discovery flags in `config.extraArgs` also override the chart's enabled settings.
+Validation uses the final issuer and credential-file values, so earlier empty
+values are allowed when a later occurrence replaces them.
+
+Literal `HEADLAMP_CONFIG_ENABLE_CLUSTER_INVENTORY` and
+`HEADLAMP_CONFIG_ENABLE_CLUSTER_API` environment values seed discovery validation;
+generated chart flags and final `extraArgs` take precedence. References such as
+`$(DISCOVERY_ENABLED)` are resolved when their environment value is literal.
+Invalid discovery environment strings behave as false, matching the backend;
+explicit discovery argument values still require a valid boolean.
+
+Environment references in discovery and OIDC arguments are expanded once for
+validation, including references to earlier literal environment entries and
+escaped dollars. Known empty client IDs, issuer URLs, and credential-file paths
+are checked after expansion. Pod-only values defer only the checks that depend
+on them to Headlamp's startup validation rather than guessing their values.
+
+When migrating from a chart-created OIDC Secret, first create a separately managed
+Secret with a different name, such as `headlamp-oidc-files`, containing the credential
+keys. Mount that Secret through `volumes` and `volumeMounts` before switching to file
+flags. Set `config.oidc.secret.create=false`, clear the direct credential settings,
+and disable `config.oidc.externalSecret.enabled` if it was generating direct flags.
+Do not use the old chart-managed Secret as the mounted source: removing its values
+can remove its credential keys, and disabling its creation can delete it on upgrade.
+
+If disabling `config.oidc.externalSecret.enabled`, migrate the issuer URL as well,
+for example to `config.oidc.issuerURL` or `HEADLAMP_CONFIG_OIDC_IDP_ISSUER_URL`.
+Preserve any required scopes, callback URL, validator settings, and other OIDC
+options; credential files supply only the client ID and secret.
+
+Credential files are read only at startup. Restart Headlamp pods after rotating
+credentials; updating Kubernetes Secret or CSI-mounted files alone does not
+reload the credentials used for sign-in and token refresh.
+
 ### Installation with Ingress
 ```console
 $ helm install my-headlamp headlamp/headlamp \
@@ -66,50 +113,150 @@ $ helm upgrade my-headlamp headlamp/headlamp \
   --set image.tag=v<appVersion>
 ```
 
-### Installation with Cluster Inventory
+### ServiceAccount permissions and migration
 
-> **Warning**
-> Cluster Inventory support in Headlamp is alpha/experimental and disabled by
-> default. The upstream Cluster Inventory API is currently `v1alpha1` and this
-> integration uses the `v0.1.x` API, so fields and behavior may change.
+New installations do not create a `ClusterRoleBinding` by default. Normal
+Headlamp requests use each user's Kubernetes credentials, so the pod's
+ServiceAccount should be granted only permissions required by server-side
+features:
 
-```console
-$ helm install my-headlamp headlamp/headlamp \
-  --namespace kube-system \
-  --values cluster-inventory-values.yaml
-```
+- Namespace discovery (`-enable-namespace-discovery`) needs `list` on
+  cluster-scoped `namespaces`.
+- Cluster Inventory discovery needs `get`, `list`, and `watch` on
+  `clusterprofiles` in `multicluster.x-k8s.io` in each configured namespace.
+- Cluster API discovery needs `get`, `list`, and `watch` on `clusters` in
+  `cluster.x-k8s.io` and on core `secrets` in each configured namespace.
 
-`cluster-inventory-values.yaml`:
+These resources are read by the server. Requests for Kubernetes objects in the
+UI continue to use each user's token and are authorized with that user's RBAC.
+Choose namespaced permissions where possible, including `RoleBinding`s managed
+outside this chart.
+
+To bind an existing reviewed `ClusterRole` cluster-wide, explicitly opt in:
 
 ```yaml
-config:
-  clusterInventory:
-    enabled: true
-    accessProvidersConfig:
-      providers:
-        - name: secretreader
-          execConfig:
-            apiVersion: client.authentication.k8s.io/v1
-            command: /access-plugins/secretreader/bin/secretreader-plugin
-            interactiveMode: Never
-            provideClusterInfo: true
-        - name: kubeconfig-secretreader
-          execConfig:
-            apiVersion: client.authentication.k8s.io/v1
-            command: /access-plugins/kubeconfig-secretreader/bin/kubeconfig-secretreader-plugin
-            interactiveMode: Never
-            provideClusterInfo: true
-    plugins:
-      - name: secretreader
-        image: registry.k8s.io/cluster-inventory-api/secretreader:v0.1.3@sha256:ec3090dc166aa2b42fb35d714d161c417d8b27bbc463404c8f615f5f4c610a1d
-        mountPath: /access-plugins/secretreader
-      - name: kubeconfig-secretreader
-        image: registry.k8s.io/cluster-inventory-api/kubeconfig-secretreader:v0.1.3@sha256:b92966cc6e4ac78002a63862921022a71d54956826f6e4febcb7247495eb98c0
-        mountPath: /access-plugins/kubeconfig-secretreader
+clusterRoleBinding:
+  create: true
+  clusterRoleName: headlamp-server
 ```
 
-`plugins[]` mounts Cluster Inventory access provider binaries as Kubernetes
-`image` volumes; it is not for Headlamp UI plugins.
+This chart creates the binding, not the referenced role. Operators intentionally
+using the pod's ServiceAccount for broader access can set `clusterRoleName:
+cluster-admin`, but this makes every user who can use the ServiceAccount-backed
+mode share that permission. In particular, `config.unsafeUseServiceAccountToken`
+is not a substitute for per-user authentication in multi-user deployments.
+
+> **Compatibility and release note:** `clusterRoleBinding.create` is `null` by
+> default. A fresh install creates no binding. During a Helm upgrade, Helm's live
+> cluster lookup preserves an existing chart binding and its role reference.
+> This prevents ordinary upgrades from removing or changing existing
+> permissions. The `true` and `false` values always opt in or out explicitly.
+> A legacy release whose generated name now belongs to another Helm release
+> fails closed because Helm's previous manifest may still contain that name.
+
+Automatic preservation is safe only while the live binding still grants the
+chart's current ServiceAccount. If its name or namespace changes, the upgrade
+fails rather than leaving `cluster-admin` attached to an old ServiceAccount.
+Changing `fullnameOverride` or the release namespace similarly requires an
+explicit decision because the previous live Deployment and binding cannot be
+correlated safely. Set `create=true` to bind the new identity explicitly, or
+`create=false` when removing chart-managed permissions.
+
+When a legacy release stores an explicit boolean, `--reuse-values` retains
+that value and discards a null override during coalescing. Use
+`--reset-then-reuse-values` to retain other release settings while adopting
+the new chart's automatic preservation default:
+
+```console
+$ helm upgrade my-headlamp headlamp/headlamp \
+  --namespace kube-system \
+  --reset-then-reuse-values \
+  --set-json clusterRoleBinding.create=null
+```
+
+Kubernetes treats a binding's `roleRef` as immutable. Migrating an existing
+binding to a different role therefore requires two upgrades: first explicitly
+remove the old binding, then create a binding to the reviewed role.
+
+1. Inspect the existing binding, its Helm ownership, subject, and role reference:
+
+```console
+$ helm get manifest my-headlamp --namespace kube-system |
+  grep -A20 'kind: ClusterRoleBinding'
+$ kubectl get clusterrolebinding <binding-name> -o yaml
+```
+
+2. Determine which workflows need the binding and create the scoped role or
+   namespaced bindings they require. The role should not already be broader than
+   the documented feature permissions.
+
+3. Remove the old binding explicitly:
+
+```console
+$ helm upgrade my-headlamp headlamp/headlamp \
+  --namespace kube-system \
+  --reuse-values \
+  --set clusterRoleBinding.create=false
+```
+
+Verify that the chart-generated binding is absent:
+
+```console
+$ kubectl get clusterrolebinding <binding-name>
+```
+
+This command must return `NotFound`; the ServiceAccount and the shared
+`cluster-admin` ClusterRole remain.
+
+4. Create the scoped binding in a separate upgrade:
+
+```console
+$ helm upgrade my-headlamp headlamp/headlamp \
+  --namespace kube-system \
+  --reuse-values \
+  --set clusterRoleBinding.create=true \
+  --set clusterRoleBinding.clusterRoleName=headlamp-server
+```
+
+5. Keep `create=false` in release values when no binding is wanted. A later
+   explicit `true` is the only way to recreate it.
+
+A binding annotated with `helm.sh/resource-policy: keep` is intentionally
+retained by Helm. Orphaned resources can also remain after interrupted or
+unmanaged changes.
+
+GitOps controllers that run Helm upgrades can use the same live lookup. Before
+upgrading with a controller that renders manifests without cluster lookup, pin
+`clusterRoleBinding.create: true`. Then perform the two-step migration above and
+persist the final explicit `true` with a scoped role, or `false`, in desired
+state. Do not rely on the chart's automatic `null` value in render-only GitOps
+workflows.
+
+Previews that render an upgrade without reading the cluster also cannot use
+the automatic value. With `clusterRoleBinding.create` unset, a client-side
+`helm upgrade --dry-run` (the default dry-run mode), `helm diff upgrade`, or
+`helmfile diff` fails with `Cannot resolve the previous Deployment for Helm
+release`. Preview with server-side lookups instead, or pin
+`clusterRoleBinding.create` explicitly:
+
+```console
+$ helm upgrade my-headlamp headlamp/headlamp --namespace kube-system --dry-run=server
+$ helm diff upgrade my-headlamp headlamp/headlamp --namespace kube-system --dry-run=server
+```
+
+`helm diff` supports `--dry-run=server` from helm-diff 3.9.0.
+
+Use `<fullname>-admin` as the generated binding name, and prefer the exact name
+from the rendered manifest or `kubectl get clusterrolebinding -l
+app.kubernetes.io/instance=<release>` over guessing it from the release name.
+
+Before manually deleting a retained or orphaned binding, verify all of the
+following match the release: the Helm ownership annotations
+`meta.helm.sh/release-name` and `meta.helm.sh/release-namespace`, the
+`app.kubernetes.io/instance` label, the ServiceAccount name and namespace, and
+the intended role reference. Delete only that exact `ClusterRoleBinding`. Never
+delete the shared `cluster-admin` `ClusterRole`, the Headlamp `ServiceAccount`,
+or an unrelated binding when cleaning up.
 
 ## Configuration
 
@@ -139,12 +286,13 @@ config:
 | config.nodeShellImage | string | `""`               | Default image to use when creating node shell pods                         |
 | config.nodeShellNamespace | string | `""`            | Default namespace to use when creating node shell pods                      |
 | config.clusterInventory.enabled | bool | `false` | Enable experimental/alpha Cluster Inventory discovery |
-| config.clusterInventory.accessProvidersConfig | object | `{}` | Experimental/alpha Cluster Inventory access providers config. Required when Cluster Inventory is enabled |
-| config.clusterInventory.plugins | list | `[]` | Kubernetes image volumes that provide experimental/alpha Cluster Inventory access provider binaries |
 | config.clusterInventory.labelSelector | string | `"!headlamp.dev/ignore"` | Kubernetes label selector used to filter experimental/alpha ClusterProfile resources |
 | config.clusterInventory.namespaces | list | `[]` | Namespaces watched for experimental/alpha ClusterProfile resources. Empty uses the Headlamp pod namespace for in-cluster roots and the kubeconfig context namespace for kubeconfig roots; `["*"]` watches all and requires equivalent cluster-wide RBAC permissions |
 | config.clusterInventory.rootReconcileInterval | string | `""` | Override the experimental/alpha Cluster Inventory root reconcile interval. Empty uses the Headlamp default |
 | config.clusterInventory.noCRDCacheTTL | string | `""` | Override the experimental/alpha Cluster Inventory no-CRD cache TTL. Empty uses the Headlamp default |
+| config.clusterAPI.enabled | bool | `false` | Enable Cluster API v1beta2 discovery with per-user OIDC |
+| config.clusterAPI.labelSelector | string | `"!headlamp.dev/ignore"` | Select Cluster API Cluster resources |
+| config.clusterAPI.namespaces | list | `[]` | Management namespaces; empty uses each root default, `["*"]` watches all |
 | config.extraArgs   | array  | `[]`                  | Additional arguments for Headlamp server                                  |
 | config.tlsCertPath | string | `""`                  | Certificate for serving TLS                                               |
 | config.tlsKeyPath  | string | `""`                  | Key for serving TLS                                                       |
@@ -164,6 +312,8 @@ volume or volume mount.
 | config.oidc.scopes | string | `""` | OIDC scopes to be used |
 | config.oidc.usePKCE | bool | `false` | Use PKCE (Proof Key for Code Exchange) for enhanced security in OIDC flow |
 | config.oidc.useCookie | bool | `false` | Enable using OIDC cookie for authentication outside of cluster |
+| config.oidc.autoLogin | bool | `false` | Enable automatic redirect to the OIDC provider |
+| config.oidc.useTokenBroadcast | bool | `false` | After a login, also set the auth cookie for other kubeconfig contexts with the same issuer URL and client ID. Also applies with `externalSecret` |
 | config.oidc.secret.create | bool | `true` | Create OIDC secret using provided values |
 | config.oidc.secret.name | string | `"oidc"` | Name of the OIDC secret |
 | config.oidc.externalSecret.enabled | bool | `false` | Enable using external secret for OIDC |
@@ -180,6 +330,7 @@ config:
     clientSecret: "your-client-secret"
     issuerURL: "https://your-issuer"
     scopes: "openid profile email"
+    autoLogin: true
     meUserInfoURL: "https://headlamp.example.com/oauth2/userinfo"
 ```
 
@@ -210,42 +361,57 @@ config:
 > default. The upstream Cluster Inventory API is currently `v1alpha1` and this
 > integration uses the `v0.1.x` API, so fields and behavior may change.
 
-When `config.clusterInventory.enabled` is true, the chart creates a provider
-ConfigMap, makes it available read-only at `/etc/cluster-inventory/config.json`,
-and adds the Headlamp Cluster Inventory flags automatically.
+When `config.clusterInventory.enabled` is true, every discovered cluster uses
+Headlamp's configured OIDC login. Its Kubernetes API server validates each
+user's token and applies that user's RBAC. The chart requires an OIDC client ID
+and issuer, supplied through `config.oidc`, the existing OIDC environment
+variables, or `config.oidc.externalSecret`.
 
 ```yaml
 config:
+  oidc:
+    clientID: headlamp
+    clientSecret: your-client-secret
+    issuerURL: https://idp.example.com
+    scopes: profile,email,offline_access
   clusterInventory:
     enabled: true
-    accessProvidersConfig:
-      providers:
-        - name: secretreader
-          execConfig:
-            apiVersion: client.authentication.k8s.io/v1
-            command: /access-plugins/secretreader/bin/secretreader-plugin
-            interactiveMode: Never
-            provideClusterInfo: true
-        - name: kubeconfig-secretreader
-          execConfig:
-            apiVersion: client.authentication.k8s.io/v1
-            command: /access-plugins/kubeconfig-secretreader/bin/kubeconfig-secretreader-plugin
-            interactiveMode: Never
-            provideClusterInfo: true
-    plugins:
-      - name: secretreader
-        image: registry.k8s.io/cluster-inventory-api/secretreader:v0.1.3@sha256:ec3090dc166aa2b42fb35d714d161c417d8b27bbc463404c8f615f5f4c610a1d
-        mountPath: /access-plugins/secretreader
-      - name: kubeconfig-secretreader
-        image: registry.k8s.io/cluster-inventory-api/kubeconfig-secretreader:v0.1.3@sha256:b92966cc6e4ac78002a63862921022a71d54956826f6e4febcb7247495eb98c0
-        mountPath: /access-plugins/kubeconfig-secretreader
+    namespaces:
+      - inventory-team-a
 ```
 
-`plugins[]` is for Cluster Inventory access provider binaries, not Headlamp UI
-plugins. Each entry renders as a Kubernetes `image` volume and is mounted
-read-only into the Headlamp container. If an access provider `execConfig.command`
-is configured, the command must be under one of the absolute
-`plugins[].mountPath` values.
+The pod's service account reads ClusterProfiles; it is not used to authenticate
+user requests to discovered clusters. Each valid access-provider entry becomes a
+separate selectable connection with `-<access-provider-name>` appended to its name.
+Invalid entries are excluded independently. All discovered API servers must trust
+the configured OIDC issuer and client.
+
+The chart no longer creates a provider ConfigMap or mounts access-provider
+binaries. It ignores the former defaults `accessProvidersConfig: {}` and
+`plugins: []` and rejects nonempty settings under either key. Headlamp UI plugins
+configured elsewhere are independent of Cluster Inventory.
+
+### Cluster API discovery
+
+Enable `config.clusterAPI.enabled` to discover `cluster.x-k8s.io/v1beta2` Clusters.
+The adapter reads each Cluster's standard `<cluster>-kubeconfig` Secret for
+connection and TLS settings, then uses the same OIDC kubeconfig loader as Cluster
+Inventory. Credentials in the Secret are not used for workload access.
+
+```yaml
+config:
+  clusterAPI:
+    enabled: true
+    namespaces:
+      - workload-team-a
+```
+
+The OIDC settings above are required. The Headlamp service account needs
+`get`, `list`, and `watch` permissions on Cluster API `clusters` and core `secrets`
+in the selected namespaces. `config.clusterAPI.labelSelector` defaults to
+`!headlamp.dev/ignore`. With empty `namespaces`, discovery uses the pod namespace
+in-cluster or the management kubeconfig context's namespace outside a cluster.
+Use `["*"]` only when discovery has equivalent cluster-wide permissions.
 
 ### Deployment Configuration
 
@@ -261,6 +427,10 @@ is configured, the command must be under one of the absolute
 | fullnameOverride | string | `""` | Override the full name of the chart |
 | namespaceOverride | string | `""` | Override the deployment namespace; defaults to .Release.Namespace |
 | initContainers | list | `[]` | Init containers to run before main container |
+| extraContainers | list | `[]` | Optional list of extra containers to run alongside the main container |
+| deploymentLabels | object | `{}` | Labels to add to the deployment, supports templated values. |
+| deploymentAnnotations | object | `{}` | Annotations to add to the deployment |
+| extraManifests | list | `[]` | Additional templated Kubernetes manifests to deploy as nested YAML |
 
 ### Security Configuration
 
@@ -270,8 +440,8 @@ is configured, the command must be under one of the absolute
 | serviceAccount.create | bool | `true` | Create service account |
 | serviceAccount.name | string | `""` | Service account name |
 | serviceAccount.annotations | object | `{}` | Service account annotations |
-| clusterRoleBinding.create | bool | `true` | Create cluster role binding |
-| clusterRoleBinding.clusterRoleName | string | `"cluster-admin"` | Kubernetes ClusterRole name |
+| clusterRoleBinding.create | bool or null | `null` | `null` creates no binding on install and preserves an existing binding on Helm upgrade; set explicitly to `true` or `false` |
+| clusterRoleBinding.clusterRoleName | string | `"cluster-admin"` | Existing ClusterRole to bind when `create` is `true` |
 | clusterRoleBinding.annotations | object | `{}` | Cluster role binding annotations |
 | hostUsers | bool | `true` | Run in host uid namespace |
 | podSecurityContext | object | `{}` | Pod security context (e.g., fsGroup: 2000) |
@@ -292,7 +462,7 @@ NOTE: for `hostUsers=false` user namespaces must be supported. See: https://kube
 | persistentVolumeClaim.annotations | object | `{}` | PVC annotations |
 | persistentVolumeClaim.size | string | `""` | PVC size (required if enabled) |
 | persistentVolumeClaim.storageClassName | string | `""` | Storage class name |
-| persistentVolumeClaim.accessModes | list | `[]` | PVC access modes |
+| persistentVolumeClaim.accessModes | list | `[]` | PVC access modes (required if enabled) |
 | persistentVolumeClaim.selector | object | `{}` | PVC selector |
 | persistentVolumeClaim.volumeMode | string | `""` | PVC volume mode |
 | volumeMounts | list | `[]` | Container volume mounts |
@@ -361,6 +531,33 @@ ingress:
     - secretName: headlamp-tls
       hosts:
         - headlamp.example.com
+```
+
+The Ingress annotations and host name can use templated values; for example:
+
+Example ingress configuration:
+```yaml
+global:
+  ingress:
+    hostAlias: headlamp-alias.example.com
+    host: headlamp.example.com
+ingress:
+  enabled: true
+  annotations:
+    kubernetes.io/tls-acme: "true"
+    example.com/alias: '{{ .Values.global.ingress.hostAlias }}'
+  labels:
+    app.kubernetes.io/part-of: traefik
+    environment: prod
+  hosts:
+    - host: '{{ .Values.global.ingress.host }}'
+      paths:
+        - path: /
+          type: ImplementationSpecific
+  tls:
+    - secretName: headlamp-tls
+      hosts:
+        - '{{ .Values.global.ingress.host }}'
 ```
 
 Each path under `ingress.hosts[].paths[]` may optionally specify
@@ -438,7 +635,9 @@ httpRoute:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| probes.scheme | string | `"HTTP"` | Scheme for liveness/readiness probes (HTTP or HTTPS). Set to HTTPS when TLS is enabled at the backend. |
+| probes.scheme | string | `"HTTP"` | Scheme for the default liveness/readiness HTTP probes. Set to HTTPS when TLS is enabled at the backend. |
+| probes.livenessProbe.custom | object | `{}` | Complete Kubernetes liveness probe; when nonempty, replaces the default HTTP probe and its settings. |
+| probes.readinessProbe.custom | object | `{}` | Complete Kubernetes readiness probe; when nonempty, replaces the default HTTP probe and its settings. |
 | probes.livenessProbe.initialDelaySeconds | int | `0` | Initial delay before liveness probe starts |
 | probes.livenessProbe.periodSeconds | int | `10` | Period between liveness checks |
 | probes.livenessProbe.timeoutSeconds | int | `1` | Timeout for liveness probe |
@@ -450,7 +649,35 @@ httpRoute:
 | probes.readinessProbe.successThreshold | int | `1` | Minimum consecutive successes |
 | probes.readinessProbe.failureThreshold | int | `3` | Minimum consecutive failures |
 
-When using TLS termination at the backend server, you must set `probes.scheme` to `HTTPS`:
+By default, both probes use HTTP against the chart's `http` port and
+`config.baseURL`. Set either `custom` value to a complete Kubernetes probe to
+use a different handler (such as `exec`, `httpGet`, `tcpSocket`, or `grpc`). A
+nonempty override replaces that probe completely: `probes.scheme` and the
+other settings for that probe are ignored. Kubernetes defaults apply to any
+omitted timing fields, and a custom liveness probe's `successThreshold` must
+be 1.
+
+For example, if Headlamp is configured to listen on container loopback port
+4467 behind an authentication proxy, an exec probe can check the backend without
+exposing an unauthenticated network endpoint. Verify the configured executable
+exists in your chosen image:
+
+```yaml
+probes:
+  livenessProbe:
+    custom:
+      exec:
+        command: ["/usr/bin/wget", "-q", "--spider", "-T", "3", "http://127.0.0.1:4467/"]
+      timeoutSeconds: 5
+  readinessProbe:
+    custom:
+      exec:
+        command: ["/usr/bin/wget", "-q", "--spider", "-T", "3", "http://127.0.0.1:4467/"]
+      timeoutSeconds: 5
+```
+
+When using TLS termination at the backend server, set `probes.scheme` to
+`HTTPS` for the default HTTP probes:
 
 ```yaml
 config:
@@ -482,6 +709,7 @@ volumeMounts:
 | topologySpreadConstraints | list | `[]` | Topology spread constraints for pod assignment |
 | podAnnotations | object | `{}` | Pod annotations |
 | podLabels | object | `{}` | Pod labels |
+| priorityClassName | string | `""` | Pod priority class name |
 | env | list | `[]` | Additional environment variables |
 
 Example resource configuration:

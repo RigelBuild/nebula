@@ -6,31 +6,11 @@ metadata:
   name: headlamp
   namespace: default
   labels:
-    helm.sh/chart: headlamp-0.45.0
+    helm.sh/chart: headlamp-0.46.0
     app.kubernetes.io/name: headlamp
     app.kubernetes.io/instance: headlamp
-    app.kubernetes.io/version: "0.45.0"
+    app.kubernetes.io/version: "0.46.0"
     app.kubernetes.io/managed-by: Helm
----
-# Source: headlamp/templates/clusterrolebinding.yaml
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: headlamp-admin
-  labels:
-    helm.sh/chart: headlamp-0.45.0
-    app.kubernetes.io/name: headlamp
-    app.kubernetes.io/instance: headlamp
-    app.kubernetes.io/version: "0.45.0"
-    app.kubernetes.io/managed-by: Helm
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: cluster-admin
-subjects:
-- kind: ServiceAccount
-  name: headlamp
-  namespace: default
 ---
 # Source: headlamp/templates/service.yaml
 apiVersion: v1
@@ -39,10 +19,10 @@ metadata:
   name: headlamp
   namespace: default
   labels:
-    helm.sh/chart: headlamp-0.45.0
+    helm.sh/chart: headlamp-0.46.0
     app.kubernetes.io/name: headlamp
     app.kubernetes.io/instance: headlamp
-    app.kubernetes.io/version: "0.45.0"
+    app.kubernetes.io/version: "0.46.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   type: ClusterIP
@@ -66,11 +46,13 @@ metadata:
   name: headlamp
   namespace: default
   labels:
-    helm.sh/chart: headlamp-0.45.0
+    helm.sh/chart: headlamp-0.46.0
     app.kubernetes.io/name: headlamp
     app.kubernetes.io/instance: headlamp
-    app.kubernetes.io/version: "0.45.0"
+    app.kubernetes.io/version: "0.46.0"
     app.kubernetes.io/managed-by: Helm
+  annotations:
+    headlamp.dev/cluster-role-binding-managed: "false"
 spec:
   replicas: 1
   selector:
@@ -95,18 +77,18 @@ spec:
             runAsGroup: 101
             runAsNonRoot: true
             runAsUser: 100
-          image: "ghcr.io/headlamp-k8s/headlamp:v0.45.0"
+          image: "ghcr.io/headlamp-k8s/headlamp:v0.46.0"
           imagePullPolicy: IfNotPresent
           
           env:
             - name: OIDC_CLIENT_ID
-              value: testClientId
+              value: "testClientId"
             - name: OIDC_CLIENT_SECRET
-              value: testClientSecret
+              value: "testClientSecret"
             - name: OIDC_ISSUER_URL
-              value: testIssuerURL
+              value: "testIssuerURL"
             - name: OIDC_SCOPES
-              value: testScope
+              value: "testScope"
             - name: OIDC_USE_PKCE
               value: "true"
           args:

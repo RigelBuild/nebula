@@ -1,5 +1,5 @@
 # Build the plugin
-FROM node:22@sha256:0557ac14e0d45d02ed563067b82856ca5e7aa3437fa28d98d4350ea9c3d9494a as builder
+FROM node:22@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8a61eaccc24844 as builder
 
 # Set the working directory
 WORKDIR /headlamp-plugins
@@ -13,6 +13,8 @@ COPY ./plugins/headlamp-plugin /headlamp-plugins/headlamp-plugin
 # Install dependencies.
 # We are doing so that we can use the local binary to build
 # the example plugin.
+# INSTALL_JOBS limits how many plugins install in parallel (default: the number of CPUs).
+ARG INSTALL_JOBS
 RUN chmod +x /headlamp-plugins/headlamp-plugin/install-dependencies.sh && /headlamp-plugins/headlamp-plugin/install-dependencies.sh
 
 # Create a build directory
@@ -25,7 +27,7 @@ RUN find /headlamp-plugins -mindepth 1 -maxdepth 1 -type d ! -name "headlamp-plu
 RUN find /headlamp-plugins -mindepth 1 -maxdepth 1 -type d ! -name "headlamp-plugin" -exec ./headlamp-plugin/bin/headlamp-plugin.js extract {} /headlamp-plugins/build \;
 
 # Create the final image
-FROM alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Copy the built plugin files from the first stage to /plugins directory
 COPY --from=builder /headlamp-plugins/build/ /plugins/

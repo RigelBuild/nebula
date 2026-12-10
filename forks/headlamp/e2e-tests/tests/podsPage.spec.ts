@@ -145,41 +145,48 @@ test('changes column visibility with the keyboard', async ({ page }) => {
   );
 });
 
-test('multi tab create delete pod', async ({ browser }) => {
-  // This test may be slow to create and delete a pod
-  test.setTimeout(60000);
-  const name = 'examplepodlol';
+test('recovers from a corrected config error on scheduled refetch', async ({ page }) => {
+  let allowRecovery = false;
+  let lastConfigRequestAt = 0;
+  let recoveryStatus: number | undefined;
+  await page.route('**/config', async route => {
+    lastConfigRequestAt = Date.now();
+    if (!allowRecovery) {
+      await route.fulfill({ status: 403, json: { message: 'config is invalid' } });
+      return;
+    }
 
-  const instance1 = await browser.newContext();
-  const page1 = await instance1.newPage();
-  const window1 = new HeadlampPage(page1);
-  await window1.navigateToCluster('test', process.env.HEADLAMP_TEST_TOKEN);
+    const response = await route.fetch();
+    recoveryStatus = response.status();
+    await route.fulfill({ response });
+  });
 
-  const page2 = await instance1.newPage();
-  const window2 = new HeadlampPage(page2);
-  await window2.navigateTopage('/c/test/pods', /Pods/);
-  await window1.navigateTopage('/c/test/pods', /Pods/);
+  await page.goto('/');
+  await expect.poll(() => lastConfigRequestAt).toBeGreaterThan(0);
+  await expect.poll(() => Date.now() - lastConfigRequestAt).toBeGreaterThan(750);
+  allowRecovery = true;
 
-  // if no pod permission, return
-  const content1 = await page1.content();
-  const content2 = await page2.content();
-  if (
-    !content1.includes('Pods') ||
-    !content1.includes('href="/c/test/pods') ||
-    !content2.includes('Pods') ||
-    !content2.includes('href="/c/test/pods')
-  ) {
-    return;
-  }
+  const testCluster = page.locator('table tbody tr td a[href="/c/test/"]');
+  const test2Cluster = page.locator('table tbody tr td a[href="/c/test2/"]');
+  const recoveredDuringRetryWindow = await testCluster
+    .waitFor({ state: 'visible', timeout: 3000 })
+    .then(
+      () => true,
+      () => false
+    );
+  expect(recoveredDuringRetryWindow).toBe(false);
+  expect(recoveryStatus).toBeUndefined();
 
-  const realtimeUpdate1 = new podsPage(page1);
-  const realtimeUpdate2 = new podsPage(page2);
-
-  await realtimeUpdate1.createPod(name);
-  await realtimeUpdate2.confirmPodCreation(name);
+  await expect.poll(() => recoveryStatus, { timeout: 15_000 }).toBe(200);
+  await expect(testCluster).toBeVisible();
+  await expect(testCluster.getByText('test', { exact: true })).toBeVisible();
+  await expect(test2Cluster).toBeVisible();
+  await expect(test2Cluster.getByText('test2', { exact: true })).toBeVisible();
 });
 
-test('removes a pod from the list when it is deleted with kubectl', async ({ page }) => {
+test('creates a pod from YAML and every open tab follows it until kubectl deletes it', async ({
+  page,
+}) => {
   test.setTimeout(90000);
   const name = `headlamp-watch-${Date.now()}`;
   const tempDirectory = await mkdtemp(join(tmpdir(), 'headlamp-e2e-'));
@@ -188,25 +195,62 @@ test('removes a pod from the list when it is deleted with kubectl', async ({ pag
   try {
     const { stdout } = await execFileAsync('kind', ['get', 'kubeconfig', '--name', 'test']);
     await writeFile(kubeconfig, stdout);
-    await kubectl(
-      kubeconfig,
-      '--namespace=default',
-      'run',
-      name,
-      '--image=registry.k8s.io/pause:3.10',
-      '--restart=Never'
-    );
 
     const headlampPage = new HeadlampPage(page);
     await headlampPage.navigateToCluster('test', process.env.HEADLAMP_TEST_TOKEN);
     await headlampPage.navigateTopage('/c/test/pods', /Pods/);
+    // A second tab in the same browser session must receive the same live updates.
+    const secondTab = await page.context().newPage();
+    await new HeadlampPage(secondTab).navigateTopage('/c/test/pods', /Pods/);
 
-    const podLink = page.getByRole('link', { name, exact: true });
-    await expect(podLink).toBeVisible({ timeout: 15000 });
+    // Both lists are open before the pod exists, so the second tab can only show it through
+    // live updates.
+    const podLinks = [page, secondTab].map(tab => tab.getByRole('link', { name, exact: true }));
+    for (const podLink of podLinks) {
+      await expect(podLink.page().getByRole('table')).toBeVisible();
+      await expect(podLink).toHaveCount(0);
+    }
+
+    // Create the pod the way a user pastes a manifest: Create, minimal YAML editor, Apply.
+    const assistantPrompt = page.getByRole('dialog').filter({
+      has: page.getByRole('heading', { name: 'Configure AI Assistant' }),
+    });
+    await page.addLocatorHandler(assistantPrompt, async () => {
+      await assistantPrompt.getByRole('button', { name: 'Dismiss configuration prompt' }).click();
+    });
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByText('Use minimal editor').click();
+    await page
+      .locator('textarea[aria-label="yaml Code"]')
+      .fill(
+        [
+          'apiVersion: v1',
+          'kind: Pod',
+          'metadata:',
+          `  name: ${name}`,
+          '  namespace: default',
+          'spec:',
+          '  containers:',
+          '    - name: main',
+          '      image: registry.k8s.io/pause:3.10',
+        ].join('\n')
+      );
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    // Headlamp waits out a short cancellable delay before applying.
+    await expect(page.getByText(new RegExp(`^Applied ${name}\\.?$`))).toBeVisible({
+      timeout: 15000,
+    });
+
+    for (const podLink of podLinks) {
+      await expect(podLink).toBeVisible({ timeout: 15000 });
+    }
+    await new podsPage(secondTab).a11y();
 
     await kubectl(kubeconfig, '--namespace=default', 'delete', 'pod', name, '--wait=false');
 
-    await expect(podLink).toHaveCount(0, { timeout: 45000 });
+    for (const podLink of podLinks) {
+      await expect(podLink).toHaveCount(0, { timeout: 45000 });
+    }
   } finally {
     await kubectl(
       kubeconfig,
@@ -221,7 +265,7 @@ test('removes a pod from the list when it is deleted with kubectl', async ({ pag
   }
 });
 
-test('warns and preserves edits when a pod is modified externally', async ({ page }) => {
+test('warns and preserves edits when a resource is modified externally', async ({ page }) => {
   test.setTimeout(90000);
   const name = `headlamp-edit-conflict-${Date.now()}`;
   const tempDirectory = await mkdtemp(join(tmpdir(), 'headlamp-e2e-'));
@@ -237,32 +281,30 @@ test('warns and preserves edits when a pod is modified externally', async ({ pag
     await kubectl(
       kubeconfig,
       '--namespace=default',
-      'run',
+      'create',
+      'configmap',
       name,
-      '--image=registry.k8s.io/pause:3.10',
-      '--restart=Never'
+      '--from-literal=initial=value'
+    );
+    await kubectl(
+      kubeconfig,
+      '--namespace=default',
+      'label',
+      'configmap',
+      name,
+      'e2e.headlamp.dev/initial=true'
     );
 
-    const headlampPage = new HeadlampPage(page);
-    await page.goto('/c/test', { waitUntil: 'domcontentloaded' });
-    const needsAuthentication = await Promise.race([
-      page
-        .getByRole('button', { name: 'Authenticate' })
-        .waitFor({ state: 'visible' })
-        .then(() => true),
-      page
-        .getByRole('heading', { name: 'Overview' })
-        .waitFor({ state: 'visible' })
-        .then(() => false),
-    ]);
-    if (needsAuthentication) {
-      await headlampPage.authenticate(process.env.HEADLAMP_TEST_TOKEN);
+    // Clusters that authenticate with a client certificate need no token.
+    const token = process.env.HEADLAMP_TEST_TOKEN;
+    if (token) {
+      await new HeadlampPage(page).setAuthCookie('test', token);
     }
-    await page.goto('/c/test/pods', { waitUntil: 'domcontentloaded' });
+    await page.goto('/c/test/configmaps', { waitUntil: 'domcontentloaded' });
 
-    const podLink = page.getByRole('link', { name, exact: true });
-    await expect(podLink).toBeVisible({ timeout: 15000 });
-    await podLink.click();
+    const configMapLink = page.getByRole('link', { name, exact: true });
+    await expect(configMapLink).toBeVisible({ timeout: 15000 });
+    await configMapLink.click();
 
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByText('Use minimal editor').click();
@@ -281,10 +323,9 @@ test('warns and preserves edits when a pod is modified externally', async ({ pag
       kubeconfig,
       '--namespace=default',
       'label',
-      'pod',
+      'configmap',
       name,
-      `e2e.headlamp.dev/external=${Date.now()}`,
-      '--overwrite'
+      'e2e.headlamp.dev/external=true'
     );
 
     const warningAlert = page.getByRole('alert').filter({
@@ -294,13 +335,62 @@ test('warns and preserves edits when a pod is modified externally', async ({ pag
     await expect(warningAlert).toBeVisible({ timeout: 15000 });
     await expect(warningAlert).toHaveClass(/MuiAlert-standardWarning/);
     await expect(editor).toHaveValue(editedYaml);
+
+    await page.getByRole('button', { name: /undo/i }).click();
+    await page.getByTestId('confirm-button').click();
+    await expect(editor).toHaveValue(/e2e\.headlamp\.dev\/external: 'true'/);
+    await expect(editor).not.toHaveValue(/e2e\.headlamp\.dev\/unsaved/);
+
+    const latestYaml = await editor.inputValue();
+    const postUndoEdit = latestYaml.replace(
+      'metadata:\n',
+      'metadata:\n  annotations:\n    e2e.headlamp.dev/after-undo: "true"\n'
+    );
+    expect(postUndoEdit).not.toBe(latestYaml);
+    await editor.fill(postUndoEdit);
+
+    const saveButton = page.getByRole('button', { name: /save & apply/i });
+    await expect(saveButton).toBeEnabled();
+    const patchRequestPromise = page.waitForRequest(
+      request => request.method() === 'PATCH' && request.url().includes(`/configmaps/${name}`)
+    );
+    await saveButton.click();
+    const patchOperations = (await patchRequestPromise).postDataJSON() as { path: string }[];
+    expect(patchOperations.some(operation => operation.path.startsWith('/metadata/labels'))).toBe(
+      false
+    );
+    await expect(page.getByText(`Applied changes to ${name}.`)).toBeVisible({ timeout: 15000 });
+
+    await expect
+      .poll(async () => {
+        const { stdout } = await execFileAsync('kubectl', [
+          '--kubeconfig',
+          kubeconfig,
+          '--context=kind-test',
+          '--namespace=default',
+          'get',
+          'configmap',
+          name,
+          '-o=json',
+        ]);
+        const metadata = JSON.parse(stdout).metadata;
+        return {
+          acceptedExternalChange: metadata.labels['e2e.headlamp.dev/external'],
+          appliedPostUndoEdit: metadata.annotations?.['e2e.headlamp.dev/after-undo'],
+        };
+      })
+      .toEqual({
+        acceptedExternalChange: 'true',
+        appliedPostUndoEdit: 'true',
+      });
   } finally {
     await kubectl(
       kubeconfig,
       '--namespace=default',
       'delete',
-      'pod',
+      'configmap',
       name,
+      '--wait=false',
       '--ignore-not-found=true'
     )
       .catch(() => undefined)
@@ -330,27 +420,10 @@ test('positions the resource YAML viewer for each viewport size', async ({ page 
       `--from-literal=line100=${hundredColumnValue}`
     );
 
-    await page.goto('/c/test', { waitUntil: 'domcontentloaded' });
-    const needsAuthentication = await Promise.race([
-      page
-        .getByRole('heading', { level: 1, name: 'Authentication' })
-        .waitFor({ state: 'visible' })
-        .then(() => true),
-      page
-        .getByRole('heading', { name: 'Overview' })
-        .waitFor({ state: 'visible' })
-        .then(() => false),
-    ]);
-    if (needsAuthentication) {
-      const useTokenButton = page.getByRole('button', { name: 'Use A Token' });
-      if (await useTokenButton.isVisible()) {
-        await useTokenButton.click();
-      }
-      const token = process.env.HEADLAMP_TEST_TOKEN;
-      expect(token).toBeTruthy();
-      await page.getByRole('textbox', { name: 'ID token' }).fill(token!);
-      await page.getByRole('button', { name: 'Authenticate' }).click();
-      await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    // Clusters that authenticate with a client certificate need no token.
+    const token = process.env.HEADLAMP_TEST_TOKEN;
+    if (token) {
+      await new HeadlampPage(page).setAuthCookie('test', token);
     }
     await page.route(`**/clusters/test/api/v1/namespaces/default/configmaps/${name}`, route =>
       route.abort('failed')
@@ -447,14 +520,8 @@ test('react-hotkey for logs search', async ({ page }) => {
   const podsTable = page.getByRole('table');
   await expect(podsTable).toBeVisible();
 
-  const podLink = podsTable
-    .locator('tbody')
-    .nth(0)
-    .locator('tr')
-    .nth(0)
-    .locator('td')
-    .nth(1)
-    .locator('a');
+  // Tests only create pods outside kube-system, so this pod stays stable under parallel runs.
+  const podLink = podsTable.locator('a[href*="/pods/kube-system/"]').first();
   const podName = await podLink.textContent();
 
   await podLink.click();

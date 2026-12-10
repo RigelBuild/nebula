@@ -16,6 +16,7 @@
 
 import { configureStore } from '@reduxjs/toolkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyBackendThemeConfig } from '../components/App/themeSlice';
 import reducers from '../redux/reducers/reducers';
 
 let activeStore: any;
@@ -34,7 +35,13 @@ vi.mock('../components/resourceMap/sources/definitions/relationIds', () => ({
   BUILT_IN_RELATION_IDS: ['owner', 'owner-reversed', 'pod-configmap'],
 }));
 
-import { registerClusterEmptyState, registerResourceRelationProvider } from './registry';
+import {
+  registerAppBarAction,
+  registerAppTheme,
+  registerClusterEmptyState,
+  registerClusterProviderDeleteHandler,
+  registerResourceRelationProvider,
+} from './registry';
 
 describe('registerResourceRelationProvider', () => {
   let warnSpy: any;
@@ -218,5 +225,204 @@ describe('registerResourceRelationProvider', () => {
     registerClusterEmptyState(emptyState);
 
     expect(activeStore.getState().clusterProvider.clusterEmptyState).toBe(emptyState);
+  });
+
+  it('registers a cluster delete handler', () => {
+    const handler = { owns: () => true, dialog: 'deleteMinikube' };
+
+    registerClusterProviderDeleteHandler(handler);
+
+    expect(activeStore.getState().clusterProvider.deleteHandlers).toEqual([handler]);
+  });
+
+  it.each(['', 'deleteDynamic'])('ignores a cluster delete handler with dialog %j', dialog => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    registerClusterProviderDeleteHandler({ owns: () => true, dialog });
+
+    expect(activeStore.getState().clusterProvider.deleteHandlers).toEqual([]);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Ignoring cluster delete handler')
+    );
+    errorSpy.mockRestore();
+  });
+
+  it.each([undefined, 'minikube'])('ignores a cluster delete handler with owns %j', owns => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    registerClusterProviderDeleteHandler({ owns, dialog: 'deleteMinikube' } as any);
+
+    expect(activeStore.getState().clusterProvider.deleteHandlers).toEqual([]);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Ignoring cluster delete handler')
+    );
+    errorSpy.mockRestore();
+  });
+});
+
+describe('registerAppTheme', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    activeStore = configureStore({ reducer: reducers });
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it.each([undefined, { default: false }])(
+    'registers without selecting when options are %j',
+    options => {
+      const currentTheme = activeStore.getState().theme.name;
+
+      registerAppTheme({ name: 'Product Theme', base: 'light' }, options);
+
+      expect(activeStore.getState().theme.name).toBe(currentTheme);
+      expect(localStorage.headlampThemePreference).toBeUndefined();
+    }
+  );
+
+  it('selects a registered first-run default after backend config loads', () => {
+    registerAppTheme({ name: 'Product Theme', base: 'light' }, { default: true });
+
+    expect(activeStore.getState().theme.name).not.toBe('Product Theme');
+    expect(localStorage.headlampThemePreference).toBeUndefined();
+
+    activeStore.dispatch(applyBackendThemeConfig({}));
+
+    expect(activeStore.getState().theme.name).toBe('Product Theme');
+    expect(localStorage.headlampThemePreference).toBe('Product Theme');
+  });
+
+  it.each(['before', 'after'])(
+    'keeps the first default when config loads %s registration',
+    order => {
+      if (order === 'before') {
+        activeStore.dispatch(applyBackendThemeConfig({}));
+      }
+
+      registerAppTheme({ name: 'First Theme', base: 'light' }, { default: true });
+      registerAppTheme({ name: 'Second Theme', base: 'dark' }, { default: true });
+
+      if (order === 'after') {
+        activeStore.dispatch(applyBackendThemeConfig({}));
+      }
+
+      expect(activeStore.getState().theme.name).toBe('First Theme');
+      expect(activeStore.getState().theme.pluginDefault).toBe('First Theme');
+      expect(localStorage.headlampThemePreference).toBe('First Theme');
+    }
+  );
+
+  it('does not replace a forced theme when registered after config loads', () => {
+    activeStore.dispatch(applyBackendThemeConfig({ forceTheme: 'Corporate Theme' }));
+
+    registerAppTheme({ name: 'Product Theme', base: 'light' }, { default: true });
+
+    expect(activeStore.getState().theme.name).toBe('Corporate Theme');
+    expect(localStorage.headlampThemePreference).toBeUndefined();
+  });
+
+  it('preserves an existing user theme preference', () => {
+    localStorage.setItem('headlampThemePreference', 'Dark');
+    const currentTheme = activeStore.getState().theme.name;
+
+    registerAppTheme({ name: 'Product Theme', base: 'light' }, { default: true });
+
+    expect(activeStore.getState().theme.name).toBe(currentTheme);
+    expect(localStorage.getItem('headlampThemePreference')).toBe('Dark');
+  });
+
+  it('overrides a backend default applied before plugin registration', () => {
+    (window as any).matchMedia = vi.fn((query: string) => ({
+      matches: query === '(prefers-color-scheme: light)',
+    }));
+    activeStore.dispatch(applyBackendThemeConfig({ defaultLightTheme: 'Backend Theme' }));
+
+    registerAppTheme({ name: 'Product Theme', base: 'light' }, { default: true });
+
+    expect(activeStore.getState().theme.name).toBe('Product Theme');
+    expect(localStorage.headlampThemePreference).toBe('Product Theme');
+  });
+
+  it('survives a backend default applied after plugin registration', () => {
+    (window as any).matchMedia = vi.fn((query: string) => ({
+      matches: query === '(prefers-color-scheme: light)',
+    }));
+    registerAppTheme({ name: 'Product Theme', base: 'light' }, { default: true });
+
+    activeStore.dispatch(applyBackendThemeConfig({ defaultLightTheme: 'Backend Theme' }));
+
+    expect(activeStore.getState().theme.name).toBe('Product Theme');
+    expect(localStorage.headlampThemePreference).toBe('Product Theme');
+  });
+});
+
+describe('registerAppBarAction', () => {
+  beforeEach(() => {
+    activeStore = configureStore({ reducer: reducers });
+  });
+
+  const appBar = () => activeStore.getState().actionButtons;
+
+  it('registers a component as an action only', () => {
+    function ConsoleLogger() {
+      return null;
+    }
+
+    registerAppBarAction(ConsoleLogger);
+
+    expect(appBar().appBarActions).toEqual([ConsoleLogger]);
+    expect(appBar().appBarActionsProcessors).toHaveLength(0);
+  });
+
+  it('registers an { id, action } object as an action only', () => {
+    const action = { id: 'my-action', action: null };
+
+    registerAppBarAction(action);
+
+    expect(appBar().appBarActions).toEqual([action]);
+    expect(appBar().appBarActionsProcessors).toHaveLength(0);
+  });
+
+  it('registers a processor function as a processor only', () => {
+    const processor = ({ actions }: { actions: any[] }) => actions;
+
+    registerAppBarAction(processor);
+
+    expect(appBar().appBarActions).toHaveLength(0);
+    expect(appBar().appBarActionsProcessors).toHaveLength(1);
+    expect(appBar().appBarActionsProcessors[0].processor).toBe(processor);
+  });
+
+  it('registers an { id, processor } object as a processor only', () => {
+    const processor = {
+      id: 'my-processor',
+      processor: ({ actions }: { actions: any[] }) => actions,
+    };
+
+    registerAppBarAction(processor);
+
+    expect(appBar().appBarActions).toHaveLength(0);
+    expect(appBar().appBarActionsProcessors).toEqual([processor]);
+  });
+
+  it('does not pass a processor itself in the actions it processes', () => {
+    function ConsoleLogger() {
+      return null;
+    }
+    const seen: any[][] = [];
+    const processor = ({ actions }: { actions: any[] }) => {
+      seen.push(actions);
+      return actions;
+    };
+
+    registerAppBarAction(ConsoleLogger);
+    registerAppBarAction(processor);
+    for (const { processor: run } of appBar().appBarActionsProcessors) {
+      run({ actions: appBar().appBarActions });
+    }
+
+    expect(seen).toEqual([[ConsoleLogger]]);
   });
 });

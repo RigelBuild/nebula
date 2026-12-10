@@ -24,10 +24,16 @@ import Link from '../common/Link';
 import NameValueTable from '../common/NameValueTable';
 import { DetailsGrid } from '../common/Resource';
 import SectionBox from '../common/SectionBox';
-import { GatewayParentRefSection } from './utils';
+import {
+  GatewayParentRefSection,
+  ROUTE_FILTER_CONFIGURATION_WIDTH,
+  ROUTE_FILTER_TYPE_WIDTH,
+  type RouteFilter,
+  RouteFilterConfiguration,
+} from './utils';
 
-function HTTPRouteRuleTable(props: { rule: HTTPRouteRule; namespace?: string }) {
-  const { rule, namespace } = props;
+function HTTPRouteRuleTable(props: { rule: HTTPRouteRule; namespace?: string; cluster?: string }) {
+  const { rule, namespace, cluster } = props;
   const { t } = useTranslation(['glossary', 'translation']);
 
   const mainRows = [
@@ -44,7 +50,13 @@ function HTTPRouteRuleTable(props: { rule: HTTPRouteRule; namespace?: string }) 
     },
     {
       name: t('translation|BackendRefs'),
-      value: <RuleBackendRefs backendRefs={rule?.backendRefs || []} namespace={namespace} />,
+      value: (
+        <RuleBackendRefs
+          backendRefs={rule?.backendRefs || []}
+          namespace={namespace}
+          cluster={cluster}
+        />
+      ),
       valueFullRow: true,
       hide: (rule.backendRefs?.length || 0) === 0,
     },
@@ -53,6 +65,12 @@ function HTTPRouteRuleTable(props: { rule: HTTPRouteRule; namespace?: string }) 
       value: <RuleFilters filters={rule?.filters || []} />,
       valueFullRow: true,
       hide: (rule.filters?.length || 0) === 0,
+    },
+    {
+      name: t('translation|Timeouts'),
+      value: <RuleTimeouts timeouts={rule.timeouts} />,
+      valueFullRow: true,
+      hide: !rule.timeouts?.request && !rule.timeouts?.backendRequest,
     },
   ];
   return <NameValueTable rows={mainRows} />;
@@ -64,10 +82,38 @@ export interface RuleMatchesProps {
       type?: string;
       value: string;
     };
-    headers?: any[];
-    queryParams?: any[];
+    headers?: HTTPMatchCondition[];
+    queryParams?: HTTPMatchCondition[];
     method?: string;
   }[];
+}
+
+/** A header or query parameter match of an HTTPRoute rule match. */
+export interface HTTPMatchCondition {
+  type?: string;
+  name: string;
+  value: string;
+}
+
+/**
+ * The header or query parameter matches of an HTTP route match, one per line as
+ * `name: value`. The match type is shown only when it is not the default `Exact`.
+ */
+function HTTPMatchConditions(props: { conditions?: HTTPMatchCondition[] }) {
+  const { conditions } = props;
+  if (!conditions?.length) {
+    return null;
+  }
+
+  return (
+    <>
+      {conditions.map(({ type, name, value }, index) => (
+        <div key={`${name}-${index}`}>
+          {`${name}: ${value}${type && type !== 'Exact' ? ` (${type})` : ''}`}
+        </div>
+      ))}
+    </>
+  );
 }
 
 export function RuleMatches(props: RuleMatchesProps) {
@@ -90,11 +136,11 @@ export function RuleMatches(props: RuleMatchesProps) {
         },
         {
           label: t('translation|Headers'),
-          getter: (data: any) => data.headers?.length,
+          getter: (data: any) => <HTTPMatchConditions conditions={data.headers} />,
         },
         {
           label: t('translation|Query Parameters'),
-          getter: (data: any) => data.queryParams?.length,
+          getter: (data: any) => <HTTPMatchConditions conditions={data.queryParams} />,
         },
         {
           label: t('translation|Method'),
@@ -106,11 +152,36 @@ export function RuleMatches(props: RuleMatchesProps) {
   );
 }
 
+export interface RuleTimeoutsProps {
+  timeouts?: HTTPRouteRule['timeouts'];
+}
+
+export function RuleTimeouts(props: RuleTimeoutsProps) {
+  const { timeouts } = props;
+  const { t } = useTranslation();
+  if (!timeouts) {
+    return null;
+  }
+
+  return (
+    <InnerTable
+      columns={[
+        {
+          label: t('translation|Request'),
+          getter: (data: NonNullable<HTTPRouteRule['timeouts']>) => data.request || '-',
+        },
+        {
+          label: t('translation|Backend Request'),
+          getter: (data: NonNullable<HTTPRouteRule['timeouts']>) => data.backendRequest || '-',
+        },
+      ]}
+      data={[timeouts]}
+    />
+  );
+}
+
 export interface RuleFiltersProps {
-  filters?: {
-    type: string;
-    [key: string]: any;
-  }[];
+  filters?: RouteFilter[];
 }
 
 export function RuleFilters(props: RuleFiltersProps) {
@@ -125,7 +196,13 @@ export function RuleFilters(props: RuleFiltersProps) {
       columns={[
         {
           label: t('translation|Filter Type'),
-          getter: (data: any) => data.type,
+          getter: (data: RouteFilter) => data.type,
+          gridTemplate: ROUTE_FILTER_TYPE_WIDTH,
+        },
+        {
+          label: t('translation|Configuration'),
+          getter: (data: RouteFilter) => <RouteFilterConfiguration filter={data} />,
+          gridTemplate: ROUTE_FILTER_CONFIGURATION_WIDTH,
         },
       ]}
       data={filters}
@@ -135,6 +212,8 @@ export function RuleFilters(props: RuleFiltersProps) {
 
 export interface RuleBackendRefsProps {
   namespace?: string;
+  /** Cluster of the route, so backend links open in that cluster. */
+  cluster?: string;
   backendRefs?: {
     group?: string;
     kind?: string;
@@ -146,7 +225,7 @@ export interface RuleBackendRefsProps {
 }
 
 export function RuleBackendRefs(props: RuleBackendRefsProps) {
-  const { backendRefs, namespace } = props;
+  const { backendRefs, namespace, cluster } = props;
   const { t } = useTranslation();
   if (!backendRefs) {
     return null;
@@ -161,6 +240,7 @@ export function RuleBackendRefs(props: RuleBackendRefsProps) {
             <Link
               routeName={data.kind?.toLowerCase()}
               params={{ namespace: data?.namespace ?? namespace, name: data.name }}
+              activeCluster={cluster}
             >
               {data.name}
             </Link>
@@ -226,7 +306,12 @@ export default function HTTPRouteDetails(props: {
                   <EmptyContent>{t('No data')}</EmptyContent>
                 ) : (
                   item.rules.map((rule: HTTPRouteRule, index: any) => (
-                    <HTTPRouteRuleTable rule={rule} key={index} namespace={namespace} />
+                    <HTTPRouteRuleTable
+                      rule={rule}
+                      key={index}
+                      namespace={namespace}
+                      cluster={item.cluster ?? cluster}
+                    />
                   ))
                 )}
               </SectionBox>

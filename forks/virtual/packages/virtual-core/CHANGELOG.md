@@ -1,5 +1,91 @@
 # @tanstack/virtual-core
 
+## 3.20.0
+
+### Minor Changes
+
+- [#1431](https://github.com/TanStack/virtual/pull/1431) [`c46d55f`](https://github.com/TanStack/virtual/commit/c46d55f6f0dec37e8c37dda2554fddaa20619a82) - Add an `onSettled` option to `scrollToOffset`, `scrollToIndex`, `scrollBy` and `scrollToEnd`. It is called once when that command is over, with `true` when the virtualizer arrived at the target and `false` when the user scrolled, another command replaced it, `cancelScroll()` was called, the scroll element went away or the target was never reached.
+
+  A `scrollToEnd` made on an empty list now goes to the end of rows that arrive before it is over, where it used to stay at the top. A scroll command started from `onChange` during another command's final write is no longer dropped along with it.
+
+  The Marko tags pass it through, accept it on `scrollToEnd`, and report `false` for a command issued before the virtualizer exists.
+
+### Patch Changes
+
+- [#1396](https://github.com/TanStack/virtual/pull/1396) [`7f660bb`](https://github.com/TanStack/virtual/commit/7f660bb651f875005b43dc2fa5b8dd4d46d808f8) - Keep the reading anchor when only `paddingStart` changes under `anchorTo: 'end'`. Content above the items living in the padding (for example a chat's "load earlier messages" header) no longer shifts the reader's rows when its own height changes.
+
+- [#1397](https://github.com/TanStack/virtual/pull/1397) [`b1c8aec`](https://github.com/TanStack/virtual/commit/b1c8aecbf01c276c740cd4868d9667995662181b) - Fix two corrections that the browser clamps without a scroll event leaving `scrollOffset` wrong:
+  - A correction past the top. The recorded write now matches the clamp, as `scrollOffset` already did, and so does an offset command's target, so a command in flight is no longer left waiting for a scroll event that will not come or for a position below 0.
+  - A correction on a list that fits its viewport, where the only position is 0. `scrollOffset` used to keep the clamped target until an unrelated scroll event. It is now set to 0 once the sizer is committed, with a notify, and a later command to 0 no longer waits for a scroll event that cannot come.
+
+- [#1437](https://github.com/TanStack/virtual/pull/1437) [`39e7413`](https://github.com/TanStack/virtual/commit/39e74132ebc8a0c20437b5f78e675c5d462a993a) - Correct the scroll position for a row that changed size while it was out of the range. When such a row is rendered again, its first ResizeObserver report now counts as a first measurement, so a size change above the viewport is compensated also while scrolling backward, and the rows below it no longer jump.
+
+## 3.19.18
+
+### Patch Changes
+
+- [#1426](https://github.com/TanStack/virtual/pull/1426) [`f0e4273`](https://github.com/TanStack/virtual/commit/f0e4273c94555a2a7f7b5491583ac43ce8b05177) - `scrollToIndex` with `align: 'auto'` now shows the start of an item larger than the viewport, like `scrollIntoView({ block: 'nearest' })`, and doesn't move when the item already fills the viewport. Before, it aligned the end of the item to the bottom of the viewport, so its top was out of view.
+
+- [#1425](https://github.com/TanStack/virtual/pull/1425) [`4c7bc6a`](https://github.com/TanStack/virtual/commit/4c7bc6ab3e23f80e5ee7312b7f7a09e945ac4a38) - Record the size of an item measured at exactly its estimate. It was only cached when it differed from the estimate, so a later resize of that item was handled as its first measurement: an item spanning the top of the viewport moved the scroll position by its growth, and the synchronous `measureElement` path read the DOM size again on every render.
+
+- [#1427](https://github.com/TanStack/virtual/pull/1427) [`81d7767`](https://github.com/TanStack/virtual/commit/81d7767d09551f754bcb015ddee7b0d545679f50) - Restore each item's lane from `initialMeasurementsCache` when `lanes` is above 1. Only the sizes were restored, so in the default `laneAssignmentMode: 'estimate'` the lanes were picked again from the measured sizes, and a `takeSnapshot()` restored into a different layout than the one it was taken from.
+
+- [#1429](https://github.com/TanStack/virtual/pull/1429) [`b5d5bf5`](https://github.com/TanStack/virtual/commit/b5d5bf53f74b1127e9741b0fae868ac7238786ed) - Support `isRtl` on horizontal window virtualizers. In a `dir="rtl"` document `window.scrollX` is 0 at the start and negative towards the end, like an RTL element's `scrollLeft`, but the window was read and written as is: scrolling never advanced the range and `scrollToIndex`, `scrollToOffset` and `scrollBy` were clamped to the start. The window offset is now negated under `isRtl`, as for elements, and so is the `window.scrollX` the window virtualizers read for their default `initialOffset`.
+
+## 3.19.17
+
+### Patch Changes
+
+- [#1423](https://github.com/TanStack/virtual/pull/1423) [`264aba1`](https://github.com/TanStack/virtual/commit/264aba1c96baf1086d79b466bbf495536db55607) - Keep observing an element that `measureElement` receives under a new key. When rendered rows were reordered and a DOM node came back with another row's index (or `getItemKey` returned a different key for its index), the node could be unobserved while still mounted, so later size changes never reached the virtualizer and its key kept the other row's size. The node is now moved to its new key and re-observed, so the `ResizeObserver` reports its size for that key.
+
+- [#1417](https://github.com/TanStack/virtual/pull/1417) [`181257e`](https://github.com/TanStack/virtual/commit/181257e734ca8df0c32e53f4ae41c648957508b7) - Read a row's index attribute in a microtask when `measureElement` gets a row that is not attached yet and has no index. Solid calls the ref before its render effects set `data-index`, so the row was skipped with a "Missing attribute" warning and never measured. The warning is still logged when the attribute is missing after that.
+
+- [#1420](https://github.com/TanStack/virtual/pull/1420) [`ff96797`](https://github.com/TanStack/virtual/commit/ff967974a7b906cb9e483ffafde89f585f8149a6) - Fix `resizeItem()` called after `measure()` and before the next layout read: it now measures against the cleared layout, so rows above it no longer keep their old sizes and a size equal to the cleared one is no longer dropped.
+
+## 3.19.16
+
+### Patch Changes
+
+- [#1413](https://github.com/TanStack/virtual/pull/1413) [`09ee96c`](https://github.com/TanStack/virtual/commit/09ee96c33f19b146f19bdc5cd4e5b9414dbebca1) - Fix the ResizeObserver loop error when the scroll element shrinks in a framework that removes rows without clearing their refs, such as Solid: rows that a render detaches inside the scroll element's ResizeObserver delivery are now unobserved before the browser delivers again.
+
+## 3.19.15
+
+### Patch Changes
+
+- [#1409](https://github.com/TanStack/virtual/pull/1409) [`f78d04a`](https://github.com/TanStack/virtual/commit/f78d04a7af537c4b14de79d11ca4750e0ed01266) - Fix a scroll command stopping short of a target near the top while a scroll correction is held (iOS touch, or a bounce). For example, `scrollToIndex(0)` right after a tap that grew a row above the viewport ended the size of that growth below the top. The held correction is now written first, then the command.
+
+- [#1412](https://github.com/TanStack/virtual/pull/1412) [`5a6a279`](https://github.com/TanStack/virtual/commit/5a6a279dfd1856a4a33794d75504f52a60cb828f) - Fix the ResizeObserver loop error when a list shrinks in a framework that renders in a microtask, such as Vue: a row that the framework detaches right after it clears the row's ref is now unobserved before the browser delivers again.
+
+## 3.19.14
+
+### Patch Changes
+
+- [#1403](https://github.com/TanStack/virtual/pull/1403) [`38ca5d9`](https://github.com/TanStack/virtual/commit/38ca5d9cf968f4d9581509bd553c4aee2fdafc78) - Use the current layout when deciding whether an item resize should adjust the scroll position after layout options change.
+
+- [#1400](https://github.com/TanStack/virtual/pull/1400) [`d40d8c8`](https://github.com/TanStack/virtual/commit/d40d8c8fd584b0db9fedbdef4f1fc961e65b380d) - Fix wheel scrolling in WebKit dropping wheel events, or the reader's place, when rows are measured or prepended on the way. Scroll corrections are now held for 150ms after a wheel event and written when the wheel rests, or when the element reaches the top of the list. A write at the top of the list can still cost a wheel event or two.
+
+- [#1395](https://github.com/TanStack/virtual/pull/1395) [`4f32cb3`](https://github.com/TanStack/virtual/commit/4f32cb3168dc3beaa30c91535466d6c0d3844e31) - Pass the virtualizer to `initialOffset` when it is a function. The Lit and Svelte window virtualizers use it to read the current `horizontal` option, so a list whose axis changed while `enabled: false` starts from the correct window scroll position when it is enabled again. The Marko tags accept the same callback type.
+
+## 3.19.13
+
+### Patch Changes
+
+- [#1391](https://github.com/TanStack/virtual/pull/1391) [`df00c7f`](https://github.com/TanStack/virtual/commit/df00c7f30ddff82d322e58a51860172550dba51b) - Apply `initialMeasurementsCache` only once. A list whose `count` went to 0 and back re-applied the snapshot's sizes over the sizes its rows had been measured at since mount.
+
+- [#1393](https://github.com/TanStack/virtual/pull/1393) [`c8ec72d`](https://github.com/TanStack/virtual/commit/c8ec72d15cb0bf91dd61d27f4470896beeebf481) - Rebuild the layout once per ResizeObserver batch instead of once per entry after a scroll adjustment. Dragging the scrollbar on large lists with measured rows no longer drops frames.
+
+## 3.19.12
+
+### Patch Changes
+
+- [#1380](https://github.com/TanStack/virtual/pull/1380) [`23026e2`](https://github.com/TanStack/virtual/commit/23026e2b93c076a0c5cd48985890c26be3520697) - Preserve start and end padding for empty lists with a nonzero scroll margin.
+
+- [#1377](https://github.com/TanStack/virtual/pull/1377) [`b0132f7`](https://github.com/TanStack/virtual/commit/b0132f7940a2eeac8622aa4d50b3147bcf85f1df) - Keep the lane of a row measured at exactly its estimate in `laneAssignmentMode: 'measured'`. Such a row never had its lane cached, so a row growing above it could move it to another lane.
+
+- [#1376](https://github.com/TanStack/virtual/pull/1376) [`508bf45`](https://github.com/TanStack/virtual/commit/508bf45ec674cf83ed68678615e7e9f767a043ad) - `scrollToIndex` and `scrollToEnd` no longer stop short of a target that moved while they settled: the report of the virtualizer's own write at rest (a size correction, or a write the browser clamped) is no longer read as the user scrolling away. This applies to `scrollend` with `useScrollendEvent: true`, and to the debounced fallback in the default mode when the next frame is slow. With `anchorTo: 'end'`, rows prepended once a `scrollToIndex` has landed end the command in either mode, so the view stays on the rows it showed rather than moving to the row the index names in the new list.
+
+- [#1372](https://github.com/TanStack/virtual/pull/1372) [`54a3f7d`](https://github.com/TanStack/virtual/commit/54a3f7d3cc32b373187b3802d81cb4b24ae08b0b) - Render only the last rows of a list that is above the viewport in a shared scroll element. The scroll offset is capped at the end of the scroll element, the list's end plus the content after it, rather than at the list's end, so a list that has the element to itself is capped as before.
+
 ## 3.19.11
 
 ### Patch Changes

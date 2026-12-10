@@ -197,7 +197,7 @@ Both tags are self-closing and expose the same tag-variable shape. Capture it wi
 | `scrollToOffset` | `(offset: number, options?: ScrollToOptions) => void` | Imperatively scroll to a pixel offset |
 | `measure` | `() => void` | Drop all measured sizes and re-measure everything (after a width/font change) |
 | `resizeItem` | `(index: number, size: number) => void` | Set one item's size directly, without a DOM measure |
-| `scrollToEnd` | `(options?: { behavior?: ScrollBehavior }) => void` | Scroll to the very end of the list |
+| `scrollToEnd` | `(options?: { behavior?: ScrollBehavior; onSettled?: (reached: boolean) => void }) => void` | Scroll to the very end of the list |
 | `cancelScroll` | `() => void` | Stop an in-flight `scrollToIndex` / `scrollToOffset` / `scrollToEnd` from correcting toward its target, so a user scroll can take over |
 | `isAtEnd` | `(threshold?: number) => boolean` | Whether the scroll position is at (or within `threshold` px of) the end. `false` before mount |
 | `getDistanceFromEnd` | `() => number` | Pixels between the current scroll position and the end. `Infinity` before mount |
@@ -217,7 +217,7 @@ Both tags are self-closing and expose the same tag-variable shape. Capture it wi
 | `scrollPaddingEnd` | `number` | — | Scroll padding for `scrollToIndex` |
 | `gap` | `number` | — | Gap between items in px |
 | `lanes` | `number` | `1` | Lanes for masonry layouts |
-| `initialOffset` | `number \| (() => number)` | — | Scroll offset (px) for the server slice — server-render at a scroll position (deep link / restore). Element only; see [SSR](#ssr) |
+| `initialOffset` | `number \| ((instance: Virtualizer) => number)` | — | Scroll offset (px) for the server slice — server-render at a scroll position (deep link / restore). Element only; see [SSR](#ssr) |
 | `initialRect` | `{ width: number; height: number }` | — | Viewport hint for a server-rendered slice (SSR). When set, the server paints the initial visible rows; omit for client-only fill. See [SSR](#ssr). |
 | `getItemKey` | `(index: number) => number \| string \| bigint` | the index | Stable per-item identity so cached measurements survive reorder |
 | `rangeExtractor` | `(range: Range) => number[]` | `defaultRangeExtractor` | Hook over the visible range: force extra indexes (e.g. a pinned sticky header) into the rendered window. Compose with `defaultRangeExtractor` from `@tanstack/virtual-core` |

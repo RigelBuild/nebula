@@ -1170,6 +1170,26 @@ const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve)
     "the recovered batch commits once and the backlog flows");
 }
 
+// RIG-13295: an idle Pi that keeps reporting the lost steer as pending never settles, so the settle
+// window alone held the seat forever. The max wait bounds it: once the batch has waited that long
+// on an idle Pi, it is re-dispatched from the inbox, still unacknowledged.
+{
+  const mesh = new FakeMesh();
+  mesh.items = [item("max-wait")];
+  const host = new FakeHost();
+  const ctx = context();
+  ctx.idle = true;
+  ctx.pending = true;
+  const driver = new PiDriver(mesh as unknown as MeshAgent, 20, 60_000, 300);
+  driver.bind(host);
+  driver.onSessionStart(ctx);
+  await delay(150);
+  ok(driver.state === "held" && host.sent.length === 1, "a steer Pi reports pending holds before the max wait");
+  for (let waited = 0; host.sent.length < 2 && waited < 2_000; waited += 50) await delay(50);
+  ok(host.sent.length === 2 && host.sent[1]?.details.ids.join() === "max-wait" && mesh.drained.length === 0,
+    "past the max wait a lost steer is re-dispatched from the inbox without acknowledging it");
+}
+
 // A lost steer that drains after its re-dispatch sits in the same request twice. The first copy of
 // each receive key is kept. A later copy is dropped only when no assistant message sits between it
 // and the copy it repeats, so the request never ends on an assistant turn. Run turns dedupe by goal id.

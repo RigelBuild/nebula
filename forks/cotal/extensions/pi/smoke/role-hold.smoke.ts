@@ -2,6 +2,11 @@
  * A pi seat keeps a role request it took for as long as its turn runs (#5637). Two shipped
  * PiDrivers on real MeshAgents hold the same role on a real JetStream broker. The first one's turn
  * outlasts three ack waits, and the second must never be handed the same request.
+ *
+ * A third seat, with no role, loses a steer Pi never starts ("steer queued") or has its
+ * turn aborted, then receives a fresh DM. Each cell bounds its wait far inside the 120 s lost-steer
+ * settle window, so only a prompt re-dispatch passes: every queued automatic delivery reaches the
+ * session in one turn, the automatic queue empties and lastAutomaticDrainedAt moves.
  * Run: pnpm smoke:pi-role-hold
  */
 import { strict as assert } from "node:assert";
@@ -41,20 +46,24 @@ const waitFor = async (what: string, cond: () => boolean, ms = 10_000): Promise<
 };
 
 /** One pi seat: the shipped driver over a real MeshAgent, wired as extension.ts wires it, with a
- *  fake Pi session that starts a turn for each dispatch and keeps it open until released. */
-function seat(name: string) {
+ *  fake Pi session that starts a turn for each dispatch and keeps it open until released. While
+ *  `swallow` is set the session takes a dispatch but never starts it: a lost steer. */
+function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = { role: ROLE }) {
+  const { role, startTimeoutMs } = opts;
   const mesh = new MeshAgent({
-    space, name, id: name.toLowerCase(), kind: "agent", role: ROLE, servers,
+    space, name, id: name.toLowerCase(), kind: "agent", ...(role ? { role } : {}), servers,
     subscribe: [], allowSubscribe: [], allowPublish: [], tls: false, ackWaitMs: ACK_WAIT_MS,
   });
   mesh.on("error", () => {});
-  const driver = new PiDriver(mesh);
+  const driver = new PiDriver(mesh, startTimeoutMs);
   const ctx: PiContextLike = { isIdle: () => !turnOpen, hasPendingMessages: () => false, hasUI: false, ui: { notify: () => {} }, shutdown: () => {} };
   const received: string[] = [];
   let turnOpen = false;
+  const state = { swallow: false };
   const host: PiHost = {
     sendMessage(message) {
       received.push(message.content);
+      if (state.swallow) return;
       queueMicrotask(() => {
         const custom = { role: "custom", customType: message.customType, details: message.details satisfies CotalBatchDetails };
         turnOpen = true;
@@ -69,13 +78,23 @@ function seat(name: string) {
   mesh.on("wake", () => driver.onWake());
   driver.bind(host);
   return {
-    mesh, driver, received,
+    mesh, driver, received, state,
     start() { mesh.start(); driver.onSessionStart(ctx); },
     endTurn() { turnOpen = false; driver.onAgentEnd([{ role: "assistant", stopReason: "stop" }], ctx); },
+    /** The user starts a turn of their own. */
+    userTurn() { turnOpen = true; driver.onAgentStart(ctx); },
+    /** The user aborts the open turn. */
+    abortTurn() { turnOpen = false; driver.onAgentEnd([{ role: "assistant", stopReason: "aborted" }], ctx); },
   };
 }
 
-const ann = seat("Ann"), ben = seat("Ben");
+/** Far inside the 120 s lost-steer settle window: a delivery that lands only after it fails. */
+const PROMPT_MS = 5_000;
+const sent = (s: { received: string[] }, ...markers: string[]): boolean =>
+  s.received.some((content) => markers.every((marker) => content.includes(marker)));
+const lastAutomatic = (s: { mesh: MeshAgent }): number => s.mesh.lastAutomaticDrainedAt ?? 0;
+
+const ann = seat("Ann"), ben = seat("Ben"), cal = seat("Cal", { startTimeoutMs: 200 });
 const op = new CotalEndpoint({ space, servers, card: { name: "Op", kind: "agent", id: "op" }, channels: [] });
 op.on("error", () => {});
 let nc: Awaited<ReturnType<typeof connect>> | undefined;
@@ -83,8 +102,8 @@ let nc: Awaited<ReturnType<typeof connect>> | undefined;
 try {
   await awaitBrokerReady(() => isReachable(servers), { servers, attempts: 50, delayMs: 200 });
   await op.start();
-  ann.start(); ben.start();
-  await waitFor("both pi seats to join the roster", () => ["Ann", "Ben"].every((n) => op.getRoster().some((p) => p.card.name === n)));
+  ann.start(); ben.start(); cal.start();
+  await waitFor("all pi seats to join the roster", () => ["Ann", "Ben", "Cal"].every((n) => op.getRoster().some((p) => p.card.name === n)));
   // A role consumer is bound by the first holder to start; let both finish binding before the send.
   await sleep(1_000);
 
@@ -113,10 +132,76 @@ try {
     { ackPending: done.num_ack_pending, messages: stream.state.messages, delivered: done.delivered.consumer_seq });
   check("the other holder still never saw it", !other.received.some((c) => c.includes(TASK)), other.received);
 
+  console.log("\n3. an awake idle seat with a lost steer drains its queue when a DM arrives");
+  cal.state.swallow = true;
+  await op.unicast("local.cal", "IDLE_LOST_13295");
+  await waitFor("the idle seat to hold the lost steer", () => /steer queued/.test(cal.driver.reason ?? ""));
+  cal.state.swallow = false;
+  const idleBefore = lastAutomatic(cal);
+  await op.unicast("local.cal", "IDLE_FRESH_13295");
+  let idleOk = true;
+  await waitFor("one turn carrying both queued DMs", () => sent(cal, "IDLE_LOST_13295", "IDLE_FRESH_13295"), PROMPT_MS).catch(() => { idleOk = false; });
+  check("an awake idle seat hands every queued automatic delivery to the session in one turn, inside the bound",
+    idleOk, cal.received);
+  await sleep(100);
+  cal.endTurn();
+  await waitFor("the idle turn to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS).catch(() => {});
+  check("the idle seat's automatic queue empties and lastAutomaticDrainedAt moves",
+    cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > idleBefore,
+    { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, idleBefore });
+
+  console.log("\n4. an aborted turn with a retained steer drains everything in the user's next turn");
+  cal.state.swallow = true;
+  cal.userTurn();
+  await op.unicast("local.cal", "ABORT_LOST_13295");
+  await waitFor("the mid-turn steer to be dispatched", () => sent(cal, "ABORT_LOST_13295"));
+  cal.abortTurn();
+  check("the abort holds the retained delivery", /aborted/.test(cal.driver.reason ?? ""), cal.driver.reason);
+  await op.unicast("local.cal", "ABORT_FRESH_13295");
+  await waitFor("the fresh DM to queue", () => cal.mesh.peekInbox("automatic").some((i) => i.text.includes("ABORT_FRESH_13295")));
+  check("the abort policy stands: new traffic does not auto-replay while held",
+    !cal.received.some((c) => c.includes("ABORT_FRESH_13295")), cal.received);
+  cal.state.swallow = false;
+  const abortBefore = lastAutomatic(cal);
+  cal.userTurn();
+  let abortOk = true;
+  await waitFor("the user's turn to carry both retained DMs", () => sent(cal, "ABORT_LOST_13295", "ABORT_FRESH_13295"), PROMPT_MS).catch(() => { abortOk = false; });
+  check("the user's next turn carries the never-started retained steer and the fresh DM", abortOk, cal.received);
+  await sleep(100);
+  cal.endTurn();
+  await waitFor("the continuation to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS).catch(() => {});
+  check("after the continuation the automatic queue empties and lastAutomaticDrainedAt moves",
+    cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > abortBefore,
+    { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, abortBefore });
+
+  console.log("\n5. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer");
+  await op.unicast("local.cal", "BUSY_TURN_13295");
+  await waitFor("the busy turn to start", () => sent(cal, "BUSY_TURN_13295"));
+  await sleep(100);
+  cal.state.swallow = true;
+  await op.unicast("local.cal", "BUSY_LOST_13295");
+  await waitFor("the mid-turn steer to be held", () => /steer queued/.test(cal.driver.reason ?? ""));
+  await op.unicast("local.cal", "BUSY_FRESH_13295");
+  await waitFor("the mid-turn DM to queue", () => cal.mesh.peekInbox("automatic").some((i) => i.text.includes("BUSY_FRESH_13295")));
+  cal.state.swallow = false;
+  cal.endTurn();
+  // The boundary commits BUSY_TURN itself, so progress is measured from after it.
+  const busyBefore = lastAutomatic(cal);
+  let busyOk = true;
+  await waitFor("the boundary to dispatch the held DMs", () => sent(cal, "BUSY_LOST_13295", "BUSY_FRESH_13295"), PROMPT_MS).catch(() => { busyOk = false; });
+  check("the DM sent mid-turn reaches the session at the next boundary with the unsurfaced steer", busyOk, cal.received);
+  await sleep(100);
+  cal.endTurn();
+  await waitFor("the recovered turn to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS).catch(() => {});
+  check("after confirmation the automatic queue empties and lastAutomaticDrainedAt moves",
+    cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > busyBefore,
+    { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, busyBefore });
+  check("no DM was committed twice or left behind", cal.mesh.inboxCount() === 0, cal.mesh.peekInbox());
+
   console.log(`\nPI ROLE HOLD SMOKE OK (${pass} passed, 0 failed)`);
 } finally {
-  await ann.driver.quit(); await ben.driver.quit();
-  await ann.mesh.stop().catch(() => {}); await ben.mesh.stop().catch(() => {});
+  await ann.driver.quit(); await ben.driver.quit(); await cal.driver.quit();
+  await ann.mesh.stop().catch(() => {}); await ben.mesh.stop().catch(() => {}); await cal.mesh.stop().catch(() => {});
   await op.stop().catch(() => {});
   await nc?.close().catch(() => {});
   srv.kill("SIGKILL");

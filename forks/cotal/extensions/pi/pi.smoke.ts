@@ -1170,6 +1170,82 @@ const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve)
     "the recovered batch commits once and the backlog flows");
 }
 
+// An idle Pi that keeps reporting the lost steer as pending never settles, so the settle
+// window alone held the seat forever. The max wait bounds it: once the batch has waited that long
+// on an idle Pi, it is re-dispatched from the inbox, still unacknowledged.
+{
+  const mesh = new FakeMesh();
+  mesh.items = [item("max-wait")];
+  const host = new FakeHost();
+  const ctx = context();
+  ctx.idle = true;
+  ctx.pending = true;
+  const driver = new PiDriver(mesh as unknown as MeshAgent, 20, 60_000, 300);
+  driver.bind(host);
+  driver.onSessionStart(ctx);
+  await delay(150);
+  ok(driver.state === "held" && host.sent.length === 1, "a steer Pi reports pending holds before the max wait");
+  for (let waited = 0; host.sent.length < 2 && waited < 2_000; waited += 50) await delay(50);
+  ok(host.sent.length === 2 && host.sent[1]?.details.ids.join() === "max-wait" && mesh.drained.length === 0,
+    "past the max wait a lost steer is re-dispatched from the inbox without acknowledging it");
+}
+
+// A stale queued copy can start before its replacement. It must not confirm the new batch, and
+// the new batch must retain ownership until a request carrying it succeeds.
+{
+  const mesh = new FakeMesh();
+  mesh.items = [item("stale"), item("fresh")];
+  const host = new FakeHost();
+  const ctx = context();
+  const driver = new PiDriver(mesh as unknown as MeshAgent, 20, 60_000, 300);
+  driver.bind(host);
+  driver.onSessionStart(ctx);
+  const stale = host.sent[0]?.details;
+  assert.ok(stale);
+  ctx.idle = true;
+  ctx.pending = false;
+  await delay(450);
+  const live = host.sent[1]?.details;
+  assert.ok(live);
+  ok(mesh.held.size === 2 && live.batchId !== stale.batchId, "replay reacquires the dropped batch's in-flight keys");
+  const oldMessage = { role: "custom", customType: "cotal-inbox", details: stale };
+  const liveMessage = { role: "custom", customType: "cotal-inbox", details: live };
+  driver.onAgentStart(ctx);
+  driver.onMessageStart(oldMessage);
+  driver.onContext([oldMessage]);
+  driver.onProviderResponse(200);
+  ok(mesh.drained.length === 0 && mesh.held.size === 2, "a stale steer cannot confirm or release the replacement");
+  driver.onMessageStart(liveMessage);
+  const deduped = driver.onContext([oldMessage, liveMessage]);
+  ok(deduped?.length === 1 && deduped[0] === oldMessage, "the request keeps one copy of each receive key");
+  driver.onProviderResponse(200);
+  driver.onAgentEnd([{ role: "assistant", stopReason: "stop" }], ctx);
+  ok(mesh.drained.join() === "stale,fresh" && mesh.held.size === 0, "the confirmed replacement commits and releases each key once");
+}
+
+// A watch armed by a lost steer must stand down when a later abort replaces its hold.
+{
+  const mesh = new FakeMesh();
+  mesh.items = [item("abort-watch")];
+  const host = new FakeHost();
+  const ctx = context();
+  const driver = new PiDriver(mesh as unknown as MeshAgent, 20, 50, 100);
+  driver.bind(host);
+  driver.onSessionStart(ctx);
+  await delay(50);
+  driver.onAgentEnd([{ role: "assistant", stopReason: "aborted" }], ctx);
+  ctx.idle = true;
+  ctx.pending = false;
+  mesh.items.push(item("abort-fresh"));
+  driver.onIncoming(mesh.items.at(-1)!);
+  await delay(250);
+  ok(driver.state === "held" && host.sent.length === 1 && mesh.held.has("abort-watch"),
+    "an abort hold is not replayed by an earlier lost-steer watch");
+  driver.onAgentStart(ctx);
+  ok(host.sent.at(-1)?.details.ids.join() === "abort-watch,abort-fresh" && mesh.held.size === 2,
+    "the user's next turn reselects and protects the aborted batch with fresh traffic");
+}
+
 // A lost steer that drains after its re-dispatch sits in the same request twice. The first copy of
 // each receive key is kept. A later copy is dropped only when no assistant message sits between it
 // and the copy it repeats, so the request never ends on an assistant turn. Run turns dedupe by goal id.

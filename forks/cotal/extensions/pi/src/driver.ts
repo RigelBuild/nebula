@@ -14,6 +14,8 @@ const CONTINUATION_BACKOFF_MS = 50;
 const LOST_STEER_POLL_MS = 100;
 // Longer than a host's post-run auto-compaction, after which it drains a queued steer.
 const DEFAULT_LOST_STEER_SETTLE_MS = 120_000;
+// A pending steer on an idle host is re-dispatched once its batch has waited this long.
+const DEFAULT_LOST_STEER_MAX_WAIT_MS = 300_000;
 
 const HISTORY_REFUSAL_MARKER = "Refusal (";
 const HISTORY_REFUSAL_ACTIVITY =
@@ -64,6 +66,9 @@ interface Batch {
   started: boolean;
   confirmed: boolean;
   watchdog?: ReturnType<typeof setTimeout>;
+  /** When this batch was first held unconfirmed. Survives re-holds, so the lost-steer max wait is
+   *  measured from the first hold rather than restarted by every later turn. */
+  heldAt?: number;
   /** Run-turn goal ids riding this batch; they commit as surfaced only once the provider took the
    *  request carrying it (two-phase — a lost batch re-surfaces them instead of arming a `done` for
    *  unseen work). */
@@ -116,6 +121,8 @@ export class PiDriver {
   private _state: DriverState = "idle";
   private heldReason?: string;
   private retryableErrorHold = false;
+  /** The hold is a user abort. Only the next turn the user starts continues it. */
+  private abortedHold = false;
   private inboundDuringTurn?: InboxItem;
   private knownAtTurnStart = new Set<string>();
   private knownAtErrorEnd = new Set<string>();
@@ -129,6 +136,7 @@ export class PiDriver {
     private readonly mesh: MeshAgent,
     private readonly startTimeoutMs = DEFAULT_START_TIMEOUT_MS,
     private readonly lostSteerSettleMs = DEFAULT_LOST_STEER_SETTLE_MS,
+    private readonly lostSteerMaxWaitMs = DEFAULT_LOST_STEER_MAX_WAIT_MS,
   ) {
     this.inbox = new InboxTurn(mesh);
   }
@@ -192,6 +200,10 @@ export class PiDriver {
     this.runSeq++;
     if (this.pendingContinuation) {
       this.pendingContinuation = false;
+      // An aborted steer Pi never started is not in this turn. Drop it so pump re-selects its
+      // receive keys with the backlog; a copy Pi still queues is deduped in onContext.
+      if (this.abortedHold) this.dropBatches((batch) => !batch.confirmed && !batch.started);
+      this.abortedHold = false;
       this.heldReason = undefined;
       if (this.continuationTimer) {
         clearTimeout(this.continuationTimer);
@@ -334,6 +346,7 @@ export class PiDriver {
       if (aborted || lastAssistant?.stopReason === "aborted") {
         // The person who aborted is the party who continues: a plain hold, never an automatic retry.
         this.hold("Pi turn was aborted; Cotal delivery is retained until a proven clean continuation completes");
+        this.abortedHold = true;
         return;
       }
       const reasonLabel = `Pi turn ended with ${lastAssistant?.stopReason ?? "an unknown stop reason"}`;
@@ -637,6 +650,7 @@ export class PiDriver {
     if (this._state === "shuttingDown") return;
     this.holdSeq++;
     this.retryableErrorHold = false;
+    this.abortedHold = false;
     this.startHoldBatchId = undefined;
     this._state = "held";
     this.heldReason = reason;
@@ -644,14 +658,18 @@ export class PiDriver {
     // A once task in a batch Pi has not confirmed may have run in part: it is sealed and reported,
     // never dispatched again.
     for (const batch of this.batches) if (!batch.confirmed && batch.turnIds) this.mesh.releaseTurns(batch.turnIds);
+    const now = Date.now();
+    for (const batch of this.batches) if (!batch.confirmed) batch.heldAt ??= now;
     if (queuedBatchId) this.enqueuePresence("working", reason);
     else this.enqueuePresence("waiting", reason);
     if (this.context?.hasUI) this.context.ui.notify(`Cotal delivery held: ${reason}`, "warning");
   }
 
   /** A steer queued past the ended run's last poll stays in Pi's queue, and Pi's idle drain starts
-   *  the turn that confirms it. Once Pi stays idle with nothing queued for the settle window, no turn
-   *  can carry the batch: drop it and dispatch again from the inbox, which owns every receive key. */
+   *  the turn that confirms it. Once Pi is idle with nothing queued, the batch is dropped and the
+   *  inbox, which owns every receive key, dispatches again. That happens after the settle window,
+   *  at once when a fresh automatic delivery waits behind the hold, or once the batch has waited the
+   *  max wait. A copy Pi drains late is deduped by receive key in onContext. */
   private watchLostSteer(): void {
     // Hosts build a fresh context per event, so watch the session-bound one, not agent_end's.
     const bound = this.context;
@@ -663,19 +681,45 @@ export class PiDriver {
     const check = (): void => {
       if (this._state !== "held" || this.runSeq !== seq || this.context !== bound || this.holdSeq !== armedHold) return;
       // The window covers post-run work (auto-compaction) before a host drains a steer it does not count.
-      if (!bound.isIdle() || bound.hasPendingMessages()) settledSince = undefined;
+      const settled = bound.isIdle() && !bound.hasPendingMessages();
+      if (!settled) settledSince = undefined;
       else settledSince ??= Date.now();
-      if (settledSince === undefined || Date.now() - settledSince < this.lostSteerSettleMs) {
+      const heldAt = Math.min(...this.batches.filter((batch) => !batch.confirmed).map((batch) => batch.heldAt ?? Date.now()));
+      // Past the max wait an idle Pi that still reports the steer pending is not going to start it.
+      const due = (settledSince !== undefined &&
+        (Date.now() - settledSince >= this.lostSteerSettleMs || this.freshAutomaticWaiting())) ||
+        (bound.isIdle() && Date.now() - heldAt >= this.lostSteerMaxWaitMs);
+      if (!due) {
         setTimeout(check, LOST_STEER_POLL_MS).unref?.();
         return;
       }
-      this.batches = [];
+      this.dropBatches((batch) => !batch.confirmed);
       this.heldReason = undefined;
+      this.startHoldBatchId = undefined;
       this._state = "idle";
       this.pump(true);
       if (this._state === "idle") this.publishIdleWhenSettled(bound);
     };
     setTimeout(check, LOST_STEER_POLL_MS).unref?.();
+  }
+
+  /** A wakeable automatic delivery no batch carries: new traffic the hold is keeping from the session. */
+  private freshAutomaticWaiting(): boolean {
+    const reserved = new Set(this.batches.flatMap((batch) => batch.ids));
+    return this.inbox.peek("automatic").some((item) => !reserved.has(item.recvKey) && wakeable(this.mesh, item));
+  }
+
+  /** Forget batches the session does not carry. Their receive keys stay in the inbox, uncommitted,
+   *  and their in-flight holds are released so the next batch takes its own. */
+  private dropBatches(drop: (batch: Batch) => boolean): void {
+    const dropped = this.batches.filter(drop);
+    if (dropped.length === 0) return;
+    for (const batch of dropped) {
+      clearTimeout(batch.watchdog);
+      batch.watchdog = undefined;
+    }
+    this.batches = this.batches.filter((batch) => !drop(batch));
+    this.mesh.releaseInFlight(dropped.flatMap((batch) => batch.ids));
   }
 
   /** While held, every presence update keeps the hold visible instead of reading as normal work. */

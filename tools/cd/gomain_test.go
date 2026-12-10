@@ -156,12 +156,49 @@ func TestBuildStepBuildsGoFromPlannedMain(t *testing.T) {
 	if !strings.Contains(wf, `main=$(jq -r .main <<<"$b")`) {
 		t.Fatal("cd.yaml: the build step does not read main from the plan")
 	}
-	if !strings.Contains(wf, `go -C "$project" build -trimpath -o "$stage/bin/$name$exe" "$main"`) {
-		t.Fatal("cd.yaml: go build does not build the planned main package")
+	if !strings.Contains(wf, `go -C "$project" build -trimpath "${ldflags[@]}" -o "$stage/bin/$name$exe" "$main"`) {
+		t.Fatal("cd.yaml: go build does not pass build flags or build the planned main package")
 	}
 	if strings.Contains(wf, `go -C "$project" build -trimpath -o "$stage/bin/$name$exe" .`) {
 		t.Fatal("cd.yaml: go build still hardcodes the project root")
 	}
+}
+
+// TestBuildStepStampsAutoscalerVersion: the autoscaler build consumes the
+// planned version, and CD checks the resulting binary's CLI version.
+func TestBuildStepStampsAutoscalerVersion(t *testing.T) {
+	wf := readWorkflow(t)
+	checks := []string{
+		`version=$(jq -r .version <<<"$b")`,
+		`if [ "$project" = "forks/autoscaler" ] && [ "$pkg" = "woodpecker-autoscaler" ]; then`,
+		`ldflags=(-ldflags "-X go.woodpecker-ci.org/autoscaler/version.Version=$version")`,
+		`go -C "$project" build -trimpath "${ldflags[@]}" -o "$stage/bin/$name$exe" "$main"`,
+		`if [ "$project" = "forks/autoscaler" ] && [ "$pkg" = "woodpecker-autoscaler" ] && [ "$SYSTEM" = "x86_64-linux" ]; then`,
+		`version_output=$("$stage/bin/$name$exe" --version)`,
+		`expected_version="autoscaler version $version"`,
+		`if [ "$version_output" != "$expected_version" ]; then`,
+	}
+	for _, check := range checks {
+		if !strings.Contains(wf, check) {
+			t.Errorf("cd.yaml: build step is missing %q", check)
+		}
+	}
+
+	repo := filepath.Join("..", "..")
+	binaries, err := listBinaries(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binary := range binaries {
+		if binary.Project != "forks/autoscaler" || binary.Package != "woodpecker-autoscaler" {
+			continue
+		}
+		if binary.Version != "1.5.0-rigel.5" {
+			t.Fatalf("autoscaler version = %q, want 1.5.0-rigel.5", binary.Version)
+		}
+		return
+	}
+	t.Fatal("release plan has no autoscaler binary")
 }
 
 // windowsCUE declares one binary artifact with the given systems list ("" for none).

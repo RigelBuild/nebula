@@ -225,8 +225,20 @@ jobs:
               done
             else
               main=$(jq -r .main <<<"$b")
+              ldflags=()
+              if [ "$project" = "forks/autoscaler" ] && [ "$pkg" = "woodpecker-autoscaler" ]; then
+                ldflags=(-ldflags "-X go.woodpecker-ci.org/autoscaler/version.Version=$version")
+              fi
               for name in $(jq -r '.binaries[]' <<<"$b"); do
-                go -C "$project" build -trimpath -o "$stage/bin/$name$exe" "$main"
+                go -C "$project" build -trimpath "${ldflags[@]}" -o "$stage/bin/$name$exe" "$main"
+                if [ "$project" = "forks/autoscaler" ] && [ "$pkg" = "woodpecker-autoscaler" ] && [ "$SYSTEM" = "x86_64-linux" ]; then
+                  version_output=$("$stage/bin/$name$exe" --version)
+                  expected_version="autoscaler version $version"
+                  if [ "$version_output" != "$expected_version" ]; then
+                    echo "::error::autoscaler version output '$version_output', want '$expected_version'"
+                    exit 1
+                  fi
+                fi
               done
             fi
             # Every kind: a consumer runs the asset without this build's /nix/store.

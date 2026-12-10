@@ -15,3 +15,14 @@ images: {
 		}
 	}
 }
+release: {
+	base: "1.5.0-rigel.5"
+	artifacts: {
+		"woodpecker-autoscaler": {
+			kind:     "binary"
+			package:  "local:woodpecker-autoscaler"
+			binaries: ["woodpecker-autoscaler"]
+			main:     "./cmd/woodpecker-autoscaler"
+		}
+	}
+}

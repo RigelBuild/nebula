@@ -134,11 +134,11 @@ try {
 
   console.log("\n3. an awake idle seat with a lost steer drains its queue when a DM arrives");
   cal.state.swallow = true;
-  await op.unicast("cal", "IDLE_LOST_13295");
+  await op.unicast("local.cal", "IDLE_LOST_13295");
   await waitFor("the idle seat to hold the lost steer", () => /steer queued/.test(cal.driver.reason ?? ""));
   cal.state.swallow = false;
   const idleBefore = lastAutomatic(cal);
-  await op.unicast("cal", "IDLE_FRESH_13295");
+  await op.unicast("local.cal", "IDLE_FRESH_13295");
   let idleOk = true;
   await waitFor("one turn carrying both queued DMs", () => sent(cal, "IDLE_LOST_13295", "IDLE_FRESH_13295"), PROMPT_MS).catch(() => { idleOk = false; });
   check("an awake idle seat hands every queued automatic delivery to the session in one turn, inside the bound",
@@ -153,11 +153,11 @@ try {
   console.log("\n4. an aborted turn with a retained steer drains everything in the user's next turn");
   cal.state.swallow = true;
   cal.userTurn();
-  await op.unicast("cal", "ABORT_LOST_13295");
+  await op.unicast("local.cal", "ABORT_LOST_13295");
   await waitFor("the mid-turn steer to be dispatched", () => sent(cal, "ABORT_LOST_13295"));
   cal.abortTurn();
   check("the abort holds the retained delivery", /aborted/.test(cal.driver.reason ?? ""), cal.driver.reason);
-  await op.unicast("cal", "ABORT_FRESH_13295");
+  await op.unicast("local.cal", "ABORT_FRESH_13295");
   await waitFor("the fresh DM to queue", () => cal.mesh.peekInbox("automatic").some((i) => i.text.includes("ABORT_FRESH_13295")));
   check("the abort policy stands: new traffic does not auto-replay while held",
     !cal.received.some((c) => c.includes("ABORT_FRESH_13295")), cal.received);
@@ -175,13 +175,13 @@ try {
     { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, abortBefore });
 
   console.log("\n5. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer");
-  await op.unicast("cal", "BUSY_TURN_13295");
+  await op.unicast("local.cal", "BUSY_TURN_13295");
   await waitFor("the busy turn to start", () => sent(cal, "BUSY_TURN_13295"));
   await sleep(100);
   cal.state.swallow = true;
-  await op.unicast("cal", "BUSY_LOST_13295");
+  await op.unicast("local.cal", "BUSY_LOST_13295");
   await waitFor("the mid-turn steer to be held", () => /steer queued/.test(cal.driver.reason ?? ""));
-  await op.unicast("cal", "BUSY_FRESH_13295");
+  await op.unicast("local.cal", "BUSY_FRESH_13295");
   await waitFor("the mid-turn DM to queue", () => cal.mesh.peekInbox("automatic").some((i) => i.text.includes("BUSY_FRESH_13295")));
   cal.state.swallow = false;
   cal.endTurn();

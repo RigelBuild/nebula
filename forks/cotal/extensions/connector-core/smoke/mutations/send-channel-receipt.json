@@ -358,8 +358,8 @@
       "file": "extensions/connector-core/src/tool-specs.ts",
       "find": " Other agents can't read it. If others could use it, post it on the task's channel.${dup}`);",
       "replace": "${dup}`);",
-      "expectRed": "1229:i cotal_dm text for a offline recipient says where it went and points shared facts at the channel",
-      "cell": "1229:i cotal_dm text for a offline recipient says where it went and points shared facts at the channel",
+      "expectRed": "1229:i cotal_dm reports publication for a ${status} recipient and points shared facts at the channel",
+      "cell": "1229:i cotal_dm reports publication for a ${status} recipient and points shared facts at the channel",
       "note": "Fresh agents DM each other instead of posting on the task's channel; this line is where they are told."
     },
     {

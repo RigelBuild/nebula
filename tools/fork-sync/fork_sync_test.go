@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -87,6 +88,24 @@ func gitOutput(t *testing.T, dir string, args ...string) []byte {
 		t.Fatalf("git %v: %v", args, err)
 	}
 	return output
+}
+
+func TestTransferPatchBlobsHandlesOversizedPatchLine(t *testing.T) {
+	source := t.TempDir()
+	destination := t.TempDir()
+	gitTest(t, source, "init", "--quiet")
+	gitTest(t, destination, "init", "--quiet")
+
+	writeTestFile(t, source, "blob", "blob contents")
+	blobID := strings.TrimSpace(string(gitOutput(t, source, "hash-object", "-w", "blob")))
+	patch := []byte("diff --git a/large b/large\n+" + strings.Repeat("x", 64*1024+1) + "\nindex " + blobID + ".." + blobID + " 100644\n")
+
+	if err := transferPatchBlobs(context.Background(), source, destination, patch); err != nil {
+		t.Fatalf("transferPatchBlobs() error = %v", err)
+	}
+	if got := strings.TrimSpace(string(gitOutput(t, destination, "cat-file", "-t", blobID))); got != "blob" {
+		t.Fatalf("destination object type = %q, want blob", got)
+	}
 }
 
 func captureStderr(t *testing.T, run func()) string {

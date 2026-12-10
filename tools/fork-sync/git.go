@@ -74,7 +74,12 @@ func commitIdentityEnv() []string {
 
 func transferPatchBlobs(ctx context.Context, source, destination string, patch []byte) error {
 	blobs := make(map[string]struct{})
+	maxTokenSize := len(patch)
+	if maxTokenSize == int(^uint(0)>>1) {
+		return fmt.Errorf("scan diff blob references: patch is too large to scan safely")
+	}
 	scanner := bufio.NewScanner(bytes.NewReader(patch))
+	scanner.Buffer(make([]byte, 0, 64*1024), maxTokenSize+1)
 	for scanner.Scan() {
 		match := patchBlobIDs.FindStringSubmatch(scanner.Text())
 		if len(match) != 3 {

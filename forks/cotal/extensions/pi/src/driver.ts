@@ -14,8 +14,7 @@ const CONTINUATION_BACKOFF_MS = 50;
 const LOST_STEER_POLL_MS = 100;
 // Longer than a host's post-run auto-compaction, after which it drains a queued steer.
 const DEFAULT_LOST_STEER_SETTLE_MS = 120_000;
-// A seat that keeps working never stays settled for the window above, so a lost steer is also
-// re-dispatched at the first settled poll once its batch has waited this long (RIG-13295).
+// A pending steer on an idle host is re-dispatched once its batch has waited this long.
 const DEFAULT_LOST_STEER_MAX_WAIT_MS = 300_000;
 
 const HISTORY_REFUSAL_MARKER = "Refusal (";

@@ -3,7 +3,7 @@
  * PiDrivers on real MeshAgents hold the same role on a real JetStream broker. The first one's turn
  * outlasts three ack waits, and the second must never be handed the same request.
  *
- * RIG-13295: a third seat, with no role, loses a steer Pi never starts ("steer queued") or has its
+ * A third seat, with no role, loses a steer Pi never starts ("steer queued") or has its
  * turn aborted, then receives a fresh DM. Each cell bounds its wait far inside the 120 s lost-steer
  * settle window, so only a prompt re-dispatch passes: every queued automatic delivery reaches the
  * session in one turn, the automatic queue empties and lastAutomaticDrainedAt moves.
@@ -132,7 +132,7 @@ try {
     { ackPending: done.num_ack_pending, messages: stream.state.messages, delivered: done.delivered.consumer_seq });
   check("the other holder still never saw it", !other.received.some((c) => c.includes(TASK)), other.received);
 
-  console.log("\n3. an awake idle seat with a lost steer drains its queue when a DM arrives (RIG-13295)");
+  console.log("\n3. an awake idle seat with a lost steer drains its queue when a DM arrives");
   cal.state.swallow = true;
   await op.unicast("cal", "IDLE_LOST_13295");
   await waitFor("the idle seat to hold the lost steer", () => /steer queued/.test(cal.driver.reason ?? ""));
@@ -150,7 +150,7 @@ try {
     cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > idleBefore,
     { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, idleBefore });
 
-  console.log("\n4. an aborted turn with a retained steer drains everything in the user's next turn (RIG-13295)");
+  console.log("\n4. an aborted turn with a retained steer drains everything in the user's next turn");
   cal.state.swallow = true;
   cal.userTurn();
   await op.unicast("cal", "ABORT_LOST_13295");
@@ -174,7 +174,7 @@ try {
     cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > abortBefore,
     { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, abortBefore });
 
-  console.log("\n5. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer (RIG-13295)");
+  console.log("\n5. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer");
   await op.unicast("cal", "BUSY_TURN_13295");
   await waitFor("the busy turn to start", () => sent(cal, "BUSY_TURN_13295"));
   await sleep(100);

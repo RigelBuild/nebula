@@ -185,6 +185,11 @@ func TestBuildStepStampsAutoscalerVersion(t *testing.T) {
 	}
 
 	repo := filepath.Join("..", "..")
+	versionData, err := os.ReadFile(filepath.Join(repo, "forks", "autoscaler", ".github", "rigel-version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedVersion := strings.TrimSpace(string(versionData))
 	binaries, err := listBinaries(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -193,8 +198,8 @@ func TestBuildStepStampsAutoscalerVersion(t *testing.T) {
 		if binary.Project != "forks/autoscaler" || binary.Package != "woodpecker-autoscaler" {
 			continue
 		}
-		if binary.Version != "1.5.0-rigel.5" {
-			t.Fatalf("autoscaler version = %q, want 1.5.0-rigel.5", binary.Version)
+		if binary.Version != expectedVersion {
+			t.Fatalf("autoscaler version = %q, want %q", binary.Version, expectedVersion)
 		}
 		return
 	}

@@ -138,6 +138,9 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
           go-version: '1.27.4'
+          cache-dependency-path: |
+            tools/**/go.sum
+            forks/**/go.sum
           cache: true
       - name: Download plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

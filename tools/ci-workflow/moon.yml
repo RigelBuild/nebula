@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://moonrepo.dev/schemas/project.json
+#
+# ci-workflow renders .github/workflows/ci.yaml from ci.cue. Its test fails when
+# the checked-in ci.yaml is not that render. The ci.yaml input makes a hand edit
+# affect this project.
+layer: "tool"
+language: "go"
+tags: ["go"]
+
+tasks:
+  test:
+    command: "go"
+    args: ["test", "./..."]
+    env:
+      CGO_ENABLED: "0"
+    inputs: ["**/*.go", "**/*.cue", "go.mod", "go.sum", "/.github/workflows/ci.yaml"]

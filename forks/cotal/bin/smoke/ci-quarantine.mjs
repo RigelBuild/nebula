@@ -12,8 +12,6 @@ export const QUARANTINED = {
   "smoke:backup-perms:live": { reason: "RIG-10098 (was RIG-4872/#643, closed; re-dated without a re-run, see RIG-10098): zero-delivery consumer frontier 1 !== 2 on CI (shard 3)", recheckBy: "2026-12-31" },
   "smoke:console-control": { reason: "RIG-10098 (was RIG-4922, canceled; re-dated without a re-run, see RIG-10098): graceful-stop cells (y, seat3 leaves) failed in mutation-reproof run 38051239634; custodian leak fixed", recheckBy: "2026-12-31" },
   "smoke:attach-reconnect": { reason: "RIG-10098 (was RIG-4922, canceled; re-dated without a re-run, see RIG-10098): cell B (detach key mid-reconnect) failed on main CI run 38022761542 at 88546942; first failure in 25 runs", recheckBy: "2026-12-31" },
-  "smoke:turn-relay-auth": { reason: "flaky: JetStream heartbeats missed on CI run 38171320196; Cotal is unmaintained, off per Matt", recheckBy: "2026-11-30" },
-  "smoke:delivery-renewal": { reason: "flaky: reloadCreds no responders on CI run 38171167895; Cotal is unmaintained, off per Matt", recheckBy: "2026-11-30" },
   "smoke:codex-host": { reason: "RIG-10098 (was RIG-4872, closed; re-dated without a re-run, see RIG-10098): flaky; approval presence wait timed out on CI run 37970832138, passed on 37964440191", recheckBy: "2026-12-31" },
   "smoke:mutation-fixtures": { reason: "upstream: 91 dead mutation anchors on pristine main; quarantined on sync per Matt", recheckBy: "2026-12-31" },
   "smoke:required-arg-seam": { reason: "upstream: call-site pins 229/179 vs 247/193 and an unverifiable tls site in control-target.ts on pristine main; quarantined on sync per Matt", recheckBy: "2026-12-31" },

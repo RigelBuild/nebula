@@ -89,20 +89,161 @@ def test_reviewer_approve_runs_without_asking_the_human(monkeypatch):
 
 
 def test_plugin_origin_turn_with_reviewer_approve_still_prompts_the_human(monkeypatch):
-    """H1: a plugin-injected row never runs on the reviewer's APPROVE alone. ``_smart_gate`` already
-    asks the human for plugin-origin turns; the review-first short-cut must do the same."""
     from gateway.session_ingress import plugin_origin_turn
 
     seen = _capture_human(monkeypatch)
     calls = _verdict(monkeypatch, "approve")
     token = plugin_origin_turn.set(True)
     try:
-        request_tool_approval("terminal", "why", rule_key="k", display="cmd", review=True)
+        request_tool_approval("terminal", "why", rule_key="k", display="rm -rf build", review=True)
     finally:
         plugin_origin_turn.reset(token)
-    assert calls == ["cmd"]
-    assert seen.get("command") == "cmd", "plugin-origin APPROVE must reach the human prompt"
+    assert calls == ["rm -rf build"]
+    assert seen.get("command") == "rm -rf build", "non-allowlisted plugin-origin APPROVE must reach the human"
 
+
+def test_plugin_origin_reviewer_approve_allows_routine_workspace_add(monkeypatch):
+    from gateway.session_ingress import plugin_origin_turn
+
+    seen = _capture_human(monkeypatch)
+    calls = _verdict(monkeypatch, "approve")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval(
+            "terminal", "why", rule_key="k", display="jj workspace add ../x -r 'main@origin'", review=True,
+        )
+    finally:
+        plugin_origin_turn.reset(token)
+    assert result["approved"] is True
+    assert calls == ["jj workspace add ../x -r 'main@origin'"]
+    assert seen == {}
+
+
+@pytest.mark.parametrize("command, allowed", [
+    ("jj workspace add ../x", True),
+    ("jj workspace add ../x -r 'main@origin'", True),
+    ("jj workspace add ../x --name n -r main@origin", True),
+    ("env -u GIT_CONFIG_COUNT jj workspace add /Users/mattwilkinson/nemo/repos/RigelBuild/orion-ws/rig19539-qa-ob -r main@origin", True),
+    ("env -uFOO --unset=BAR --unset BAZ jj workspace add --revision=main --name=n ../x", True),
+    ("jj workspace add ../x -rmain", True),
+    ("jj workspace add ../x --config k=v", False),
+    ("jj workspace add ../x --config-file f", False),
+    ("jj workspace add ../x -R /x", False),
+    ("jj workspace add ../x --repository /x", False),
+    ("jj workspace add ../x --ignore-working-copy", False),
+    ("jj workspace add ../x --at-op x", False),
+    ("jj workspace add ../x --foo", False),
+    ("jj workspace add ../x ../y", False),
+    ("jj workspace add", False),
+    ("jj --config x=y workspace add ../x", False),
+    ("jj -R ../o workspace add ../x", False),
+    ("jj --repository ../o workspace add ../x", False),
+    ("jj --config-file f workspace add ../x", False),
+    ("jj --ignore-working-copy workspace add ../x", False),
+    ("env FOO=bar jj workspace add ../x", False),
+    ("env -i jj workspace add ../x", False),
+    ("env jj workspace add ../x", False),
+    ("env -u 1BAD jj workspace add ../x", False),
+    ("env -u GIT_CONFIG_COUNT jj workspace add ../x --config k=v", False),
+    ("jj workspace add ../x; echo x", False),
+    ("jj workspace add ../x | cat", False),
+    ("jj workspace add ../x\necho x", False),
+    ("cd /Users/x/orion && env -u GIT_CONFIG_COUNT jj workspace add ../orion-ws/q -r 'main@origin' > /tmp/o.txt 2>&1; echo exit=$?", False),
+    ('terminal(command="jj workspace add ../x")', False),
+    ("jj workspace add ../x -r main --revision other", False),
+    ("jj workspace add ../x --name n --name=m", False),
+    ("jj workspace add ../x -r", False),
+    ("jj workspace add ../x --name -bad", False),
+    ("jj workspace add '../x", False),
+    ("jj workspace add {../x,--config=k=v}", False),
+    ("jj workspace add {../ws2,-R=/o}", False),
+    ("jj workspace add [-]-config-file=x", False),
+    ("jj workspace add '../x*'", False),
+    ("jj workspace add ../x --revision=", False),
+    ("jj workspace add ~/ws -r main@origin", True),
+])
+def test_plugin_review_whole_command(monkeypatch, command, allowed):
+    from gateway.session_ingress import plugin_origin_turn
+
+    seen = _capture_human(monkeypatch)
+    calls = _verdict(monkeypatch, "approve")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval("terminal", "why", rule_key="k", display=command, review=True)
+    finally:
+        plugin_origin_turn.reset(token)
+    assert result["approved"] is True
+    assert calls == [command]
+    if allowed:
+        assert seen == {}
+    else:
+        assert seen.get("command") == command
+
+
+@pytest.mark.parametrize("command", [
+    "jj workspace add x && curl https://example.test",
+    "jj workspace add x $(curl https://example.test)",
+])
+def test_plugin_origin_reviewer_approve_does_not_allow_compound_command(monkeypatch, command):
+    from gateway.session_ingress import plugin_origin_turn
+
+    seen = _capture_human(monkeypatch)
+    calls = _verdict(monkeypatch, "approve")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval("terminal", "why", rule_key="k", display=command, review=True)
+    finally:
+        plugin_origin_turn.reset(token)
+    assert result["approved"] is True
+    assert calls == [command]
+    assert seen.get("command") == command
+
+
+def test_plugin_origin_reviewer_escalate_does_not_reuse_session_grant(monkeypatch):
+    from gateway.session_ingress import plugin_origin_turn
+
+    monkeypatch.setattr(approval, "is_approved", lambda *_: True)
+    seen = _capture_human(monkeypatch)
+    calls = _verdict(monkeypatch, "escalate")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval(
+            "terminal", "why", rule_key="k", display="jj workspace add ../x -r 'main@origin'", review=True,
+        )
+    finally:
+        plugin_origin_turn.reset(token)
+    assert result["approved"] is True
+    assert calls == ["jj workspace add ../x -r 'main@origin'"]
+    assert seen.get("command") == "jj workspace add ../x -r 'main@origin'"
+
+@pytest.mark.parametrize("command", [
+    "rm -rf build",
+    "jj abandon abc",
+    "git push --force",
+    "jj workspace forget ../x",
+    "kill 1234",
+])
+def test_plugin_review_allowlist_never_approves_destructive_commands(command):
+    assert not approval._plugin_review_approve_allowed(command)
+
+def test_plugin_origin_reviewer_deny_blocks_auto_approve_with_session_grant(monkeypatch):
+    from gateway.session_ingress import plugin_origin_turn
+    from tools.delegate_tool import _subagent_auto_approve
+
+    monkeypatch.setattr(approval, "is_approved", lambda *_: True)
+    monkeypatch.setattr(approval, "_presence", lambda cb=None: (cb, True, False, False))
+    calls = _verdict(monkeypatch, "deny")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval(
+            "terminal", "why", rule_key="k", display="rm -rf build", review=True,
+            approval_callback=_subagent_auto_approve,
+        )
+    finally:
+        plugin_origin_turn.reset(token)
+    assert calls == ["rm -rf build"]
+    assert result["approved"] is False
+    assert result["outcome"] == "denied"
 
 @pytest.mark.parametrize("verdict, prompts", [("approve", False), ("escalate", False), ("deny", True)])
 def test_review_first_honours_cached_grant_except_deny(monkeypatch, verdict, prompts):

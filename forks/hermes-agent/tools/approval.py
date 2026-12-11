@@ -48,6 +48,16 @@ logger = logging.getLogger(__name__)
 
 MESH_REVIEW_TOOLS = frozenset({"terminal", "read_file", "search_files", "write_file", "patch"})
 
+_PLUGIN_REVIEW_APPROVE_COMMANDS = ("jj workspace add",)
+_PLUGIN_REVIEW_APPROVE_SHELL_META = frozenset(";&|<>`$()\r\n")
+
+
+def _plugin_review_approve_allowed(command: str) -> bool:
+    if any(char in command for char in _PLUGIN_REVIEW_APPROVE_SHELL_META):
+        return False
+    match = re.match(r"[ \t]*([^ \t]+)[ \t]+([^ \t]+)[ \t]+([^ \t]+)(?:[ \t]|$)", command)
+    return match is not None and " ".join(match.groups()) in _PLUGIN_REVIEW_APPROVE_COMMANDS
+
 # Frozen at import: reading os.environ per call would let any skill running in the process set
 # this and bypass every approval check (prompt-injection escalation path).
 _YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
@@ -1315,10 +1325,9 @@ def _run_approval_gate(
 
     if review_first:
         verdict, note = _review_first_verdict(display_target, description, pattern_key, session_key)
-        if verdict == "approve" and not plugin_origin:
-            # The reviewer passed the call: run it once. Nothing is recorded, so the next identical call is
-            # reviewed again and no grant outlives this call. A plugin-origin turn never takes this short-cut
-            # (matches ``_smart_gate``): the human still sees the card.
+        if verdict == "approve" and (not plugin_origin or _plugin_review_approve_allowed(display_target)):
+            # The reviewer passed the call: run it once; nothing is recorded.
+            # This also applies to plugin-origin turns for explicitly allowed commands.
             return _approved()
         reviewer_denied = verdict == "deny"
         if reviewer_denied:

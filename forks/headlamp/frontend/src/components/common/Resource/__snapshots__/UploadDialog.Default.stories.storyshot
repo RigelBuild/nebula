@@ -22,6 +22,7 @@
       tabindex="-1"
     >
       <div
+        aria-label="Upload File/URL"
         aria-labelledby=":mock-test-id:"
         class="MuiPaper-root MuiPaper-outlined MuiPaper-rounded MuiDialog-paper MuiDialog-paperScrollPaper MuiDialog-paperWidthSm MuiDialog-paperFullWidth css-1ehm288-MuiPaper-root-MuiDialog-paper"
         role="dialog"
@@ -85,13 +86,13 @@
             class="MuiTypography-root MuiTypography-body1 css-13gio71-MuiTypography-root"
             id="full-width-tabpanel-0-UploadFile/URL-tabs-id"
             role="tabpanel"
-            tabindex="-1"
+            tabindex="0"
           >
             <div
               class="MuiBox-root css-1v3caum"
             >
               <div
-                class="MuiBox-root css-1mcn8zw"
+                class="MuiBox-root css-dcf5ug"
               >
                 <p
                   class="MuiTypography-root MuiTypography-body1 css-3o8n1d-MuiTypography-root"

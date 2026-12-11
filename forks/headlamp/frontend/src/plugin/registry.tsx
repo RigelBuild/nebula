@@ -18,7 +18,7 @@ import { has } from 'lodash';
 import React, { ReactNode } from 'react';
 import { AppLogoProps, AppLogoType } from '../components/App/AppLogo';
 import { PluginManager } from '../components/App/pluginManager';
-import { runCommand } from '../components/App/runCommand';
+import { type PluginRunCommand, runCommand } from '../components/App/runCommand';
 import { setBrandingAppLogoComponent, themeSlice } from '../components/App/themeSlice';
 import { ClusterChooserProps, ClusterChooserType } from '../components/cluster/ClusterChooser';
 import {
@@ -69,12 +69,16 @@ import {
 import {
   addAddClusterProvider,
   addClusterStatus,
+  addDeleteHandler,
   addDialog,
   addMenuItem,
+  BUILT_IN_DELETE_DIALOG,
+  ClusterDeleteHandler,
   ClusterEmptyStateComponent,
   ClusterProviderInfo,
   ClusterStatusComponent,
   DialogComponent,
+  isPluginDeleteDialog,
   MenuItemComponent,
   setClusterEmptyState,
 } from '../redux/clusterProviderSlice';
@@ -117,9 +121,11 @@ import {
   CustomCreateProject,
   ProjectDeleteButton,
   ProjectDetailsTab,
+  ProjectGrouping,
   ProjectHeaderAction,
   ProjectOverviewSection,
   setProjectDeleteButton,
+  setProjectGrouping,
 } from '../redux/projectsSlice';
 import { setRoute, setRouteFilter } from '../redux/routesSlice';
 import store from '../redux/stores/store';
@@ -130,6 +136,8 @@ import {
   PluginSettingsDetailsProps,
   setPluginSettingsComponent,
 } from './pluginsSlice';
+
+export { DefaultCreateProject } from '../redux/projectsSlice';
 
 export interface SectionFuncProps {
   title: string;
@@ -179,6 +187,7 @@ export type {
 };
 
 export type { ApiResource } from '../lib/k8s/api/v2/ApiResource';
+export type { ClusterDeleteHandler } from '../redux/clusterProviderSlice';
 export const DefaultHeadlampEvents = HeadlampEventType;
 export const DetailsViewDefaultHeaderActions = DefaultHeaderAction;
 export type { AppBarActionProcessorType };
@@ -318,7 +327,7 @@ export default class Registry {
  *
  * ```
  *
- * @see {@link http://github.com/kinvolk/headlamp/plugins/examples/sidebar/ Sidebar Example}
+ * @see {@link https://github.com/kubernetes-sigs/headlamp/tree/main/plugins/examples/sidebar Sidebar Example}
  */
 export function registerSidebarEntry({
   parent,
@@ -461,7 +470,7 @@ export function registerRouteFilter(filterFunc: (entry: Route) => Route | null) 
  * ```
  *
  * @see {@link https://github.com/kinvolk/headlamp/blob/main/frontend/src/lib/router.tsx Route examples}
- * @see {@link http://github.com/kinvolk/headlamp/plugins/examples/sidebar/ Sidebar Example}
+ * @see {@link https://github.com/kubernetes-sigs/headlamp/tree/main/plugins/examples/sidebar Sidebar Example}
  *
  */
 export function registerRoute(routeSpec: Route) {
@@ -512,7 +521,7 @@ export function registerDetailsViewHeaderAction(headerAction: DetailsViewHeaderA
  * });
  *
  * More complete detail view example in plugins/examples/details-view:
- * @see {@link http://github.com/kinvolk/headlamp/plugins/examples/details-view/ Detail View Example}
+ * @see {@link https://github.com/kubernetes-sigs/headlamp/tree/main/plugins/examples/details-view Detail View Example}
  *
  */
 export function registerDetailsViewHeaderActionsProcessor(
@@ -596,6 +605,7 @@ export function registerAppBarAction(
 ) {
   if (isProcessor(headerAction)) {
     store.dispatch(setAppBarActionsProcessor(headerAction as AppBarActionsProcessor));
+    return;
   }
   store.dispatch(setAppBarAction(headerAction as AppBarAction));
 }
@@ -688,7 +698,7 @@ export function registerDetailsViewSectionsProcessor(
  * ```
  *
  * More complete logo example in plugins/examples/change-logo:
- * @see {@link http://github.com/kinvolk/headlamp/plugins/examples/change-logo/ Change Logo Example}
+ * @see {@link https://github.com/kubernetes-sigs/headlamp/tree/main/plugins/examples/change-logo Change Logo Example}
  *
  */
 export function registerAppLogo(logo: AppLogoType) {
@@ -711,7 +721,7 @@ export function registerAppLogo(logo: AppLogoType) {
  * })
  * ```
  *
- * @see {@link http://github.com/kinvolk/headlamp/plugins/examples/cluster-chooser/ Cluster Chooser example}
+ * @see {@link https://github.com/kubernetes-sigs/headlamp/tree/main/plugins/examples/cluster-chooser Cluster Chooser example}
  *
  */
 export function registerClusterChooser(chooser: ClusterChooserType) {
@@ -946,8 +956,21 @@ export function registerClusterProviderMenuItem(item: MenuItemComponent) {
 /**
  * Register a new cluster status component.
  *
- * @param item - The component to add to the cluster status.
- * Item is a function/component and its props are cluster and error.
+ * Registered callbacks are tried in registration order for each cluster row;
+ * the first one that returns a React element is shown. Return `null` to let
+ * the next registered callback (and finally Headlamp's default status) handle
+ * the cluster. Each callback is called as a plain function inside its own
+ * component, so it may use hooks. It must be a function: a class component,
+ * `React.memo` or `defaultProps` will not work.
+ *
+ * Each callback also gets `defaultStatus`: what the cell would show if it
+ * returned `null`. That is the status from the next callback that handles
+ * the cluster, or Headlamp's own status (with its Connect action) if no later
+ * callback does. Render it to add to the status instead of replacing it. The
+ * Status column still sorts and filters by Headlamp's own status value, not
+ * by what a callback renders.
+ *
+ * @param item - The component to register. Receives `{ cluster, error, defaultStatus }` props.
  *
  * @example
  * ```tsx
@@ -958,6 +981,22 @@ export function registerClusterProviderMenuItem(item: MenuItemComponent) {
  *     return null;
  *   }
  *   return <ClusterStatus cluster={cluster} error={error} />;
+ * });
+ * ```
+ *
+ * @example
+ * ```tsx
+ * // Add a marker in front of the status Headlamp would show.
+ * registerClusterStatus(({ cluster, defaultStatus }) => {
+ *   if (!isPrivate(cluster)) {
+ *     return null;
+ *   }
+ *   return (
+ *     <Box display="flex" alignItems="center" gap={0.5}>
+ *       <Icon icon="mdi:lock" aria-label="Private cluster" />
+ *       {defaultStatus}
+ *     </Box>
+ *   );
  * });
  * ```
  */
@@ -1039,6 +1078,53 @@ export function registerClusterProviderDialog(item: DialogComponent) {
 }
 
 /**
+ * Route Delete in the Home page's cluster action menu to a plugin's dialog.
+ *
+ * Headlamp's Delete removes a cluster from the kubeconfig. A plugin that manages
+ * a cluster's lifecycle can claim that cluster's Delete instead: the menu then
+ * opens the plugin's dialog (registered with `registerClusterProviderDialog`)
+ * for every cluster `owns` returns true for. The first registered handler that
+ * owns a cluster is used; a handler that throws owns nothing. `owns` must be a
+ * function, and `dialog` must be a non-empty name other than Headlamp's own
+ * `deleteDynamic`, which opens the kubeconfig-only confirmation; any other
+ * handler is ignored.
+ *
+ * @param handler - Which clusters the plugin owns, and the dialog that deletes them.
+ * @returns Nothing.
+ *
+ * @example
+ *
+ * ```tsx
+ * import {
+ *   registerClusterProviderDeleteHandler,
+ *   registerClusterProviderDialog,
+ * } from '@kinvolk/headlamp-plugin/lib';
+ *
+ * registerClusterProviderDeleteHandler({
+ *   owns: cluster =>
+ *     cluster.meta_data?.extensions?.context_info?.provider === 'minikube.sigs.k8s.io',
+ *   dialog: 'deleteMinikube',
+ * });
+ * registerClusterProviderDialog(({ cluster, openConfirmDialog, setOpenConfirmDialog }) => (
+ *   <DeleteMinikube
+ *     cluster={cluster}
+ *     open={openConfirmDialog === 'deleteMinikube'}
+ *     onClose={() => setOpenConfirmDialog('')}
+ *   />
+ * ));
+ * ```
+ */
+export function registerClusterProviderDeleteHandler(handler: ClusterDeleteHandler) {
+  if (typeof handler?.owns !== 'function' || !isPluginDeleteDialog(handler.dialog)) {
+    console.error(
+      `Ignoring cluster delete handler: it needs an "owns" function and a "dialog" name that is not empty or ${BUILT_IN_DELETE_DIALOG}`
+    );
+    return;
+  }
+  store.dispatch(addDeleteHandler(handler));
+}
+
+/**
  * For adding a card to the Add Cluster page in the providers list.
  * @param item - The iformation to add to the Add Cluster page.
  *
@@ -1066,11 +1152,19 @@ export function registerAddClusterProvider(item: ClusterProviderInfo) {
   store.dispatch(addAddClusterProvider(item));
 }
 
+/** Options that control app theme registration. */
+export interface AppThemeRegistrationOptions {
+  /** Select the registered theme when the user has no saved theme preference. */
+  default?: boolean;
+}
+
 /**
  * Add a new theme that will be available in the settings.
  * Theme name should be unique
  *
  * @param theme - App Theme definition
+ * @param options - Options that control whether the theme is selected during registration.
+ * @returns Nothing.
  *
  * @example
  *
@@ -1080,11 +1174,14 @@ export function registerAddClusterProvider(item: ClusterProviderInfo) {
  *   base: "light",
  *   primary: "#ff0000",
  *   secondary: "#333",
- * })
+ * }, { default: true })
  *
  */
-export function registerAppTheme(theme: AppTheme) {
+export function registerAppTheme(theme: AppTheme, options: AppThemeRegistrationOptions = {}): void {
   store.dispatch(themeSlice.actions.addCustomAppTheme(theme));
+  if (options.default) {
+    store.dispatch(themeSlice.actions.setPluginDefaultTheme(theme.name));
+  }
 }
 
 /**
@@ -1143,21 +1240,51 @@ export function registerUIPanel(panel: UIPanel) {
  *
  * @example
  * ```tsx
+ * import {
+ *   DefaultCreateProject,
+ *   registerCustomCreateProject,
+ * } from '@kinvolk/headlamp-plugin/lib';
+ *
  * registerCustomCreateProject({
- *   id: "custom-create",
- *   name: "Create Helm Project",
- *   description: "Create new project from Helm chart",
- *   Component: ({onBack}) => <div>
- *     Create project
- *     <input name="helm-chart-id" />
- *     <button>Create</button>
- *     <button onClick={onBack}>Back</button>
- *   </div>,
- * })
+ *   id: DefaultCreateProject.NEW_PROJECT,
+ *   name: 'Create Managed Project',
+ *   description: 'Create a project managed by the platform',
+ *   icon: 'mdi:folder-plus',
+ *   component: ({ onBack }) => (
+ *     <div>
+ *       Create project
+ *       <button onClick={onBack}>Back</button>
+ *     </div>
+ *   ),
+ * });
  * ```
  */
 export function registerCustomCreateProject(customCreateProject: CustomCreateProject) {
   store.dispatch(addCustomCreateProject(customCreateProject));
+}
+
+/**
+ * Register custom grouping for project namespaces.
+ *
+ * The returned key is opaque and only distinguishes entries that share a project ID.
+ * Return the project ID to retain Headlamp's default cross-cluster grouping.
+ *
+ * @param projectGrouping - Project grouping definition
+ *
+ * @example
+ * ```tsx
+ * registerProjectGrouping({
+ *   getProjectKey: ({ namespace, projectId }) =>
+ *     namespace.metadata.labels?.['example.com/separate-by-cluster'] === 'true'
+ *       ? `${projectId}:${namespace.cluster}`
+ *       : projectId,
+ * });
+ * ```
+ *
+ * @returns Nothing.
+ */
+export function registerProjectGrouping(projectGrouping: ProjectGrouping) {
+  store.dispatch(setProjectGrouping(projectGrouping));
 }
 
 /**
@@ -1194,7 +1321,7 @@ export function registerProjectDetailsTab(projectDetailsTab: ProjectDetailsTab) 
  *
  * @param projectOverviewSection - The section configuration to register
  * @param projectOverviewSection.id - Unique identifier for the section
- * @param projectOverviewSection.component - React component receiving the current project and its loaded resources
+ * @param projectOverviewSection.component - React component receiving the current project and its loaded resources. Return `null` to hide the section's card; a wrapper element that renders nothing still shows an empty card.
  * @param projectOverviewSection.isEnabled - Optional asynchronous predicate receiving the project being evaluated
  * @returns void
  *
@@ -1382,4 +1509,4 @@ export {
   ConfigStore,
 };
 
-export type { CallbackActionOptions };
+export type { CallbackActionOptions, PluginRunCommand };

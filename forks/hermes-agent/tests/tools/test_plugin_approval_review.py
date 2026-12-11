@@ -155,6 +155,12 @@ def test_plugin_origin_reviewer_approve_allows_routine_workspace_add(monkeypatch
     ("jj workspace add ../x -r", False),
     ("jj workspace add ../x --name -bad", False),
     ("jj workspace add '../x", False),
+    ("jj workspace add {../x,--config=k=v}", False),
+    ("jj workspace add {../ws2,-R=/o}", False),
+    ("jj workspace add [-]-config-file=x", False),
+    ("jj workspace add '../x*'", False),
+    ("jj workspace add ../x --revision=", False),
+    ("jj workspace add ~/ws -r main@origin", True),
 ])
 def test_plugin_review_whole_command(monkeypatch, command, allowed):
     from gateway.session_ingress import plugin_origin_turn

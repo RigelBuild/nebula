@@ -59,6 +59,8 @@ def _plugin_review_approve_allowed(command: str) -> bool:
         tokens = shlex.split(command)
     except ValueError:
         return False
+    if any(not re.fullmatch(r"[A-Za-z0-9_@./:+~^=-]+", token) for token in tokens):
+        return False
 
     i = 0
     if tokens and tokens[0] == "env":

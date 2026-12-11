@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import threading
 import time
 from typing import Any, Iterable, Optional
@@ -48,15 +49,70 @@ logger = logging.getLogger(__name__)
 
 MESH_REVIEW_TOOLS = frozenset({"terminal", "read_file", "search_files", "write_file", "patch"})
 
-_PLUGIN_REVIEW_APPROVE_COMMANDS = ("jj workspace add",)
 _PLUGIN_REVIEW_APPROVE_SHELL_META = frozenset(";&|<>`$()\r\n")
 
 
 def _plugin_review_approve_allowed(command: str) -> bool:
     if any(char in command for char in _PLUGIN_REVIEW_APPROVE_SHELL_META):
         return False
-    match = re.match(r"[ \t]*([^ \t]+)[ \t]+([^ \t]+)[ \t]+([^ \t]+)(?:[ \t]|$)", command)
-    return match is not None and " ".join(match.groups()) in _PLUGIN_REVIEW_APPROVE_COMMANDS
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return False
+
+    i = 0
+    if tokens and tokens[0] == "env":
+        i = 1
+        while i < len(tokens) and tokens[i] != "jj":
+            token = tokens[i]
+            i += 1
+            if token in ("-u", "--unset"):
+                if i == len(tokens):
+                    return False
+                name = tokens[i]
+                i += 1
+            elif token.startswith("-u"):
+                name = token[2:]
+            elif token.startswith("--unset="):
+                name = token[len("--unset="):]
+            else:
+                return False
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                return False
+        if i == 1:
+            return False
+
+    if tokens[i:i + 3] != ["jj", "workspace", "add"]:
+        return False
+    i += 3
+    path = False
+    options = set()
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if token in ("-r", "--revision", "--name"):
+            if i == len(tokens):
+                return False
+            value = tokens[i]
+            i += 1
+            option = "name" if token == "--name" else "revision"
+        elif token.startswith("--revision="):
+            option, value = "revision", token[len("--revision="):]
+        elif token.startswith("--name="):
+            option, value = "name", token[len("--name="):]
+        elif token.startswith("-r"):
+            option, value = "revision", token[2:]
+        elif not token.startswith("-") and token:
+            if path:
+                return False
+            path = True
+            continue
+        else:
+            return False
+        if option in options or not value or value.startswith("-"):
+            return False
+        options.add(option)
+    return path
 
 # Frozen at import: reading os.environ per call would let any skill running in the process set
 # this and bypass every approval check (prompt-injection escalation path).

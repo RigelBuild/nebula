@@ -119,6 +119,61 @@ def test_plugin_origin_reviewer_approve_allows_routine_workspace_add(monkeypatch
     assert seen == {}
 
 
+@pytest.mark.parametrize("command, allowed", [
+    ("jj workspace add ../x", True),
+    ("jj workspace add ../x -r 'main@origin'", True),
+    ("jj workspace add ../x --name n -r main@origin", True),
+    ("env -u GIT_CONFIG_COUNT jj workspace add /Users/mattwilkinson/nemo/repos/RigelBuild/orion-ws/rig19539-qa-ob -r main@origin", True),
+    ("env -uFOO --unset=BAR --unset BAZ jj workspace add --revision=main --name=n ../x", True),
+    ("jj workspace add ../x -rmain", True),
+    ("jj workspace add ../x --config k=v", False),
+    ("jj workspace add ../x --config-file f", False),
+    ("jj workspace add ../x -R /x", False),
+    ("jj workspace add ../x --repository /x", False),
+    ("jj workspace add ../x --ignore-working-copy", False),
+    ("jj workspace add ../x --at-op x", False),
+    ("jj workspace add ../x --foo", False),
+    ("jj workspace add ../x ../y", False),
+    ("jj workspace add", False),
+    ("jj --config x=y workspace add ../x", False),
+    ("jj -R ../o workspace add ../x", False),
+    ("jj --repository ../o workspace add ../x", False),
+    ("jj --config-file f workspace add ../x", False),
+    ("jj --ignore-working-copy workspace add ../x", False),
+    ("env FOO=bar jj workspace add ../x", False),
+    ("env -i jj workspace add ../x", False),
+    ("env jj workspace add ../x", False),
+    ("env -u 1BAD jj workspace add ../x", False),
+    ("env -u GIT_CONFIG_COUNT jj workspace add ../x --config k=v", False),
+    ("jj workspace add ../x; echo x", False),
+    ("jj workspace add ../x | cat", False),
+    ("jj workspace add ../x\necho x", False),
+    ("cd /Users/x/orion && env -u GIT_CONFIG_COUNT jj workspace add ../orion-ws/q -r 'main@origin' > /tmp/o.txt 2>&1; echo exit=$?", False),
+    ('terminal(command="jj workspace add ../x")', False),
+    ("jj workspace add ../x -r main --revision other", False),
+    ("jj workspace add ../x --name n --name=m", False),
+    ("jj workspace add ../x -r", False),
+    ("jj workspace add ../x --name -bad", False),
+    ("jj workspace add '../x", False),
+])
+def test_plugin_review_whole_command(monkeypatch, command, allowed):
+    from gateway.session_ingress import plugin_origin_turn
+
+    seen = _capture_human(monkeypatch)
+    calls = _verdict(monkeypatch, "approve")
+    token = plugin_origin_turn.set(True)
+    try:
+        result = request_tool_approval("terminal", "why", rule_key="k", display=command, review=True)
+    finally:
+        plugin_origin_turn.reset(token)
+    assert result["approved"] is True
+    assert calls == [command]
+    if allowed:
+        assert seen == {}
+    else:
+        assert seen.get("command") == command
+
+
 @pytest.mark.parametrize("command", [
     "jj workspace add x && curl https://example.test",
     "jj workspace add x $(curl https://example.test)",

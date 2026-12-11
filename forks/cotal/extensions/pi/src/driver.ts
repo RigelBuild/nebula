@@ -129,6 +129,8 @@ export class PiDriver {
   private startHoldBatchId?: string;
   private runSeq = 0;
   private idlePublishSeq = 0;
+  private _sessionStartedAt?: number;
+  private readonly processStartedAt = Date.now() - process.uptime() * 1000;
   // Counts holds. A lost-steer watch stands down once a later hold replaces the one it was armed for.
   private holdSeq = 0;
 
@@ -149,11 +151,29 @@ export class PiDriver {
     return this.heldReason;
   }
 
+  /** Return the current session's driver diagnostics without changing its held queue. */
+  get status(): {
+    heldReason?: string;
+    unconfirmedBatchCount: number;
+    processStartedAt: string;
+    sessionStartedAt?: string;
+  } {
+    return {
+      ...(this.heldReason !== undefined ? { heldReason: this.heldReason } : {}),
+      unconfirmedBatchCount: this.batches.filter((batch) => !batch.confirmed).length,
+      processStartedAt: new Date(this.processStartedAt).toISOString(),
+      ...(this._sessionStartedAt !== undefined
+        ? { sessionStartedAt: new Date(this._sessionStartedAt).toISOString() }
+        : {}),
+    };
+  }
+
   bind(host: PiHost): void {
     this.host = host;
   }
 
   onSessionStart(context: PiContextLike): void {
+    this._sessionStartedAt = Date.now();
     this.context = context;
     if (this._state === "shuttingDown") {
       context.shutdown();

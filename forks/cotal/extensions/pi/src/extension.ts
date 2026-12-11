@@ -242,7 +242,7 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     persistSessionId(startupSessionId);
   }
   runtime.driver.bind(pi);
-  registerCotalTools(pi, runtime.mesh, runtime.config);
+  registerCotalTools(pi, runtime.mesh, runtime.config, runtime.driver);
   pi.registerMessageRenderer<CotalBatchDetails>(CUSTOM_TYPE, renderCotalInbox);
   // The session carries the agent's mesh name, so /resume pickers and titles match `cotal ps`.
   const nameSession = async (): Promise<void> => {

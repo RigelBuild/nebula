@@ -32,6 +32,7 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { wrapped } from "./wrap.js";
+import type { PiDriver } from "./driver.js";
 
 const PULL_INBOX_DESCRIPTION =
   "Pull and clear quiet-channel ambient waiting for you. Connector-managed automatic traffic " +
@@ -69,7 +70,7 @@ function sendCallLine(name: string, config: AgentConfig, args: Record<string, un
 const SEND_TOOLS = new Set(["cotal_send", "cotal_dm", "cotal_anycast"]);
 
 /** Register the full cotal_* tool set on a pi session, wired to one mesh agent. */
-export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: AgentConfig): void {
+export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: AgentConfig, driver?: PiDriver): void {
   // The shared briefing, appended to the system prompt while the send tools are active. Its reply
   // paragraph is load-bearing here: with loop-owned delivery removed, plain chat output goes
   // nowhere — a reply EXISTS only if the model sends it through a tool.
@@ -96,7 +97,10 @@ export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: Ag
         // advertises; pi only drops a leading `#`.
         if (spec.name === "cotal_send" && typeof args.channel === "string") args.channel = args.channel.replace(/^#+/, "");
         const r = await spec.run(mesh, config, args);
-        return { content: [{ type: "text", text: r.isError ? `⚠ ${r.text}` : r.text }], details: undefined };
+        const text = spec.name === "cotal_connection_status" && driver
+          ? JSON.stringify({ ...JSON.parse(r.text), ...driver.status }, null, 2)
+          : r.text;
+        return { content: [{ type: "text", text: r.isError ? `⚠ ${text}` : text }], details: undefined };
       },
     });
   }

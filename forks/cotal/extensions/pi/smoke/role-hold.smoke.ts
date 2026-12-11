@@ -20,6 +20,8 @@ import { CotalEndpoint, isReachable } from "@cotal-ai/core";
 import { MeshAgent } from "@cotal-ai/connector-core";
 import { SMOKE_BROKER_TOKEN, awaitBrokerReady, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { PiDriver, type CotalBatchDetails, type PiContextLike, type PiHost } from "../src/driver.js";
+import { registerCotalTools } from "../src/tools.js";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const PORT = await freePort();
@@ -157,6 +159,20 @@ try {
   await waitFor("the mid-turn steer to be dispatched", () => sent(cal, "ABORT_LOST_13295"));
   cal.abortTurn();
   check("the abort holds the retained delivery", /aborted/.test(cal.driver.reason ?? ""), cal.driver.reason);
+  const statusTools: Array<{ name: string; execute: (_id: string, params: unknown) => Promise<{ content: Array<{ text: string }> }> }> = [];
+  const statusApi = { registerTool: (definition: (typeof statusTools)[number]) => statusTools.push(definition) } as unknown as ExtensionAPI;
+  registerCotalTools(statusApi, cal.mesh, cal.mesh.config, cal.driver);
+  const statusTool = statusTools.find((tool) => tool.name === "cotal_connection_status");
+  if (!statusTool) throw new Error("Pi status tool was not registered");
+  const statusBefore = await statusTool.execute("status", {});
+  const heldStatus = JSON.parse(statusBefore.content[0]?.text ?? "null") as Record<string, unknown>;
+  check("held status reports the Pi hold, one unconfirmed batch, and process/session start times",
+    heldStatus.heldReason === cal.driver.reason && heldStatus.unconfirmedBatchCount === 1 &&
+      typeof heldStatus.processStartedAt === "string" && typeof heldStatus.sessionStartedAt === "string",
+    heldStatus);
+  check("reading held status leaves the automatic queue and hold unchanged",
+    cal.mesh.inboxCount("automatic") === 1 && cal.driver.state === "held" && cal.driver.reason === heldStatus.heldReason,
+    { automaticCount: cal.mesh.inboxCount("automatic"), state: cal.driver.state, reason: cal.driver.reason });
   await op.unicast("local.cal", "ABORT_FRESH_13295");
   await waitFor("the fresh DM to queue", () => cal.mesh.peekInbox("automatic").some((i) => i.text.includes("ABORT_FRESH_13295")));
   check("the abort policy stands: new traffic does not auto-replay while held",

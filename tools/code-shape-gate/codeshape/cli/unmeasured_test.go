@@ -69,7 +69,12 @@ func TestUnparseableFileCannotRaiseBaseEntry(t *testing.T) {
 	trackedFile(t, root, "tools/code-shape-gate/allowlist.cue", strings.Replace(base, "60", "80", 1))
 	for _, args := range [][]string{{root}, {"--write", root}} {
 		var out, stderr strings.Builder
-		code := Main(t.Context(), args, func(string) string { return "HEAD" }, &out, &stderr)
+		code := Main(t.Context(), args, func(key string) string {
+			if key == "GATE_BASE" {
+				return "HEAD"
+			}
+			return ""
+		}, &out, &stderr)
 		if code != 1 || !strings.Contains(out.String(), "do not add or raise allowlist entries") {
 			t.Fatalf("args=%v code=%d out=%q stderr=%q", args, code, out.String(), stderr.String())
 		}

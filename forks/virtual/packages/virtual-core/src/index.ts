@@ -9,7 +9,12 @@ import {
   flingCaught,
   flingSpedUp,
 } from './scroll-classifier'
-import { IosGesture, isIOSWebKit, momentumOverridesWrites } from './ios-gesture'
+import {
+  IosGesture,
+  isIOSWebKit,
+  isWebKit,
+  momentumOverridesWrites,
+} from './ios-gesture'
 import type { ScrollPhase, ScrollSample } from './scroll-classifier'
 
 export { _resetIOSDetectionForTests } from './ios-gesture'
@@ -31,13 +36,25 @@ type FollowOnAppend = boolean | ScrollBehavior
 export interface ScrollToOptions {
   align?: ScrollAlignment
   behavior?: ScrollBehavior
+  /**
+   * Called once when this scroll command is over. `reached` is `true` when
+   * the virtualizer arrived at the target: at that moment `scrollOffset` is
+   * within a pixel of it, and `getVirtualItems()` returns the items for it.
+   * It is `false` when the command ended any other way: the user
+   * scrolled, another command replaced it, `cancelScroll()`, the scroll
+   * element went away (which includes an unmount), or the target was not
+   * reached in time. Runs in a microtask, never inside the call that started
+   * the command, so a command started in the same task as the one that ended
+   * can have moved the list again by then.
+   */
+  onSettled?: (reached: boolean) => void
 }
 
 type ScrollToOffsetOptions = ScrollToOptions
 
 type ScrollToIndexOptions = ScrollToOptions
 
-type ScrollToEndOptions = Pick<ScrollToOptions, 'behavior'>
+type ScrollToEndOptions = Pick<ScrollToOptions, 'behavior' | 'onSettled'>
 
 export interface Range {
   startIndex: number
@@ -251,9 +268,10 @@ export const observeWindowOffset = (
   instance: Virtualizer<Window, any>,
   cb: ObserveOffsetCallBack,
 ) =>
-  observeOffset(instance, cb, (win) =>
-    instance.options.horizontal ? win.scrollX : win.scrollY,
-  )
+  observeOffset(instance, cb, (win) => {
+    const { horizontal, isRtl } = instance.options
+    return horizontal ? win.scrollX * ((isRtl && -1) || 1) : win.scrollY
+  })
 
 export const measureElement = <TItemElement extends Element>(
   element: TItemElement,
@@ -313,14 +331,10 @@ const scrollWithAdjustments = <
 ) => {
   const { scrollElement, options } = instance
   const adjustedOffset = offset + adjustments
-  const isRtlElement =
-    options.horizontal &&
-    options.isRtl &&
-    scrollElement !== null &&
-    'ownerDocument' in scrollElement
+  const isRtl = options.horizontal && options.isRtl
 
   scrollElement?.scrollTo?.({
-    [options.horizontal ? 'left' : 'top']: isRtlElement
+    [options.horizontal ? 'left' : 'top']: isRtl
       ? -adjustedOffset
       : adjustedOffset,
     behavior,
@@ -382,7 +396,9 @@ export interface VirtualizerOptions<
   paddingEnd?: number
   scrollPaddingStart?: number
   scrollPaddingEnd?: number
-  initialOffset?: number | (() => number)
+  initialOffset?:
+    | number
+    | ((instance: Virtualizer<TScrollElement, TItemElement>) => number)
   getItemKey?: (index: number) => Key
   rangeExtractor?: (range: Range) => Array<number>
   scrollMargin?: number
@@ -406,7 +422,8 @@ type ScrollState = {
   // what we want
   index: number | null
   align: ScrollAlignment
-  // scrollToEnd: track the DOM max scroll offset instead of the item's offset
+  // scrollToEnd. With a last item (`index`), track the DOM max scroll offset
+  // instead of the item's offset.
   toEnd?: boolean
 
   // lifecycle
@@ -420,6 +437,11 @@ type ScrollState = {
   // settling
   stableFrames: number
   phase: ScrollPhase
+
+  // `ScrollToOptions.onSettled`, and what to call it with: `reached` is set where
+  // a command is retired at its target, and is false for every other end.
+  onSettled?: (reached: boolean) => void
+  reached?: boolean
 
   // A `queued` command's view of the fling it waits for: the scroll events
   // since it was queued, at most the last 200ms (`flingSpedUp`,
@@ -486,7 +508,22 @@ export class Virtualizer<
   scrollElement: TScrollElement | null = null
   targetWindow: (Window & typeof globalThis) | null = null
   isScrolling = false
-  private scrollState: ScrollState | null = null
+  private _scrollState: ScrollState | null = null
+  // The in-flight command. Assigning here is the one way a command ends,
+  // whichever code path ends it, so its `onSettled` is called from the setter. A
+  // microtask keeps it out of the operation that ended the command, which
+  // may still be updating the position or about to notify.
+  private get scrollState(): ScrollState | null {
+    return this._scrollState
+  }
+  private set scrollState(next: ScrollState | null) {
+    const prev = this._scrollState
+    this._scrollState = next
+    if (prev !== null && prev !== next && prev.onSettled) {
+      const { onSettled, reached = false } = prev
+      queueMicrotask(() => onSettled(reached))
+    }
+  }
   measurementsCache: Array<VirtualItem> = []
   // Keys belong to the layout build, even when VirtualItems are read later.
   // The flat [start, size, ...] buffer is reused across builds.
@@ -495,13 +532,22 @@ export class Virtualizer<
     items: Array<Key | VirtualItem>
   } | null = null
   itemSizeCache = new Map<Key, number>()
+  private elementKeys = new WeakMap<TItemElement, Key>()
   private itemSizeCacheVersion = 0
+  private builtMeasurementOptions: object | null = null
+  private builtItemSizeCacheVersion = -1
+  private pendingResizes: Array<{ index: number; delta: number }> = []
   private laneAssignments = new Map<number, number>() // index → lane cache
   // Earliest index dirtied since last getMeasurements() rebuild, or null.
   private pendingMin: number | null = null
   private prevLanes: number | undefined = undefined
   private lanesChangedFlag = false
   private lanesSettling = false
+  // Whether `initialMeasurementsCache` has seeded `itemSizeCache`. It is
+  // read once: a list that empties and refills keeps the sizes measured
+  // since, rather than going back to the snapshot's. `enabled: false`
+  // resets it along with the sizes.
+  private initialMeasurementsCacheApplied = false
   private pendingScrollAnchor: PendingScrollAnchor | null = null
   scrollRect: Rect | null = null
   /**
@@ -532,6 +578,12 @@ export class Virtualizer<
   // `_flushHoldIfReady`: the rows re-render in layout coordinates and the
   // element moves by the same amount in one paint.
   private _holdOffset = 0
+  // Set in WebKit from a wheel event until 150ms pass without one, whether
+  // or not that event scrolled this element. Corrections are held meanwhile
+  // (see `_canWriteScroll`).
+  private _wheelTimer: number | null = null
+  // The frame a hold at the top is written in (`_flushHoldAtTop`).
+  private _edgeFlushFrame: number | null = null
   // Whether the element's last scroll event reported a position past either
   // edge (the rubber-band bounce). Judged at report time against the
   // element's own max, with a 1px tolerance for a fractional scrollTop: a
@@ -633,6 +685,10 @@ export class Virtualizer<
     smooth: boolean
     lowMaxes?: Array<number>
   } | null = null
+  // Where the last scroll event reported our own write, until a report
+  // anywhere else. The browser reports the write again when the element
+  // comes to rest (`restEcho`).
+  private _ownWriteAt: number | null = null
   // A compensation write from `applyScrollAdjustment` whose target exceeded
   // the element's scroll max at the moment of the write. The browser clamps
   // such a write because the consumer's sizer has not grown yet: an
@@ -654,6 +710,17 @@ export class Virtualizer<
   // Set while a ResizeObserver callback measures its entries; `resizeItem`
   // records the pending notify here instead of firing it per entry.
   private _resizeBatch: { sync: boolean; notify?: boolean } | null = null
+  // Set while a microtask waits to run `dropDisconnected` again.
+  private _dropQueued = false
+  // Nodes mounted for a key that already has a cached size but no node, until
+  // their first ResizeObserver entry. The cached size can be from before the
+  // row left the range, and the mount-time measurement answers from it
+  // (#1183), so that entry is measured as a first one. A node that replaces
+  // another for the same key, or a node that moves to another key, is a row
+  // that stayed in the range.
+  private _remountedNodes = new WeakSet<Element>()
+  // Set while `resizeItem` measures such an entry.
+  private _measuringRemount = false
   private now = () => this.targetWindow?.performance?.now?.() ?? Date.now()
   private observer = (() => {
     let _ro: ResizeObserver | null = null
@@ -736,8 +803,15 @@ export class Virtualizer<
 
       if (!this.isIndexInRange(index)) return
 
+      // Only the first entry counts, also when it is skipped.
+      const remounted = this._remountedNodes.delete(node)
       if (this.shouldMeasureDuringScroll(index)) {
-        this.resizeItem(index, this.options.measureElement(node, entry, this))
+        this._measuringRemount = remounted
+        try {
+          this.resizeItem(index, this.options.measureElement(node, entry, this))
+        } finally {
+          this._measuringRemount = false
+        }
       }
     }
 
@@ -775,6 +849,16 @@ export class Virtualizer<
       unobserve: (target: Element) => {
         pendingObservations.delete(target)
         get()?.unobserve(target)
+      },
+      isDelivering: () => delivering,
+      asDelivery: (fn: () => void) => {
+        const prev = delivering
+        delivering = true
+        try {
+          fn()
+        } finally {
+          delivering = prev
+        }
       },
     }
   })()
@@ -853,8 +937,17 @@ export class Virtualizer<
           (merged.getItemKey(0) !== prevFirstKey ||
             merged.getItemKey(nextCount - 1) !== prevLastKey))
 
-      if (didEdgeKeysChange) {
-        edgeKeysChanged = true
+      // A paddingStart change shifts every item by the same delta without
+      // touching the edge keys, so it needs the same anchor to keep the item
+      // at the scroll offset in place (#1366). Not scrollMargin: the content
+      // it measures is outside the sizer, and Chromium and Firefox scroll
+      // anchoring already moves the element for it, so anchoring here too
+      // shifts the rows twice once that scroll event is in.
+      const didPaddingStartChange =
+        merged.paddingStart !== prevOptions.paddingStart
+
+      if (didEdgeKeysChange || didPaddingStartChange) {
+        edgeKeysChanged = didEdgeKeysChange
         const item =
           prevCount > 0
             ? (this.getVirtualItemForOffset(this.getScrollOffset()) ??
@@ -951,12 +1044,13 @@ export class Virtualizer<
       if (this._canWriteScroll()) {
         this.pendingScrollAnchor = { kind: 'anchor', delta: anchorDelta }
       } else {
-        // The element cannot take the write (a touch owns it on iOS, or it is
-        // overscrolled). Hold the delta instead: this render already exposes
-        // the rows and the total shifted back by it, so the reader's row
-        // stays put, and the flush writes it once a write is possible.
+        // The element cannot take the write (a touch owns it on iOS, it is
+        // overscrolled, or wheel input runs in WebKit). Hold the delta
+        // instead: this render already exposes the rows and the total
+        // shifted back by it, so the reader's row stays put, and the flush
+        // writes it once a write is possible.
         this._holdOffset += anchorDelta
-        this._followOffsetTarget(anchorDelta)
+        this._followAnchor(anchorDelta)
       }
     }
   }
@@ -998,6 +1092,19 @@ export class Virtualizer<
         adjustments: delta,
         behavior,
       })
+      // A write past the top is clamped to 0 by the browser, and from an
+      // element already there no scroll event follows (#1229): record what
+      // the element can report back, as `scrollOffset` is clamped below, or
+      // the write would look like an unreported one for as long as a
+      // command is in flight.
+      if (write.target < 0) write.target = 0
+      // The same for an offset command's target, which moved with the
+      // correction (`_followOffsetTarget`): below 0 reconcile would wait at
+      // the top for it until the safety valve.
+      const state = this.scrollState
+      if (state !== null && state.index == null && state.lastTargetOffset < 0) {
+        state.lastTargetOffset = 0
+      }
       // Eagerly carry the intended target in `scrollOffset` so callers that
       // read it before the next scroll event — notably the next `resizeItem`
       // tick's `getVirtualDistanceFromEnd()` / `wasAtEnd` check — see the
@@ -1075,12 +1182,23 @@ export class Virtualizer<
     // just removed), deferring every adjustment on the new element until
     // its next touch cycle.
     this._holdOffset = 0
+    if (this.targetWindow) {
+      if (this._wheelTimer !== null) {
+        this.targetWindow.clearTimeout(this._wheelTimer)
+      }
+      if (this._edgeFlushFrame !== null) {
+        this.targetWindow.cancelAnimationFrame(this._edgeFlushFrame)
+      }
+    }
+    this._wheelTimer = null
+    this._edgeFlushFrame = null
     this._reportedOverscroll = false
     this._trailing = 0
     // (The gesture was ended with its listeners, in the unsubs above.)
     this._clampedAdjustment = null
     // A write to the old element will never be read back.
     this.pendingWrite = null
+    this._ownWriteAt = null
     this.scrollElement = null
     this.targetWindow = null
   }
@@ -1116,12 +1234,19 @@ export class Virtualizer<
         this.observer.observe(cached)
       })
 
+      let observing = false
       this.unsubs.push(
         this.options.observeElementRect(this, (rect) => {
           this.scrollRect = rect
           this.maybeNotify()
+          // A render inside a delivery can detach rows without a ref-null
+          // callback (Solid never makes one). Drop them as the row observer
+          // does. The first call is the initial read, not a delivery, and
+          // rows that are not attached yet stay observed through it.
+          if (observing) this.measureElement(null)
         }),
       )
+      observing = true
 
       this.unsubs.push(
         this.options.observeElementOffset(this, (offset, isScrolling) => {
@@ -1170,6 +1295,17 @@ export class Virtualizer<
             this.scrollState = null
           }
           this.pendingWrite = null
+          // Remember where our own write was reported. Its echo at rest
+          // leaves that as it is; any other report clears it.
+          if (
+            kind === 'readBack' ||
+            kind === 'clampedReadBack' ||
+            kind === 'clampedEcho'
+          ) {
+            this._ownWriteAt = offset
+          } else if (kind !== 'restEcho') {
+            this._ownWriteAt = null
+          }
 
           // A pending clamped compensation write (#1258) survives only its
           // own read-back, which the browser reports at the scroll max we
@@ -1252,6 +1388,7 @@ export class Virtualizer<
 
           // A held correction is written once a write is possible.
           this._flushHoldIfReady(true)
+          this._flushHoldAtTop()
 
           if (this.scrollState) {
             this.scheduleScrollReconcile()
@@ -1262,9 +1399,24 @@ export class Virtualizer<
 
       // Touch event listeners (iOS-aware deferral).
       if ('addEventListener' in this.scrollElement) {
-        this.unsubs.push(
-          this._iosGesture.listen(this.scrollElement as unknown as EventTarget),
-        )
+        const target = this.scrollElement as unknown as EventTarget
+        this.unsubs.push(this._iosGesture.listen(target))
+        if (isWebKit()) {
+          const onWheel = () => {
+            const win = this.targetWindow
+            if (win === null) return
+            if (this._wheelTimer !== null) win.clearTimeout(this._wheelTimer)
+            this._wheelTimer = win.setTimeout(() => {
+              this._wheelTimer = null
+              this._flushHoldIfReady(true)
+              this._retryClampedAdjustment()
+            }, 150)
+            // At the top the element stops moving, so no scroll event comes.
+            this._flushHoldAtTop()
+          }
+          target.addEventListener('wheel', onWheel, addEventListenerOptions)
+          this.unsubs.push(() => target.removeEventListener('wheel', onWheel))
+        }
       }
 
       this._scrollToOffset(this.getScrollOffset())
@@ -1282,6 +1434,11 @@ export class Virtualizer<
 
     if (anchor && this.scrollElement && this.options.enabled) {
       if (anchor.kind === 'anchor') {
+        // A clamp retry pending from before this anchor was recorded
+        // against the old layout: retarget it at the anchored offset (or
+        // retire it when that offset needs no retry), so it cannot undo
+        // the correction below.
+        this._clampedAdjustment = this._clampedBy(this.getScrollOffset())
         // scrollOffset was eagerly adjusted in setOptions so the
         // virtualizer already computed the correct range during render.
         // Now sync the browser's actual scroll position to match.
@@ -1292,14 +1449,11 @@ export class Virtualizer<
         // an update scheduled from a layout effect commits before paint.
         if (!this._canWriteScroll()) {
           this._holdOffset += anchor.delta
-          this._followOffsetTarget(anchor.delta)
+          this._followAnchor(anchor.delta)
           this.notify(false)
         } else if (
           isSmoothScroll(this.scrollState) &&
-          !approxEqual(
-            this.getScrollOffset() - anchor.delta,
-            this.scrollState.lastTargetOffset,
-          )
+          !this._landedBeforeAnchor(this.scrollState, anchor.delta)
         ) {
           // A smooth programmatic scroll is still travelling. Writing scrollTop
           // here would cancel the browser's animation, and Chromium drops a
@@ -1307,14 +1461,22 @@ export class Virtualizer<
           // the journey would be stranded. The target is index-based and
           // recomputes against the new layout in reconcileScroll, so let the
           // animation run; the next scroll event re-syncs the tracked offset.
-          // A smooth scroll that has already landed (offset at its target,
-          // reconcile not yet retired it) still gets the anchor sync.
+          // A smooth scroll that has already landed (reconcile not yet
+          // retired it) still gets the anchor sync.
+          // The clamp retry recorded above would write over the animation.
+          this._clampedAdjustment = null
         } else {
-          this._followOffsetTarget(anchor.delta)
+          this._followAnchor(anchor.delta)
           this._scrollToOffset(this.getScrollOffset())
         }
       } else {
-        this.scrollToEnd({ behavior: anchor.behavior })
+        // The follow replaces any command in flight. For one already heading
+        // to the end it is the same journey, so it takes over that command's
+        // `onSettled` rather than reporting it as not reached.
+        const replaced = this.scrollState
+        const onSettled = replaced?.toEnd ? replaced.onSettled : undefined
+        if (replaced && onSettled) replaced.onSettled = undefined
+        this.scrollToEnd({ behavior: anchor.behavior, onSettled })
       }
     }
 
@@ -1325,7 +1487,7 @@ export class Virtualizer<
     this._flushHoldIfReady(false)
     // The consumer has committed the new total size by now, so a clamped
     // compensation write may have room (#1258).
-    this._retryClampedAdjustment()
+    this._retryClampedAdjustment(true)
   }
 
   // Classify a scroll event (see `ScrollEventKind`) from the state as it was
@@ -1345,6 +1507,7 @@ export class Virtualizer<
       scrollOffset: this.scrollOffset,
       pendingWrite: this.pendingWrite,
       clampedMaxAtWrite: this._clampedAdjustment?.maxAtWrite ?? null,
+      ownWriteAt: this._ownWriteAt,
     })
 
   // Re-issue a compensation write the browser clamped because the sizer had
@@ -1356,7 +1519,7 @@ export class Virtualizer<
   // absence of one leave `_clampedAdjustment` set, so timing does not matter.
   // While the element cannot take a write (`_canWriteScroll`) the record is
   // kept for the next opportunity, the latest being the tail closing.
-  private _retryClampedAdjustment = () => {
+  private _retryClampedAdjustment = (committed = false) => {
     if (
       this._clampedAdjustment === null ||
       !this.scrollElement ||
@@ -1373,6 +1536,35 @@ export class Virtualizer<
       this._clampedAdjustment =
         target > max + 0.5 ? { target, maxAtWrite: max } : null
       this._scrollToOffset(target)
+    } else if (committed && this._isUnscrollable()) {
+      // The sizer is committed and did not grow, nor will it: the layout
+      // fits the viewport, so the element's one position is 0. The browser
+      // clamped the write there and, from an element already at 0, reported
+      // no scroll event (#1229 at the other edge). Adopt it: otherwise
+      // `scrollOffset` keeps the clamped target until some unrelated scroll
+      // event, and a command written to 0 afterwards can never read back, its
+      // target being where the element already is.
+      this._clampedAdjustment = null
+      const moved = this.scrollOffset !== null && this.scrollOffset > 0
+      if (moved) {
+        this.scrollOffset = 0
+      }
+      if (
+        this.pendingWrite !== null &&
+        approxEqual(this.pendingWrite.target, target)
+      ) {
+        this.pendingWrite.target = 0
+      }
+      // An offset command's target moved with the correction
+      // (`_followOffsetTarget`). Left there, reconcile would wait at 0 for
+      // it until the safety valve. An index or end target is worked out from
+      // the layout each frame.
+      if (this.scrollState !== null && this.scrollState.index == null) {
+        this.scrollState.lastTargetOffset = 0
+      }
+      // The last notify carried the clamped target; no scroll event will
+      // report 0.
+      if (moved) this.notify(false)
     }
   }
 
@@ -1384,6 +1576,13 @@ export class Virtualizer<
     if (state === null || state.phase !== 'queued') return
     const { behavior } = state
     this.getMeasurements()
+    // An `auto` index target left unresolved because the row covered the
+    // viewport at the call is resolved here, so a smooth scroll passing
+    // through the row does not stop there.
+    if (state.index != null && state.align === 'auto') {
+      const offsetInfo = this.getOffsetForIndex(state.index, 'auto')
+      if (offsetInfo) state.align = offsetInfo[1]
+    }
     const offset = this.getScrollStateTarget(state)
     state.lastTargetOffset = offset
     // The hold flushed just before can leave a clamp retry (#1258); it
@@ -1409,7 +1608,7 @@ export class Virtualizer<
       return horizontal ? el.scrollLeft! * ((isRtl && -1) || 1) : el.scrollTop
     }
     if (typeof el.scrollY === 'number') {
-      return horizontal ? el.scrollX! : el.scrollY
+      return horizontal ? el.scrollX! * ((isRtl && -1) || 1) : el.scrollY
     }
     return null
   }
@@ -1421,19 +1620,82 @@ export class Virtualizer<
   //   #1307), so a correction is held through the tail on every version;
   // - not while the element is overscrolled past either edge (the
   //   rubber-band bounce): WebKit discards the write and the bounce can
-  //   stall where it was (#1287).
+  //   stall where it was (#1287);
+  // - not in WebKit within 150ms of a wheel event: the write lands, but
+  //   WebKit then discards the distance of the next wheel event, and a list
+  //   of rows measured on the way up writes on most frames. In Playwright
+  //   WebKit 26.0 a wheel event per frame lost about a third of its
+  //   distance that way (#1398, #1400); a prepend's anchor write could be
+  //   undone whole. With the hold, Safari 26.5.2 itself lost nothing on
+  //   trackpad momentum and about 2.5% on a continuous mouse wheel, at the
+  //   writes at the top (#1400); without it only Playwright is measured.
   // A write that is unwanted for another reason (a travelling smooth scroll
   // owns the position) is a separate check at the call sites.
   private _canWriteScroll = () =>
-    !(isIOSWebKit() && this._iosGesture.inMotion()) && !this._reportedOverscroll
+    !(isIOSWebKit() && this._iosGesture.inMotion()) &&
+    !this._reportedOverscroll &&
+    this._wheelTimer === null
+
+  // A hold shifts the rows and leaves the element where it is, so the
+  // element reaches its top while the layout has `_holdOffset` further to
+  // go (or, for a negative hold, the layout reaches the top first). Wheel
+  // input that never pauses would park the reader there, so there the wheel
+  // hold ends early and the hold is written, two frames later (a prepend's
+  // anchor written at once can be undone, #1398). The next wheel event
+  // starts the wheel hold again. Not before the top: while the element
+  // still moves, WebKit applies the write about two frames after the rows
+  // have gone back to layout coordinates, and they show `_holdOffset` away
+  // for those frames (measured with a 1200px and a one-viewport margin in
+  // Playwright WebKit 26.0; not seen in 27.2, #1400). The list's top is
+  // `scrollMargin` down the element, where held rows would be drawn over
+  // what is above the list; the element still moves there, so those frames
+  // are the lesser evil. Past the top (a bounce) the write waits: the next
+  // wheel or scroll event tries again.
+  // The end needs none of this: the total size is exposed short by the
+  // hold, so the element and the layout reach it together.
+  private _holdAtTop = () => {
+    if (this._holdOffset === 0) return false
+    const offset = this._readElementOffset()
+    // 1px for a fractional scrollTop.
+    return (
+      offset !== null &&
+      Math.min(offset, offset + this._holdOffset) <
+        this.options.scrollMargin + 1
+    )
+  }
+  private _flushHoldAtTop = () => {
+    const win = this.targetWindow
+    if (
+      win === null ||
+      this._wheelTimer === null ||
+      this._edgeFlushFrame !== null ||
+      !this._holdAtTop()
+    ) {
+      return
+    }
+    this._edgeFlushFrame = win.requestAnimationFrame(() => {
+      this._edgeFlushFrame = win.requestAnimationFrame(() => {
+        this._edgeFlushFrame = null
+        // The reader can have turned back within the two frames.
+        if (this._wheelTimer === null || !this._holdAtTop()) return
+        win.clearTimeout(this._wheelTimer)
+        this._wheelTimer = null
+        this._flushHoldIfReady(true)
+        this._retryClampedAdjustment()
+      })
+    })
+  }
 
   // Write a held correction once a write is possible, from the scroll
-  // handler, the touch tail timer, `_willUpdate` and a resize notify. The
-  // rows go back to layout coordinates and the total grows by the hold in a
-  // notify issued before the write, so the sizer can take the position and
-  // both commit in the paint the write lands in. `sync` is false only where
-  // the caller already runs inside the consumer's commit (`_willUpdate`),
-  // where an update it schedules commits before paint anyway.
+  // handler, the touch tail timer, the wheel timer, the frame at the top
+  // (`_flushHoldAtTop`), a command's start, `_willUpdate` and a resize
+  // notify. The rows go back to layout coordinates and the total grows by
+  // the hold in a notify issued before the write, so the sizer can take the
+  // position and both commit in the paint the write lands in. `sync` is
+  // false only where the caller already runs inside the consumer's commit
+  // (`_willUpdate`), where an update it schedules commits before paint
+  // anyway. A command's start passes true, although `_willUpdate` can reach
+  // it too (a follow on append).
   private _flushHoldIfReady = (sync: boolean) => {
     if (this._holdOffset === 0) return
     if (!this.scrollElement || !this.options.enabled) return
@@ -1471,11 +1733,12 @@ export class Virtualizer<
     })
   }
   private getScrollStateTarget(state: ScrollState) {
-    const offsetInfo = state.toEnd
-      ? ([Math.max(this.getMaxScrollOffset(), 0)] as const)
-      : state.index != null
-        ? this.getOffsetForIndex(state.index, state.align)
-        : undefined
+    const offsetInfo =
+      state.index == null
+        ? undefined
+        : state.toEnd
+          ? ([Math.max(this.getMaxScrollOffset(), 0)] as const)
+          : this.getOffsetForIndex(state.index, state.align)
     return offsetInfo ? offsetInfo[0] : state.lastTargetOffset
   }
   private reconcileScroll() {
@@ -1496,6 +1759,18 @@ export class Virtualizer<
     if (this.scrollState.phase === 'queued') {
       this.scheduleScrollReconcile()
       return
+    }
+
+    // A `scrollToEnd` made on an empty list had no last item to aim at. Rows
+    // have arrived since without a follow taking it over, so it becomes a
+    // command to the last one rather than retiring as reached at offset 0.
+    if (
+      this.scrollState.toEnd &&
+      this.scrollState.index == null &&
+      this.options.count > 0
+    ) {
+      this.scrollState.index = this.options.count - 1
+      this.scrollState.align = 'end'
     }
 
     // A resize since the last render leaves measurementsCache stale until
@@ -1533,10 +1808,14 @@ export class Virtualizer<
         // commit the exact target so consumers calling scrollToIndex(N)
         // end up at the EXACT computed position of item N — matching
         // virtuoso's 0px landing accuracy rather than our prior 0.5-1px.
+        // The write below can end or replace the command where scroll events
+        // are delivered synchronously, so it is retired through `state`.
+        const state = this.scrollState
+        state.reached = true
         if (this.getScrollOffset() !== targetOffset) {
           this._scrollToOffset(targetOffset, { behavior: 'auto' })
         }
-        this.scrollState = null
+        if (this.scrollState === state) this.scrollState = null
         return
       }
     } else {
@@ -1601,7 +1880,7 @@ export class Virtualizer<
     this.scrollOffset =
       this.scrollOffset ??
       (typeof this.options.initialOffset === 'function'
-        ? this.options.initialOffset()
+        ? this.options.initialOffset(this)
         : this.options.initialOffset)
 
     return this.scrollOffset
@@ -1660,8 +1939,8 @@ export class Virtualizer<
 
   private getMeasurements = memo(
     () => [this.getMeasurementOptions(), this.itemSizeCacheVersion],
-    (
-      {
+    (measurementOptions, itemSizeCacheVersion) => {
+      const {
         count,
         paddingStart,
         scrollMargin,
@@ -1670,15 +1949,17 @@ export class Virtualizer<
         lanes,
         laneAssignmentMode,
         gap,
-      },
-      _itemSizeCacheVersion,
-    ) => {
+      } = measurementOptions
+      this.builtMeasurementOptions = measurementOptions
+      this.builtItemSizeCacheVersion = itemSizeCacheVersion
+      this.pendingResizes = []
       const itemSizeCache = this.itemSizeCache
       if (!enabled) {
         this.measurementsCache = []
         this._singleLaneMeasurements = null
         this.itemSizeCache.clear()
         this.laneAssignments.clear()
+        this.initialMeasurementsCacheApplied = false
         return []
       }
 
@@ -1705,10 +1986,29 @@ export class Virtualizer<
 
       // Don't restore from initialMeasurementsCache during lane changes
       // as it contains stale lane assignments from the previous lane count
-      if (this.measurementsCache.length === 0 && !this.lanesSettling) {
+      if (
+        !this.initialMeasurementsCacheApplied &&
+        this.measurementsCache.length === 0 &&
+        !this.lanesSettling
+      ) {
+        this.initialMeasurementsCacheApplied = true
         this.measurementsCache = this.options.initialMeasurementsCache
         this.measurementsCache.forEach((item) => {
           this.itemSizeCache.set(item.key, item.size)
+          // Keep the item's lane too: in 'estimate' mode it was picked before
+          // this size was known. Skip the first row, which always fills lanes
+          // in order, and lanes that don't fit this list or lane count.
+          if (
+            lanes > 1 &&
+            item.index >= lanes &&
+            item.index < count &&
+            Number.isInteger(item.lane) &&
+            item.lane >= 0 &&
+            item.lane < lanes &&
+            getItemKey(item.index) === item.key
+          ) {
+            this.laneAssignments.set(item.index, item.lane)
+          }
         })
       }
 
@@ -2003,12 +2303,46 @@ export class Virtualizer<
     return true
   }
 
+  private dropDisconnected = () => {
+    this.elementsCache.forEach((cached, key) => {
+      if (!cached.isConnected) {
+        this.observer.unobserve(cached)
+        this.elementsCache.delete(key)
+      }
+    })
+  }
+
   measureElement = (node: TItemElement | null) => {
     if (!node) {
-      this.elementsCache.forEach((cached, key) => {
-        if (!cached.isConnected) {
-          this.observer.unobserve(cached)
-          this.elementsCache.delete(key)
+      this.dropDisconnected()
+      // A framework clears the ref before it detaches the element, so the row
+      // that is unmounting is still connected here. A render in a microtask of
+      // a ResizeObserver delivery (Vue does this) detaches it before the
+      // browser gathers the next observations, and a detached row that is
+      // still observed at that point makes the browser report a loop error.
+      // Check again once the render is done.
+      if (!this._dropQueued) {
+        this._dropQueued = true
+        queueMicrotask(() => {
+          this._dropQueued = false
+          this.dropDisconnected()
+        })
+      }
+      return
+    }
+
+    // Solid calls the ref before its render effects set the index attribute,
+    // and inserts the row after them. Read the index once they have run.
+    // A row mounted during a resize delivery is still registered next frame.
+    if (!node.isConnected && !node.getAttribute(this.options.indexAttribute)) {
+      const delivering = this.observer.isDelivering()
+      queueMicrotask(() => {
+        if (!node.getAttribute(this.options.indexAttribute)) {
+          this.indexFromElement(node)
+        } else if (delivering) {
+          this.observer.asDelivery(() => this.measureElement(node))
+        } else {
+          this.measureElement(node)
         }
       })
       return
@@ -2024,8 +2358,25 @@ export class Virtualizer<
       if (prevNode) {
         this.observer.unobserve(prevNode)
       }
+      // The node may still be registered under another key: rows were
+      // reordered and the framework kept the DOM node but gave it a new index
+      // (or getItemKey now returns a different key for its index). Drop the
+      // old entry so a later node for that key does not unobserve this one,
+      // and unobserve it first so the observe() below delivers a fresh size
+      // for the new key instead of being a no-op.
+      const prevKey = this.elementKeys.get(node)
+      if (prevKey !== undefined && this.elementsCache.get(prevKey) === node) {
+        this.elementsCache.delete(prevKey)
+        this.observer.unobserve(node)
+      }
       this.observer.observe(node)
       this.elementsCache.set(key, node)
+      this.elementKeys.set(node, key)
+      if (prevKey !== undefined) {
+        this._remountedNodes.delete(node)
+      } else if (prevNode === undefined && this.itemSizeCache.has(key)) {
+        this._remountedNodes.add(node)
+      }
     }
 
     // Sync-measure when idle (initial render) or during programmatic scrolling
@@ -2044,8 +2395,35 @@ export class Virtualizer<
     }
   }
 
+  // Every resizeItem() since the last getMeasurements() bumped the version
+  // once and queued one pending resize. Any other bump (measure(), edge keys
+  // change) means the built layout no longer matches itemSizeCache.
+  private onlyPendingResizesSinceBuild = (): boolean =>
+    this.itemSizeCacheVersion ===
+    this.builtItemSizeCacheVersion + this.pendingResizes.length
+
+  private canShiftFromPendingResizes = (): boolean =>
+    this.options.lanes === 1 &&
+    this._singleLaneMeasurements !== null &&
+    this.shouldAdjustScrollPositionOnItemSizeChange === undefined &&
+    !this.lanesChangedFlag &&
+    !this.lanesSettling &&
+    this.getMeasurementOptions() === this.builtMeasurementOptions &&
+    this.onlyPendingResizesSinceBuild()
+
   resizeItem = (index: number, size: number) => {
     if (!this.isIndexInRange(index)) return
+
+    // Options or the size cache (measure()) can change before the next render
+    // rebuilds the measurements. Rebuild so this resize is compared with the
+    // current position and estimate, also when deciding whether it needs a
+    // scroll correction.
+    if (
+      this.getMeasurementOptions() !== this.builtMeasurementOptions ||
+      !this.onlyPendingResizesSinceBuild()
+    ) {
+      this.getMeasurements()
+    }
 
     // An earlier entry in this ResizeObserver batch moved `scrollOffset`.
     // Outside a batch its sync notify would have re-rendered and rebuilt the
@@ -2053,7 +2431,16 @@ export class Virtualizer<
     // this item's current start, not a stale one, against the adjusted
     // offset (#1218). Without a scroll move, the caches are exactly as stale
     // as they were before batching, so skip the rebuild.
-    if (this._resizeBatch?.sync) this.getMeasurements()
+    let startShift = 0
+    if (this._resizeBatch?.sync) {
+      if (this.canShiftFromPendingResizes()) {
+        for (const resize of this.pendingResizes) {
+          if (resize.index < index) startShift += resize.delta
+        }
+      } else {
+        this.getMeasurements()
+      }
+    }
 
     // Fast field reads. For lanes===1 we read raw start/size from the flat
     // typed array, avoiding a Proxy.get + VirtualItem allocation per call.
@@ -2064,7 +2451,7 @@ export class Virtualizer<
     const flat = this._singleLaneMeasurements?.flat
     if (this.options.lanes === 1 && flat != null) {
       key = this.options.getItemKey(index)
-      itemStart = flat[index * 2]!
+      itemStart = flat[index * 2]! + startShift
       cachedSize = flat[index * 2 + 1]!
     } else {
       const item = this.measurementsCache[index]
@@ -2086,11 +2473,14 @@ export class Virtualizer<
       // Default anchoring predicate (used unless the consumer supplies a
       // custom shouldAdjustScrollPositionOnItemSizeChange).
       const scrollOffset = this.getScrollOffset()
-      const isFirstMeasure = !this.itemSizeCache.has(key)
+      const isFirstMeasure =
+        this._measuringRemount || !this.itemSizeCache.has(key)
       const defaultShouldAdjust = isFirstMeasure
         ? // First measurement: compensate any item whose top sits above the
           // fold — the estimate→actual delta must be corrected regardless of
           // scroll direction, since the whole estimated block was above it.
+          // The same holds for a remounted row: the cached size is all the
+          // layout had for it while it was out of the range.
           itemStart < scrollOffset
         : // Re-measurement: only compensate an item that is ENTIRELY above the
           // fold. An item that merely *spans* the fold (top above, bottom
@@ -2125,6 +2515,7 @@ export class Virtualizer<
       }
       this.itemSizeCache.set(key, size)
       this.itemSizeCacheVersion++
+      this.pendingResizes.push({ index, delta })
 
       // Before a command's read-back, an index or end target is retargeted
       // from fresh measurements by reconcileScroll next frame; an offset
@@ -2165,6 +2556,19 @@ export class Virtualizer<
       // `_willUpdate` (#1266).
       this._flushHoldIfReady(true)
       this._retryClampedAdjustment()
+    } else if (!this.options.useCachedMeasurements) {
+      // Measured at its estimate. The layout doesn't change, but record the
+      // measurement, or a later resize is taken for the first one. A size
+      // under useCachedMeasurements is not a measurement.
+      if (!this.itemSizeCache.has(key)) this.itemSizeCache.set(key, size)
+
+      // No rebuild will cache its lane either. A single lane has none to
+      // cache, and a lane already cached (as always in 'estimate' mode) must
+      // not change.
+      if (this.options.lanes > 1 && !this.laneAssignments.has(index)) {
+        const item = this.getMeasurements()[index]
+        if (item) this.laneAssignments.set(index, item.lane)
+      }
     }
   }
 
@@ -2346,6 +2750,27 @@ export class Virtualizer<
     )
   }
 
+  // The layout fits the viewport and the element has no scroll range: its
+  // one position is 0, and no scroll event will ever report another.
+  private _isUnscrollable = () => {
+    const layoutMax =
+      this._getLayoutTotalSize() + this.options.scrollMargin - this.getSize()
+    if (layoutMax > 0) return false
+    // The range read below is the committed sizer's only if the adapter drew
+    // this layout. An adapter that calls `_willUpdate` before it draws (Solid
+    // in `onChange`, Vue and Lit from `setOptions`) still has the old sizer,
+    // and other content after the list can give the new one a range.
+    if (
+      this._drawnListEnd !==
+      Math.max(this._getLayoutTotalSize() - this._holdOffset, 0) +
+        this.options.scrollMargin
+    ) {
+      return false
+    }
+    const elementMax = this._elementMaxScrollOffset()
+    return elementMax !== null && elementMax <= 0.5
+  }
+
   // A compensation write past the element's current max (the sizer has not
   // grown yet) is clamped by the browser; record it for the retry (#1258).
   private _clampedBy = (target: number) => {
@@ -2417,9 +2842,16 @@ export class Virtualizer<
     if (!item) return
 
     if (align === 'auto') {
-      if (item.end >= scrollOffset + size - this.options.scrollPaddingEnd) {
-        align = 'end'
-      } else if (item.start <= scrollOffset + this.options.scrollPaddingStart) {
+      const viewStart = scrollOffset + this.options.scrollPaddingStart
+      const viewEnd = scrollOffset + size - this.options.scrollPaddingEnd
+      // Like `scrollIntoView({ block: 'nearest' })`, an item larger than the
+      // viewport shows its start, and stays where it is when it fills it.
+      const isLarger = size > 0 && item.size > viewEnd - viewStart
+      if (isLarger && item.start <= viewStart && item.end >= viewEnd) {
+        return [scrollOffset, align] as const
+      } else if (item.end >= viewEnd) {
+        align = isLarger ? 'start' : 'end'
+      } else if (item.start <= viewStart) {
         align = 'start'
       } else {
         return [scrollOffset, align] as const
@@ -2450,13 +2882,18 @@ export class Virtualizer<
 
   scrollToOffset = (
     toOffset: number,
-    { align = 'start', behavior = 'auto' }: ScrollToOffsetOptions = {},
+    {
+      align = 'start',
+      behavior = 'auto',
+      onSettled,
+    }: ScrollToOffsetOptions = {},
   ) => {
     this._startScroll(
       { index: null, align },
       this.getOffsetForAlignment(toOffset, align),
       behavior,
       'absolute',
+      onSettled,
     )
   }
 
@@ -2465,21 +2902,25 @@ export class Virtualizer<
     {
       align: initialAlign = 'auto',
       behavior = 'auto',
+      onSettled,
     }: ScrollToIndexOptions = {},
   ) => {
     index = Math.max(0, Math.min(index, this.options.count - 1))
 
     const offsetInfo = this.getOffsetForIndex(index, initialAlign)
     // No target (an empty list), so nothing is written.
-    if (!offsetInfo) return
+    if (!offsetInfo) {
+      if (onSettled) queueMicrotask(() => onSettled(false))
+      return
+    }
     const [offset, align] = offsetInfo
 
-    this._startScroll({ index, align }, offset, behavior, 'absolute')
+    this._startScroll({ index, align }, offset, behavior, 'absolute', onSettled)
   }
 
   scrollBy = (
     delta: number,
-    { behavior = 'auto' }: ScrollToOffsetOptions = {},
+    { behavior = 'auto', onSettled }: ScrollToOffsetOptions = {},
   ) => {
     // Build on a position we just wrote even before its scroll event arrives.
     // Clamp: a write past either edge that leaves the element where it was
@@ -2494,10 +2935,11 @@ export class Virtualizer<
       offset,
       behavior,
       'relative',
+      onSettled,
     )
   }
 
-  scrollToEnd = ({ behavior = 'auto' }: ScrollToEndOptions = {}) => {
+  scrollToEnd = ({ behavior = 'auto', onSettled }: ScrollToEndOptions = {}) => {
     if (this.options.count > 0) {
       // Target the browser's max scroll rather than the last item's end-align
       // offset, so paddingEnd is included and isAtEnd() holds afterwards.
@@ -2506,22 +2948,35 @@ export class Virtualizer<
         Math.max(this.getMaxScrollOffset(), 0),
         behavior,
         'absolute',
+        onSettled,
       )
       return
     }
 
-    this.scrollToOffset(Math.max(this.getTotalSize() - this.getSize(), 0), {
+    // No last item to aim at, so an offset command. Still an end command:
+    // a follow on append takes it over along with its `onSettled`, and reconcile
+    // aims it at the last item if rows arrive without one.
+    this._startScroll(
+      { index: null, align: 'start', toEnd: true },
+      this.getOffsetForAlignment(
+        Math.max(this.getTotalSize() - this.getSize(), 0),
+        'start',
+      ),
       behavior,
-    })
+      'absolute',
+      onSettled,
+    )
   }
 
   // Every scroll command starts here: it becomes the in-flight command,
   // writes its first target and leaves reconcile to retarget and retire it.
   //
-  // Targets are layout offsets. A held correction is not dropped by a
-  // command: the write lands the element `_holdOffset` short of the target,
-  // under the rows exposed shifted by the same amount, and the flush moves
-  // both together once a write is possible.
+  // Targets are layout offsets. A correction held for the wheel is written
+  // before the command (below). One held for a touch or a bounce is not
+  // dropped by a command: the write lands the element `_holdOffset` short
+  // of the target, under the rows exposed shifted by the same amount, and
+  // the flush moves both together once a write is possible. Unless the
+  // target is less than the hold (below).
   //
   // An index or end target that is already at its offset starts a smooth
   // scroll as landed; an offset target never does, so its first scroll
@@ -2531,7 +2986,20 @@ export class Virtualizer<
     offset: number,
     behavior: ScrollBehavior,
     kind: 'absolute' | 'relative',
+    onSettled?: (reached: boolean) => void,
   ) {
+    // The command takes over from the wheel: end the wheel hold and write
+    // what it held first. The command is written `_holdOffset` short of its
+    // target, so under a hold larger than the target the element clamps at
+    // 0, the command never sees its target and the flush after it writes
+    // the old position. The command this one replaces must not keep the
+    // hold back (`_flushHoldIfReady` waits for a smooth one).
+    if (this._wheelTimer !== null && this.targetWindow) {
+      this.targetWindow.clearTimeout(this._wheelTimer)
+      this._wheelTimer = null
+      this.scrollState = null
+      this._flushHoldIfReady(true)
+    }
     // A new explicit command supersedes layout-driven work queued before it.
     // Clear both before any iOS deferral so a later commit/retry cannot
     // overwrite the user's newer scroll intent.
@@ -2579,6 +3047,7 @@ export class Virtualizer<
           phase: 'queued',
           behavior,
           samples: [],
+          onSettled,
         }
         this.scheduleScrollReconcile()
         return
@@ -2590,6 +3059,21 @@ export class Virtualizer<
       // scroll: leave it.
       this._iosGesture.end()
     }
+    // A target less than the hold is out of the element's reach: written
+    // the hold short, the write clamps at the element's 0, and the read-back
+    // looks like a scroll away from the target (#1405). Write the hold first
+    // where a write is possible now (the command has closed a tap's tail),
+    // as for the wheel above. Its clamp retry would write over the command.
+    // The target was clamped to a max that included the hold; a consumer
+    // that commits the sizer after the notify leaves the element its old
+    // max, so clamp it again, as for a command issued now. Reconcile
+    // retargets an index or end target once the sizer grows.
+    if (offset < this._holdOffset && this._canWriteScroll()) {
+      this.scrollState = null
+      this._flushHoldIfReady(true)
+      this._clampedAdjustment = null
+      offset = Math.min(offset, Math.max(this.getMaxScrollOffset(), 0))
+    }
     this.scrollState = {
       ...target,
       startedAt: this.now(),
@@ -2600,6 +3084,7 @@ export class Virtualizer<
         behavior,
         target.index != null && approxEqual(offset, this.getScrollOffset()),
       ),
+      onSettled,
     }
     this._scrollToOffset(offset, { behavior })
     this.scheduleScrollReconcile()
@@ -2630,11 +3115,11 @@ export class Virtualizer<
     const measurements = this.getMeasurements()
 
     let end: number
-    // If there are no measurements, set the end to paddingStart
+    // If there are no measurements, include the scroll origin and start padding
     // If there is only one lane, use the last measurement's end
     // Otherwise find the maximum end value among all measurements
     if (measurements.length === 0) {
-      end = this.options.paddingStart
+      end = this.options.scrollMargin + this.options.paddingStart
     } else if (this.options.lanes === 1) {
       // Fast path: read last item's end directly from the flat typed array
       // when available; avoids a Proxy.get + VirtualItem materialization
@@ -2760,6 +3245,33 @@ export class Virtualizer<
   private _followOffsetTarget = (delta: number) => {
     if (this.scrollState !== null && this.scrollState.index == null) {
       this.scrollState.lastTargetOffset += delta
+    }
+  }
+
+  // Whether a command had landed where a prepend's anchor (`delta`, already
+  // in `getScrollOffset()`) found the viewport: it has written (a `queued`
+  // command has not, wherever the fling is), and reconcile has seen it at
+  // its target or the viewport is where it last wrote. A correction since
+  // then can have moved the viewport and the target together.
+  private _landedBeforeAnchor = (state: ScrollState, delta: number) =>
+    state.phase !== 'queued' &&
+    (state.stableFrames > 0 ||
+      approxEqual(this.getScrollOffset() - delta, state.lastTargetOffset))
+
+  // A prepend's anchor moves the viewport with the rows it shows. An offset
+  // target moves with it. An index command that had landed is done: the
+  // reader stays on the rows it was aimed at, and its index now names
+  // others. An end target is still the end.
+  private _followAnchor = (delta: number) => {
+    this._followOffsetTarget(delta)
+    const state = this.scrollState
+    if (
+      state?.index != null &&
+      !state.toEnd &&
+      this._landedBeforeAnchor(state, delta)
+    ) {
+      state.reached = true
+      this.scrollState = null
     }
   }
 

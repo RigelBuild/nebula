@@ -37,6 +37,7 @@ jobs:
         run: pnpm run test:pr
   preview:
     name: Preview
+<<<<<<< ours
     # RigelBuild fork: the pkg.pr.new preview publish needs an
     # NX_CLOUD_ACCESS_TOKEN / registry creds we don't hold and produces no
     # artifact the monorepo consumes (we pull @tanstack/virtual-core from
@@ -45,6 +46,9 @@ jobs:
     # on the fork instead of reddening every PR. (RIG-2213)
     if: github.repository_owner == 'TanStack'
     runs-on: ubuntu-latest
+=======
+    runs-on: ubuntu-24.04
+>>>>>>> theirs
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -58,7 +62,7 @@ jobs:
         run: pnpx pkg-pr-new publish --pnpm --compact './packages/*' --template './examples/*/*'
   provenance:
     name: Provenance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -70,7 +74,7 @@ jobs:
           fail-on-downgrade: true
   version-preview:
     name: Version Preview
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: write

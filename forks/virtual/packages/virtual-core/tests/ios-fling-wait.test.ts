@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { makeDeferralHarness } from './helpers'
 import flings from './fixtures/ios27-flings.json'
 
@@ -45,6 +45,48 @@ test('iOS 27: a scrollToIndex mid-fling waits for the tail, and the fling does n
   })
   expect(h.rowTop(90)).toBe(0)
   expect(h.v.scrollState).toBeNull()
+})
+
+test('iOS 27: a command that waited for the tail reports through onSettled once it has landed', async () => {
+  const h = flingOnIOS27()
+  const onSettled = vi.fn()
+  h.run(() => {
+    h.v.scrollToIndex(90, { align: 'start', onSettled })
+    h.scroll(true, 1200)
+    h.frame()
+    h.scroll(false)
+  })
+  await Promise.resolve()
+  // Still waiting for the fling: neither written nor over.
+  expect(onSettled).not.toHaveBeenCalled()
+  h.expireTail()
+  h.run(() => {
+    h.scroll(true, 4500)
+    h.frame()
+    h.frame()
+    h.scroll(false)
+  })
+  await Promise.resolve()
+  expect(onSettled).toHaveBeenCalledTimes(1)
+  expect(onSettled).toHaveBeenCalledWith(true)
+})
+
+test('iOS 27: a drag that cancels a waiting command reports false through onSettled', async () => {
+  const h = flingOnIOS27()
+  const onSettled = vi.fn()
+  h.run(() => {
+    h.v.scrollToIndex(90, { align: 'start', onSettled })
+    h.scroll(false)
+  })
+  h.touch('touchstart')
+  h.run(() => h.scroll(true, 1300))
+  h.touch('touchend')
+  h.run(() => h.scroll(false))
+  h.expireTail()
+  await Promise.resolve()
+  expect(h.writes).toEqual([])
+  expect(onSettled).toHaveBeenCalledTimes(1)
+  expect(onSettled).toHaveBeenCalledWith(false)
 })
 
 // A fling whose element records its inline overflow-y, set by the app to
@@ -211,6 +253,23 @@ test('iOS 27: a waiting index target follows rows measured during the fling', ()
   // Row 30 grew by 50 while the command waited: the write targets the fresh
   // start of row 90, not the 4500 computed at the call.
   expect(h.writes).toEqual([4550])
+})
+
+test('iOS 27: a prepend as the fling passes the waiting target does not end the command', () => {
+  const h = flingOnIOS27()
+  h.run(() => {
+    h.v.setOptions({ ...h.v.options, anchorTo: 'end', getItemKey: (i) => i })
+    h.v._willUpdate()
+    h.v.scrollToIndex(20, { align: 'start' })
+    h.scroll(true, 1000)
+    h.v.setOptions({ ...h.v.options, count: 112, getItemKey: (i) => i - 12 })
+    h.v._willUpdate()
+    h.scroll(false)
+  })
+  h.expireTail()
+  // The held anchor keeps the reader's rows. Nothing had been written for
+  // the command, so it had not landed: it is written against the new list.
+  expect(h.writes).toEqual([1600, 1000])
 })
 
 // A touch that lands on a scroller still in its fling fires no touch or
@@ -609,4 +668,41 @@ test('a classic scrollbar: the overflow comes back at once and the command waits
   expect(h.writes).toEqual([])
   h.expireTail()
   expect(h.writes).toEqual([4500])
+})
+
+test('iOS 27: a waiting auto scrollToIndex to a row larger than the viewport keeps its start as the target', () => {
+  // A fling from 1000, now passing 1500 on its way down.
+  const h = makeDeferralHarness({ start: 1000, ios27: true })
+  h.touch('touchstart')
+  h.run(() => h.scroll(true, 990))
+  h.touch('touchend')
+  h.run(() => {
+    h.scroll(true, 1500)
+    // Row 30 now spans 1500-2500 and covers the viewport.
+    h.v.resizeItem(30, 1000)
+  })
+  h.writes.length = 0
+  h.run(() => {
+    h.v.scrollToIndex(30, { behavior: 'smooth' })
+    // The fling carries on past the row.
+    h.scroll(true, 2600)
+    h.scroll(false)
+  })
+  h.expireTail()
+  expect(h.writes).toEqual([1500])
+  h.run(() => {
+    // The smooth scroll passes the middle of the row.
+    h.scroll(true, 2000)
+    h.frame()
+  })
+  // Still the start of the row, not where the scroll is now.
+  expect(h.writes).toEqual([1500])
+  h.run(() => {
+    h.scroll(true, 1500)
+    h.frame()
+    h.frame()
+    h.scroll(false)
+  })
+  expect(h.rowTop(30)).toBe(0)
+  expect(h.v.scrollState).toBeNull()
 })

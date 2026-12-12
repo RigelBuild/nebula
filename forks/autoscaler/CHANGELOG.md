@@ -2,12 +2,15 @@
 
 <<<<<<< ours
 <<<<<<< ours
+<<<<<<< ours
 ## Unreleased
 
 ### 🐛 Bug Fixes
 
 - Replace idle outdated agents in the same scaler cycle, and wait for replacements to connect before draining the next agent. Failed boots are removed and retried without advancing the rollout; the pool never exceeds `MaxAgents` (RIG-10331).
 =======
+=======
+>>>>>>> theirs
 =======
 >>>>>>> theirs
 ## [2.1.0](https://github.com/woodpecker-ci/autoscaler/releases/tag/2.1.0) - 2026-11-16
@@ -33,6 +36,9 @@
 
 - Update golang deps non-major [[#786](https://github.com/woodpecker-ci/autoscaler/pull/786)]
 <<<<<<< ours
+<<<<<<< ours
+>>>>>>> theirs
+=======
 >>>>>>> theirs
 =======
 >>>>>>> theirs

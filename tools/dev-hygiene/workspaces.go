@@ -901,8 +901,35 @@ func finishMarked(ctx context.Context, dir string, out *printer) (bool, error) {
 		return false, err
 	}
 	if strings.HasPrefix(filepath.Base(dir), trashPrefix) {
-		if err := forgetName(ctx, storeRoot, name); err != nil {
-			return false, err
+		listing, err := jjQuery(ctx, storeRoot, "workspace", "list", "-T", `name ++ "\t" ++ root ++ "\n"`)
+		if err != nil {
+			return false, fmt.Errorf("list workspaces of %s: %w", storeRoot, err)
+		}
+		originalRoot := filepath.Join(filepath.Dir(dir), strings.TrimPrefix(filepath.Base(dir), trashPrefix))
+		for line := range strings.SplitSeq(listing.stdout, "\n") {
+			listedName, root, ok := strings.Cut(line, "\t")
+			if !ok || listedName != name {
+				continue
+			}
+			if root == "" {
+				root = originalRoot
+			}
+			if _, rootErr := os.Stat(root); rootErr == nil {
+				break
+			} else if !errors.Is(rootErr, fs.ErrNotExist) {
+				return false, fmt.Errorf("stat root of workspace %q: %w", name, rootErr)
+			}
+			if root != originalRoot {
+				if _, originalErr := os.Stat(originalRoot); originalErr == nil {
+					break
+				} else if !errors.Is(originalErr, fs.ErrNotExist) {
+					return false, fmt.Errorf("stat original root of workspace %q: %w", name, originalErr)
+				}
+			}
+			if _, err := jjQuery(ctx, storeRoot, "workspace", "forget", name); err != nil {
+				return false, fmt.Errorf("forget workspace %q: %w", name, err)
+			}
+			break
 		}
 		return false, removeTrash(dir, out)
 	}

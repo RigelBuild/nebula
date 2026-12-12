@@ -74,3 +74,27 @@ func TestTrashWorkspaceFinishedUnderApply(t *testing.T) {
 		t.Fatalf("finished trash remains in kept: %+v", kept)
 	}
 }
+
+// TestTrashWorkspaceNameReuseRemainsRegistered leaves a trash marker beside a new workspace with the same name.
+func TestTrashWorkspaceNameReuseRemainsRegistered(t *testing.T) {
+	f := newJJFixture(t)
+	trash := filepath.Join(f.root, trashPrefix+"reuse")
+	mustMkdir(t, trash)
+	mustWrite(t, filepath.Join(trash, workspaceMarker), f.primary+"\treuse\n")
+
+	live := filepath.Join(f.root, "group", "reuse")
+	mustMkdir(t, filepath.Dir(live))
+	f.jj(f.primary, "workspace", "add", live, "--name", "reuse", "-r", "main")
+	backdate(t, trash, time.Now().Add(-100*time.Hour))
+
+	var stdout bytes.Buffer
+	if _, err := cleanWorkspaces(t.Context(), sweepConfig(f, true), nil, &printer{w: &stdout}); err != nil {
+		t.Fatalf("sweep error: %v\nstdout:\n%s", err, stdout.String())
+	}
+	if _, err := os.Stat(trash); !os.IsNotExist(err) {
+		t.Fatalf("trash workspace remains: %v\nstdout:\n%s", err, stdout.String())
+	}
+	if names := f.jj(f.primary, "workspace", "list", "-T", `name ++ "\n"`); !strings.Contains("\n"+names, "\nreuse\n") {
+		t.Fatalf("reused workspace was forgotten: %q\nstdout:\n%s", names, stdout.String())
+	}
+}

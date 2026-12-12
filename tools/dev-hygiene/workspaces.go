@@ -144,7 +144,7 @@ var regenerablePaths = []string{".moon/cache"}
 
 const (
 	jjDir = ".jj"
-	// trashPrefix names a workspace moved aside by an interrupted deletion; the next run reports it without removing it.
+	// trashPrefix names a workspace moved aside during deletion, so a later run can finish it.
 	trashPrefix = ".dev-hygiene-trash-"
 	// workspaceMarker sits in a workspace being deleted and records its jj workspace name.
 	workspaceMarker = ".dev-hygiene-name"
@@ -163,6 +163,12 @@ type kept struct {
 
 // skipTotal sums the workspaces kept in place for one skip reason, and their directory bytes.
 type skipTotal struct {
+	count int
+	bytes int64
+}
+
+// reclaimedTotal sums completed workspace removals and their directory bytes.
+type reclaimedTotal struct {
 	count int
 	bytes int64
 }
@@ -216,21 +222,27 @@ func cleanWorkspaces(ctx context.Context, cfg config, live []string, out *printe
 	skips := make(skipSummary)
 	reports := make(skipSummary)
 	patches := make(patchCache)
+	reclaimed := reclaimedTotal{}
 	for _, dir := range trash {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, errors.Join(append(errs, ctxErr)...)
 		}
 		if !cfg.apply {
-			out.printf("leftover %s: would report and keep (dry run)\n", dir)
+			out.printf("leftover %s: would finish deletion (dry run)\n", dir)
 			continue
 		}
-		// A leftover trash dir from an interrupted deletion is reported but never removed.
-		out.printf("workspace %s: leftover trash, report only\n", dir)
 		trashBytes, sizeErr := dirSize(dir)
-		reports.add("frozen", trashBytes)
-		keptWorkspaces = append(keptWorkspaces, kept{root: dir, line: dir + ": leftover trash (report only)", key: reportKeyOf(dir, nil)})
 		if sizeErr != nil {
 			errs = append(errs, sizeErr)
+			continue
+		}
+		if _, err := finishMarked(ctx, dir, out); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+			reclaimed.count++
+			reclaimed.bytes += trashBytes
 		}
 	}
 	now := time.Now()
@@ -238,7 +250,7 @@ func cleanWorkspaces(ctx context.Context, cfg config, live []string, out *printe
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return keptWorkspaces, errors.Join(append(errs, ctxErr)...)
 		}
-		k, keep, err := sweepWorkspace(ctx, cfg, dir, live, now, skips, reports, out, patches)
+		k, keep, err := sweepWorkspace(ctx, cfg, dir, live, now, skips, reports, out, patches, &reclaimed)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -255,14 +267,16 @@ func cleanWorkspaces(ctx context.Context, cfg config, live []string, out *printe
 		t := reports[v]
 		out.printf("report %s: %d workspace(s), %.2f GiB, kept in place\n", v, t.count, float64(t.bytes)/(1<<30))
 	}
+	if cfg.apply {
+		out.printf("reclaimed: %d workspace(s), %.2f GiB\n", reclaimed.count, float64(reclaimed.bytes)/(1<<30))
+	}
 	return keptWorkspaces, errors.Join(errs...)
 }
 
 // sweepWorkspace decides one workspace. Cheap, jj-free checks run first; snapshotting jj queries run last,
-// and only for an idle workspace with no process inside it. A workspace is kept, never deleted, when its store is
-// gone (orphaned-store: no jj call runs on it), when its directory is gone, or when jj could not inspect it. Each
-// of those skips is counted in skips under a fixed reason.
-func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, now time.Time, skips, reports skipSummary, out *printer, patches patchCache) (kept, bool, error) {
+// and only for an idle workspace with no process inside it. Orphaned stores, missing directories, and inspection
+// failures stay in place and are counted under a fixed skip reason.
+func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, now time.Time, skips, reports skipSummary, out *printer, patches patchCache, reclaimed *reclaimedTotal) (kept, bool, error) {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// The directory went away after the scan. Keep it and report it; the run goes on.
@@ -314,19 +328,29 @@ func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, 
 		return kept{root: resolved, line: resolved + ": not inspected (" + skipOrphanedStore + ", store " + missing + " missing)", key: reportKeyOf(resolved, nil)}, true, errors.Join(sizeErr, scanErr)
 	}
 	if _, err := os.Stat(filepath.Join(resolved, workspaceMarker)); err == nil {
-		// A marker means an earlier run began deleting this workspace. Keep it for the report; do not finish it.
+		// A marker means an earlier run began deleting this workspace. finishMarked either completes it or drops a stale marker.
 		if hasLiveCwd(resolved, live) {
 			out.printf("workspace %s: interrupted deletion, skipped while a process has its cwd inside\n", resolved)
 			return kept{}, false, nil
 		}
 		if !cfg.apply {
-			out.printf("workspace %s: interrupted deletion, would report and keep (dry run)\n", resolved)
+			out.printf("workspace %s: interrupted deletion, would finish (dry run)\n", resolved)
 			return kept{}, false, nil
 		}
-		out.printf("workspace %s: interrupted deletion, report only\n", resolved)
 		bytes, sizeErr := dirSize(resolved)
-		reports.add("frozen", bytes)
-		return kept{root: resolved, line: resolved + ": interrupted deletion (report only)", key: reportKeyOf(resolved, nil)}, true, sizeErr
+		if sizeErr != nil {
+			return kept{}, false, sizeErr
+		}
+		reclassify, err := finishMarked(ctx, resolved, out)
+		if err != nil || !reclassify {
+			if err == nil {
+				if _, statErr := os.Stat(resolved); errors.Is(statErr, fs.ErrNotExist) {
+					reclaimed.count++
+					reclaimed.bytes += bytes
+				}
+			}
+			return kept{}, false, err
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return kept{}, false, fmt.Errorf("stat marker in %s: %w", resolved, err)
 	}
@@ -363,11 +387,20 @@ func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, 
 		resolved, ws.Clean, len(ws.Unlanded), ws.Notes, final)
 	switch final {
 	case verdictDelete:
-		// A clean, landed, idle workspace is reported and kept; this sweep does not delete workspaces.
-		out.printf("workspace %s: reclaimable (landed, clean, idle)\n", resolved)
-		bytes, sizeErr := dirSize(resolved)
-		reports.add(string(verdictReclaimable), bytes)
-		return kept{root: resolved, line: resolved + ": reclaimable (landed, clean, idle)", key: reportKeyOf(resolved, nil)}, true, sizeErr
+		if !cfg.apply {
+			out.printf("workspace %s: would forget and delete (dry run)\n", resolved)
+			return kept{}, false, nil
+		}
+		bytes, deleted, err := deleteWorkspace(ctx, cfg, ws, live, now, patches, out)
+		if err != nil {
+			return kept{}, false, err
+		}
+		if deleted {
+			reclaimed.count++
+			reclaimed.bytes += bytes
+			return kept{}, false, nil
+		}
+		return kept{root: resolved, line: resolved + ": not reclaimed (state changed during sweep)", key: reportKeyOf(resolved, nil)}, true, nil
 	case verdictReport:
 		k := kept{root: resolved, line: reportLine(ws), key: reportKeyOf(resolved, ws.Unlanded)}
 		if err := trimBuildOutput(ctx, resolved, cfg.apply, out); err != nil {
@@ -375,7 +408,7 @@ func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, 
 		}
 		return k, true, nil
 	case verdictForgotten, verdictReclaimable:
-		// Forgotten and reclaimable workspaces are reported and kept, never deleted here.
+		// Forgotten and age-based reclaimable workspaces have no landed check and remain report-only.
 		out.printf("workspace %s: %s\n", resolved, final)
 		bytes, sizeErr := dirSize(resolved)
 		reports.add(string(final), bytes)
@@ -668,6 +701,7 @@ func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches
 	if err := restore(); err != nil {
 		return "", err
 	}
+	ws.Stamp = scan.newest
 	return "", nil
 }
 
@@ -711,6 +745,210 @@ func pointerTarget(dir string) (string, error) {
 		target = filepath.Join(dir, jjDir, target)
 	}
 	return target, nil
+}
+
+// primaryRoot resolves a secondary workspace's repo pointer to its primary checkout.
+func primaryRoot(dir string) (string, error) {
+	target, err := pointerTarget(dir)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", fmt.Errorf("stat store of %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("store of %s is not a primary checkout", dir)
+	}
+	return filepath.Clean(filepath.Join(target, "..", "..")), nil
+}
+
+// recheckCwds is the live-cwd scan repeated immediately before deletion. Tests replace it.
+var recheckCwds = liveCwds
+
+// deleteWorkspace rechecks the workspace immediately before marking and forgetting it. It returns its size and
+// whether deletion completed; a changed workspace is left in place.
+func deleteWorkspace(ctx context.Context, cfg config, ws workspace, live []string, now time.Time, patches patchCache, out *printer) (int64, bool, error) {
+	fresh, err := recheckCwds(ctx)
+	if err != nil {
+		return 0, false, fmt.Errorf("recheck live cwds before deleting %s: %w", ws.Root, err)
+	}
+	if hasLiveCwd(ws.Root, fresh) {
+		out.printf("workspace %s: skipped, a process entered it after the run's scan\n", ws.Root)
+		return 0, false, nil
+	}
+	activity, err := newestMtime(ws.Root)
+	if err != nil {
+		return 0, false, fmt.Errorf("recheck activity of %s: %w", ws.Root, err)
+	}
+	if ws.Stamp.IsZero() || activity.After(ws.Stamp) {
+		out.printf("workspace %s: skipped, changed after the run's scan\n", ws.Root)
+		return 0, false, nil
+	}
+	if activity.After(now.Add(-cfg.idle)) {
+		out.printf("workspace %s: skipped, no longer idle\n", ws.Root)
+		return 0, false, nil
+	}
+	freshWS := workspace{Root: ws.Root, LiveCwd: hasLiveCwd(ws.Root, fresh), LastActive: activity}
+	scan, err := scanTree(ws.Root, true)
+	if err != nil {
+		return 0, false, fmt.Errorf("recheck files of %s: %w", ws.Root, err)
+	}
+	reason, err := inspectWorkspace(ctx, &freshWS, scan, patches)
+	if err != nil {
+		return 0, false, fmt.Errorf("recheck state of %s: %w", ws.Root, err)
+	}
+	if reason != "" || classify(freshWS, now, cfg.idle) != verdictDelete || freshWS.Name != ws.Name || freshWS.Stamp.After(ws.Stamp) {
+		out.printf("workspace %s: skipped, state changed before deletion\n", ws.Root)
+		return 0, false, nil
+	}
+	bytes, err := dirSize(ws.Root)
+	if err != nil {
+		return 0, false, fmt.Errorf("size %s before deleting: %w", ws.Root, err)
+	}
+	storeRoot, err := primaryRoot(ws.Root)
+	if err != nil {
+		return 0, false, err
+	}
+	marker := filepath.Join(ws.Root, workspaceMarker)
+	if err := os.WriteFile(marker, []byte(storeRoot+"\t"+ws.Name+"\n"), 0o600); err != nil {
+		return 0, false, fmt.Errorf("write marker in %s: %w", ws.Root, err)
+	}
+	if err := forgetName(ctx, storeRoot, ws.Name); err != nil {
+		return 0, false, errors.Join(err, dropMarker(ws.Root))
+	}
+	trash := filepath.Join(filepath.Dir(ws.Root), trashPrefix+filepath.Base(ws.Root))
+	if err := os.Rename(ws.Root, trash); err != nil {
+		return 0, false, fmt.Errorf("move %s aside: %w", ws.Root, err)
+	}
+	if err := removeTrash(trash, out); err != nil {
+		return 0, false, err
+	}
+	return bytes, true, nil
+}
+
+func newestMtime(root string) (time.Time, error) {
+	scan, err := scanTree(root, false)
+	return scan.newest, err
+}
+
+// forgetName drops a workspace name from the store without snapshotting the primary working copy.
+func forgetName(ctx context.Context, storeRoot, name string) error {
+	listing, err := jjQuery(ctx, storeRoot, "workspace", "list", "-T", `name ++ "\n"`)
+	if err != nil {
+		return fmt.Errorf("list workspaces of %s: %w", storeRoot, err)
+	}
+	if !slices.Contains(nonEmptyLines(listing.stdout), name) {
+		return nil
+	}
+	if _, err := jjQuery(ctx, storeRoot, "workspace", "forget", name); err != nil {
+		return fmt.Errorf("forget workspace %q: %w", name, err)
+	}
+	return nil
+}
+
+func removeTrash(dir string, out *printer) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove %s: %w", dir, err)
+	}
+	out.printf("workspace %s: forgotten and deleted\n", dir)
+	return nil
+}
+
+func rootedAt(ctx context.Context, storeRoot, dir string) (bool, error) {
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false, nil
+	}
+	listing, err := jjQuery(ctx, storeRoot, "workspace", "list", "-T", `name ++ "\t" ++ root ++ "\n"`)
+	if err != nil {
+		return false, fmt.Errorf("list workspaces of %s: %w", storeRoot, err)
+	}
+	for line := range strings.SplitSeq(listing.stdout, "\n") {
+		_, root, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		got, err := filepath.EvalSymlinks(root)
+		if err == nil && got == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func sameDir(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+func readMarker(dir string) (storeRoot, name string, err error) {
+	raw, err := os.ReadFile(filepath.Join(dir, workspaceMarker))
+	if err != nil {
+		return "", "", fmt.Errorf("read marker in %s: %w", dir, err)
+	}
+	storeRoot, name, ok := strings.Cut(strings.TrimSpace(string(raw)), "\t")
+	if !ok {
+		return "", "", fmt.Errorf("malformed marker in %s", dir)
+	}
+	return storeRoot, name, nil
+}
+
+func finishMarked(ctx context.Context, dir string, out *printer) (bool, error) {
+	storeRoot, name, err := readMarker(dir)
+	if err != nil {
+		return false, err
+	}
+	if strings.HasPrefix(filepath.Base(dir), trashPrefix) {
+		if err := forgetName(ctx, storeRoot, name); err != nil {
+			return false, err
+		}
+		return false, removeTrash(dir, out)
+	}
+	owner, err := primaryRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	if !sameDir(owner, storeRoot) {
+		out.printf("workspace %s: marker names another store, removed; reclassifying\n", dir)
+		return true, dropMarker(dir)
+	}
+	rooted, err := rootedAt(ctx, storeRoot, dir)
+	if err != nil {
+		return false, err
+	}
+	if rooted {
+		out.printf("workspace %s: stale marker, a workspace is still rooted here; removed, reclassifying\n", dir)
+		return true, dropMarker(dir)
+	}
+	fresh, err := recheckCwds(ctx)
+	if err != nil {
+		return false, fmt.Errorf("recheck live cwds before finishing %s: %w", dir, err)
+	}
+	if hasLiveCwd(dir, fresh) {
+		out.printf("workspace %s: interrupted deletion skipped, a process has its cwd inside\n", dir)
+		return false, nil
+	}
+	trash := filepath.Join(filepath.Dir(dir), trashPrefix+filepath.Base(dir))
+	if err := os.Rename(dir, trash); err != nil {
+		return false, fmt.Errorf("move %s aside: %w", dir, err)
+	}
+	return false, removeTrash(trash, out)
+}
+
+func dropMarker(dir string) error {
+	before, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", dir, err)
+	}
+	if err := os.Remove(filepath.Join(dir, workspaceMarker)); err != nil {
+		return fmt.Errorf("remove marker in %s: %w", dir, err)
+	}
+	if err := os.Chtimes(dir, time.Now(), before.ModTime()); err != nil {
+		return fmt.Errorf("restore activity clock of %s: %w", dir, err)
+	}
+	return nil
 }
 
 // dirSize sums the sizes of the regular files under root. A root that does not exist has size zero.

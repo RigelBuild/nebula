@@ -411,8 +411,8 @@ esac
 	}
 }
 
-// TestMissingWorkspaceDirIsSkipped checks a workspace whose dir vanishes mid-run is reported, and the run goes on.
-// ws-a is idle and reported; ws-b vanishes during ws-a's inspection and is skipped.
+// TestMissingWorkspaceDirIsSkipped checks a workspace that vanishes mid-run is reported, and the run goes on.
+// ws-a is idle and reclaimed; ws-b vanishes during ws-a's inspection and is skipped.
 func TestMissingWorkspaceDirIsSkipped(t *testing.T) {
 	isolateHome(t)
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -446,11 +446,11 @@ esac
 	if code := runIsolated(t, []string{"-apply", "-root", root, "-cotal", cotal, "-to", testRecipient}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d, want 0 with a vanished workspace dir; stdout %q stderr %q", code, stdout.String(), stderr.String())
 	}
-	if _, err := os.Stat(dirA); err != nil {
-		t.Fatalf("idle workspace was not retained: %v; stdout %q", err, stdout.String())
+	if _, err := os.Stat(dirA); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("idle workspace was not reclaimed: %v; stdout %q", err, stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "workspace "+dirA+": reclaimable") {
-		t.Fatalf("idle workspace was not reported: stdout %q", stdout.String())
+	if !strings.Contains(stdout.String(), "forgotten and deleted") {
+		t.Fatalf("idle workspace was not deleted: stdout %q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), dirB+": skipped: directory missing; jj may still list it") {
 		t.Fatalf("missing workspace not reported skipped: stdout %q", stdout.String())

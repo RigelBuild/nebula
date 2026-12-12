@@ -6,7 +6,7 @@ import "time"
 type verdict string
 
 const (
-	// verdictDelete describes idle, clean, landed workspaces. The sweep reports them and does not delete them.
+	// verdictDelete describes idle, clean, landed workspaces that can be reclaimed after final safety checks.
 	verdictDelete verdict = "delete"
 	// verdictReport: idle but dirty or holding unlanded commits. Never removed; build output only.
 	verdictReport verdict = "report"
@@ -18,7 +18,7 @@ const (
 	verdictOrphaned verdict = "orphaned-store"
 	// verdictForgotten: the store no longer lists this workspace, so jj cannot inspect it. Kept in place.
 	verdictForgotten verdict = "forgotten"
-	// verdictReclaimable includes clean, landed workspaces and old orphaned or forgotten ones; it is report-only.
+	// verdictReclaimable is age-only for orphaned or forgotten workspaces; it is report-only without a landed check.
 	verdictReclaimable verdict = "reclaimable"
 )
 
@@ -32,17 +32,18 @@ type workspace struct {
 	LiveCwd      bool
 	Notes        []string
 	StoreMissing string
+	Stamp        time.Time
 	// Forgotten is set when the store no longer lists this workspace. jj cannot judge it.
 	Forgotten bool
 }
 
 // reclaimAge is how long an orphaned or forgotten workspace must stay idle before it is listed as reclaimable.
-// Reclaimable is age-only plus forgotten or orphaned; no open-change check runs, so it stays a report, never a delete.
+// Reclaimable is age-only plus forgotten or orphaned; no landed check runs, so it stays report-only.
 const reclaimAge = 7 * 24 * time.Hour
 
 // classify applies the rules in order: live cwd, recency, a store jj cannot judge, then landed-and-clean.
 // A workspace whose store is gone or no longer lists it is orphaned or forgotten while recent; once idle past
-// reclaimAge it is reclaimable. Reclaimable is a report and never a delete.
+// reclaimAge it is reclaimable. Reclaimable is report-only.
 func classify(ws workspace, now time.Time, idle time.Duration) verdict {
 	if ws.LiveCwd {
 		return verdictLive

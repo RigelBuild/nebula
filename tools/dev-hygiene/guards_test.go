@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -144,6 +145,51 @@ func TestParseFlags(t *testing.T) {
 				t.Fatalf("roots = %q, want %q", cfg.roots, tc.wantRoots)
 			}
 		})
+	}
+}
+
+func TestPrimaryRootRefusesNonDirTarget(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	notDir := filepath.Join(base, "store-file")
+	mustWrite(t, notDir, "x\n")
+	bad := filepath.Join(base, "bad")
+	mustWrite(t, filepath.Join(bad, jjDir, "repo"), notDir+"\n")
+	if _, err := primaryRoot(bad); err == nil {
+		t.Fatal("a store pointer to a regular file was accepted")
+	}
+	good := filepath.Join(base, "primary", jjDir, "repo")
+	mustMkdir(t, good)
+	ws := filepath.Join(base, "ws")
+	mustWrite(t, filepath.Join(ws, jjDir, "repo"), good+"\n")
+	got, err := primaryRoot(ws)
+	if err != nil {
+		t.Fatalf("a store directory was refused: %v", err)
+	}
+	if want := filepath.Join(base, "primary"); got != want {
+		t.Fatalf("primaryRoot = %q, want %q", got, want)
+	}
+}
+
+func TestDeleteRefusedWhenClockMovedPastStamp(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "work.txt"), "changed\n")
+	old := time.Now().Add(-100 * time.Hour)
+	backdate(t, dir, old)
+	ws := workspace{Root: dir, Name: "x", Stamp: old.Add(-time.Hour)}
+	if _, deleted, err := deleteWorkspace(t.Context(), config{idle: time.Hour}, ws, nil, time.Now(), nil, &printer{w: io.Discard}); err != nil || deleted {
+		t.Fatalf("changed workspace passed activity guard: deleted=%t err=%v", deleted, err)
+	}
+}
+
+func TestDeleteRefusedWhenProcessEnteredAfterScan(t *testing.T) {
+	dir := t.TempDir()
+	saved := recheckCwds
+	t.Cleanup(func() { recheckCwds = saved })
+	recheckCwds = func(context.Context) ([]string, error) { return []string{filepath.Join(dir, "sub")}, nil }
+	ws := workspace{Root: dir, Name: "x", Stamp: time.Now().Add(time.Hour)}
+	if _, deleted, err := deleteWorkspace(t.Context(), config{idle: time.Hour}, ws, nil, time.Now(), nil, &printer{w: io.Discard}); err != nil || deleted {
+		t.Fatalf("live workspace passed guard: deleted=%t err=%v", deleted, err)
 	}
 }
 

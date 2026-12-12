@@ -176,7 +176,7 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 				backdate(t, dir, ancient)
 				return dir
 			},
-			wantReport: true,
+			wantGone: true,
 		},
 		{
 			name: "unlanded",
@@ -235,10 +235,10 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 				backdate(t, dir, ancient)
 				return dir
 			},
-			wantReport: true,
+			wantGone: true,
 		},
 		{
-			// Workspace deletion is disabled; report only and keep the marker.
+			// A stale marker is dropped before classifying the still-registered unlanded workspace.
 			name: "marker-registered",
 			setup: func(t *testing.T, f *jjFixture) string {
 				dir := f.secondary("marker-registered")
@@ -248,10 +248,11 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 				backdate(t, dir, ancient)
 				return dir
 			},
-			wantReport: true,
+			wantReport:     true,
+			wantMarkerGone: true,
 		},
 		{
-			// A forgotten marked workspace is kept and reported.
+			// A forgotten marker is finished on the next apply run.
 			name: "marker-forgotten",
 			setup: func(t *testing.T, f *jjFixture) string {
 				dir := f.secondary("marker-forgotten")
@@ -260,10 +261,10 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 				backdate(t, dir, ancient)
 				return dir
 			},
-			wantReport: true,
+			wantGone: true,
 		},
 		{
-			// A leftover trash directory is kept and reported.
+			// A leftover trash directory from an interrupted delete is finished.
 			name: "trash-leftover",
 			setup: func(t *testing.T, f *jjFixture) string {
 				dir := f.secondary("trash-leftover")
@@ -275,7 +276,7 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 				backdate(t, trash, ancient)
 				return trash
 			},
-			wantReport: true,
+			wantGone: true,
 		},
 		{
 			name: "recent",
@@ -348,28 +349,26 @@ func keptFor(kepts []kept, dir string) bool {
 	return false
 }
 
-// TestApplyKeepsWorktree checks the sweep retains the workspace registration and git worktree.
-func TestApplyKeepsWorktree(t *testing.T) {
+// TestDeleteReleasesWorktree checks a reclaimed workspace leaves no jj registration or git worktree.
+func TestDeleteReleasesWorktree(t *testing.T) {
 	f := newJJFixture(t)
 	dir := f.secondary("reuse")
 	if _, err := os.Stat(filepath.Join(f.primary, ".git", "worktrees", "reuse")); err != nil {
-		t.Fatalf("setup did not register a git worktree; the absence check below would prove nothing: %v", err)
+		t.Fatalf("setup did not register git worktree: %v", err)
 	}
 	backdate(t, dir, time.Now().Add(-100*time.Hour))
 	kept := sweep(t, sweepConfig(f, true), nil)
-	if _, err := os.Stat(dir); err != nil || !keptFor(kept, dir) {
-		t.Fatalf("workspace not retained and reported: %v\nverdicts:\n%s", err, lastSweepLog)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) || keptFor(kept, dir) {
+		t.Fatalf("workspace not reclaimed: stat %v, kept %+v\nverdicts:\n%s", err, kept, lastSweepLog)
 	}
-	if names := f.jj(f.primary, "workspace", "list", "-T", `name ++ "\n"`); !strings.Contains(names, "reuse") {
-		t.Fatalf("jj no longer lists the workspace: %q", names)
+	if names := f.jj(f.primary, "workspace", "list", "-T", `name ++ "\n"`); strings.Contains(names, "reuse") {
+		t.Fatalf("jj still lists reclaimed workspace: %q", names)
 	}
-	if _, err := os.Stat(filepath.Join(f.primary, ".git", "worktrees", "reuse")); err != nil {
-		t.Fatalf("git worktree entry removed: %v", err)
+	if _, err := os.Stat(filepath.Join(f.primary, ".git", "worktrees", "reuse")); !os.IsNotExist(err) {
+		t.Fatalf("git worktree entry remains: %v", err)
 	}
 }
-
-// TestStaleMarkerHeldOnEverySweep checks workspace deletion is disabled; report only.
-func TestStaleMarkerHeldOnEverySweep(t *testing.T) {
+func TestStaleMarkerRemovedBeforeClassification(t *testing.T) {
 	ancient := time.Now().Add(-100 * time.Hour)
 	f := newJJFixture(t)
 	dir := f.secondary("stale")
@@ -377,17 +376,12 @@ func TestStaleMarkerHeldOnEverySweep(t *testing.T) {
 	f.jj(dir, "describe", "-m", "feat: local only")
 	mustWrite(t, filepath.Join(dir, workspaceMarker), f.primary+"\tstale\n")
 	backdate(t, dir, ancient)
-	sweep(t, sweepConfig(f, true), nil)
-	if _, err := os.Stat(filepath.Join(dir, workspaceMarker)); err != nil {
-		t.Fatalf("marker removed on the first sweep: %v\nverdicts:\n%s", err, lastSweepLog)
-	}
-	backdate(t, dir, ancient)
 	kept := sweep(t, sweepConfig(f, true), nil)
-	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("unlanded workspace removed on the second sweep: %v\nverdicts (second sweep):\n%s", err, lastSweepLog)
+	if _, err := os.Stat(filepath.Join(dir, workspaceMarker)); !os.IsNotExist(err) {
+		t.Fatalf("stale marker remains: %v\nverdicts:\n%s", err, lastSweepLog)
 	}
-	if !keptFor(kept, dir) {
-		t.Fatalf("unlanded workspace not reported on the second sweep: kept %+v\nverdicts (second sweep):\n%s", kept, lastSweepLog)
+	if _, err := os.Stat(dir); err != nil || !keptFor(kept, dir) {
+		t.Fatalf("unlanded workspace not retained: stat %v, kept %+v\nverdicts:\n%s", err, kept, lastSweepLog)
 	}
 }
 

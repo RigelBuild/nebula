@@ -20,22 +20,22 @@ func TestClassifyWorkspace(t *testing.T) {
 		want verdict
 	}{
 		{
-			name: "old clean landed work is reported, never deleted",
+			name: "old clean landed work is eligible for deletion",
 			ws:   workspace{LastActive: old, Clean: true},
 			want: verdictDelete,
 		},
 		{
-			name: "idle exactly at the limit is reported, never deleted",
+			name: "idle exactly at the limit is eligible for deletion",
 			ws:   workspace{LastActive: boundary, Clean: true},
 			want: verdictDelete,
 		},
 		{
-			name: "old clean with an unlanded change is reported, never deleted",
+			name: "old clean with an unlanded change is kept",
 			ws:   workspace{LastActive: old, Clean: true, Unlanded: []string{"abc123"}},
 			want: verdictReport,
 		},
 		{
-			name: "old dirty with nothing unlanded is reported, never deleted",
+			name: "old dirty with nothing unlanded is kept",
 			ws:   workspace{LastActive: old, Clean: false},
 			want: verdictReport,
 		},

@@ -26,6 +26,10 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 		readErr    error
 		config     map[string]string
 		defaultEnv bool
+		home       string
+		homeSet    bool
+		emptyPath  bool
+		noRead     bool
 		wantDev    bool
 		wantQA     bool
 		wantCode   int
@@ -48,9 +52,35 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 		{name: "generated rproof seat defaults to dev", seatName: "rproof-local-test", list: startTestDevList, wantDev: true, wantCode: 0, wantLog: "seat not listed"},
 		{name: "missing list defaults to dev", readErr: fs.ErrNotExist, wantDev: true, wantCode: 0, wantLog: "no seat list"},
 		{
+			name:      "empty path fails before reading",
+			emptyPath: true,
+			noRead:    true,
+			wantCode:  1,
+			wantErr:   waveSeatsPathEnv,
+		},
+		{
+			name:       "missing HOME fails before reading",
+			defaultEnv: true,
+			homeSet:    false,
+			noRead:     true,
+			wantCode:   1,
+			wantErr:    "HOME must be set to read the seat list",
+		},
+		{
+			name:       "empty HOME fails before reading",
+			defaultEnv: true,
+			home:       "",
+			homeSet:    true,
+			noRead:     true,
+			wantCode:   1,
+			wantErr:    "HOME must be set to read the seat list",
+		},
+		{
 			name:       "default path uses HOME",
 			list:       startTestDevList,
 			defaultEnv: true,
+			home:       "/home/test",
+			homeSet:    true,
 			wantCode:   0,
 		},
 	}
@@ -59,13 +89,33 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 			fake := testStartFake(fakeOptions{})
 			setStartRuntime(fake, test.list)
 			setStartEnv(fake, test.config)
+			var readCalls int
 			if test.defaultEnv {
 				baseEnv := fake.deps.Getenv
 				fake.deps.Getenv = func(key string) (string, bool) {
 					if key == waveSeatsPathEnv {
 						return "", false
 					}
+					if key == "HOME" {
+						return test.home, test.homeSet
+					}
 					return baseEnv(key)
+				}
+			}
+			if test.emptyPath {
+				baseEnv := fake.deps.Getenv
+				fake.deps.Getenv = func(key string) (string, bool) {
+					if key == waveSeatsPathEnv {
+						return "", true
+					}
+					return baseEnv(key)
+				}
+			}
+			if test.noRead {
+				readText := fake.deps.Files.ReadText
+				fake.deps.Files.ReadText = func(path string) (string, error) {
+					readCalls++
+					return readText(path)
 				}
 			}
 			if test.readErr != nil {
@@ -75,6 +125,14 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 						return "", test.readErr
 					}
 					return readText(path)
+				}
+			}
+			var connectCalls int
+			if test.noRead {
+				connect := fake.deps.Files.Connect
+				fake.deps.Files.Connect = func(ctx context.Context, path string) bool {
+					connectCalls++
+					return connect(ctx, path)
 				}
 			}
 			seatName := test.seatName
@@ -99,6 +157,20 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(previousLogger) })
 			code := Run(context.Background(), []string{"start", "--name", seatName, "--", "omp"}, fake.deps)
 			assertDeepEqual(t, code, test.wantCode)
+			if test.noRead {
+				assertDeepEqual(t, readCalls, 0)
+				assertDeepEqual(t, fake.mkdirs, []recordedMkdir(nil))
+				assertDeepEqual(t, connectCalls, 0)
+				assertDeepEqual(t, fake.calls, []recordedCall(nil))
+				assertDeepEqual(t, fake.writes, []recordedWrite(nil))
+			}
+
+			if test.emptyPath {
+				assertDeepEqual(t, len(fake.errors), 1)
+				if !strings.Contains(fake.errors[0], waveSeatsPathEnv) {
+					t.Fatalf("error = %q, want it to name %s", fake.errors[0], waveSeatsPathEnv)
+				}
+			}
 			if test.wantErr != "" {
 				assertContainsLine(t, fake.errors, test.wantErr)
 			}

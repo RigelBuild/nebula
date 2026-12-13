@@ -2,8 +2,10 @@ package seat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"regexp"
@@ -11,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/RigelBuild/nebula/tools/go-lib/waveseats"
 	"github.com/RigelBuild/nebula/tools/wave-seat-holder/internal/pane"
 	"github.com/RigelBuild/nebula/tools/wave-seat-holder/internal/socket"
 )
@@ -20,13 +23,16 @@ const (
 	sessionName        = pane.SessionName
 	waveHostCommand    = "wave-host"
 	systemctlCommand   = "systemctl"
-	systemctlUserFlag  = "--user"
 	systemdRunCommand  = "systemd-run"
+	systemctlUserFlag  = "--user"
 	defaultUnitPrefix  = "wave-seat-"
 	defaultSlice       = "wave-agents.slice"
 	startupTimeout     = 10 * time.Second
 	pollInterval       = 100 * time.Millisecond
 	socketPollInterval = 50 * time.Millisecond
+	waveSeatsPathEnv   = "WAVE_SEATS_PATH"
+	qaEndpointEnv      = "WAVE_SEAT_RUNTIME_ENDPOINT"
+	qaTokenPathEnv     = "WAVE_SEAT_RUNTIME_TOKEN_PATH"
 )
 
 var (
@@ -46,10 +52,119 @@ type seatLaunch struct {
 
 // startSeat starts a seat and prints its holder and agent process IDs.
 func startSeat(ctx context.Context, name string, command []string, deps Deps) int {
+	runtime, err := readSeatRuntime(name, deps)
+	if err != nil {
+		return reportFailure(deps, err.Error())
+	}
+	if runtime == waveseats.SeatRuntimeQA {
+		if err := configureQALaunch(name, deps); err != nil {
+			return reportFailure(deps, err.Error())
+		}
+	}
 	if deps.Platform == "darwin" {
 		return startDarwinSeat(ctx, name, command, deps)
 	}
 	return startLinuxSeat(ctx, name, command, deps)
+}
+
+// readSeatRuntime reads the selected runtime, treating unlisted starts as Dev.
+func readSeatRuntime(name string, deps Deps) (waveseats.SeatRuntime, error) {
+	path, ok := deps.Getenv(waveSeatsPathEnv)
+	if !ok {
+		home, _ := deps.Getenv("HOME")
+		if home == "" {
+			return "", fmt.Errorf("seat %q: HOME must be set to read the seat list", name)
+		}
+		path = filepath.Join(home, "agents/state/wave-seats.json")
+	}
+	text, err := deps.Files.ReadText(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return defaultDevRuntime(name, "no seat list"), nil
+		}
+		return "", fmt.Errorf("read runtime for seat %q from %s: %w", name, path, err)
+	}
+	runtime, err := waveseats.ParseSeatRuntimeV2(text, name)
+	if err != nil && err.Error() == fmt.Sprintf("seat list v2: seat %q: not found in seat list", name) {
+		return defaultDevRuntime(name, "seat not listed"), nil
+	}
+	return runtime, err
+}
+
+func defaultDevRuntime(name, reason string) waveseats.SeatRuntime {
+	slog.Info("seat runtime defaults to Dev", "seat", name, "reason", reason)
+	return waveseats.SeatRuntimeDev
+}
+
+// configureQALaunch adds configured QA values to the launch environment.
+func configureQALaunch(name string, deps Deps) error {
+	endpoint, endpointSet := deps.Getenv(qaEndpointEnv)
+	if !endpointSet || strings.TrimSpace(endpoint) == "" {
+		return fmt.Errorf("seat %q requires %s to be set", name, qaEndpointEnv)
+	}
+	tokenPath, tokenPathSet := deps.Getenv(qaTokenPathEnv)
+	if !tokenPathSet || strings.TrimSpace(tokenPath) == "" {
+		return fmt.Errorf("seat %q requires %s to be set", name, qaTokenPathEnv)
+	}
+
+	cwd, err := deps.Cwd()
+	if err != nil {
+		return fmt.Errorf("seat %q: get launch payload directory: %w", name, err)
+	}
+	payloadPath := filepath.Join(cwd, "launch payload.json")
+	payloadText, err := deps.Files.ReadText(payloadPath)
+	if err != nil {
+		return fmt.Errorf("read launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(payloadText), &payload); err != nil || payload == nil {
+		if err == nil {
+			err = errors.New("payload must be a JSON object")
+		}
+		return fmt.Errorf("decode launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+	envRaw, ok := payload["env"]
+	if !ok {
+		return fmt.Errorf("decode launch payload for seat %q at %s: env must be a JSON object", name, payloadPath)
+	}
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(envRaw, &env); err != nil || env == nil {
+		if err == nil {
+			err = errors.New("env must be a JSON object")
+		}
+		return fmt.Errorf("decode launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+
+	endpointJSON, err := json.Marshal(endpoint)
+	if err != nil {
+		return fmt.Errorf("encode launch environment for seat %q at %s: %w", name, payloadPath, err)
+	}
+	tokenPathJSON, err := json.Marshal(tokenPath)
+	if err != nil {
+		return fmt.Errorf("encode launch environment for seat %q at %s: %w", name, payloadPath, err)
+	}
+	env["RIGEL_SERVER"] = endpointJSON
+	env["RIGEL_TOKEN_FILE"] = tokenPathJSON
+	payload["env"], err = json.Marshal(env)
+	if err != nil {
+		return fmt.Errorf("encode launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+	updatedPayload, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+
+	dir, err := deps.Files.OpenSeatDir(cwd)
+	if err != nil {
+		return fmt.Errorf("open launch payload directory for seat %q at %s: %w", name, payloadPath, err)
+	}
+	writeErr := dir.WriteFile("launch payload.json", updatedPayload)
+	closeErr := dir.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return fmt.Errorf("write launch payload for seat %q at %s: %w", name, payloadPath, err)
+	}
+	return nil
 }
 
 // startDarwinSeat delegates the start to wave-host, which owns the seat on macOS.

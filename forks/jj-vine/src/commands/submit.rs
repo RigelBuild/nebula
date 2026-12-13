@@ -1017,9 +1017,11 @@ mod hook_warning_tests {
             install(&std::path::Path::new(git_root).join("hooks"));
             let output = BufferedOutput::new();
             warn_if_no_pre_push_hook(&repo.jj, &repo.path, &output);
-            assert!(output
-                .get_buffer()
-                .contains("has no executable Git pre-push hook"));
+            assert!(
+                output
+                    .get_buffer()
+                    .contains("has no executable Git pre-push hook")
+            );
             std::fs::remove_file(std::path::Path::new(git_root).join("hooks/pre-push"))
                 .expect("remove default hook again");
         }
@@ -1036,5 +1038,4 @@ mod hook_warning_tests {
         assert!(warning.contains("configured hook checks may still run"));
         assert!(!warning.contains("nothing checks this push"));
     }
-
 }

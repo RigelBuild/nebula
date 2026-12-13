@@ -3,6 +3,7 @@
 package waveseats
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -174,6 +175,26 @@ func TestParseSeatRuntimeV2(t *testing.T) {
 			}
 		})
 	}
+	t.Run("missing seat wraps not found sentinel", func(t *testing.T) {
+		_, err := ParseSeatRuntimeV2(v2TestListWithRaw(""), "beta")
+		const want = `seat list v2: seat "beta": not found in seat list`
+		if err == nil || err.Error() != want {
+			t.Fatalf("ParseSeatRuntimeV2 error = %v, want %q", err, want)
+		}
+		if !errors.Is(err, ErrSeatNotFound) {
+			t.Fatalf("errors.Is(error, ErrSeatNotFound) = false, want true")
+		}
+	})
+
+	t.Run("malformed matching entry is not missing seat", func(t *testing.T) {
+		_, err := ParseSeatRuntimeV2(v2TestListWithRaw(`"runtime":{}`), "alpha")
+		if err == nil {
+			t.Fatal("ParseSeatRuntimeV2 error = nil, want malformed runtime error")
+		}
+		if errors.Is(err, ErrSeatNotFound) {
+			t.Fatalf("errors.Is(error, ErrSeatNotFound) = true, want false")
+		}
+	})
 
 	t.Run("hosted entries skip host validation", func(t *testing.T) {
 		text := hostedSeatListText(t, "unconfigured-host")

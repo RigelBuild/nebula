@@ -20,18 +20,20 @@ const (
 
 func TestStartReadsNamedSeatRuntime(t *testing.T) {
 	tests := []struct {
-		name       string
-		seatName   string
-		list       string
-		readErr    error
-		config     map[string]string
-		defaultEnv bool
-		emptyPath  bool
-		wantDev    bool
-		wantQA     bool
-		wantCode   int
-		wantErr    string
-		wantLog    string
+		name        string
+		seatName    string
+		list        string
+		readErr     error
+		config      map[string]string
+		defaultEnv  bool
+		emptyPath   bool
+		missingHome bool
+		emptyHome   bool
+		wantDev     bool
+		wantQA      bool
+		wantCode    int
+		wantErr     string
+		wantLog     string
 	}{
 		{name: "default runtime is dev", list: startTestDevList, wantDev: true, wantCode: 0},
 		{
@@ -55,6 +57,20 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 			wantErr:   waveSeatsPathEnv,
 		},
 		{
+			name:        "missing HOME fails before reading",
+			defaultEnv:  true,
+			missingHome: true,
+			wantCode:    1,
+			wantErr:     "HOME must be set to read the seat list",
+		},
+		{
+			name:       "empty HOME fails before reading",
+			defaultEnv: true,
+			emptyHome:  true,
+			wantCode:   1,
+			wantErr:    "HOME must be set to read the seat list",
+		},
+		{
 			name:       "default path uses HOME",
 			list:       startTestDevList,
 			defaultEnv: true,
@@ -74,6 +90,19 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 						return "", false
 					}
 					return baseEnv(key)
+				}
+			}
+			if test.missingHome || test.emptyHome {
+				baseEnv := fake.deps.Getenv
+				fake.deps.Getenv = func(key string) (string, bool) {
+					if key == "HOME" {
+						return "", test.emptyHome
+					}
+					return baseEnv(key)
+				}
+				fake.deps.Files.ReadText = func(path string) (string, error) {
+					t.Fatalf("ReadText(%q) called before HOME error", path)
+					return "", nil
 				}
 			}
 			if test.emptyPath {

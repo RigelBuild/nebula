@@ -109,10 +109,20 @@ func TestRealTmuxDeadLauncherStopsTheRealServerOnTheSeatSocket(t *testing.T) {
 		}
 		_ = systemd.cmd.Wait() // The kill's exit status is expected; only the kill itself is checked above.
 	})
+	home := filepath.Join(dir, "home")
+	seatListDir := filepath.Join(home, "agents", "state")
+	if err := os.MkdirAll(seatListDir, 0o755); err != nil {
+		t.Fatalf("create seat list directory: %v", err)
+	}
+	seatList := `{"version":2,"seats":[{"name":"seat"}]}`
+	if err := os.WriteFile(filepath.Join(seatListDir, "wave-seats.json"), []byte(seatList), 0o644); err != nil {
+		t.Fatalf("write seat list: %v", err)
+	}
 	var errs []string
 	deps := Deps{
 		Platform: "linux",
 		Getenv: lookupMap(map[string]string{
+			"HOME":                  home,
 			"WAVE_SEAT_SOCKET_DIR":  dir,
 			"WAVE_SEAT_UNIT_PREFIX": "test-seat-",
 		}),

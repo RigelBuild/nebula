@@ -147,8 +147,6 @@ func ParseSeatRuntimeV2(text, seatName string) (SeatRuntime, error) {
 	return "", fmt.Errorf("seat %q: not found in seat list", seatName)
 }
 
-
-
 // ParseSeatListV2 parses a closed v2 list, refusing unknown keys, duplicate names, and any host
 // not in hosts.
 func ParseSeatListV2(text string, hosts HostSet) (SeatListV2, error) {

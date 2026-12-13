@@ -133,10 +133,10 @@ func TestParseSeatRuntimeV2(t *testing.T) {
 			want: SeatRuntimeDev,
 		},
 		{
-			name:    "explicit runtime",
-			text:    v2TestListWithRaw(`"runtime":"qa"`),
-			seat:    "alpha",
-			want:    SeatRuntimeQA,
+			name: "explicit runtime",
+			text: v2TestListWithRaw(`"runtime":"qa"`),
+			seat: "alpha",
+			want: SeatRuntimeQA,
 		},
 		{
 			name:    "unsupported runtime names requested seat",

@@ -73,7 +73,7 @@
         wave-host = "sha256-3/tNPMYKxKjwprceoPRjRJuTNBwJSJE4LD8grnh+haI=";
         wave-ledger = "sha256-9TnmijwY7K3fhUngJXQRcn+eoYEKMKo5qd2YYgpHnN8=";
         wave-recall = null;
-        wave-seat-holder = "sha256-3/tNPMYKxKjwprceoPRjRJuTNBwJSJE4LD8grnh+haI=";
+        wave-seat-holder = "sha256-q1K03DMii3GI8w7ipRAytlX26dL+DIInYc4A2bj8g+s=";
         wave-supervisor-relaunch = "sha256-2cyZVfzs0Mutr9ghWkquZuRhk04vra1DkUiFE+GrimQ=";
         windows-agent-sync = "sha256-C8hvtPPxl8CQESnj5tuYP17U1pdiE9hImbGR1smfWOM=";
         zellij-rss-watchdog = "sha256-3/tNPMYKxKjwprceoPRjRJuTNBwJSJE4LD8grnh+haI=";

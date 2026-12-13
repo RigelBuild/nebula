@@ -9,9 +9,15 @@ import (
 )
 
 func TestStartDarwinStartsSeatsThroughWaveHost(t *testing.T) {
-	fake := fakeDeps(fakeOptions{})
+	fake := testStartFake(fakeOptions{})
 	fake.deps.Platform = "darwin"
-	fake.deps.Getenv = lookupMap(map[string]string{"HOME": "/home/test"})
+	baseEnv := fake.deps.Getenv
+	fake.deps.Getenv = func(key string) (string, bool) {
+		if key == "HOME" {
+			return "/home/test", true
+		}
+		return baseEnv(key)
+	}
 	fake.deps.Spawn = func(_ context.Context, command string, args []string, inherit bool) (CommandResult, error) {
 		fake.calls = append(fake.calls, recordedCall{command: command, args: args, inherit: inherit})
 		return CommandResult{Stdout: "123 789\n"}, nil
@@ -30,6 +36,42 @@ func TestStartDarwinStartsSeatsThroughWaveHost(t *testing.T) {
 	assertDeepEqual(t, fake.output, []string{"123 789\n"})
 }
 
+func TestStartDarwinStartsWithoutASeatList(t *testing.T) {
+	fake := testStartFake(fakeOptions{})
+	fake.deps.Platform = "darwin"
+	getenv := fake.deps.Getenv
+	fake.deps.Getenv = func(key string) (string, bool) {
+		if key == waveSeatsPathEnv {
+			return "", false
+		}
+		return getenv(key)
+	}
+	readText := fake.deps.Files.ReadText
+	fake.deps.Files.ReadText = func(path string) (string, error) {
+		if path == startTestSeatListPath {
+			return "", fs.ErrNotExist
+		}
+		return readText(path)
+	}
+	fake.deps.Spawn = func(_ context.Context, command string, args []string, inherit bool) (CommandResult, error) {
+		fake.calls = append(fake.calls, recordedCall{command: command, args: args, inherit: inherit})
+		return CommandResult{Stdout: "123 789\n"}, nil
+	}
+
+	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 0)
+	assertDeepEqual(t, fake.errors, []string(nil))
+	assertDeepEqual(t, fake.calls, []recordedCall{{
+		command: waveHostCommand,
+		args: []string{
+			"seat-start", "--name", "seat",
+			"--socket", "/home/test/agents/run/seats/seat.sock",
+			"--conf", testDarwinSeatConf,
+			"--cwd", "/srv/agent",
+			"--", "omp",
+		},
+	}})
+}
+
 func TestStartDarwinRejectsFailuresWithTheTSReason(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -44,9 +86,15 @@ func TestStartDarwinRejectsFailuresWithTheTSReason(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			fake := fakeDeps(fakeOptions{})
+			fake := testStartFake(fakeOptions{})
 			fake.deps.Platform = "darwin"
-			fake.deps.Getenv = lookupMap(map[string]string{"HOME": test.home})
+			baseEnv := fake.deps.Getenv
+			fake.deps.Getenv = func(key string) (string, bool) {
+				if key == "HOME" {
+					return test.home, true
+				}
+				return baseEnv(key)
+			}
 			fake.deps.Spawn = func(_ context.Context, _ string, _ []string, _ bool) (CommandResult, error) {
 				return CommandResult{Code: test.code, Stdout: test.stdout, Stderr: "host failed"}, nil
 			}
@@ -59,7 +107,7 @@ func TestStartDarwinRejectsFailuresWithTheTSReason(t *testing.T) {
 }
 
 func TestStartUsesSystemdAndTmuxArgvAndReportsBothPIDs(t *testing.T) {
-	fake := fakeDeps(fakeOptions{})
+	fake := testStartFake(fakeOptions{})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp", "--agent", "one"}, fake.deps), 0)
 	assertDeepEqual(t, fake.errors, []string(nil))
 	assertDeepEqual(t, fake.output, []string{"123 789\n"})
@@ -85,27 +133,27 @@ func TestStartUsesSystemdAndTmuxArgvAndReportsBothPIDs(t *testing.T) {
 }
 
 func TestStartReturnsFourWhenTheUnitIsLoaded(t *testing.T) {
-	fake := fakeDeps(fakeOptions{loadState: "loaded"})
+	fake := testStartFake(fakeOptions{loadState: "loaded"})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 4)
 	assertDeepEqual(t, recordedCommands(fake.calls), []string{systemctlCommand})
 	assertContainsLine(t, fake.errors, "already live")
 }
 
 func TestStartReturnsFourWhenTheSocketAcceptsAConnection(t *testing.T) {
-	fake := fakeDeps(fakeOptions{liveSocketPaths: []string{testSocket}})
+	fake := testStartFake(fakeOptions{liveSocketPaths: []string{testSocket}})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 4)
 	assertDeepEqual(t, fake.calls, []recordedCall(nil))
 	assertContainsLine(t, fake.errors, "already live")
 }
 
 func TestStartReturnsOneWithReasonWhenSystemdReportsMainPIDZero(t *testing.T) {
-	fake := fakeDeps(fakeOptions{mainPID: "0"})
+	fake := testStartFake(fakeOptions{mainPID: "0"})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, "MainPID")
 }
 
 func TestStartFailedNewSessionStopsTheUnit(t *testing.T) {
-	fake := fakeDeps(fakeOptions{newSessionCode: 1})
+	fake := testStartFake(fakeOptions{newSessionCode: 1})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, "new-session failed")
 	assertDeepEqual(t, fake.calls[len(fake.calls)-1], recordedCall{
@@ -115,13 +163,13 @@ func TestStartFailedNewSessionStopsTheUnit(t *testing.T) {
 }
 
 func TestStartWaitsForTheLauncherToForkTheAgentBeforeReporting(t *testing.T) {
-	fake := fakeDeps(fakeOptions{children: []string{"", "", "789\n"}})
+	fake := testStartFake(fakeOptions{children: []string{"", "", "789\n"}})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 0)
 	assertDeepEqual(t, fake.output, []string{"123 789\n"})
 }
 
 func TestStartReturnsOneAndStopsTheUnitWhenTheAgentNeverStarts(t *testing.T) {
-	fake := fakeDeps(fakeOptions{children: []string{""}})
+	fake := testStartFake(fakeOptions{children: []string{""}})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertDeepEqual(t, fake.output, []string(nil))
 	assertContainsLine(t, fake.errors, "process ids")
@@ -130,14 +178,14 @@ func TestStartReturnsOneAndStopsTheUnitWhenTheAgentNeverStarts(t *testing.T) {
 
 func TestStartRefusesBeforeStartingAUnitWhenTmuxIsNotOnPath(t *testing.T) {
 	empty := ""
-	fake := fakeDeps(fakeOptions{tmuxPath: &empty})
+	fake := testStartFake(fakeOptions{tmuxPath: &empty})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertDeepEqual(t, recordedCommands(fake.calls), []string{systemctlCommand})
 	assertContainsLine(t, fake.errors, "tmux is not on PATH")
 }
 
 func TestStartTimesOutAndStopsTheUnitWhenTheSocketNeverGoesLive(t *testing.T) {
-	fake := fakeDeps(fakeOptions{})
+	fake := testStartFake(fakeOptions{})
 	fake.deps.Files.Connect = func(context.Context, string) bool { return false }
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, "timed out waiting for socket")
@@ -165,7 +213,7 @@ func assertContainsLine(t *testing.T, lines []string, want string) {
 }
 
 func TestStartWritesTheEmbeddedSeatConfigIntoTheSeatDirectoryBeforeStartingAUnit(t *testing.T) {
-	fake := fakeDeps(fakeOptions{})
+	fake := testStartFake(fakeOptions{})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 0)
 	if len(fake.writes) != 1 {
 		t.Fatalf("writes = %d, want 1 seat config write", len(fake.writes))
@@ -177,14 +225,14 @@ func TestStartWritesTheEmbeddedSeatConfigIntoTheSeatDirectoryBeforeStartingAUnit
 }
 
 func TestStartReportsAConfigWriteFailureBeforeStartingAUnit(t *testing.T) {
-	fake := fakeDeps(fakeOptions{writeErr: errors.New("no space left on device")})
+	fake := testStartFake(fakeOptions{writeErr: errors.New("no space left on device")})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertDeepEqual(t, recordedCommands(fake.calls), []string{systemctlCommand})
 	assertContainsLine(t, fake.errors, "write seat config: no space left on device")
 }
 
 func TestStartStopsTheUnitWhenTheWorkingDirectoryCannotBeRead(t *testing.T) {
-	fake := fakeDeps(fakeOptions{cwdErr: errors.New("working directory was removed")})
+	fake := testStartFake(fakeOptions{cwdErr: errors.New("working directory was removed")})
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, "working directory was removed")
 	assertDeepEqual(t, fake.calls[len(fake.calls)-1], recordedCall{
@@ -194,8 +242,65 @@ func TestStartStopsTheUnitWhenTheWorkingDirectoryCannotBeRead(t *testing.T) {
 }
 
 func TestStartAbortsSocketPollWhenTheContextIsCancelled(t *testing.T) {
-	fake := fakeDeps(fakeOptions{sleepErr: context.Canceled})
+	fake := testStartFake(fakeOptions{sleepErr: context.Canceled})
 	fake.deps.Files.Connect = func(context.Context, string) bool { return false }
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, context.Canceled.Error())
+}
+
+func testStartFake(options fakeOptions) *fakeHolder {
+	fake := fakeDeps(options)
+	getenv := fake.deps.Getenv
+	fake.deps.Getenv = func(key string) (string, bool) {
+		switch key {
+		case waveSeatsPathEnv:
+			return startTestSeatListPath, true
+		case "HOME":
+			return "/home/test", true
+		default:
+			return getenv(key)
+		}
+	}
+	readText := fake.deps.Files.ReadText
+	fake.deps.Files.ReadText = func(path string) (string, error) {
+		switch path {
+		case startTestSeatListPath:
+			return startTestDevList, nil
+		case startTestPayloadPath:
+			return startTestPayload, nil
+		default:
+			return readText(path)
+		}
+	}
+	return fake
+}
+
+func setStartRuntime(fake *fakeHolder, text string) {
+	readText := fake.deps.Files.ReadText
+	fake.deps.Files.ReadText = func(path string) (string, error) {
+		if path == startTestSeatListPath {
+			return text, nil
+		}
+		return readText(path)
+	}
+}
+
+func setStartPayload(fake *fakeHolder, text string) {
+	readText := fake.deps.Files.ReadText
+	fake.deps.Files.ReadText = func(path string) (string, error) {
+		if path == startTestPayloadPath {
+			return text, nil
+		}
+		return readText(path)
+	}
+}
+
+func setStartEnv(fake *fakeHolder, values map[string]string) {
+	getenv := fake.deps.Getenv
+	fake.deps.Getenv = func(key string) (string, bool) {
+		if value, ok := values[key]; ok {
+			return value, true
+		}
+		return getenv(key)
+	}
 }

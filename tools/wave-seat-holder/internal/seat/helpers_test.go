@@ -117,6 +117,7 @@ func fakeDeps(options fakeOptions) *fakeHolder {
 	fake.deps = Deps{
 		Platform: "linux",
 		Getenv: lookupMap(map[string]string{
+			"HOME":                  "/home/test",
 			"WAVE_SEAT_SOCKET_DIR":  "/run/test-seats",
 			"WAVE_SEAT_UNIT_PREFIX": "test-seat-",
 			"WAVE_SEAT_SLICE":       "test-agents.slice",
@@ -163,7 +164,10 @@ func fakeFiles(fake *fakeHolder, options fakeOptions, live map[string]bool, chil
 			}
 			return append([]string(nil), options.socketNames...), nil
 		},
-		ReadText: func(string) (string, error) {
+		ReadText: func(path string) (string, error) {
+			if path == "/home/test/agents/state/wave-seats.json" {
+				return `{"version":2,"seats":[{"name":"seat"}]}`, nil
+			}
 			// tmux 3.4: a dead launcher's /proc children file is gone, so the read fails.
 			if fake.dead && options.stalePanePID {
 				return "", fs.ErrNotExist

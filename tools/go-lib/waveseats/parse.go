@@ -111,11 +111,11 @@ func ParseSeatRuntimeV2(text, seatName string) (SeatRuntime, error) {
 	}
 	var version int
 	if err := json.Unmarshal(list.Version, &version); err != nil || version != 2 {
-		return "", fmt.Errorf("seat %q: seat list version must be 2", seatName)
+		return "", v2Fail("seat "+seatName, "seat list version must be 2")
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(list.Seats, &entries); err != nil || entries == nil {
-		return "", fmt.Errorf("seat %q: seat list seats must be an array", seatName)
+		return "", v2Fail("seat "+seatName, "seat list seats must be an array")
 	}
 	for _, rawEntry := range entries {
 		var entry map[string]json.RawMessage
@@ -136,15 +136,15 @@ func ParseSeatRuntimeV2(text, seatName string) (SeatRuntime, error) {
 		}
 		var runtime *string
 		if err := json.Unmarshal(rawRuntime, &runtime); err != nil || runtime == nil {
-			return "", fmt.Errorf("seat %q: runtime must be a string", seatName)
+			return "", v2Fail("seat "+seatName, "runtime must be a string")
 		}
 		selected := SeatRuntime(*runtime)
 		if selected != SeatRuntimeDev && selected != SeatRuntimeQA {
-			return "", fmt.Errorf("seat %q: unsupported runtime %q; want dev or qa", seatName, *runtime)
+			return "", v2Fail("seat "+seatName, "unsupported runtime; want dev or qa")
 		}
 		return selected, nil
 	}
-	return "", fmt.Errorf("seat %q: not found in seat list", seatName)
+	return "", v2Fail("seat "+seatName, "not found in seat list")
 }
 
 // ParseSeatListV2 parses a closed v2 list, refusing unknown keys, duplicate names, and any host

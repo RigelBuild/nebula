@@ -78,6 +78,115 @@ func TestParseSeatListV2(t *testing.T) {
 	}
 }
 
+func TestParseV2SeatRuntime(t *testing.T) {
+	tests := []struct {
+		name        string
+		extra       string
+		want        SeatRuntime
+		wantPresent bool
+		wantErr     string
+	}{
+		{name: "omitted defaults to dev"},
+		{name: "explicit dev", extra: `"runtime":"dev"`, want: SeatRuntimeDev, wantPresent: true},
+		{name: "explicit qa", extra: `"runtime":"qa"`, want: SeatRuntimeQA, wantPresent: true},
+		{name: "unknown runtime names seat", extra: `"runtime":"prod"`, wantErr: "seat alpha"},
+		{name: "explicit null names seat", extra: `"runtime":null`, wantErr: "seat alpha"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ParseSeatListV2(v2TestListWithRaw(test.extra), nil)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("error = %v, want it to contain %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := got.Seats[0].Runtime
+			if !test.wantPresent {
+				if runtime != nil {
+					t.Fatalf("runtime = %q, want omitted", *runtime)
+				}
+				return
+			}
+			if runtime == nil || *runtime != test.want {
+				t.Fatalf("runtime = %v, want %q", runtime, test.want)
+			}
+		})
+	}
+}
+
+func TestParseSeatRuntimeV2(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		seat    string
+		want    SeatRuntime
+		wantErr string
+	}{
+		{
+			name: "omitted runtime defaults to dev",
+			text: v2TestListWithRaw(""),
+			seat: "alpha",
+			want: SeatRuntimeDev,
+		},
+		{
+			name: "explicit runtime",
+			text: v2TestListWithRaw(`"runtime":"qa"`),
+			seat: "alpha",
+			want: SeatRuntimeQA,
+		},
+		{
+			name:    "unsupported runtime names requested seat",
+			text:    v2TestListWithRaw(`"runtime":"prod"`),
+			seat:    "alpha",
+			wantErr: "seat \"alpha\": unsupported runtime",
+		},
+		{
+			name:    "malformed matching entry names requested seat",
+			text:    v2TestListWithRaw(`"runtime":{}`),
+			seat:    "alpha",
+			wantErr: "seat \"alpha\": runtime must be a string",
+		},
+		{
+			name:    "missing seat names requested seat",
+			text:    v2TestListWithRaw(""),
+			seat:    "beta",
+			wantErr: "seat \"beta\": not found",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := ParseSeatRuntimeV2(test.text, test.seat)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("ParseSeatRuntimeV2 error = %v, want it to contain %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("ParseSeatRuntimeV2 = %q, want %q", got, test.want)
+			}
+		})
+	}
+
+	t.Run("hosted entries skip host validation", func(t *testing.T) {
+		text := hostedSeatListText(t, "unconfigured-host")
+		got, err := ParseSeatRuntimeV2(text, "alpha")
+		if err != nil || got != SeatRuntimeDev {
+			t.Fatalf("ParseSeatRuntimeV2 = %q, %v; want dev", got, err)
+		}
+		if _, err := ParseSeatListV2(text, nil); err == nil || !strings.Contains(err.Error(), "configured hosts") {
+			t.Fatalf("ParseSeatListV2 error = %v, want unknown host rejection", err)
+		}
+	})
+}
+
 func TestV2ParentValidation(t *testing.T) {
 	parent := func(value string) *string { return &value }
 	for _, test := range []struct {
@@ -106,7 +215,11 @@ func TestV2ParentValidation(t *testing.T) {
 }
 
 func v2TestListWithRaw(extra string) string {
-	return `{"version":2,"revision":1,"seats":[{"name":"alpha","seatRevision":1,"cwd":"/work/alpha","tab":"alpha","state":"active","restartGeneration":0,"updatedAt":"` + v2TestStamp + `","profile":"worker","role":"worker","roleTreeRevision":0,"key":{"routing":{},"limits":{},"policyId":"policy-a"},"workspace":"/work/alpha","persona":"alpha",` + extra + `}]}`
+	seat := `{"name":"alpha","seatRevision":1,"cwd":"/work/alpha","tab":"alpha","state":"active","restartGeneration":0,"updatedAt":"` + v2TestStamp + `","profile":"worker","role":"worker","roleTreeRevision":0,"key":{"routing":{},"limits":{},"policyId":"policy-a"},"workspace":"/work/alpha","persona":"alpha"`
+	if extra != "" {
+		seat += "," + extra
+	}
+	return `{"version":2,"revision":1,"seats":[` + seat + `}]}`
 }
 
 func v2TestListWithKey(extra string) string {

@@ -99,6 +99,54 @@ func seatTimestampFractionIsZero(value string) bool {
 	return true
 }
 
+// ParseSeatRuntimeV2 returns the runtime configured for seatName in a v2 seat list.
+// It reads only seat names and the selected entry's runtime, without validating host assignments.
+func ParseSeatRuntimeV2(text, seatName string) (SeatRuntime, error) {
+	var list struct {
+		Version json.RawMessage `json:"version"`
+		Seats   json.RawMessage `json:"seats"`
+	}
+	if err := json.Unmarshal([]byte(text), &list); err != nil {
+		return "", fmt.Errorf("seat %q: invalid v2 seat list: %w", seatName, err)
+	}
+	var version int
+	if err := json.Unmarshal(list.Version, &version); err != nil || version != 2 {
+		return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "seat list version must be 2")
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(list.Seats, &entries); err != nil || entries == nil {
+		return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "seat list seats must be an array")
+	}
+	for _, rawEntry := range entries {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
+			continue
+		}
+		rawName, ok := entry["name"]
+		if !ok {
+			continue
+		}
+		var name string
+		if err := json.Unmarshal(rawName, &name); err != nil || name != seatName {
+			continue
+		}
+		rawRuntime, ok := entry["runtime"]
+		if !ok {
+			return SeatRuntimeDev, nil
+		}
+		var runtime *string
+		if err := json.Unmarshal(rawRuntime, &runtime); err != nil || runtime == nil {
+			return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "runtime must be a string")
+		}
+		selected := SeatRuntime(*runtime)
+		if selected != SeatRuntimeDev && selected != SeatRuntimeQA {
+			return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "unsupported runtime; want dev or qa")
+		}
+		return selected, nil
+	}
+	return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "not found in seat list")
+}
+
 // ParseSeatListV2 parses a closed v2 list, refusing unknown keys, duplicate names, and any host
 // not in hosts.
 func ParseSeatListV2(text string, hosts HostSet) (SeatListV2, error) {
@@ -118,6 +166,7 @@ func ParseSeatListV2(text string, hosts HostSet) (SeatListV2, error) {
 	if err != nil {
 		return SeatListV2{}, err
 	}
+
 	seats, err := parseV2Seats(root["seats"], hosts)
 	if err != nil {
 		return SeatListV2{}, err

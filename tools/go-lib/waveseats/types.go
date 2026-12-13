@@ -85,6 +85,14 @@ const (
 	SeatV2Retired    SeatStateV2 = "retired"
 )
 
+// SeatRuntime identifies a supported runtime environment for a seat.
+type SeatRuntime string
+
+const (
+	SeatRuntimeDev SeatRuntime = "dev"
+	SeatRuntimeQA  SeatRuntime = "qa"
+)
+
 // SeatHost identifies the machine assigned to a seat.
 type SeatHost string
 
@@ -96,22 +104,24 @@ type HostSet map[SeatHost]struct{}
 
 // SeatEntryV2 describes a single v2 seat.
 type SeatEntryV2 struct {
-	Name              string      `json:"name"`
-	SeatRevision      uint64      `json:"seatRevision"`
-	CWD               string      `json:"cwd"`
-	Tab               string      `json:"tab"`
-	State             SeatStateV2 `json:"state"`
-	RestartGeneration uint64      `json:"restartGeneration"`
-	UpdatedAt         string      `json:"updatedAt"`
-	Profile           string      `json:"profile"`
-	Role              string      `json:"role"`
-	RoleTreeRevision  uint64      `json:"roleTreeRevision"`
-	Key               KeySettings `json:"key"`
-	Workspace         string      `json:"workspace"`
-	Persona           string      `json:"persona"`
-	Parent            *string     `json:"parent,omitempty"`
-	Note              *string     `json:"note,omitempty"`
-	Host              *SeatHost   `json:"host,omitempty"`
+	Name         string      `json:"name"`
+	SeatRevision uint64      `json:"seatRevision"`
+	CWD          string      `json:"cwd"`
+	Tab          string      `json:"tab"`
+	State        SeatStateV2 `json:"state"`
+	// Runtime is nil when omitted; omission defaults to Dev.
+	Runtime           *SeatRuntime `json:"runtime,omitempty"`
+	RestartGeneration uint64       `json:"restartGeneration"`
+	UpdatedAt         string       `json:"updatedAt"`
+	Profile           string       `json:"profile"`
+	Role              string       `json:"role"`
+	RoleTreeRevision  uint64       `json:"roleTreeRevision"`
+	Key               KeySettings  `json:"key"`
+	Workspace         string       `json:"workspace"`
+	Persona           string       `json:"persona"`
+	Parent            *string      `json:"parent,omitempty"`
+	Note              *string      `json:"note,omitempty"`
+	Host              *SeatHost    `json:"host,omitempty"`
 }
 
 // SeatMutation is the result recorded for an idempotent operation.

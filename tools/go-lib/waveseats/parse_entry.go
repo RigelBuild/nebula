@@ -12,7 +12,7 @@ import (
 
 func parseV2Entry(raw json.RawMessage, index int, hosts HostSet) (SeatEntryV2, error) {
 	where := fmt.Sprintf("seats[%d]", index)
-	row, err := v2Object(raw, where, "name", "seatRevision", "cwd", "tab", "state", "restartGeneration", "parent", "note", "updatedAt", "host", "profile", "role", "roleTreeRevision", "key", "workspace", "persona")
+	row, err := v2Object(raw, where, "name", "seatRevision", "cwd", "tab", "state", "runtime", "restartGeneration", "parent", "note", "updatedAt", "host", "profile", "role", "roleTreeRevision", "key", "workspace", "persona")
 	if err != nil {
 		return SeatEntryV2{}, err
 	}
@@ -37,6 +37,13 @@ func parseV2Entry(raw json.RawMessage, index int, hosts HostSet) (SeatEntryV2, e
 	}
 	if err = json.Unmarshal(row["state"], &entry.State); err != nil || (entry.State != SeatV2Active && entry.State != SeatV2Paused && entry.State != SeatV2Retired) {
 		return SeatEntryV2{}, v2Fail(where+".state", "must be one of active, paused, retired")
+	}
+	if value, ok := row["runtime"]; ok {
+		var runtime SeatRuntime
+		if err := json.Unmarshal(value, &runtime); err != nil || (runtime != SeatRuntimeDev && runtime != SeatRuntimeQA) {
+			return SeatEntryV2{}, v2Fail("seat "+entry.Name, "runtime must be one of dev, qa")
+		}
+		entry.Runtime = &runtime
 	}
 	if entry.SeatRevision, err = v2Uint(row, "seatRevision", where); err != nil {
 		return SeatEntryV2{}, err

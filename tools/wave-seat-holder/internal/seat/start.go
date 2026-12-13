@@ -85,7 +85,7 @@ func readSeatRuntime(name string, deps Deps) (waveseats.SeatRuntime, error) {
 		return "", fmt.Errorf("read runtime for seat %q from %s: %w", name, path, err)
 	}
 	runtime, err := waveseats.ParseSeatRuntimeV2(text, name)
-	if err != nil && err.Error() == fmt.Sprintf("seat list v2: seat %q: not found in seat list", name) {
+	if errors.Is(err, waveseats.ErrSeatNotFound) {
 		return defaultDevRuntime(name, "seat not listed"), nil
 	}
 	return runtime, err

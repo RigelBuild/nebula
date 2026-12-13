@@ -5,9 +5,13 @@ package waveseats
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 )
+
+// ErrSeatNotFound indicates that a named seat is absent from a v2 seat list.
+var ErrSeatNotFound = errors.New("not found in seat list")
 
 func v2Fail(where, reason string) error {
 	return fmt.Errorf("seat list v2: %s %s", where, reason)
@@ -144,7 +148,7 @@ func ParseSeatRuntimeV2(text, seatName string) (SeatRuntime, error) {
 		}
 		return selected, nil
 	}
-	return "", v2Fail(fmt.Sprintf("seat %q:", seatName), "not found in seat list")
+	return "", fmt.Errorf("seat list v2: seat %q: %w", seatName, ErrSeatNotFound)
 }
 
 // ParseSeatListV2 parses a closed v2 list, refusing unknown keys, duplicate names, and any host

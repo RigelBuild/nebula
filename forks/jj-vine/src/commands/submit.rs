@@ -937,7 +937,7 @@ fn warn_if_no_pre_push_hook(
             .and_then(|name| name.to_str())
             .unwrap_or("repository");
         output.log_message(&format!(
-            "warning: {name} has no pre-push hook; nothing checks this push before CI"
+            "warning: {name} has no executable Git pre-push hook; configured hook checks may still run"
         ));
     }
 }
@@ -948,7 +948,7 @@ mod hook_warning_tests {
     use crate::{output::BufferedOutput, tests::TestRepo};
 
     #[test]
-    fn warns_when_neither_git_hook_nor_hk_config_exists() {
+    fn warns_when_no_executable_git_hook_is_found() {
         let repo = TestRepo::new();
         let hooks_path = repo.path.join(".git/hooks");
         std::fs::create_dir_all(&hooks_path).expect("git hooks directory");
@@ -956,7 +956,10 @@ mod hook_warning_tests {
 
         warn_if_no_pre_push_hook(&repo.jj, &repo.path, &output);
 
-        assert!(output.get_buffer().contains("has no pre-push hook"));
+        let warning = output.get_buffer();
+        assert!(warning.contains("has no executable Git pre-push hook"));
+        assert!(warning.contains("configured hook checks may still run"));
+        assert!(!warning.contains("nothing checks this push"));
     }
 
     #[cfg(unix)]
@@ -1014,18 +1017,24 @@ mod hook_warning_tests {
             install(&std::path::Path::new(git_root).join("hooks"));
             let output = BufferedOutput::new();
             warn_if_no_pre_push_hook(&repo.jj, &repo.path, &output);
-            assert!(output.get_buffer().contains("has no pre-push hook"));
+            assert!(output
+                .get_buffer()
+                .contains("has no executable Git pre-push hook"));
             std::fs::remove_file(std::path::Path::new(git_root).join("hooks/pre-push"))
                 .expect("remove default hook again");
         }
     }
 
     #[test]
-    fn hk_config_alone_does_not_suppress_warning() {
+    fn hk_config_alone_does_not_claim_nothing_checks_the_push() {
         let repo = TestRepo::new();
         std::fs::write(repo.path.join("hk.pkl"), "// no installed hook").expect("hk config");
         let output = BufferedOutput::new();
         warn_if_no_pre_push_hook(&repo.jj, &repo.path, &output);
-        assert!(output.get_buffer().contains("has no pre-push hook"));
+        let warning = output.get_buffer();
+        assert!(warning.contains("has no executable Git pre-push hook"));
+        assert!(warning.contains("configured hook checks may still run"));
+        assert!(!warning.contains("nothing checks this push"));
     }
+
 }

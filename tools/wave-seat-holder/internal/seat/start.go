@@ -76,6 +76,8 @@ func readSeatRuntime(name string, deps Deps) (waveseats.SeatRuntime, error) {
 			return "", fmt.Errorf("seat %q: HOME must be set to read the seat list", name)
 		}
 		path = filepath.Join(home, "agents/state/wave-seats.json")
+	} else if path == "" {
+		return "", fmt.Errorf("%s must not be empty", waveSeatsPathEnv)
 	}
 	text, err := deps.Files.ReadText(path)
 	if err != nil {

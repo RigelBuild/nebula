@@ -34,10 +34,11 @@ func TestRootSeatRecordedCWDDrivesSessionLookupAndSpawn(t *testing.T) {
 	h.deps.ReadRootCWD = func(ctx context.Context) (string, error) {
 		return readActiveRootCWD(ctx, seatsPath, nil)
 	}
-	// The root session lives in the dir slugged from the recorded cwd.
-	rootSession := "/sessions/-agents-workspaces-foreman/root.jsonl"
-	h.fs.files[rootSession] = []byte(`{"type":"session","id":"root-session","title":"foreman","cwd":"` + rootCWD + `"}`)
-	h.fs.times[rootSession] = h.time
+	// The exact-seat directory is absent. Resume a foreman session filed under
+	// the parent cwd while spawning with the root seat's recorded cwd.
+	parentSession := "/sessions/-agents-workspaces/root.jsonl"
+	h.fs.files[parentSession] = []byte(`{"type":"session","id":"root-session","title":"foreman","cwd":"/home/example/agents/workspaces"}`)
+	h.fs.times[parentSession] = h.time
 	// A newer decoy in the old fixed -agents dir must never be picked.
 	decoy := "/sessions/-agents/decoy.jsonl"
 	h.fs.files[decoy] = []byte(`{"type":"session","id":"decoy-session","title":"foreman","cwd":"/home/example/agents"}`)

@@ -273,6 +273,16 @@ func TestNewestSessionAttributesContinuedSessionRecordedAtParentCWD(t *testing.T
 	}
 }
 
+func TestNewestSeatSessionFallsBackToParentWhenSeatDirectoryIsEmpty(t *testing.T) {
+	_, parentDir := seatAndParentSessionDirs()
+	fsys := newTestFS()
+	fsys.files[filepath.Join(parentDir, "parent.jsonl")] = []byte(`{"type":"session","id":"parent","title":"seat","cwd":"/home/example/agents/workspaces"}`)
+	pick, err := NewestSeatSession(testSeatCWD, testHome, testSessionRoot, "seat", nil, SessionDeps{FileSystem: fsys})
+	if err != nil || pick == nil || pick.ID != "parent" {
+		t.Fatalf("NewestSeatSession() = %#v, %v; want parent session", pick, err)
+	}
+}
+
 func TestNewestSessionIgnoresParentCWDSessionWithOtherTitle(t *testing.T) {
 	seatDir, parentDir := seatAndParentSessionDirs()
 	fsys := newTestFS()

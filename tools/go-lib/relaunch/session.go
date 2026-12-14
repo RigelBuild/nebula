@@ -301,17 +301,20 @@ func NewestSession(dir, title, cwd string, burned map[string]struct{}, deps Sess
 // NewestSeatSession returns the session a seat at cwd resumes. A continued seat
 // session forks from a header that names the parent workspace root, so it is filed
 // under the parent cwd's session directory, which is scanned too. A parent-cwd
-// session is chosen only when a seat-cwd session exists and the parent session is
-// strictly newer; an mtime tie keeps the seat-cwd session.
+// session is chosen when no seat-cwd session exists, or when it is strictly newer;
+// an mtime tie keeps the seat-cwd session.
 func NewestSeatSession(cwd, home, root, title string, burned map[string]struct{}, deps SessionDeps) (*SessionPick, error) {
 	exact, err := NewestSession(SessionDirFor(cwd, home, root), title, cwd, burned, deps)
-	if err != nil || exact == nil {
+	if err != nil {
 		return exact, err
 	}
 	parentCWD := filepath.Dir(cwd)
 	parent, err := NewestSession(SessionDirFor(parentCWD, home, root), title, parentCWD, burned, deps)
 	if err != nil {
 		return nil, err
+	}
+	if exact == nil {
+		return parent, nil
 	}
 	if parent != nil && parent.MtimeMS > exact.MtimeMS {
 		return parent, nil

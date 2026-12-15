@@ -100,7 +100,12 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 	}
 	headFindings := codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
 	headFindings = append(headFindings, suppressions...)
-	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, allow, base)
+	exempt, err := acknowledgedRaises(allow, base, snapshot, env("GATE_PR_BODY_FILE"))
+	if err != nil {
+		writeOutput(stderr, "code-shape-gate: %v\n", err)
+		return 2
+	}
+	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, exempt, base)
 	findings = append(findings, staleAllowlistFindings(config, allow, snapshot)...)
 	findings = append(findings, codeshape.JudgeBaseEntries(allow, base)...)
 	findings = append(findings, basePolicyFindings...)

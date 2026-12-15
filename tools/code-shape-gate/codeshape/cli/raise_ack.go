@@ -14,6 +14,15 @@ import (
 // raiseAckPrefix starts a PR body line that acknowledges one ruled raise of a directory row.
 const raiseAckPrefix = "Allowlist-raise:"
 
+// GATE_PR_BODY is the exact CI value that skips the PR body acknowledgement check.
+//
+//revive:disable-next-line:var-naming // The CI environment variable name is the required constant name.
+const GATE_PR_BODY = "ci-skip"
+const (
+	gatePRBodyEnv     = "GATE_PR_BODY"
+	gatePRBodyFileEnv = "GATE_PR_BODY_FILE"
+)
+
 // raiseAck is one acknowledgement line naming a ruling key and the direct file count it declares.
 type raiseAck struct {
 	ruling string

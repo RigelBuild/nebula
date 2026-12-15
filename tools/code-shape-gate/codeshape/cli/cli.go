@@ -100,10 +100,20 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 	}
 	headFindings := codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
 	headFindings = append(headFindings, suppressions...)
-	exempt, err := acknowledgedRaises(allow, base, snapshot, env("GATE_PR_BODY_FILE"))
-	if err != nil {
-		writeOutput(stderr, "code-shape-gate: %v\n", err)
-		return 2
+	bodyPath := env(gatePRBodyFileEnv)
+	var exempt codeshape.Allowlist
+	if bodyPath == "" && env(gatePRBodyEnv) == GATE_PR_BODY {
+		if !writeOutput(stdout, "code-shape-gate: skipped PR body acknowledgement check: %s=%s\n",
+			gatePRBodyEnv, GATE_PR_BODY) {
+			return 2
+		}
+		exempt = allow
+	} else {
+		exempt, err = acknowledgedRaises(allow, base, snapshot, bodyPath)
+		if err != nil {
+			writeOutput(stderr, "code-shape-gate: %v\n", err)
+			return 2
+		}
 	}
 	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, exempt, base)
 	findings = append(findings, staleAllowlistFindings(config, allow, snapshot)...)

@@ -55,98 +55,164 @@ func TestGateBaseDirRaiseNeedsAckLine(t *testing.T) {
 	const baseReason = "record decisions together"
 	const ruledReason = "record decisions together (RIG-16250)"
 	tests := []struct {
-		name      string
-		base      string
-		head      string
-		bodyLines []string
-		bodyUnset bool
-		wantCode  int
+		name        string
+		base        string
+		head        string
+		bodyLines   []string
+		bodyUnset   bool
+		bodyMarker  string
+		wantCode    int
+		wantSkipLog bool
 	}{
 		{
-			name:      "matching single line passes",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"Allowlist-raise: wide 12 RIG-16250"},
-			bodyUnset: false,
-			wantCode:  0,
+			name:        "body file takes precedence over skip marker",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"No acknowledgement in this body."},
+			bodyUnset:   false,
+			bodyMarker:  GATE_PR_BODY,
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "raise without a line fails",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"No acknowledgement in this body."},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "ci skip marker skips acknowledgement check",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  GATE_PR_BODY,
+			wantCode:    0,
+			wantSkipLog: true,
 		},
 		{
-			name:      "raise without a ruling key fails",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, baseReason),
-			bodyLines: []string{"Allowlist-raise: wide 12 RIG-16250"},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "neither body setting fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "acknowledgement key differing from row fails",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"Allowlist-raise: wide 12 RIG-1"},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "wrong body marker fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "ci-skip-extra",
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "declared count differing from head fails",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"Allowlist-raise: wide 11 RIG-16250"},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "matching single line passes",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    0,
+			wantSkipLog: false,
 		},
 		{
-			name:      "two matching lines fail",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"Allowlist-raise: wide 12 RIG-16250", "Allowlist-raise: wide 12 RIG-16250"},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "raise without a line fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"No acknowledgement in this body."},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "reusing base ruling key fails",
-			base:      raiseAckRow(11, ruledReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: []string{"Allowlist-raise: wide 12 RIG-16250"},
-			bodyUnset: false,
-			wantCode:  1,
+			name:        "raise without a ruling key fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, baseReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "missing body file path keeps finding",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: nil,
-			bodyUnset: true,
-			wantCode:  1,
+			name:        "acknowledgement key differing from row fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-1"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
 		},
 		{
-			name:      "unreadable body file fails closed",
-			base:      raiseAckRow(11, baseReason),
-			head:      raiseAckRow(12, ruledReason),
-			bodyLines: nil,
-			bodyUnset: false,
-			wantCode:  2,
+			name:        "declared count differing from head fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 11 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "two matching lines fail",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250", "Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "reusing base ruling key fails",
+			base:        raiseAckRow(11, ruledReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "missing body file path keeps finding",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "unreadable body file fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    2,
+			wantSkipLog: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := map[string]string{"GATE_BASE": "HEAD"}
+			if tt.bodyMarker != "" {
+				env[gatePRBodyEnv] = tt.bodyMarker
+			}
 			if !tt.bodyUnset {
 				if tt.name == "unreadable body file fails closed" {
-					env["GATE_PR_BODY_FILE"] = filepath.Join(t.TempDir(), "missing.md")
+					env[gatePRBodyFileEnv] = filepath.Join(t.TempDir(), "missing.md")
 				} else {
-					env["GATE_PR_BODY_FILE"] = raiseAckBodyFile(t, tt.bodyLines...)
+					env[gatePRBodyFileEnv] = raiseAckBodyFile(t, tt.bodyLines...)
 				}
 			}
 			code, stdout, stderr := raiseAckRun(t, tt.base, tt.head, env)
+			if tt.wantSkipLog && !strings.Contains(stdout, "skipped PR body acknowledgement check: GATE_PR_BODY=ci-skip") {
+				t.Fatalf("stdout=%q want skip line", stdout)
+			}
 			if code != tt.wantCode {
 				t.Fatalf("code=%d stdout=%q stderr=%q want=%d", code, stdout, stderr, tt.wantCode)
 			}

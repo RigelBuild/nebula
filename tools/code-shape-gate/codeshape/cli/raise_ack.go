@@ -14,27 +14,25 @@ import (
 // raiseAckPrefix starts a PR body line that acknowledges one ruled raise of a directory row.
 const raiseAckPrefix = "Allowlist-raise:"
 
-// raiseAck is one acknowledgement line: the ruling key it cites and the direct file count it
-// declares.
+// raiseAck is one acknowledgement line naming a ruling key and the direct file count it declares.
 type raiseAck struct {
 	ruling string
 	count  int
 }
 
-// acknowledgedRaises returns allow without the ruled directory rows that the PR body does not
-// acknowledge, so onlyNewOrWorsened keeps their measured findings. With an empty bodyPath the
-// check is off and allow is returned unchanged. A bodyPath that cannot be read is an error, so
-// the gate fails closed.
+// acknowledgedRaises returns allow without ruled directory rows that the PR body does not
+// acknowledge, so onlyNewOrWorsened keeps their measured findings. A missing body path supplies no
+// acknowledgements. A non-empty path that cannot be read is an error, so the gate fails closed.
 func acknowledgedRaises(
 	allow, base codeshape.Allowlist, snapshot codeshape.Snapshot, bodyPath string,
 ) (codeshape.Allowlist, error) {
-	if bodyPath == "" {
-		return allow, nil
-	}
-	//nolint:gosec // The path is the CI-supplied PR body file, read once per run.
-	body, err := os.ReadFile(bodyPath)
-	if err != nil {
-		return codeshape.Allowlist{}, fmt.Errorf("read PR body %q: %w", bodyPath, err)
+	var body []byte
+	if bodyPath != "" {
+		var err error
+		body, err = os.ReadFile(bodyPath) //nolint:gosec // CI-supplied PR body file.
+		if err != nil {
+			return codeshape.Allowlist{}, fmt.Errorf("read PR body %q: %w", bodyPath, err)
+		}
 	}
 	acks := raiseAcks(string(body))
 	kept := allow
@@ -82,21 +80,20 @@ func validRuling(ruling string) bool {
 	return err == nil
 }
 
-// acknowledgedDir reports whether the PR body acknowledges the ruled raise of the directory at key
-// with exactly one line. That line's count must equal the directory's direct file count at head,
-// and its ruling key must be the key RuledRaise sees on the row.
+// acknowledgedDir reports whether the PR body has exactly one acknowledgement line for the
+// directory, its count matches the head measurement, and its ruling key is new on the head row.
 func acknowledgedDir(
 	key string, entry, previous codeshape.Entry, exists bool,
 	snapshot codeshape.Snapshot, acks map[string][]raiseAck,
 ) bool {
 	lines := acks[codeshape.DisplayPath(codeshape.MetricDirs, key)]
 	return len(lines) == 1 && lines[0].count == snapshot.Dirs[key] &&
-		citesRaiseKey(lines[0].ruling, entry, previous, exists)
+		citesNewRuling(lines[0].ruling, entry, previous, exists)
 }
 
-// citesRaiseKey reports whether ruling is a key the row cites that the base row does not. It asks
-// RuledRaise about a one-key reason: the key is new against previous, and entry already cites it.
-func citesRaiseKey(ruling string, entry, previous codeshape.Entry, exists bool) bool {
+// citesNewRuling reports whether ruling is a key the head row cites that the base row does not.
+// It asks RuledRaise about a one-key reason to check both rows using the gate's shared rule.
+func citesNewRuling(ruling string, entry, previous codeshape.Entry, exists bool) bool {
 	ack := codeshape.Entry{ID: "", Value: 0, Reason: ruling}
 	return codeshape.RuledRaise(ack, previous, exists) && !codeshape.RuledRaise(ack, entry, true)
 }

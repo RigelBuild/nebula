@@ -6,7 +6,11 @@ steps:
   - name: release
 <<<<<<< ours
 <<<<<<< ours
+<<<<<<< ours
     image: docker.io/woodpeckerci/plugin-ready-release-go:4.1.5
+=======
+    image: docker.io/woodpeckerci/plugin-ready-release-go:4.2.0
+>>>>>>> theirs
 =======
     image: docker.io/woodpeckerci/plugin-ready-release-go:4.2.0
 >>>>>>> theirs

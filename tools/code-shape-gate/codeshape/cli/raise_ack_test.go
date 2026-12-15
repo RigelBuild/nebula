@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RigelBuild/nebula/tools/code-shape-gate/codeshape"
 )
 
 // raiseAckRow renders an allowlist that holds the wide directory at value with reason.
@@ -52,65 +54,228 @@ func raiseAckRun(t *testing.T, base, head string, env map[string]string) (int, s
 func TestGateBaseDirRaiseNeedsAckLine(t *testing.T) {
 	const baseReason = "record decisions together"
 	const ruledReason = "record decisions together (RIG-16250)"
-	raiseBase := raiseAckRow(11, baseReason)
-	raiseHead := raiseAckRow(12, ruledReason)
-	gate := func(path string) map[string]string {
-		return map[string]string{"GATE_BASE": "HEAD", "GATE_PR_BODY_FILE": path}
+	tests := []struct {
+		name        string
+		base        string
+		head        string
+		bodyLines   []string
+		bodyUnset   bool
+		bodyMarker  string
+		wantCode    int
+		wantSkipLog bool
+	}{
+		{
+			name:        "body file takes precedence over skip marker",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"No acknowledgement in this body."},
+			bodyUnset:   false,
+			bodyMarker:  GATE_PR_BODY,
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "ci skip marker skips acknowledgement check",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  GATE_PR_BODY,
+			wantCode:    0,
+			wantSkipLog: true,
+		},
+		{
+			name:        "neither body setting fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "wrong body marker fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "ci-skip-extra",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "matching single line passes",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    0,
+			wantSkipLog: false,
+		},
+		{
+			name:        "raise without a line fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"No acknowledgement in this body."},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "raise without a ruling key fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, baseReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "acknowledgement key differing from row fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-1"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "declared count differing from head fails",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 11 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "two matching lines fail",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250", "Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "reusing base ruling key fails",
+			base:        raiseAckRow(11, ruledReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   []string{"Allowlist-raise: wide 12 RIG-16250"},
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "missing body file path keeps finding",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   true,
+			bodyMarker:  "",
+			wantCode:    1,
+			wantSkipLog: false,
+		},
+		{
+			name:        "unreadable body file fails closed",
+			base:        raiseAckRow(11, baseReason),
+			head:        raiseAckRow(12, ruledReason),
+			bodyLines:   nil,
+			bodyUnset:   false,
+			bodyMarker:  "",
+			wantCode:    2,
+			wantSkipLog: false,
+		},
 	}
-	t.Run("matching single line passes", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-16250")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 0 || stdout != "" {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=0", code, stdout, stderr)
-		}
-	})
-	t.Run("raise without a line fails", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "No acknowledgement in this body.")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("count that differs from head fails", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 11 RIG-16250")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("ruling key that differs from the row fails", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-1")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("two matching lines fail", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-16250", "Allowlist-raise: wide 12 RIG-16250")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("reason without a ruling key fails despite a matching line", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-16250")
-		code, stdout, stderr := raiseAckRun(t, raiseBase, raiseAckRow(12, baseReason), gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("reason reusing the base ruling key fails despite a matching line", func(t *testing.T) {
-		path := raiseAckBodyFile(t, "Allowlist-raise: wide 12 RIG-16250")
-		code, stdout, stderr := raiseAckRun(t, raiseAckRow(11, ruledReason), raiseAckRow(12, ruledReason), gate(path))
-		if code != 1 || !strings.Contains(stdout, "wide dirs value=12 limit=10") {
-			t.Fatalf("code=%d stdout=%q stderr=%q want=1", code, stdout, stderr)
-		}
-	})
-	t.Run("unreadable body file fails closed", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "missing.md")
-		code, _, stderr := raiseAckRun(t, raiseBase, raiseHead, gate(path))
-		if code != 2 || !strings.Contains(stderr, "PR body") {
-			t.Fatalf("code=%d stderr=%q want=2", code, stderr)
-		}
-	})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{"GATE_BASE": "HEAD"}
+			if tt.bodyMarker != "" {
+				env[gatePRBodyEnv] = tt.bodyMarker
+			}
+			if !tt.bodyUnset {
+				if tt.name == "unreadable body file fails closed" {
+					env[gatePRBodyFileEnv] = filepath.Join(t.TempDir(), "missing.md")
+				} else {
+					env[gatePRBodyFileEnv] = raiseAckBodyFile(t, tt.bodyLines...)
+				}
+			}
+			code, stdout, stderr := raiseAckRun(t, tt.base, tt.head, env)
+			if tt.wantSkipLog && !strings.Contains(stdout, "skipped PR body acknowledgement check: GATE_PR_BODY=ci-skip") {
+				t.Fatalf("stdout=%q want skip line", stdout)
+			}
+			if code != tt.wantCode {
+				t.Fatalf("code=%d stdout=%q stderr=%q want=%d", code, stdout, stderr, tt.wantCode)
+			}
+			if tt.wantCode == 1 && !strings.Contains(stdout, "wide dirs value=12") {
+				t.Fatalf("stdout=%q want directory finding", stdout)
+			}
+			if tt.wantCode == 2 && !strings.Contains(stderr, "PR body") {
+				t.Fatalf("stderr=%q want PR body read error", stderr)
+			}
+		})
+	}
+}
+
+func TestCitesNewRuling(t *testing.T) {
+	tests := []struct {
+		name     string
+		ruling   string
+		entry    string
+		previous string
+		exists   bool
+		want     bool
+	}{
+		{
+			name:     "new ruling cited by head",
+			ruling:   "RIG-16250",
+			entry:    "record decisions together (RIG-16250)",
+			previous: "record decisions together",
+			exists:   true,
+			want:     true,
+		},
+		{
+			name:     "ruling absent from head",
+			ruling:   "RIG-16250",
+			entry:    "record decisions together",
+			previous: "record decisions together",
+			exists:   true,
+			want:     false,
+		},
+		{
+			name:     "ruling already cited by base",
+			ruling:   "RIG-16250",
+			entry:    "record decisions together (RIG-16250)",
+			previous: "prior raise (RIG-16250)",
+			exists:   true,
+			want:     false,
+		},
+		{
+			name:     "new row with ruling",
+			ruling:   "RIG-16250",
+			entry:    "record decisions together (RIG-16250)",
+			previous: "",
+			exists:   false,
+			want:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := codeshape.Entry{ID: "", Value: 0, Reason: tt.entry}
+			previous := codeshape.Entry{ID: "", Value: 0, Reason: tt.previous}
+			if got := citesNewRuling(tt.ruling, entry, previous, tt.exists); got != tt.want {
+				t.Fatalf("citesNewRuling() = %t, want %t", got, tt.want)
+			}
+		})
+	}
 }

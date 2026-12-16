@@ -381,6 +381,7 @@ try {
     res.end("data: [DONE]\n\n");
   });
   let native: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+  let disposeNativeRuntime: (() => Promise<void>) | undefined;
   try {
     // The bundle is deliberately loaded from the built OMP distribution, not the source extension.
     const deadline = Date.now() + 10_000;
@@ -399,49 +400,83 @@ try {
     writeFileSync(join(bundleRoot, "package.json"), JSON.stringify({ type: "module" }));
     symlinkSync(resolve(import.meta.dirname, "node_modules"), join(bundleRoot, "node_modules"), "dir");
     const bundle: { default: (pi: ExtensionAPI) => Promise<void> } = await import(pathToFileURL(runtimeBundlePath).href);
-    let startedTools = 0;
-    const resources = new DefaultResourceLoader({ cwd: root, agentDir: root, extensionFactories: [
-      async (pi) => {
-        const sendMessage = pi.sendMessage.bind(pi);
-        pi.sendMessage = (message, options) => {
-          if (message.customType === "cotal-inbox" && String(message.content).includes(marker)) trace.push("dispatch");
-          return sendMessage(message, options);
-        };
-        await bundle.default(pi);
-        runtime = (globalThis as typeof globalThis & { [key: symbol]: Map<string, Runtime> })[Symbol.for("cotal.pi.runtimes")].get(`${space}\0${actor}`);
-        pi.registerTool({ name: "midturn_step", label: "Midturn step", description: "Run a deterministic step", parameters: Type.Object({}),
-          async execute() {
-            startedTools++;
-            trace.push(`tool:${startedTools}`);
-            if (startedTools === 1) await firstToolGate.promise;
-            return { content: [{ type: "text", text: "step complete" }], details: undefined };
-          },
-        });
-        pi.on("message_start", (event) => {
-          if (event.message.role === "custom" && event.message.customType === "cotal-inbox" && String(event.message.content).includes(marker)) trace.push("message_start");
-        });
-        pi.on("context", (event) => {
-          if (JSON.stringify(event.messages).includes(marker)) trace.push("context");
-        });
-        pi.on("before_provider_request", (event) => {
-          if (JSON.stringify(event.payload).includes(marker)) trace.push("payload");
-        });
-        pi.on("after_provider_response", (event) => {
-          if (trace.includes("payload") && !trace.some((phase) => phase.startsWith("provider_response:"))) {
-            trace.push(`provider_response:${event.status}`);
-            if (runtime?.driver.status.unconfirmedBatchCount === 0) trace.push("confirmation");
-          }
-        });
-        pi.on("agent_end", () => {
-          if (runtime?.mesh.inboxCount() === 0 && trace.includes("confirmation")) trace.push("commit");
-        });
-      },
-    ] });
-    await resources.reload();
-    const model = { id: "midturn", name: "midturn", api: "openai-completions", provider: "midturn-http", baseUrl: `http://127.0.0.1:${address.port}/v1`, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1024 } satisfies Model<"openai-completions">;
     const auth = AuthStorage.inMemory();
+    const model: Model = {
+      id: "midturn",
+      name: "Midturn HTTP fixture",
+      api: "openai-completions",
+      provider: "midturn-http",
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 16_384,
+      maxTokens: 2_048,
+    };
     auth.setRuntimeApiKey("midturn-http", "test");
-    ({ session: native } = await createAgentSession({ cwd: root, agentDir: root, model, authStorage: auth, modelRegistry: ModelRegistry.inMemory(auth), resourceLoader: resources, sessionManager: SessionManager.inMemory(root), settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }) }));
+    let startedTools = 0;
+    const extensionFactory = async (pi: ExtensionAPI): Promise<void> => {
+      const sendMessage = pi.sendMessage.bind(pi);
+      pi.sendMessage = (message, options) => {
+        if (message.customType === "cotal-inbox" && String(message.content).includes(marker)) trace.push("dispatch");
+        return sendMessage(message, options);
+      };
+      await bundle.default(pi);
+      runtime = (globalThis as typeof globalThis & { [key: symbol]: Map<string, Runtime> })[Symbol.for("cotal.pi.runtimes")].get(`${space}\0${actor}`);
+      pi.registerTool({ name: "midturn_step", label: "Midturn step", description: "Run a deterministic step", parameters: Type.Object({}),
+        async execute() {
+          startedTools++;
+          trace.push(`tool:${startedTools}`);
+          if (startedTools === 1) await firstToolGate.promise;
+          return { content: [{ type: "text", text: "step complete" }], details: undefined };
+        },
+      });
+      pi.on("message_start", (event) => {
+        if (event.message.role === "custom" && event.message.customType === "cotal-inbox" && String(event.message.content).includes(marker)) trace.push("message_start");
+      });
+      pi.on("context", (event) => {
+        if (JSON.stringify(event.messages).includes(marker)) trace.push("context");
+      });
+      pi.on("before_provider_request", (event) => {
+        if (JSON.stringify(event.payload).includes(marker)) trace.push("payload");
+      });
+      pi.on("after_provider_response", (event) => {
+        if (trace.includes("payload") && !trace.some((phase) => phase.startsWith("provider_response:"))) {
+          trace.push(`provider_response:${event.status}`);
+          if (runtime?.driver.status.unconfirmedBatchCount === 0) trace.push("confirmation");
+        }
+      });
+      pi.on("agent_end", () => {
+        if (runtime?.mesh.inboxCount() === 0 && trace.includes("confirmation")) trace.push("commit");
+      });
+    };
+    const makeSession = async ({ cwd, agentDir, sessionManager, sessionStartEvent }: {
+      cwd: string;
+      agentDir: string;
+      sessionManager: SessionManager;
+      sessionStartEvent?: { type: "session_start"; reason: "startup" | "reload" | "new" | "resume" | "fork"; previousSessionFile?: string };
+    }) => {
+      const services = await createAgentSessionServices({
+        cwd,
+        agentDir,
+        authStorage: auth,
+        modelRegistry: ModelRegistry.inMemory(auth),
+        settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }),
+        resourceLoaderOptions: { extensionFactories: [extensionFactory] },
+      });
+      return {
+        ...(await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model, noTools: "all" })),
+        services,
+        diagnostics: services.diagnostics,
+      };
+    };
+    const sessionRuntime = await createAgentSessionRuntime(makeSession, {
+      cwd: root,
+      agentDir: root,
+      sessionManager: SessionManager.inMemory(root),
+    });
+    native = sessionRuntime.session;
+    disposeNativeRuntime = () => sessionRuntime.dispose();
     await native.bindExtensions({ mode: "print", onError: (error) => assert.fail(String(error)) });
     await waitFor(() => runtime?.mesh.connected === true, "mid-turn mesh connection");
     const prompt = native.prompt("Run five sequential midturn_step calls, then answer.").then(() => { completed = true; });
@@ -465,10 +500,21 @@ try {
   } finally {
     firstToolGate.resolve();
     secondResponseGate.resolve();
-    if (native && !completed) await native.abort();
-    await runtime?.mesh.stop();
+    try {
+      if (native && !completed) await native.abort();
+    } catch {
+      // Continue to session shutdown and resource cleanup when abort fails.
+    }
+    let shutdownFailed = false;
+    let shutdownError: unknown;
+    try {
+      await disposeNativeRuntime?.();
+    } catch (error) {
+      shutdownFailed = true;
+      shutdownError = error;
+    }
+    await runtime?.mesh.stop().catch(() => {});
     (globalThis as typeof globalThis & { [key: symbol]: Map<string, Runtime> })[Symbol.for("cotal.pi.runtimes")]?.delete(`${space}\0${actor}`);
-    native?.dispose();
     await sender.stop();
     await new Promise<void>((resolve) => http.close(() => resolve()));
     for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
@@ -478,6 +524,7 @@ try {
     releaseBroker?.();
     if (brokerRoot) rmSync(brokerRoot, { recursive: true, force: true });
     rmSync(bundleRoot, { recursive: true, force: true });
+    if (shutdownFailed) throw shutdownError;
   }
 }
 

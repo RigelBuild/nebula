@@ -413,4 +413,55 @@ describe("read summary", () => {
 		);
 		expect(second).not.toBe(first);
 	});
+
+	it("does not summarize a buffered file holding a private key, so kept lines cannot leak it (RIG-20290)", async () => {
+		const fixture = path.join(tmpDir, "src", "fixture.ts");
+		await fs.mkdir(path.dirname(fixture), { recursive: true });
+		const DASH = "-".repeat(5);
+		const SENTINEL = "SummaryKeyBodySentinel0123456789abcdef";
+		const pem = [
+			[DASH, "BEGIN", " RSA PRIVATE KEY", DASH].join(""),
+			SENTINEL,
+			[DASH, "END", " RSA PRIVATE KEY", DASH].join(""),
+		].join("\n");
+		const lines = [
+			"export function loadKey(): string {",
+			`\treturn \`${pem}\`;`,
+			"}",
+			"",
+			"export function alpha(value: string): string {",
+			"\tconst clean = value.trim();",
+			"\treturn clean.toUpperCase();",
+			"}",
+		].join("\n");
+		await fs.writeFile(fixture, `${lines}\n`);
+		const sourceLines = lines.split("\n");
+		// A summary that keeps the key lines: the read must not hand them to the model or the display.
+		const summarize = spyOn(readSummary, "trySummarize").mockResolvedValue({
+			language: "typescript",
+			parsed: true,
+			elided: true,
+			totalLines: sourceLines.length,
+			segments: [
+				{ kind: "kept", startLine: 1, endLine: 5, text: sourceLines.slice(0, 5).join("\n") },
+				{ kind: "elided", startLine: 6, endLine: 9 },
+				{ kind: "kept", startLine: 10, endLine: 10, text: sourceLines[9] ?? "" },
+			],
+		});
+		try {
+			const result = await new ReadTool(createSession(tmpDir)).execute("read-summary-private-key", {
+				path: fixture,
+			});
+			const text = textOutput(result);
+
+			expect(text).not.toContain(SENTINEL);
+			expect(result.details?.displayContent?.text ?? "").not.toContain(SENTINEL);
+			expect(result.details?.summary).toBeUndefined();
+			expect(text).toContain("[REDACTED:PRIVATE_KEY]");
+			expect(text).toContain("const clean = value.trim()");
+			expect(summarize).not.toHaveBeenCalled();
+		} finally {
+			summarize.mockRestore();
+		}
+	});
 });

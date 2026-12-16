@@ -465,7 +465,7 @@ try {
         resourceLoaderOptions: { extensionFactories: [extensionFactory] },
       });
       return {
-        ...(await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model, noTools: "all" })),
+        ...(await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model, tools: ["midturn_step"] })),
         services,
         diagnostics: services.diagnostics,
       };
@@ -478,9 +478,12 @@ try {
     native = sessionRuntime.session;
     disposeNativeRuntime = () => sessionRuntime.dispose();
     await native.bindExtensions({ mode: "print", onError: (error) => assert.fail(String(error)) });
+    assert.ok(native.getActiveToolNames().includes("midturn_step"), "mid-turn tool is enabled");
     await waitFor(() => runtime?.mesh.connected === true, "mid-turn mesh connection");
     const prompt = native.prompt("Run five sequential midturn_step calls, then answer.").then(() => { completed = true; });
-    await waitFor(() => startedTools === 1, "first tool start");
+    await waitFor(() => startedTools === 1 || completed, "first tool start");
+    assert.equal(startedTools, 1, `prompt ended before first tool start; requests: ${requests.length}; trace: ${trace.join(" -> ")}`);
+    assert.ok(requests.length >= 1, "first tool start follows a real provider request");
     await sender.unicast(principalKey(DEV_OWNER, actor).key, marker);
     await waitFor(() => trace.includes("dispatch"), "automatic DM dispatch");
     assert.equal(runtime?.mesh.inboxCount(), 1, "DM remains in the mesh inbox before provider confirmation");

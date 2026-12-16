@@ -1,5 +1,6 @@
 import nodeAssert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import { pickFreePort } from "../../packages/core/smoke/_free-port.js";
 import { CotalEndpoint, DEV_OWNER, eventChannel, principalKey } from "@cotal-ai/core";
 import { acquirePrincipalLock, eventWalLocation, isAguiFramePart, parseAguiFrame } from "@cotal-ai/connector-core";
 import { fauxToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import type { Model } from "@earendil-works/pi-ai";
 import cotalMesh from "./src/extension.js";
 import { piConnector } from "./src/connector.js";
 import { SMOKE_BROKER_TOKEN, countedAssert, emitSentinel, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
@@ -336,6 +339,138 @@ try {
   session.dispose();
   faux.unregister();
   rmSync(temp, { recursive: true, force: true });
+}
+
+// Exercise the shipped OMP bundle against the real Pi HTTP provider and a real mesh.
+{
+  const brokerRoot = process.env.PI_EVENTS_TEST_SERVER ? undefined : mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN));
+  const port = brokerRoot ? await pickFreePort() : undefined;
+  const server = process.env.PI_EVENTS_TEST_SERVER ?? `nats://127.0.0.1:${port}`;
+  const brokerPath = brokerRoot ? (await resolveNatsServer()).path : undefined;
+  const broker = brokerRoot && port && brokerPath ? spawn(brokerPath, ["-js", "-p", String(port), "-sd", brokerRoot], { stdio: "ignore" }) : undefined;
+  const releaseBroker = broker && brokerRoot ? teardownOnSignal(broker, brokerRoot) : undefined;
+  const root = mkdtempSync(join(tmpdir(), "cotal-pi-midturn-"));
+  const saved = Object.entries(process.env).filter(([key]) => key.startsWith("COTAL_"));
+  for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
+  const space = `midturn_${randomUUID().replace(/-/g, "")}`;
+  const actor = `pi_${randomUUID().replace(/-/g, "")}`;
+  Object.assign(process.env, { COTAL_SPACE: space, COTAL_NAME: "midturn", COTAL_ID: actor, COTAL_SERVERS: server, COTAL_WORKSPACE_ROOT: root });
+  const sender = new CotalEndpoint({ space, servers: server, card: { name: "sender", kind: "agent", id: `sender_${randomUUID().replace(/-/g, "")}` } });
+  const marker = `midturn-${randomUUID()}`;
+  const trace: string[] = [];
+  const requests: string[] = [];
+  let completed = false;
+  const firstToolGate = Promise.withResolvers<void>();
+  const secondResponseGate = Promise.withResolvers<void>();
+  type Runtime = { mesh: { connected: boolean; inboxCount(): number; stop(): Promise<void> }; driver: { status: { unconfirmedBatchCount: number } } };
+  let runtime: Runtime | undefined;
+  const http = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk.toString();
+    requests.push(body);
+    trace.push(`request:${requests.length}`);
+    const n = requests.length;
+    if (n === 2) await secondResponseGate.promise;
+    const delta = n <= 5
+      ? { tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: "midturn_step", arguments: "{}" } }] }
+      : { content: "done" };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ id: `response_${n}`, object: "chat.completion.chunk", created: 1, model: "midturn", choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ id: `response_${n}`, object: "chat.completion.chunk", created: 1, model: "midturn", choices: [{ index: 0, delta: {}, finish_reason: n <= 5 ? "tool_calls" : "stop" }] })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+  let native: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
+  try {
+    // The bundle is deliberately loaded from the built OMP distribution, not the source extension.
+    const deadline = Date.now() + 10_000;
+    while (!(await isReachable(server)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(await isReachable(server), "mid-turn broker started");
+    await sender.start();
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const address = http.address();
+    assert.ok(address && typeof address !== "string");
+    const bundlePath = resolve(import.meta.dirname, "../omp/dist/standalone.js");
+    assert.ok(existsSync(bundlePath), "build the OMP standalone bundle before the smoke");
+    const bundle: { default: (pi: ExtensionAPI) => Promise<void> } = await import(pathToFileURL(bundlePath).href);
+    let startedTools = 0;
+    const resources = new DefaultResourceLoader({ cwd: root, agentDir: root, extensionFactories: [
+      async (pi) => {
+        const sendMessage = pi.sendMessage.bind(pi);
+        pi.sendMessage = (message, options) => {
+          if (message.customType === "cotal-inbox" && String(message.content).includes(marker)) trace.push("dispatch");
+          return sendMessage(message, options);
+        };
+        await bundle.default(pi);
+        runtime = (globalThis as typeof globalThis & { [key: symbol]: Map<string, Runtime> })[Symbol.for("cotal.pi.runtimes")].get(`${space}\0${actor}`);
+        pi.registerTool({ name: "midturn_step", label: "Midturn step", description: "Run a deterministic step", parameters: Type.Object({}),
+          async execute() {
+            startedTools++;
+            trace.push(`tool:${startedTools}`);
+            if (startedTools === 1) await firstToolGate.promise;
+            return { content: [{ type: "text", text: "step complete" }], details: undefined };
+          },
+        });
+        pi.on("message_start", (event) => {
+          if (event.message.role === "custom" && event.message.customType === "cotal-inbox" && String(event.message.content).includes(marker)) trace.push("message_start");
+        });
+        pi.on("context", (event) => {
+          if (JSON.stringify(event.messages).includes(marker)) trace.push("context");
+        });
+        pi.on("before_provider_request", (event) => {
+          if (JSON.stringify(event.payload).includes(marker)) trace.push("payload");
+        });
+        pi.on("after_provider_response", (event) => {
+          if (trace.includes("payload") && !trace.some((phase) => phase.startsWith("provider_response:"))) {
+            trace.push(`provider_response:${event.status}`);
+            if (runtime?.driver.status.unconfirmedBatchCount === 0) trace.push("confirmation");
+          }
+        });
+        pi.on("agent_end", () => {
+          if (runtime?.mesh.inboxCount() === 0 && trace.includes("confirmation")) trace.push("commit");
+        });
+      },
+    ] });
+    await resources.reload();
+    const model = { id: "midturn", name: "midturn", api: "openai-completions", provider: "midturn-http", baseUrl: `http://127.0.0.1:${address.port}/v1`, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1024 } satisfies Model<"openai-completions">;
+    const auth = AuthStorage.inMemory();
+    auth.setRuntimeApiKey("midturn-http", "test");
+    ({ session: native } = await createAgentSession({ cwd: root, agentDir: root, model, authStorage: auth, modelRegistry: ModelRegistry.inMemory(auth), resourceLoader: resources, sessionManager: SessionManager.inMemory(root), settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }) }));
+    await native.bindExtensions({ mode: "print", onError: (error) => assert.fail(String(error)) });
+    await waitFor(() => runtime?.mesh.connected === true, "mid-turn mesh connection");
+    const prompt = native.prompt("Run five sequential midturn_step calls, then answer.").then(() => { completed = true; });
+    await waitFor(() => startedTools === 1, "first tool start");
+    await sender.unicast(principalKey(DEV_OWNER, actor).key, marker);
+    await waitFor(() => trace.includes("dispatch"), "automatic DM dispatch");
+    assert.equal(runtime?.mesh.inboxCount(), 1, "DM remains in the mesh inbox before provider confirmation");
+    assert.equal(runtime?.driver.status.unconfirmedBatchCount, 1, "dispatched DM is not yet confirmed");
+    assert.equal(completed, false, "dispatch occurs while the original prompt is active");
+    firstToolGate.resolve();
+    await waitFor(() => requests.length >= 2 || completed, "next provider request");
+    assert.equal(completed, false, "next provider request occurs within the original prompt");
+    assert.ok(requests[1]?.includes(marker), "next actual provider request contains the DM");
+    secondResponseGate.resolve();
+    await prompt;
+    assert.equal(startedTools, 5, "five sequential tools ran");
+    for (const phase of ["dispatch", "message_start", "context", "payload", "request:2", "provider_response:200", "confirmation", "commit"]) assert.ok(trace.includes(phase), `missing ${phase}: ${trace.join(" -> ")}`);
+    const order = ["dispatch", "message_start", "context", "payload", "request:2", "provider_response:200", "confirmation", "commit"].map((phase) => trace.indexOf(phase));
+    assert.ok(order.every((value, index) => index === 0 || value > order[index - 1]!), `delivery order: ${trace.join(" -> ")}`);
+    console.log(`pi mid-turn bundle trace: ${trace.join(" -> ")}`);
+  } finally {
+    firstToolGate.resolve();
+    secondResponseGate.resolve();
+    if (native && !completed) await native.abort();
+    await runtime?.mesh.stop();
+    (globalThis as typeof globalThis & { [key: symbol]: Map<string, Runtime> })[Symbol.for("cotal.pi.runtimes")]?.delete(`${space}\0${actor}`);
+    native?.dispose();
+    await sender.stop();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
+    Object.assign(process.env, Object.fromEntries(saved));
+    rmSync(root, { recursive: true, force: true });
+    if (broker) await killAndAwaitExit(broker);
+    releaseBroker?.();
+    if (brokerRoot) rmSync(brokerRoot, { recursive: true, force: true });
+  }
 }
 
 // The default suite owns a real JetStream broker. PI_EVENTS_TEST_SERVER may instead point at an

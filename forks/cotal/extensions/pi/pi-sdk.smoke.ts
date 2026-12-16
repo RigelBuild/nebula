@@ -1,7 +1,7 @@
 import nodeAssert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -350,6 +350,7 @@ try {
   const broker = brokerRoot && port && brokerPath ? spawn(brokerPath, ["-js", "-p", String(port), "-sd", brokerRoot], { stdio: "ignore" }) : undefined;
   const releaseBroker = broker && brokerRoot ? teardownOnSignal(broker, brokerRoot) : undefined;
   const root = mkdtempSync(join(tmpdir(), "cotal-pi-midturn-"));
+  const bundleRoot = mkdtempSync(join(tmpdir(), "cotal-pi-omp-runtime-"));
   const saved = Object.entries(process.env).filter(([key]) => key.startsWith("COTAL_"));
   for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
   const space = `midturn_${randomUUID().replace(/-/g, "")}`;
@@ -391,7 +392,13 @@ try {
     assert.ok(address && typeof address !== "string");
     const bundlePath = resolve(import.meta.dirname, "../omp/dist/standalone.js");
     assert.ok(existsSync(bundlePath), "build the OMP standalone bundle before the smoke");
-    const bundle: { default: (pi: ExtensionAPI) => Promise<void> } = await import(pathToFileURL(bundlePath).href);
+    // Import from an isolated package root so externalized Pi host modules resolve from the Pi workspace install.
+    // A static import would resolve relative to this smoke file, not the relocated bundle under test.
+    const runtimeBundlePath = join(bundleRoot, "standalone.js");
+    copyFileSync(bundlePath, runtimeBundlePath);
+    writeFileSync(join(bundleRoot, "package.json"), JSON.stringify({ type: "module" }));
+    symlinkSync(resolve(import.meta.dirname, "node_modules"), join(bundleRoot, "node_modules"), "dir");
+    const bundle: { default: (pi: ExtensionAPI) => Promise<void> } = await import(pathToFileURL(runtimeBundlePath).href);
     let startedTools = 0;
     const resources = new DefaultResourceLoader({ cwd: root, agentDir: root, extensionFactories: [
       async (pi) => {
@@ -470,6 +477,7 @@ try {
     if (broker) await killAndAwaitExit(broker);
     releaseBroker?.();
     if (brokerRoot) rmSync(brokerRoot, { recursive: true, force: true });
+    rmSync(bundleRoot, { recursive: true, force: true });
   }
 }
 

@@ -4,12 +4,15 @@
 <<<<<<< ours
 <<<<<<< ours
 <<<<<<< ours
+<<<<<<< ours
 ## Unreleased
 
 ### 🐛 Bug Fixes
 
 - Replace idle outdated agents in the same scaler cycle, and wait for replacements to connect before draining the next agent. Failed boots are removed and retried without advancing the rollout; the pool never exceeds `MaxAgents` (RIG-10331).
 =======
+=======
+>>>>>>> theirs
 =======
 >>>>>>> theirs
 =======
@@ -41,6 +44,9 @@
 <<<<<<< ours
 <<<<<<< ours
 <<<<<<< ours
+<<<<<<< ours
+>>>>>>> theirs
+=======
 >>>>>>> theirs
 =======
 >>>>>>> theirs

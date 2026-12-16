@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { isReadableUrlPath, type ReadToolDetails } from "@oh-my-pi/pi-tui/tools/read";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -202,7 +203,10 @@ import {
 } from "./settings";
 import { cfgImagesAutoResize } from "../modes/settings";
 
-/** Largest profile (`*.sample.txt`, `*.cpuprofile`) converted to a bottleneck summary; bigger files read as plain text. */
+/**
+ * Largest profile (`*.sample.txt`, `*.cpuprofile`) converted to a bottleneck summary; bigger files read as plain
+ * text.
+ */
 const MAX_PROFILE_SUMMARY_BYTES = 32 * 1024 * 1024;
 /** Largest URL-located file a bare `:raw` read inlines; bigger ones must page with bounded ranges. */
 const MAX_URL_RAW_INLINE_BYTES = DEFAULT_MAX_BYTES;
@@ -365,8 +369,9 @@ function privateKeyRanges(text: string): Array<[number, number]> {
 			const endTypeStart = index + PRIVATE_KEY_END_TOKEN.length;
 			const endTypeEnd = markerEnd - PRIVATE_KEY_HEADER_SUFFIX.length;
 			if (
-				typeEnd - typeStart === endTypeEnd - endTypeStart &&
-				text.startsWith(text.slice(typeStart, typeEnd), endTypeStart)
+				endTypeEnd - endTypeStart > STREAMED_PRIVATE_KEY_LABEL_MAX ||
+				(typeEnd - typeStart === endTypeEnd - endTypeStart &&
+					text.startsWith(text.slice(typeStart, typeEnd), endTypeStart))
 			) {
 				ranges.push([blockStart, markerEnd]);
 				blockStart = -1;
@@ -422,6 +427,222 @@ function bufferedPrivateKeyMasks(file: BufferedFileText): PrivateKeyMasks {
 	const raw = privateKeyLineMask(file.rawText);
 	const normalized = file.normalizedText === file.rawText ? raw : privateKeyLineMask(file.normalizedText);
 	return { raw, normalized };
+}
+interface StreamedPrivateKeyRange {
+	readonly startLine: number;
+	readonly startColumn: number;
+	readonly endLine: number;
+	readonly endColumn: number;
+}
+
+interface StreamedPrivateKeyRanges {
+	readonly ranges: StreamedPrivateKeyRange[];
+}
+
+/** Longest marker label retained verbatim; any longer END closes an open block. */
+const STREAMED_PRIVATE_KEY_LABEL_MAX = 4096;
+/** Longest line-break sequence `privateKeyLineBreakLength` recognizes (escaped `\\r\\n`). */
+const PRIVATE_KEY_LINE_BREAK_LOOKAHEAD = 6;
+
+/** Line-break length at `index`, or `undefined` when more text is needed to decide. */
+function streamedLineBreakLength(text: string, index: number, eof: boolean): number | undefined {
+	if (!eof && text.length - index < PRIVATE_KEY_LINE_BREAK_LOOKAHEAD) return undefined;
+	return privateKeyLineBreakLength(text, index);
+}
+
+/**
+ * The marker at `start`: its end and label bounds, an overlong candidate, `null` when there is
+ * none, or `undefined` when more text is needed. Labels are bounded.
+ */
+function streamedMarkerAt(
+	text: string,
+	start: number,
+	eof: boolean,
+):
+	| { kind: "BEGIN" | "END"; labelStart: number; end: number }
+	| { kind: "BEGIN" | "END"; skipFrom: number }
+	| null
+	| undefined {
+	const longestPrefix = PRIVATE_KEY_BEGIN_TOKEN.length;
+	if (!eof && text.length - start < longestPrefix) {
+		const available = text.slice(start);
+		if (PRIVATE_KEY_BEGIN_TOKEN.startsWith(available) || PRIVATE_KEY_END_TOKEN.startsWith(available)) {
+			if (!text.startsWith(PRIVATE_KEY_END_TOKEN, start)) return undefined;
+		}
+	}
+	const kind = text.startsWith(PRIVATE_KEY_BEGIN_TOKEN, start)
+		? "BEGIN"
+		: text.startsWith(PRIVATE_KEY_END_TOKEN, start)
+			? "END"
+			: undefined;
+	if (kind === undefined) return null;
+	const labelStart = start + (kind === "BEGIN" ? PRIVATE_KEY_BEGIN_TOKEN.length : PRIVATE_KEY_END_TOKEN.length);
+	for (let index = labelStart; ; index++) {
+		if (index - labelStart > STREAMED_PRIVATE_KEY_LABEL_MAX) return { kind, skipFrom: index };
+		if (!eof && text.length - index < PRIVATE_KEY_HEADER_SUFFIX.length) return undefined;
+		if (index >= text.length) return null;
+		if (text.startsWith(PRIVATE_KEY_HEADER_SUFFIX, index)) {
+			return { kind, labelStart, end: index + PRIVATE_KEY_HEADER_SUFFIX.length };
+		}
+		if (privateKeyLineBreakLength(text, index) !== 0) return null;
+		const character = text.charCodeAt(index);
+		if (!(character >= 65 && character <= 90) && character !== 32) return null;
+	}
+}
+
+/**
+ * Scan a file for the ranges `privateKeyRanges` would mask, as LF-line/UTF-16-column positions.
+ * Decoded text is held only as a bounded pending window (a marker candidate plus look-ahead), so
+ * memory is independent of file and line length except for the retained ranges. Each call starts
+ * from fresh state.
+ */
+async function scanStreamedPrivateKeyRanges(
+	filePath: string,
+	signal?: AbortSignal,
+): Promise<StreamedPrivateKeyRanges | undefined> {
+	const ranges: StreamedPrivateKeyRange[] = [];
+	const buffer = Buffer.allocUnsafe(READ_CHUNK_SIZE);
+	const decoder = new StringDecoder("utf8");
+	let pending = "";
+	// Position of `pending[cursor]`; `cursor` only moves forward within one `pending`.
+	let cursor = 0;
+	let line = 0;
+	let column = 0;
+	let blockStart: { line: number; column: number; label: string | undefined } | undefined;
+	let overlong: { kind: "BEGIN" | "END"; line: number; column: number } | undefined;
+
+	const advanceTo = (target: number) => {
+		for (; cursor < target; cursor++) {
+			if (pending.charCodeAt(cursor) === 10) {
+				line++;
+				column = 0;
+			} else {
+				column++;
+			}
+		}
+	};
+
+	const scan = (eof: boolean) => {
+		let index = 0;
+		while (index < pending.length) {
+			if (overlong) {
+				if (!eof && pending.length - index < PRIVATE_KEY_HEADER_SUFFIX.length) break;
+				if (pending.startsWith(PRIVATE_KEY_HEADER_SUFFIX, index)) {
+					index += PRIVATE_KEY_HEADER_SUFFIX.length;
+					advanceTo(index);
+					if (overlong.kind === "BEGIN") {
+						if (!blockStart) blockStart = { line: overlong.line, column: overlong.column, label: undefined };
+					} else if (!blockStart) {
+						ranges.length = 0;
+						ranges.push({ startLine: 0, startColumn: 0, endLine: line, endColumn: column });
+					} else {
+						ranges.push({
+							startLine: blockStart.line,
+							startColumn: blockStart.column,
+							endLine: line,
+							endColumn: column,
+						});
+						blockStart = undefined;
+					}
+					overlong = undefined;
+					continue;
+				}
+				const start = index;
+				while (index < pending.length) {
+					if (!eof && pending.length - index < PRIVATE_KEY_HEADER_SUFFIX.length) break;
+					if (pending.startsWith(PRIVATE_KEY_HEADER_SUFFIX, index)) break;
+					const character = pending.charCodeAt(index);
+					if (!((character >= 65 && character <= 90) || character === 32)) break;
+					index++;
+				}
+				if (index > start) continue;
+				overlong = undefined;
+				continue;
+			}
+			const lineBreakLength = streamedLineBreakLength(pending, index, eof);
+			if (lineBreakLength === undefined) break;
+			if (lineBreakLength !== 0) {
+				index += lineBreakLength;
+				continue;
+			}
+			const marker = streamedMarkerAt(pending, index, eof);
+			if (marker === undefined) break;
+			if (marker === null) {
+				index++;
+				continue;
+			}
+			if ("skipFrom" in marker) {
+				advanceTo(index);
+				overlong = { kind: marker.kind, line, column };
+				index = marker.skipFrom;
+				continue;
+			}
+			advanceTo(index);
+			const startLine = line;
+			const startColumn = column;
+			const label = pending.slice(marker.labelStart, marker.end - PRIVATE_KEY_HEADER_SUFFIX.length);
+			advanceTo(marker.end);
+			if (marker.kind === "BEGIN") {
+				if (!blockStart) blockStart = { line: startLine, column: startColumn, label };
+			} else if (!blockStart) {
+				ranges.length = 0;
+				ranges.push({ startLine: 0, startColumn: 0, endLine: line, endColumn: column });
+			} else if (blockStart.label === label) {
+				ranges.push({
+					startLine: blockStart.line,
+					startColumn: blockStart.column,
+					endLine: line,
+					endColumn: column,
+				});
+				blockStart = undefined;
+			}
+			index = marker.end;
+		}
+		advanceTo(Math.min(index, pending.length));
+		pending = pending.slice(cursor);
+		cursor = 0;
+	};
+
+	await using handle = await fs.open(filePath, "r");
+	let position = 0;
+	while (true) {
+		throwIfAborted(signal);
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+		if (bytesRead === 0) break;
+		position += bytesRead;
+		pending += decoder.write(buffer.subarray(0, bytesRead));
+		scan(false);
+	}
+	pending += decoder.end();
+	scan(true);
+
+	if (blockStart) {
+		ranges.push({ startLine: blockStart.line, startColumn: blockStart.column, endLine: line, endColumn: column });
+	}
+	return ranges.length > 0 ? { ranges } : undefined;
+}
+
+function streamedPrivateKeyLineMask(keyRanges: StreamedPrivateKeyRanges | undefined): PrivateKeyLineMask | undefined {
+	if (!keyRanges) return undefined;
+	return (lineIndex, line) => {
+		let masked: string | undefined;
+		let copied = 0;
+		for (const range of keyRanges.ranges) {
+			if (range.startLine > lineIndex) break;
+			if (range.endLine < lineIndex) continue;
+			// A range ending at column 0 of this line ends with the previous line's break.
+			if (range.endLine === lineIndex && range.endColumn === 0) continue;
+			const from = range.startLine === lineIndex ? range.startColumn : 0;
+			if (from > line.length) break;
+			let to = range.endLine === lineIndex ? Math.min(range.endColumn, line.length) : line.length;
+			// A CRLF line keeps its CR: only key text is replaced, never the line ending.
+			if (to === line.length && to > from && line[to - 1] === "\r") to--;
+			if (to <= from) continue;
+			masked = `${masked ?? ""}${line.slice(copied, from)}${PRIVATE_KEY_REDACTION}`;
+			copied = to;
+		}
+		return masked === undefined ? line : masked + line.slice(copied);
+	};
 }
 
 /** The line window a range read renders, with the budget accounting behind it. */
@@ -554,6 +775,7 @@ function collectLineWindowFromBuffer(
 			window.selectedBytes += (selectedLinesSeen > 0 ? 1 : 0) + lineByteLength;
 			selectedLinesSeen++;
 		}
+
 		// Preview covers the first selected line only, capped at the byte budget:
 		// the oversized-first-line branch renders it when no full line fits.
 		if (window.lines.length === 0 && window.firstLinePreview === undefined && lineByteLength > 0) {
@@ -2809,8 +3031,6 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 			// Decode only what survived the sniff.
 			const buffered = wholeFileBytes ? deriveBufferedFileText(wholeFileBytes) : undefined;
 			if (buffered) onBufferedFile?.(buffered.bytes);
-			// Key ranges span pages, so each read scans the whole buffered file and masks only its own page.
-			const keyMasks = buffered ? bufferedPrivateKeyMasks(buffered) : undefined;
 
 			// Unbounded schemes (instruction documents) read whole: no summary, no result limits.
 			if (located?.spec.unbounded) {
@@ -2823,6 +3043,13 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 					immutable,
 				});
 			}
+			// Buffered text reuses its snapshot; larger files retain only streamed key ranges.
+			const streamedKeyMask = buffered
+				? undefined
+				: streamedPrivateKeyLineMask(await scanStreamedPrivateKeyRanges(absolutePath, signal));
+			const keyMasks = buffered
+				? bufferedPrivateKeyMasks(buffered)
+				: { raw: streamedKeyMask, normalized: undefined };
 
 			// A summary copies kept lines unmasked, so a file holding a private key reads unsummarized,
 			// where the page reader masks its key lines (RIG-20290).

@@ -294,6 +294,136 @@ function deriveBufferedFileText(bytes: Buffer): BufferedFileText {
 	};
 }
 
+// Private-key markers, recognized with the same one-pass rules as the per-result
+// secret redactor, so a page masks exactly what the redactor would mask in the whole file.
+const PRIVATE_KEY_BEGIN_TOKEN = "-----BEGIN ";
+const PRIVATE_KEY_END_TOKEN = "-----END ";
+const PRIVATE_KEY_HEADER_SUFFIX = "PRIVATE KEY-----";
+const PRIVATE_KEY_REDACTION = "[REDACTED:PRIVATE_KEY]";
+
+function privateKeyLineBreakLength(text: string, index: number): number {
+	if (text[index] === "\r") return text[index + 1] === "\n" ? 2 : 1;
+	if (text[index] === "\n") return 1;
+	if (text.startsWith("\\\\r\\\\n", index)) return 6;
+	if (text.startsWith("\\\\n", index)) return 3;
+	if (text[index] !== "\\") return 0;
+	if (text[index + 1] === "n") return 2;
+	if (text[index + 1] === "r" && text[index + 2] === "\\" && text[index + 3] === "n") return 4;
+	return 0;
+}
+
+function privateKeyHeaderEnd(text: string, start: number, kind: "BEGIN" | "END"): number {
+	const prefix = kind === "BEGIN" ? PRIVATE_KEY_BEGIN_TOKEN : PRIVATE_KEY_END_TOKEN;
+	if (!text.startsWith(prefix, start)) return -1;
+	for (let index = start + prefix.length; index < text.length; index++) {
+		if (text.startsWith(PRIVATE_KEY_HEADER_SUFFIX, index)) return index + PRIVATE_KEY_HEADER_SUFFIX.length;
+		if (privateKeyLineBreakLength(text, index) !== 0) return -1;
+		const character = text.charCodeAt(index);
+		if (!(character >= 65 && character <= 90) && character !== 32) {
+			return -1;
+		}
+	}
+	return -1;
+}
+
+/**
+ * Character ranges `[start, end)` of `text` the private-key redactor masks: BEGIN through its
+ * matching END, BEGIN without END to the end of the text, and an END without a BEGIN back to the
+ * start of the text (which replaces every earlier range, as the redactor discards its output).
+ */
+function privateKeyRanges(text: string): Array<[number, number]> {
+	const ranges: Array<[number, number]> = [];
+	let blockStart = -1;
+	let typeStart = 0;
+	let typeEnd = 0;
+	for (let index = 0; index < text.length;) {
+		const lineBreakLength = privateKeyLineBreakLength(text, index);
+		if (lineBreakLength !== 0) {
+			index += lineBreakLength;
+			continue;
+		}
+		const kind = text.startsWith(PRIVATE_KEY_BEGIN_TOKEN, index)
+			? "BEGIN"
+			: text.startsWith(PRIVATE_KEY_END_TOKEN, index)
+				? "END"
+				: undefined;
+		const markerEnd = kind === undefined ? -1 : privateKeyHeaderEnd(text, index, kind);
+		if (markerEnd === -1) {
+			index++;
+			continue;
+		}
+		if (kind === "BEGIN") {
+			if (blockStart === -1) {
+				blockStart = index;
+				typeStart = index + PRIVATE_KEY_BEGIN_TOKEN.length;
+				typeEnd = markerEnd - PRIVATE_KEY_HEADER_SUFFIX.length;
+			}
+		} else if (blockStart === -1) {
+			ranges.length = 0;
+			ranges.push([0, markerEnd]);
+		} else {
+			const endTypeStart = index + PRIVATE_KEY_END_TOKEN.length;
+			const endTypeEnd = markerEnd - PRIVATE_KEY_HEADER_SUFFIX.length;
+			if (
+				typeEnd - typeStart === endTypeEnd - endTypeStart &&
+				text.startsWith(text.slice(typeStart, typeEnd), endTypeStart)
+			) {
+				ranges.push([blockStart, markerEnd]);
+				blockStart = -1;
+			}
+		}
+		index = markerEnd;
+	}
+	if (blockStart !== -1) ranges.push([blockStart, text.length]);
+	return ranges;
+}
+
+/** Masks the private-key parts of 0-indexed line `lineIndex`; `line` is that line or a prefix of it. */
+type PrivateKeyLineMask = (lineIndex: number, line: string) => string;
+
+/**
+ * A mask for the LF-split lines of `text`, or `undefined` when `text` holds no key range. Ranges
+ * come from the whole text, so a page inside a key block is masked even with no marker on it.
+ */
+function privateKeyLineMask(text: string): PrivateKeyLineMask | undefined {
+	if (!text.includes(PRIVATE_KEY_HEADER_SUFFIX)) return undefined;
+	const ranges = privateKeyRanges(text);
+	if (ranges.length === 0) return undefined;
+	const lineStarts = [0];
+	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) lineStarts.push(at + 1);
+	return (lineIndex, line) => {
+		const lineStart = lineStarts[lineIndex];
+		if (lineStart === undefined) return line;
+		const nextStart = lineStarts[lineIndex + 1];
+		let lineEnd = nextStart === undefined ? text.length : nextStart - 1;
+		// A CRLF line keeps its CR: only key text is replaced, never the line ending.
+		if (lineEnd > lineStart && text[lineEnd - 1] === "\r") lineEnd--;
+		let masked: string | undefined;
+		let copied = 0;
+		for (const [start, end] of ranges) {
+			if (start >= lineEnd) break;
+			if (end <= lineStart) continue;
+			const from = Math.max(start, lineStart) - lineStart;
+			if (from > line.length) break;
+			masked = `${masked ?? ""}${line.slice(copied, from)}${PRIVATE_KEY_REDACTION}`;
+			copied = Math.min(end, lineEnd) - lineStart;
+		}
+		return masked === undefined ? line : masked + line.slice(copied);
+	};
+}
+
+/** Key masks for a buffered file's raw segments and for its addressable (normalized) lines. */
+interface PrivateKeyMasks {
+	readonly raw: PrivateKeyLineMask | undefined;
+	readonly normalized: PrivateKeyLineMask | undefined;
+}
+
+function bufferedPrivateKeyMasks(file: BufferedFileText): PrivateKeyMasks {
+	const raw = privateKeyLineMask(file.rawText);
+	const normalized = file.normalizedText === file.rawText ? raw : privateKeyLineMask(file.normalizedText);
+	return { raw, normalized };
+}
+
 /** The line window a range read renders, with the budget accounting behind it. */
 interface ReadLineWindow {
 	lines: string[];
@@ -1782,6 +1912,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 		selectorBase: string,
 		signal: AbortSignal | undefined,
 		allowBridge = true,
+		keyMasks?: PrivateKeyMasks,
 	): Promise<{
 		outputText: string;
 		columnCut: ColumnCut | undefined;
@@ -1824,6 +1955,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 		const visibleSpans: Array<{ startLine: number; endLine: number }> = [];
 		const displayLineByNumber = new Map<number, string>();
 		const fullLines = rawSelector ? undefined : buffered?.addressableLines;
+		// Full-file lines come from the normalized text; sliced or streamed windows from raw segments.
+		const keyMask = fullLines ? keyMasks?.normalized : keyMasks?.raw;
 		let columnCut: ColumnCut | undefined;
 		let cutLines: Set<number> | undefined;
 		let displayContent: { text: string; startLine: number; lineNumbers?: Array<number | null> } | undefined;
@@ -1883,13 +2016,15 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 
 			// Column truncation is display-only; clone before stamping ellipsis so
 			// the original on-disk lines stay intact for display reconstruction.
-			let displayLines: string[] = collectedLines;
+			let displayLines: string[] = keyMask
+				? collectedLines.map((line, i) => keyMask(rangeStart + i, line))
+				: collectedLines;
 			if (!rawSelector && maxColumns > 0) {
 				let cloned: string[] | undefined;
 				for (let i = 0; i < collectedLines.length; i++) {
-					const { text, wasTruncated } = truncateLine(collectedLines[i], maxColumns);
+					const { text, wasTruncated } = truncateLine(displayLines[i], maxColumns);
 					if (wasTruncated) {
-						if (!cloned) cloned = collectedLines.slice();
+						if (!cloned) cloned = displayLines.slice();
 						cloned[i] = text;
 						columnCut = addColumnCut(
 							columnCut,
@@ -1925,18 +2060,14 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 				visibleSpans,
 				{ path: absolutePath, text: buffered?.normalizedText },
 				{
-					lineText: (lineNumber, sourceText) => {
+					lineText: (lineNumber, fullText) => {
 						const visibleText = displayLineByNumber.get(lineNumber);
 						if (visibleText !== undefined) return visibleText;
+						const sourceText = keyMask ? keyMask(lineNumber - 1, fullText) : fullText;
 						if (maxColumns <= 0) return sourceText;
 						const truncated = truncateLine(sourceText, maxColumns);
 						if (truncated.wasTruncated) {
-							columnCut = addColumnCut(
-								columnCut,
-								maxColumns,
-								lineNumber,
-								Buffer.byteLength(sourceText, "utf-8"),
-							);
+							columnCut = addColumnCut(columnCut, maxColumns, lineNumber, Buffer.byteLength(fullText, "utf-8"));
 							(cutLines ??= new Set()).add(lineNumber);
 						}
 						return truncated.text;
@@ -2678,6 +2809,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 			// Decode only what survived the sniff.
 			const buffered = wholeFileBytes ? deriveBufferedFileText(wholeFileBytes) : undefined;
 			if (buffered) onBufferedFile?.(buffered.bytes);
+			// Key ranges span pages, so each read scans the whole buffered file and masks only its own page.
+			const keyMasks = buffered ? bufferedPrivateKeyMasks(buffered) : undefined;
 
 			// Unbounded schemes (instruction documents) read whole: no summary, no result limits.
 			if (located?.spec.unbounded) {
@@ -2691,8 +2824,12 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 				});
 			}
 
+			// A summary copies kept lines unmasked, so a file holding a private key reads unsummarized,
+			// where the page reader masks its key lines (RIG-20290).
 			if (
 				parsed.kind === "none" &&
+				!keyMasks?.raw &&
+				!keyMasks?.normalized &&
 				cfgReadSummarizeEnabled.get(this.session.settings) &&
 				!nativeShapingOff(this.session) &&
 				(cfgReadSummarizeProse.get(this.session.settings) || !isProseSummaryPath(renderAbsolutePath))
@@ -2762,6 +2899,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						selectorBase,
 						undefined, // plain-file read: deterministic and fast, never abort mid-read
 						!located, // located URLs read their backing file directly, as their handlers do
+						keyMasks,
 					);
 					if (multiResult.bridgeResult) return multiResult.bridgeResult;
 					content = [{ type: "text", text: multiResult.outputText }];
@@ -2946,14 +3084,18 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 					// so the snapshot recorded below can be verified against the live
 					// file. Mutating it with ellipsis-truncated text made every long-line
 					// file uneditable on the next edit attempt.
-					let displayLines: string[] = collectedLines;
+					const keyMask = keyMasks?.raw;
+					const maskedLines = keyMask
+						? collectedLines.map((line, i) => keyMask(startLine + i, line))
+						: collectedLines;
+					let displayLines: string[] = maskedLines;
 					let cutLines: Set<number> | undefined;
 					if (!rawSelector && maxColumns > 0) {
 						let cloned: string[] | undefined;
 						for (let i = 0; i < collectedLines.length; i++) {
-							const { text, wasTruncated } = truncateLine(collectedLines[i], maxColumns);
+							const { text, wasTruncated } = truncateLine(maskedLines[i], maxColumns);
 							if (wasTruncated) {
-								if (!cloned) cloned = collectedLines.slice();
+								if (!cloned) cloned = maskedLines.slice();
 								cloned[i] = text;
 								columnCut = addColumnCut(
 									columnCut,
@@ -3086,9 +3228,12 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 							[{ startLine: startLineDisplay, endLine: displayedEndLine }],
 							{ path: absolutePath, text: buffered?.normalizedText },
 							{
-								lineText: (lineNumber, sourceText) => {
+								lineText: (lineNumber, fullText) => {
 									const visibleText = displayLineByNumber.get(lineNumber);
 									if (visibleText !== undefined) return visibleText;
+									const sourceText = keyMasks?.normalized
+										? keyMasks.normalized(lineNumber - 1, fullText)
+										: fullText;
 									if (maxColumns <= 0) return sourceText;
 									const truncated = truncateLine(sourceText, maxColumns);
 									if (truncated.wasTruncated) {
@@ -3096,7 +3241,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 											columnCut,
 											maxColumns,
 											lineNumber,
-											Buffer.byteLength(sourceText, "utf-8"),
+											Buffer.byteLength(fullText, "utf-8"),
 										);
 										(cutLines ??= new Set()).add(lineNumber);
 									}
@@ -3127,7 +3272,8 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 								firstLineBytes,
 							)}, exceeds ${formatBytes(maxBytesForRead)} limit. Hashline output requires full lines; cannot emit an editable numbered preview for a truncated line.]`;
 						} else {
-							outputText = formatText(snippet.text, startLineDisplay);
+							const preview = keyMask ? keyMask(startLine, snippet.text) : snippet.text;
+							outputText = formatText(preview, startLineDisplay);
 						}
 						if (snippet.text.length === 0) {
 							outputText = `[Line ${startLineDisplay} is ${formatBytes(
@@ -3297,7 +3443,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						if (outputText.includes(shown.join("\n"))) {
 							(details as ReadDetailsWithWindow)[kSpotlightWindow] = {
 								path: resolvedDisplayPath,
-								lines: collectedLines,
+								lines: maskedLines,
 								shown,
 								firstLine: startLineDisplay,
 								selected: offset !== undefined || limit !== undefined,

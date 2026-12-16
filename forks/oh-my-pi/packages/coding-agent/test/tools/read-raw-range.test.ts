@@ -390,4 +390,56 @@ describe("read tool raw range exactness", () => {
 		expect(notice).not.toMatch(/Showing 0 of/);
 		expect(notice).not.toContain("0B limit");
 	});
+
+	describe("private-key blocks across pages", () => {
+		const MASK = "[REDACTED:PRIVATE_KEY]";
+		const DASH = "-".repeat(5);
+		const BEGIN = [DASH, "BEGIN", " RSA PRIVATE KEY", DASH].join("");
+		const END = [DASH, "END", " RSA PRIVATE KEY", DASH].join("");
+		const BODY = ["KEYBODYONE", "KEYBODYTWO", "KEYBODYTHREE", "KEYBODYFOUR"];
+
+		it("masks a key block on every page of one file, including a page wholly inside it", async () => {
+			await Bun.write(filePath, ["before", BEGIN, ...BODY, `${END} tail`, "after"].join("\n"));
+			const read = wrapToolWithMetaNotice(new ReadTool(makeSession(testDir)));
+			const pages = [
+				getTextOutput(await read.execute("page-1", { path: `${filePath}:raw:1-3` })),
+				getTextOutput(await read.execute("page-2", { path: `${filePath}:raw:4-5` })),
+				getTextOutput(await read.execute("page-3", { path: `${filePath}:raw:6-8` })),
+			];
+
+			expect(pages).toEqual([`before\n${MASK}\n${MASK}`, `${MASK}\n${MASK}`, `${MASK}\n${MASK} tail\nafter`]);
+			for (const page of pages) {
+				for (const body of BODY) expect(page).not.toContain(body);
+			}
+
+			const numbered = getTextOutput(await read.execute("numbered-middle", { path: `${filePath}:4-5` }));
+			for (const body of BODY) expect(numbered).not.toContain(body);
+			expect(numbered).toContain("after");
+		});
+
+		it("masks an unterminated BEGIN to end of file and leaves a later clean read untouched", async () => {
+			await Bun.write(
+				filePath,
+				["head", [DASH, "BEGIN", " OPENSSH PRIVATE KEY", DASH].join(""), ...BODY].join("\n"),
+			);
+			const read = wrapToolWithMetaNotice(new ReadTool(makeSession(testDir)));
+			const inside = getTextOutput(await read.execute("unterminated-middle", { path: `${filePath}:raw:3-4` }));
+			expect(inside).toBe(`${MASK}\n${MASK}`);
+			for (const body of BODY) expect(inside).not.toContain(body);
+
+			await Bun.write(filePath, ["head", "ordinary text", "after"].join("\n"));
+			const clean = getTextOutput(await read.execute("clean-after-unterminated", { path: `${filePath}:raw:2-3` }));
+			expect(clean).toBe("ordinary text\nafter");
+		});
+
+		it("does not recognize a private-key header split across lines", async () => {
+			const malformed = [DASH, "BEGIN RSA\n", " PRIVATE KEY", DASH].join("");
+			await Bun.write(filePath, [malformed, ...BODY].join("\n"));
+			const read = wrapToolWithMetaNotice(new ReadTool(makeSession(testDir)));
+			const output = getTextOutput(await read.execute("split-header", { path: `${filePath}:raw:1-6` }));
+
+			expect(output).toContain(BODY[0]);
+			expect(output).toContain(BODY[3]);
+		});
+	});
 });

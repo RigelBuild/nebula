@@ -631,10 +631,10 @@ describe("read tool raw range exactness", () => {
 		const truncation = result.details?.meta?.truncation;
 		expect(truncation).toBeDefined();
 		if (!truncation) throw new Error("expected streamed line-limit metadata");
-		expect(truncation.totalLines).toBe(totalLines);
+		expect(truncation.totalLines).toBe(lines.length + 1);
 		const notice = formatTruncationMetaNotice(truncation);
 		expect(output).toEndWith(`\n\n[${notice}]`);
-		expect(notice).toContain(`of ${totalLines}`);
+		expect(notice).toContain(`of ${lines.length + 1}`);
 		expect(output).not.toContain("file not scanned to EOF");
 	});
 	it("masks private-key ranges across streamed pages without carrying state between reads", async () => {

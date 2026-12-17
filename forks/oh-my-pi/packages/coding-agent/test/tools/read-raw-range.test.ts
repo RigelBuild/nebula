@@ -442,4 +442,388 @@ describe("read tool raw range exactness", () => {
 			expect(output).toContain(BODY[3]);
 		});
 	});
+
+	it("matches buffered key masking when streamed chunks split marker syntax", async () => {
+		const DASH = "-".repeat(5);
+		const suffix = `PRIVATE KEY${DASH}`;
+		const chunkSize = 8 * 1024;
+		const largePreambleBytes = 4 * 1024 * 1024;
+		const fixtures = [
+			{ name: "BEGIN token", headerBreak: " ", splitAt: () => 7, prefix: "" },
+			{
+				name: "label suffix",
+				headerBreak: " ",
+				splitAt: (line: string) => line.indexOf(suffix) + 5,
+				prefix: "",
+			},
+			{
+				name: "CRLF header break",
+				headerBreak: "\r\n",
+				prefix: "",
+				splitAt: (line: string) => line.indexOf("\r\n") + 1,
+			},
+			{
+				name: "escaped CRLF header break",
+				headerBreak: "\\\\r\\\\n",
+				prefix: "",
+				splitAt: (line: string) => line.indexOf("\\\\r\\\\n") + 3,
+			},
+			{
+				name: "UTF-8 column tracking",
+				headerBreak: " ",
+				prefix: "before😀",
+				splitAt: (line: string) => line.indexOf("😀"),
+			},
+		] satisfies Array<{
+			name: string;
+			headerBreak: string;
+			prefix: string;
+			splitAt: (line: string) => number;
+		}>;
+		const read = wrapToolWithMetaNotice(new ReadTool(makeSession(testDir)));
+
+		for (const [index, fixture] of fixtures.entries()) {
+			const begin = `${DASH}BEGIN RSA${fixture.headerBreak}PRIVATE KEY${DASH}`;
+			const end = `${DASH}END RSA${fixture.headerBreak}PRIVATE KEY${DASH}`;
+			const markerLine = `${fixture.prefix}${begin} begin-suffix`;
+			const content = `${markerLine}\nkey-material\n${end} end-suffix\nafter`;
+			const splitAt =
+				Buffer.byteLength(markerLine.slice(0, fixture.splitAt(markerLine))) +
+				(fixture.name === "UTF-8 column tracking" ? 2 : 0);
+			const preamblePadding = (chunkSize - ((largePreambleBytes + 1 + splitAt) % chunkSize)) % chunkSize;
+			const streamedPath = path.join(testDir, `streamed-boundary-${index}.txt`);
+			const bufferedPath = path.join(testDir, `buffered-boundary-${index}.txt`);
+			await Bun.write(streamedPath, `${"x".repeat(largePreambleBytes + preamblePadding)}\n${content}`);
+			await Bun.write(bufferedPath, content);
+			expect((await fs.stat(streamedPath)).size).toBeGreaterThan(largePreambleBytes);
+
+			const lineCount = content.split("\n").length;
+			const streamed = getTextOutput(
+				await read.execute(`streamed-boundary-${index}`, {
+					path: `${streamedPath}:raw:2-${lineCount + 1}`,
+				}),
+			);
+			const buffered = getTextOutput(
+				await read.execute(`buffered-boundary-${index}`, { path: `${bufferedPath}:raw:1-${lineCount}` }),
+			);
+			expect(streamed, fixture.name).toBe(buffered);
+		}
+	});
+
+	it("closes overlong streamed blocks at any overlong END label", async () => {
+		const DASH = "-".repeat(5);
+		const largePreamble = "x".repeat(4 * 1024 * 1024 + 1);
+		const beginLabel = `${"A".repeat(1024 * 1024)} PRIVATE KEY`;
+		const otherLabel = `${"B".repeat(1024 * 1024)} PRIVATE KEY`;
+		const marker = (kind: "BEGIN" | "END", label: string) => `${DASH}${kind} ${label}${DASH}`;
+		const bodyBeforeMismatch = "secret-before-mismatched-end";
+		const bodyAfterMismatch = "secret-after-mismatched-end";
+		const bodyBeforeMatch = "secret-before-matching-end";
+		const bodyAfterMatch = "secret-after-matching-end";
+		await Bun.write(
+			filePath,
+			[
+				largePreamble,
+				marker("BEGIN", beginLabel),
+				bodyBeforeMismatch,
+				marker("END", otherLabel),
+				bodyAfterMismatch,
+				marker("BEGIN", beginLabel),
+				bodyBeforeMatch,
+				marker("END", beginLabel),
+				bodyAfterMatch,
+			].join("\n"),
+		);
+		expect((await fs.stat(filePath)).size).toBeGreaterThan(5 * 1024 * 1024);
+
+		const read = wrapToolWithMetaNotice(tool);
+		for (const line of [3, 4, 7, 8]) {
+			const result = await read.execute(`long-label-masked-${line}`, { path: `${filePath}:raw:${line}-${line}` });
+			const output = getTextOutput(result);
+			expect(output).toContain("[REDACTED:PRIVATE_KEY]");
+			expect(output).not.toContain(bodyBeforeMismatch);
+			expect(output).not.toContain(bodyBeforeMatch);
+			if (line === 4 || line === 8) {
+				const truncation = result.details?.meta?.truncation;
+				expect(truncation).toBeDefined();
+				if (!truncation) throw new Error("expected partial-line metadata");
+				expect(truncation).toMatchObject({
+					truncatedBy: "bytes",
+					partialLine: true,
+					outputBytes: DEFAULT_MAX_BYTES,
+				});
+				const label = line === 4 ? otherLabel : beginLabel;
+				const markerBytes = Buffer.byteLength(marker("END", label));
+				expect(truncation.totalBytes).toBe(markerBytes);
+				const notice = formatTruncationMetaNotice(truncation);
+				expect(notice).toContain("(partial,");
+				if (line === 4) {
+					expect(result.details?.truncation).toBeUndefined();
+					expect(Object.hasOwn(truncation, "totalLines")).toBe(false);
+					expect(notice).not.toContain(`) of `);
+					expect(output.match(/file not scanned to EOF/g)).toHaveLength(1);
+				} else {
+					expect(result.details?.truncation).toBeDefined();
+					expect(truncation).toMatchObject({
+						totalLines: 9,
+						outputLines: 1,
+						shownRange: { start: 8, end: 8 },
+					});
+					expect(notice).toContain(") of 9");
+					expect(output).not.toContain("file not scanned to EOF");
+				}
+				expect(output).toContain(`[${notice}]`);
+
+				const bufferedPath = path.join(testDir, `buffered-long-label-${line}.txt`);
+				const bufferedLines = [
+					...Array.from({ length: line - 3 }, () => "padding"),
+					marker("BEGIN", beginLabel),
+					"secret",
+					marker("END", label),
+					"after",
+				];
+				await Bun.write(bufferedPath, bufferedLines.join("\n"));
+				const bufferedResult = await read.execute(`buffered-long-label-${line}`, {
+					path: `${bufferedPath}:raw:${line}-${line}`,
+				});
+				const bufferedOutput = getTextOutput(bufferedResult);
+				const bufferedTruncation = bufferedResult.details?.meta?.truncation;
+				expect(bufferedTruncation).toBeDefined();
+				if (!bufferedTruncation) throw new Error("expected buffered partial-line metadata");
+				expect(bufferedTruncation).toMatchObject({
+					truncatedBy: "bytes",
+					partialLine: true,
+					totalLines: line + 1,
+					totalBytes: markerBytes,
+					outputBytes: DEFAULT_MAX_BYTES,
+					outputLines: 1,
+					shownRange: { start: line, end: line },
+				});
+				expect(truncation.outputLines).toBe(bufferedTruncation.outputLines);
+				expect(truncation.shownRange).toEqual(bufferedTruncation.shownRange);
+				expect(bufferedOutput).toContain("[REDACTED:PRIVATE_KEY]");
+				expect(bufferedOutput).toContain(`) of ${line + 1}`);
+				expect(bufferedOutput.match(/\) of \d+/g)).toHaveLength(1);
+				expect(bufferedOutput).not.toContain("file not scanned to EOF");
+				expect(output).toContain(`[Showing line ${line} (partial,`);
+			} else {
+				expect(output).toBe("[REDACTED:PRIVATE_KEY]");
+			}
+		}
+		for (const [line, expected] of [
+			[5, bodyAfterMismatch],
+			[9, bodyAfterMatch],
+		] as const) {
+			const output = getTextOutput(
+				await read.execute(`long-label-visible-${line}`, { path: `${filePath}:raw:${line}-${line}` }),
+			);
+			expect(output).toBe(expected);
+		}
+	});
+
+	it("keeps exact totals and the notice format for a complete streamed read", async () => {
+		const streamedFile = path.join(testDir, "streamed-complete-read.txt");
+		const lines = Array.from({ length: 320 }, (_, index) => `line-${index + 1}`);
+		await Bun.write(streamedFile, `${"x".repeat(4 * 1024 * 1024 + 1)}\n${lines.join("\n")}`);
+		const read = wrapToolWithMetaNotice(tool);
+		const result = await read.execute("streamed-complete-read", { path: `${streamedFile}:raw:2-` });
+		const output = getTextOutput(result);
+		const truncation = result.details?.meta?.truncation;
+		expect(truncation).toBeDefined();
+		if (!truncation) throw new Error("expected streamed line-limit metadata");
+		expect(truncation.totalLines).toBe(lines.length + 1);
+		const notice = formatTruncationMetaNotice(truncation);
+		expect(output).toEndWith(`\n\n[${notice}]`);
+		expect(notice).toContain(`of ${lines.length + 1}`);
+		expect(output).not.toContain("file not scanned to EOF");
+	});
+	it("masks private-key ranges across streamed pages without carrying state between reads", async () => {
+		const dash = "-".repeat(5);
+		const begin = `${dash}BEGIN PRIVATE KEY${dash}`;
+		const end = `${dash}END PRIVATE KEY${dash}`;
+		const mismatchedEnd = `${dash}END RSA PRIVATE KEY${dash}`;
+		const largePreamble = "x".repeat(4 * 1024 * 1024 + 1);
+		const bodyLines = Array.from({ length: 602 }, (_, index) => `body-${index + 1}-secret-material`);
+		const lines = [
+			largePreamble,
+			`orphan-prefix ${end} orphan-tail`,
+			"outside-before",
+			`begin-prefix ${begin} begin-suffix`,
+			...bodyLines,
+			`mismatched-prefix ${mismatchedEnd} mismatch-suffix`,
+			`matched-prefix ${end} matched-suffix`,
+			"outside-after",
+			`unterminated-prefix ${begin} unterminated-suffix`,
+			"unterminated-body",
+			"unterminated-tail",
+		];
+		await Bun.write(filePath, lines.join("\n"));
+		expect((await fs.stat(filePath)).size).toBeGreaterThan(4 * 1024 * 1024);
+
+		const read = wrapToolWithMetaNotice(tool);
+		const readLine = async (selector: string) =>
+			getTextOutput(await read.execute("streamed-private-key", { path: `${filePath}:${selector}` }));
+
+		const orphanEnd = await readLine("raw:2-2");
+		expect(orphanEnd).toBe("[REDACTED:PRIVATE_KEY] orphan-tail");
+		expect(await readLine("raw:3-3")).toBe("outside-before");
+		expect(await readLine("raw:4-4")).toBe("begin-prefix [REDACTED:PRIVATE_KEY]");
+
+		const firstBodyPage = await readLine("raw:5-304");
+		expect(firstBodyPage).toContain("[REDACTED:PRIVATE_KEY]");
+		expect(firstBodyPage).not.toContain(bodyLines[0]);
+		const laterBodyPage = await readLine("raw:305-604");
+		expect(laterBodyPage).toContain("[REDACTED:PRIVATE_KEY]");
+		expect(laterBodyPage).not.toContain(bodyLines[300]);
+
+		const numberedBody = await readLine("5-5");
+		expect(numberedBody).toContain("[REDACTED:PRIVATE_KEY]");
+		expect(numberedBody).not.toContain(bodyLines[0]);
+		expect(await readLine("raw:607-607")).toBe("[REDACTED:PRIVATE_KEY]");
+		expect(await readLine("raw:608-608")).toBe("[REDACTED:PRIVATE_KEY] matched-suffix");
+		expect(await readLine("raw:609-609")).toBe("outside-after");
+		expect(await readLine("raw:610-612")).toBe(
+			"unterminated-prefix [REDACTED:PRIVATE_KEY]\n[REDACTED:PRIVATE_KEY]\n[REDACTED:PRIVATE_KEY]",
+		);
+
+		await Bun.write(filePath, `${largePreamble}\nfresh-clean-line`);
+		expect(await readLine("raw:2-2")).toBe("fresh-clean-line");
+	});
+
+	it.each([
+		["empty", "", ""],
+		["CR-only", "\r", "\r"],
+		["preamble", "ordinary preamble", "[REDACTED:PRIVATE_KEY]"],
+	])("masks a streamed orphan END after a %s first line", async (_name, firstLine, expected) => {
+		const dash = "-".repeat(5);
+		const end = `${dash}END PRIVATE KEY${dash}`;
+		await Bun.write(filePath, `${firstLine}\n${end} tail\n${"x".repeat(4 * 1024 * 1024 + 1)}`);
+		const read = wrapToolWithMetaNotice(tool);
+		const raw = getTextOutput(await read.execute("orphan-first-raw", { path: `${filePath}:raw:1-1` }));
+		expect(raw).toBe(expected);
+		const numbered = getTextOutput(await read.execute("orphan-first-numbered", { path: `${filePath}:1-1` }));
+		const firstNumberedLine = numbered.split("\n").find(line => line.startsWith("1:"));
+		expect(firstNumberedLine).toBeDefined();
+		if (firstLine === "ordinary preamble") {
+			expect(firstNumberedLine).toContain("[REDACTED:PRIVATE_KEY]");
+		} else {
+			expect(firstNumberedLine).not.toContain("[REDACTED:PRIVATE_KEY]");
+		}
+	});
+
+	it("masks streamed key bodies after an overlong BEGIN label", async () => {
+		const dash = "-".repeat(5);
+		const label = `${"A".repeat(4097)} PRIVATE KEY`;
+		const begin = `${dash}BEGIN ${label}${dash}`;
+		const end = `${dash}END ${label}${dash}`;
+		const secret = "overlong-label-secret-body";
+		await Bun.write(filePath, `${"x".repeat(4 * 1024 * 1024 + 1)}\n${begin}\n${secret}\n${end}\nafter`);
+		const read = wrapToolWithMetaNotice(tool);
+		for (const selector of ["raw:3-3", "3-3"]) {
+			const output = getTextOutput(await read.execute("overlong-key-body", { path: `${filePath}:${selector}` }));
+			expect(output).toContain("[REDACTED:PRIVATE_KEY]");
+			expect(output).not.toContain(secret);
+		}
+		const after = getTextOutput(await read.execute("overlong-key-after", { path: `${filePath}:raw:5-5` }));
+		expect(after).toBe("after");
+	});
+
+	it("masks streamed orphan END markers with overlong labels through the marker", async () => {
+		const dash = "-".repeat(5);
+		const end = `${dash}END ${"A".repeat(4097)} PRIVATE KEY${dash}END PRIVATE KEY${dash}`;
+		const keyMaterial = "key-material-before-end";
+		const largePreamble = `${keyMaterial}${"x".repeat(4 * 1024 * 1024 + 1)}`;
+		await Bun.write(filePath, `${largePreamble}\ninline-${keyMaterial} ${end} clean-suffix\nclean-after`);
+		expect((await fs.stat(filePath)).size).toBeGreaterThan(4 * 1024 * 1024);
+
+		const read = wrapToolWithMetaNotice(tool);
+		const preambleResult = await read.execute("overlong-orphan-end-preamble", { path: `${filePath}:raw:1-1` });
+		const preamble = getTextOutput(preambleResult);
+		expect(preamble).toContain("[REDACTED:PRIVATE_KEY]");
+		expect(preamble).not.toContain(keyMaterial);
+		const truncation = preambleResult.details?.meta?.truncation;
+		expect(truncation).toBeDefined();
+		if (!truncation) throw new Error("expected partial-line metadata");
+		expect(truncation).toMatchObject({
+			truncatedBy: "bytes",
+			partialLine: true,
+			outputBytes: DEFAULT_MAX_BYTES,
+		});
+		expect(truncation.totalBytes).toBeGreaterThan(truncation.outputBytes);
+		expect(formatTruncationMetaNotice(truncation)).toContain("(partial,");
+		expect(preamble).toContain("[Showing line 1 (partial,");
+		const markerLine = getTextOutput(
+			await read.execute("overlong-orphan-end-marker", { path: `${filePath}:raw:2-2` }),
+		);
+		expect(markerLine).toBe("[REDACTED:PRIVATE_KEY]END PRIVATE KEY----- clean-suffix");
+		expect(markerLine).not.toContain(keyMaterial);
+	});
+
+	it("closes an overlong streamed key block before masking a later orphan END", async () => {
+		const dash = "-".repeat(5);
+		const label = "A".repeat(4097);
+		const begin = `${dash}BEGIN ${label} PRIVATE KEY${dash}`;
+		const end = `${dash}END ${label} PRIVATE KEY${dash}`;
+		const orphanEnd = `${dash}END RSA PRIVATE KEY${dash}`;
+		const largeTail = "x".repeat(4 * 1024 * 1024 + 1);
+		await Bun.write(
+			filePath,
+			["secret-before", begin, "key-body", end, orphanEnd, "clean-suffix", largeTail].join("\n"),
+		);
+		expect((await fs.stat(filePath)).size).toBeGreaterThan(4 * 1024 * 1024);
+
+		const read = wrapToolWithMetaNotice(tool);
+		const preamble = getTextOutput(
+			await read.execute("overlong-closure-orphan-preamble", { path: `${filePath}:raw:1-1` }),
+		);
+		expect(preamble).toBe("[REDACTED:PRIVATE_KEY]");
+		expect(preamble).not.toContain("secret-before");
+
+		const suffix = getTextOutput(
+			await read.execute("overlong-closure-orphan-suffix", { path: `${filePath}:raw:6-6` }),
+		);
+		expect(suffix).toBe("clean-suffix");
+	});
+
+	it("closes a streamed key block at its matching END after a nested overlong BEGIN", async () => {
+		const dash = "-".repeat(5);
+		const begin = `${dash}BEGIN RSA PRIVATE KEY${dash}`;
+		const nestedBegin = `${dash}BEGIN ${"A".repeat(4097)} PRIVATE KEY${dash}END RSA PRIVATE KEY${dash}`;
+		const body = "key-body-before-nested-begin";
+		const nestedBody = "key-body-after-nested-begin";
+		const end = `${dash}END RSA PRIVATE KEY${dash}`;
+		const largePreamble = "x".repeat(4 * 1024 * 1024 + 1);
+		await Bun.write(filePath, [largePreamble, begin, body, nestedBegin, nestedBody, end, "clean-after"].join("\n"));
+		expect((await fs.stat(filePath)).size).toBeGreaterThan(4 * 1024 * 1024);
+
+		const read = wrapToolWithMetaNotice(tool);
+		const nestedSecret = getTextOutput(
+			await read.execute("nested-overlong-begin-body", { path: `${filePath}:raw:3-5` }),
+		);
+		expect(nestedSecret).toBe("[REDACTED:PRIVATE_KEY]\n[REDACTED:PRIVATE_KEY]\n[REDACTED:PRIVATE_KEY]");
+		expect(nestedSecret).not.toContain(body);
+		expect(nestedSecret).not.toContain(nestedBody);
+
+		const closingEnd = getTextOutput(
+			await read.execute("nested-overlong-begin-end", { path: `${filePath}:raw:6-6` }),
+		);
+		expect(closingEnd).toBe("[REDACTED:PRIVATE_KEY]");
+
+		const after = getTextOutput(await read.execute("nested-overlong-begin-after", { path: `${filePath}:raw:7-7` }));
+		expect(after).toBe("clean-after");
+	});
+
+	it("closes a streamed key block at an overlong mismatched END", async () => {
+		const dash = "-".repeat(5);
+		const begin = `${dash}BEGIN RSA PRIVATE KEY${dash}`;
+		const overlongEnd = `${dash}END ${"A".repeat(4097)} PRIVATE KEY${dash}`;
+		const bodyBefore = "key-body-before-overlong-end";
+		const bodyAfter = "key-body-after-overlong-end";
+		const largePreamble = "x".repeat(4 * 1024 * 1024 + 1);
+		await Bun.write(filePath, [largePreamble, begin, bodyBefore, overlongEnd, bodyAfter, "clean-after"].join("\n"));
+		const read = wrapToolWithMetaNotice(tool);
+		const keyRange = getTextOutput(await read.execute("overlong-end-range", { path: `${filePath}:raw:3-5` }));
+		expect(keyRange).toBe(`[REDACTED:PRIVATE_KEY]\n[REDACTED:PRIVATE_KEY]\n${bodyAfter}`);
+		expect(keyRange).not.toContain(bodyBefore);
+	});
 });

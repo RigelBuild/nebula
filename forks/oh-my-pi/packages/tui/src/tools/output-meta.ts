@@ -14,10 +14,9 @@ import { formatGroupedFiles } from "./grouped-file-output";
 /**
  * Truncation metadata for the output notice.
  */
-export interface TruncationMeta {
+export type TruncationMeta = {
 	direction: "head" | "tail" | "middle";
 	truncatedBy: "lines" | "bytes" | "middle";
-	totalLines: number;
 	totalBytes: number;
 	outputLines: number;
 	outputBytes: number;
@@ -37,13 +36,10 @@ export interface TruncationMeta {
 	artifactElidedBytes?: number;
 	/** Next offset for pagination (head truncation only) */
 	nextOffset?: number;
-	/**
-	 * The single shown line is a byte-capped preview of one oversized line, not
-	 * a complete line. `outputBytes`/`totalBytes` are the preview vs full line
-	 * size; renders a distinct "partial" notice instead of a line range.
-	 */
-	partialLine?: boolean;
-}
+} & (
+	| { partialLine: true; totalLines?: number }
+	| { partialLine?: false; totalLines: number }
+);
 
 /**
  * Source resolution info for the output.
@@ -278,6 +274,16 @@ export function formatTruncationMetaNotice(truncation: TruncationMeta, source?: 
 				? `Read artifact://${truncation.artifactId} for full report (${source.value})`
 				: formatFullOutputReference(truncation.artifactId, truncation.artifactElidedBytes);
 
+	if (truncation.partialLine) {
+		const line = truncation.shownRange?.start ?? 1;
+		notice = `Showing line ${line} (partial, ${formatBytes(truncation.outputBytes)} of ${formatBytes(truncation.totalBytes)})`;
+		notice += truncation.totalLines === undefined ? "; file not scanned to EOF" : ` of ${truncation.totalLines}`;
+		if (artifactReference) {
+			notice += `. ${artifactReference}`;
+		}
+		return notice;
+	}
+
 	if (truncation.direction === "middle") {
 		const head = truncation.headRange;
 		const tail = truncation.tailRange;
@@ -296,15 +302,6 @@ export function formatTruncationMetaNotice(truncation: TruncationMeta, source?: 
 		if (truncation.nextOffset != null) {
 			notice += `. Use :${truncation.nextOffset} to continue`;
 		}
-		if (artifactReference) {
-			notice += `. ${artifactReference}`;
-		}
-		return notice;
-	}
-
-	if (truncation.partialLine) {
-		const line = truncation.shownRange?.start ?? 1;
-		notice = `Showing line ${line} (partial, ${formatBytes(truncation.outputBytes)} of ${formatBytes(truncation.totalBytes)}) of ${truncation.totalLines}`;
 		if (artifactReference) {
 			notice += `. ${artifactReference}`;
 		}

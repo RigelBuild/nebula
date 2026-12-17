@@ -538,10 +538,26 @@ describe("read tool raw range exactness", () => {
 
 		const read = wrapToolWithMetaNotice(tool);
 		for (const line of [3, 4, 7, 8]) {
-			const output = getTextOutput(
-				await read.execute(`long-label-masked-${line}`, { path: `${filePath}:raw:${line}-${line}` }),
-			);
-			expect(output).toBe("[REDACTED:PRIVATE_KEY]");
+			const result = await read.execute(`long-label-masked-${line}`, { path: `${filePath}:raw:${line}-${line}` });
+			const output = getTextOutput(result);
+			expect(output).toContain("[REDACTED:PRIVATE_KEY]");
+			expect(output).not.toContain(bodyBeforeMismatch);
+			expect(output).not.toContain(bodyBeforeMatch);
+			if (line === 4 || line === 8) {
+				const truncation = result.details?.meta?.truncation;
+				expect(truncation).toBeDefined();
+				if (!truncation) throw new Error("expected partial-line metadata");
+				expect(truncation).toMatchObject({
+					truncatedBy: "bytes",
+					partialLine: true,
+					outputBytes: DEFAULT_MAX_BYTES,
+				});
+				expect(truncation.totalBytes).toBeGreaterThan(truncation.outputBytes);
+				expect(formatTruncationMetaNotice(truncation)).toContain("(partial,");
+				expect(output).toContain(`[Showing line ${line} (partial,`);
+			} else {
+				expect(output).toBe("[REDACTED:PRIVATE_KEY]");
+			}
 		}
 		for (const [line, expected] of [
 			[5, bodyAfterMismatch],
@@ -653,12 +669,21 @@ describe("read tool raw range exactness", () => {
 		expect((await fs.stat(filePath)).size).toBeGreaterThan(4 * 1024 * 1024);
 
 		const read = wrapToolWithMetaNotice(tool);
-		const preamble = getTextOutput(
-			await read.execute("overlong-orphan-end-preamble", { path: `${filePath}:raw:1-1` }),
-		);
-		expect(preamble).toBe("[REDACTED:PRIVATE_KEY]");
+		const preambleResult = await read.execute("overlong-orphan-end-preamble", { path: `${filePath}:raw:1-1` });
+		const preamble = getTextOutput(preambleResult);
+		expect(preamble).toContain("[REDACTED:PRIVATE_KEY]");
 		expect(preamble).not.toContain(keyMaterial);
-
+		const truncation = preambleResult.details?.meta?.truncation;
+		expect(truncation).toBeDefined();
+		if (!truncation) throw new Error("expected partial-line metadata");
+		expect(truncation).toMatchObject({
+			truncatedBy: "bytes",
+			partialLine: true,
+			outputBytes: DEFAULT_MAX_BYTES,
+		});
+		expect(truncation.totalBytes).toBeGreaterThan(truncation.outputBytes);
+		expect(formatTruncationMetaNotice(truncation)).toContain("(partial,");
+		expect(preamble).toContain("[Showing line 1 (partial,");
 		const markerLine = getTextOutput(
 			await read.execute("overlong-orphan-end-marker", { path: `${filePath}:raw:2-2` }),
 		);

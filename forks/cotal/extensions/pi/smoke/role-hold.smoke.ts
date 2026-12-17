@@ -47,9 +47,38 @@ const waitFor = async (what: string, cond: () => boolean, ms = 10_000): Promise<
   if (!cond()) throw new Error(`timed out waiting for ${what}`);
 };
 
-/** One pi seat: the shipped driver over a real MeshAgent, wired as extension.ts wires it, with a
- *  fake Pi session that starts a turn for each dispatch and keeps it open until released. While
- *  `swallow` is set the session takes a dispatch but never starts it: a lost steer. */
+type LifecycleLog = { event: string; batchId?: string; batchIds?: string[]; reason?: string; fields: string[] };
+const lifecycleLogs: LifecycleLog[] = [];
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((id: unknown) => typeof id === "string");
+}
+const lifecycleLog = (value: unknown): LifecycleLog | undefined => {
+  if (!value || typeof value !== "object" || !("event" in value) || typeof value.event !== "string") return undefined;
+  const fields = Object.keys(value);
+  if (fields.some((field) => !["event", "batchId", "batchIds", "reason"].includes(field))) return undefined;
+  if ("batchId" in value && typeof value.batchId !== "string") return undefined;
+  if ("batchIds" in value && !isStringArray(value.batchIds)) return undefined;
+  if ("reason" in value && typeof value.reason !== "string") return undefined;
+  return {
+    event: value.event,
+    fields,
+    ...("batchId" in value && typeof value.batchId === "string" ? { batchId: value.batchId } : {}),
+    ...("batchIds" in value && isStringArray(value.batchIds) ? { batchIds: value.batchIds } : {}),
+    ...("reason" in value && typeof value.reason === "string" ? { reason: value.reason } : {}),
+  };
+};
+const originalInfo = console.info.bind(console);
+console.info = (...args: Parameters<typeof console.info>) => {
+  if (args[0] === "cotal-pi-lifecycle") {
+    const entry = lifecycleLog(args[1]);
+    if (entry) lifecycleLogs.push(entry);
+    return;
+  }
+  originalInfo(...args);
+};
+
+/** One Pi seat: the shipped driver over a real MeshAgent, wired as extension.ts wires it. The
+ * fake host records each dispatch, can swallow a steer, or can simulate a provider error. */
 function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = { role: ROLE }) {
   const { role, startTimeoutMs } = opts;
   const mesh = new MeshAgent({
@@ -58,21 +87,25 @@ function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = {
   });
   mesh.on("error", () => {});
   const driver = new PiDriver(mesh, startTimeoutMs);
+  let turnOpen = false;
   const ctx: PiContextLike = { isIdle: () => !turnOpen, hasPendingMessages: () => false, hasUI: false, ui: { notify: () => {} }, shutdown: () => {} };
   const received: string[] = [];
-  let turnOpen = false;
-  const state = { swallow: false };
+  const state: { swallow: boolean; pending?: Parameters<PiHost["sendMessage"]>[0] } = { swallow: false };
+  const startMessage = (message: Parameters<PiHost["sendMessage"]>[0]): void => {
+    const custom = { role: "custom", customType: message.customType, details: message.details satisfies CotalBatchDetails };
+    driver.onMessageStart(custom);
+    driver.onContext([custom]);
+    driver.onProviderResponse(200);
+  };
   const host: PiHost = {
     sendMessage(message) {
       received.push(message.content);
+      state.pending = message;
       if (state.swallow) return;
       queueMicrotask(() => {
-        const custom = { role: "custom", customType: message.customType, details: message.details satisfies CotalBatchDetails };
         turnOpen = true;
         driver.onAgentStart(ctx);
-        driver.onMessageStart(custom);
-        driver.onContext([custom]);
-        driver.onProviderResponse(200);
+        startMessage(message);
       });
     },
   };
@@ -87,6 +120,25 @@ function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = {
     userTurn() { turnOpen = true; driver.onAgentStart(ctx); },
     /** The user aborts the open turn. */
     abortTurn() { turnOpen = false; driver.onAgentEnd([{ role: "assistant", stopReason: "aborted" }], ctx); },
+    errorTurn() {
+      const pending = state.pending;
+      if (!pending) throw new Error("Pi has no queued steer to start");
+      turnOpen = true;
+      driver.onAgentStart(ctx);
+      const custom = { role: "custom", customType: pending.customType, details: pending.details satisfies CotalBatchDetails };
+      driver.onMessageStart(custom);
+      driver.onContext([custom]);
+      driver.onProviderResponse(503);
+      turnOpen = false;
+      driver.onAgentEnd([{ role: "assistant", stopReason: "error", errorStatus: 503 }], ctx);
+    },
+    startQueuedSteer() {
+      const pending = state.pending;
+      if (!pending) throw new Error("Pi has no queued steer to start");
+      turnOpen = true;
+      driver.onAgentStart(ctx);
+      startMessage(pending);
+    }
   };
 }
 
@@ -136,8 +188,18 @@ try {
 
   console.log("\n3. an awake idle seat with a lost steer drains its queue when a DM arrives");
   cal.state.swallow = true;
+  const queuedLogStart = lifecycleLogs.length;
   await op.unicast("local.cal", "IDLE_LOST_13295");
   await waitFor("the idle seat to hold the lost steer", () => /steer queued/.test(cal.driver.reason ?? ""));
+  const queuedLogs = lifecycleLogs.slice(queuedLogStart);
+  const queuedDispatch = queuedLogs.find((entry) => entry.event === "batch_dispatch");
+  const queuedHold = queuedLogs.find((entry) => entry.event === "batch_hold");
+  check("queued-steer hold logs its stable batch ID and safe reason",
+    Boolean(queuedDispatch?.batchId && queuedHold?.batchId === queuedDispatch.batchId && queuedHold.reason === "steer_queued"),
+    queuedLogs);
+  check("the held reason is reduced to its safe reason code",
+    queuedLogs.every((entry) => entry.fields.every((field) => ["event", "batchId", "batchIds", "reason"].includes(field))),
+    queuedLogs);
   cal.state.swallow = false;
   const idleBefore = lastAutomatic(cal);
   await op.unicast("local.cal", "IDLE_FRESH_13295");
@@ -146,18 +208,34 @@ try {
   check("an awake idle seat hands every queued automatic delivery to the session in one turn, inside the bound",
     idleOk, cal.received);
   await sleep(100);
+
   cal.endTurn();
   await waitFor("the idle turn to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS).catch(() => {});
   check("the idle seat's automatic queue empties and lastAutomaticDrainedAt moves",
     cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > idleBefore,
     { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, idleBefore });
 
+  const recoveryLogs = lifecycleLogs.slice(queuedLogStart);
+  const recoveryDispatch = recoveryLogs.filter((entry) => entry.event === "batch_dispatch").at(-1);
+  check("recovered batch starts, confirms, and settles with its stable ID",
+    Boolean(recoveryDispatch?.batchId && recoveryLogs.some((entry) => entry.event === "batch_start" && entry.batchId === recoveryDispatch.batchId) &&
+      recoveryLogs.some((entry) => entry.event === "batch_confirm" && entry.batchId === recoveryDispatch.batchId) &&
+      recoveryLogs.some((entry) => entry.event === "batch_settle" && entry.batchId === recoveryDispatch.batchId)),
+    recoveryLogs);
+
   console.log("\n4. an aborted turn with a retained steer drains everything in the user's next turn");
   cal.state.swallow = true;
   cal.userTurn();
+  const abortLogStart = lifecycleLogs.length;
   await op.unicast("local.cal", "ABORT_LOST_13295");
   await waitFor("the mid-turn steer to be dispatched", () => sent(cal, "ABORT_LOST_13295"));
   cal.abortTurn();
+  const abortLogs = lifecycleLogs.slice(abortLogStart);
+  const abortDispatch = abortLogs.find((entry) => entry.event === "batch_dispatch");
+  const abortEnd = abortLogs.find((entry) => entry.event === "agent_end");
+  check("aborted turn logs its batch ID, end association, and safe reason",
+    Boolean(abortDispatch?.batchId && abortEnd?.reason === "aborted" && abortEnd.batchIds?.includes(abortDispatch.batchId)),
+    abortLogs);
   check("the abort holds the retained delivery", /aborted/.test(cal.driver.reason ?? ""), cal.driver.reason);
   const statusTools: Array<{ name: string; execute: (_id: string, params: unknown) => Promise<{ content: Array<{ text: string }> }> }> = [];
   const statusApi = { registerTool: (definition: (typeof statusTools)[number]) => statusTools.push(definition) } as unknown as ExtensionAPI;
@@ -183,6 +261,7 @@ try {
   let abortOk = true;
   await waitFor("the user's turn to carry both retained DMs", () => sent(cal, "ABORT_LOST_13295", "ABORT_FRESH_13295"), PROMPT_MS).catch(() => { abortOk = false; });
   check("the user's next turn carries the never-started retained steer and the fresh DM", abortOk, cal.received);
+
   await sleep(100);
   cal.endTurn();
   await waitFor("the continuation to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS).catch(() => {});
@@ -190,7 +269,40 @@ try {
     cal.mesh.inboxCount("automatic") === 0 && lastAutomatic(cal) > abortBefore,
     { automaticCount: cal.mesh.inboxCount("automatic"), lastAutomaticDrainedAt: cal.mesh.lastAutomaticDrainedAt, abortBefore });
 
-  console.log("\n5. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer");
+  console.log("\n5. provider error ends a turn with a retained delivery");
+  cal.state.swallow = true;
+  const errorLogStart = lifecycleLogs.length;
+  await op.unicast("local.cal", "ERROR_TURN_19880");
+  await waitFor("the error turn steer to be dispatched", () => sent(cal, "ERROR_TURN_19880"));
+  cal.errorTurn();
+  const errorLogs = lifecycleLogs.slice(errorLogStart);
+  const errorDispatch = errorLogs.find((entry) => entry.event === "batch_dispatch");
+  const errorBatchId = errorDispatch?.batchId;
+  const errorStart = errorBatchId
+    ? errorLogs.find((entry) => entry.event === "agent_start" && entry.batchIds?.includes(errorBatchId))
+    : undefined;
+  const errorEnd = errorBatchId
+    ? errorLogs.find((entry) => entry.event === "agent_end" && entry.batchIds?.includes(errorBatchId))
+    : undefined;
+  const errorHold = errorBatchId
+    ? errorLogs.find((entry) => entry.event === "batch_hold" && entry.batchId === errorBatchId)
+    : undefined;
+  check("provider error logs its stable batch ID and safe lifecycle reasons",
+    Boolean(errorBatchId && errorStart?.batchIds?.includes(errorBatchId) &&
+      errorEnd?.reason === "error" && errorEnd.batchIds?.includes(errorBatchId) && errorHold?.reason === "turn_incomplete"),
+    errorLogs);
+  check("provider error retains its delivery for a later clean turn",
+    cal.driver.state === "held" && cal.mesh.inboxCount("automatic") === 1, cal.driver.status);
+  check("provider response failure logs only its batch ID",
+    errorLogs.some((entry) => entry.event === "batch_provider_error" && entry.batchId === errorBatchId), errorLogs);
+  cal.startQueuedSteer();
+  await sleep(100);
+  cal.endTurn();
+  await waitFor("the error-held delivery to commit", () => cal.mesh.inboxCount("automatic") === 0, PROMPT_MS);
+  cal.state.swallow = false;
+  check("a clean later turn commits the error-held delivery", cal.mesh.inboxCount("automatic") === 0, cal.mesh.inboxCount());
+
+  console.log("\n6. a busy seat's DM reaches the session by the next boundary despite an unsurfaced steer");
   await op.unicast("local.cal", "BUSY_TURN_13295");
   await waitFor("the busy turn to start", () => sent(cal, "BUSY_TURN_13295"));
   await sleep(100);

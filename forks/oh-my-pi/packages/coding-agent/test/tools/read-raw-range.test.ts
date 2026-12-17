@@ -546,7 +546,6 @@ describe("read tool raw range exactness", () => {
 			if (line === 4 || line === 8) {
 				const truncation = result.details?.meta?.truncation;
 				expect(truncation).toBeDefined();
-				expect(result.details?.truncation).toBeUndefined();
 				if (!truncation) throw new Error("expected partial-line metadata");
 				expect(truncation).toMatchObject({
 					truncatedBy: "bytes",
@@ -559,10 +558,12 @@ describe("read tool raw range exactness", () => {
 				const notice = formatTruncationMetaNotice(truncation);
 				expect(notice).toContain("(partial,");
 				if (line === 4) {
+					expect(result.details?.truncation).toBeUndefined();
 					expect(Object.hasOwn(truncation, "totalLines")).toBe(false);
 					expect(notice).not.toContain(`) of `);
 					expect(output.match(/file not scanned to EOF/g)).toHaveLength(1);
 				} else {
+					expect(result.details?.truncation).toBeDefined();
 					expect(truncation).toMatchObject({
 						totalLines: 9,
 						outputLines: 1,

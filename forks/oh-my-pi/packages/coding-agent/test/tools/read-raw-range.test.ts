@@ -624,7 +624,6 @@ describe("read tool raw range exactness", () => {
 	it("keeps exact totals and the notice format for a complete streamed read", async () => {
 		const streamedFile = path.join(testDir, "streamed-complete-read.txt");
 		const lines = Array.from({ length: 320 }, (_, index) => `line-${index + 1}`);
-		const totalLines = lines.length + 1;
 		await Bun.write(streamedFile, `${"x".repeat(4 * 1024 * 1024 + 1)}\n${lines.join("\n")}`);
 		const read = wrapToolWithMetaNotice(tool);
 		const result = await read.execute("streamed-complete-read", { path: `${streamedFile}:raw:2-` });

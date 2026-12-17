@@ -546,14 +546,54 @@ describe("read tool raw range exactness", () => {
 			if (line === 4 || line === 8) {
 				const truncation = result.details?.meta?.truncation;
 				expect(truncation).toBeDefined();
+				expect(result.details?.truncation).toBeUndefined();
 				if (!truncation) throw new Error("expected partial-line metadata");
 				expect(truncation).toMatchObject({
 					truncatedBy: "bytes",
 					partialLine: true,
 					outputBytes: DEFAULT_MAX_BYTES,
 				});
-				expect(truncation.totalBytes).toBeGreaterThan(truncation.outputBytes);
-				expect(formatTruncationMetaNotice(truncation)).toContain("(partial,");
+				const label = line === 4 ? otherLabel : beginLabel;
+				const markerBytes = Buffer.byteLength(marker("END", label));
+				expect(truncation.totalBytes).toBe(markerBytes);
+				expect(Object.hasOwn(truncation, "totalLines")).toBe(false);
+				const notice = formatTruncationMetaNotice(truncation);
+				expect(notice).toContain("(partial,");
+				expect(notice).not.toContain(`) of `);
+				expect(output.match(/file not scanned to EOF/g)).toHaveLength(1);
+				expect(output).toContain(`[${notice}]`);
+
+				const bufferedPath = path.join(testDir, `buffered-long-label-${line}.txt`);
+				const bufferedLines = [
+					...Array.from({ length: line - 3 }, () => "padding"),
+					marker("BEGIN", beginLabel),
+					"secret",
+					marker("END", label),
+					"after",
+				];
+				await Bun.write(bufferedPath, bufferedLines.join("\n"));
+				const bufferedResult = await read.execute(`buffered-long-label-${line}`, {
+					path: `${bufferedPath}:raw:${line}-${line}`,
+				});
+				const bufferedOutput = getTextOutput(bufferedResult);
+				const bufferedTruncation = bufferedResult.details?.meta?.truncation;
+				expect(bufferedTruncation).toBeDefined();
+				if (!bufferedTruncation) throw new Error("expected buffered partial-line metadata");
+				expect(bufferedTruncation).toMatchObject({
+					truncatedBy: "bytes",
+					partialLine: true,
+					totalLines: line + 1,
+					totalBytes: markerBytes,
+					outputBytes: DEFAULT_MAX_BYTES,
+					outputLines: 1,
+					shownRange: { start: line, end: line },
+				});
+				expect(truncation.outputLines).toBe(bufferedTruncation.outputLines);
+				expect(truncation.shownRange).toEqual(bufferedTruncation.shownRange);
+				expect(bufferedOutput).toContain("[REDACTED:PRIVATE_KEY]");
+				expect(bufferedOutput).toContain(`) of ${line + 1}`);
+				expect(bufferedOutput.match(/\) of \d+/g)).toHaveLength(1);
+				expect(bufferedOutput).not.toContain("file not scanned to EOF");
 				expect(output).toContain(`[Showing line ${line} (partial,`);
 			} else {
 				expect(output).toBe("[REDACTED:PRIVATE_KEY]");
@@ -568,6 +608,21 @@ describe("read tool raw range exactness", () => {
 			);
 			expect(output).toBe(expected);
 		}
+	});
+
+	it("keeps exact totals and the notice format for a complete streamed read", async () => {
+		const streamedFile = path.join(testDir, "streamed-complete-read.txt");
+		const lines = ["x".repeat(4 * 1024 * 1024 + 1), ...Array.from({ length: 320 }, (_, index) => `line-${index + 1}`)];
+		await Bun.write(streamedFile, lines.join("\n"));
+		const read = wrapToolWithMetaNotice(tool);
+		const result = await read.execute("streamed-complete-read", { path: `${streamedFile}:raw:2-` });
+		const output = getTextOutput(result);
+		const truncation = result.details?.meta?.truncation;
+		expect(truncation).toBeDefined();
+		if (!truncation) throw new Error("expected streamed line-limit metadata");
+		expect(truncation.totalLines).toBe(lines.length);
+		expect(output).toEndWith(`\n\n[${formatTruncationMetaNotice(truncation)}]`);
+		expect(formatTruncationMetaNotice(truncation)).toContain(`of ${lines.length}`);
 	});
 	it("masks private-key ranges across streamed pages without carrying state between reads", async () => {
 		const dash = "-".repeat(5);

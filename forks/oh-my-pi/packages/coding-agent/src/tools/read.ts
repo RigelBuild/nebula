@@ -3388,12 +3388,13 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 					// ~50 KB shown on screen.
 					const previewBytes = firstLineExceedsLimit ? (firstLinePreview?.bytes ?? 0) : 0;
 
-					const truncation: TruncationResult | undefined = reachedEof
+					const truncation: TruncationResult | undefined = reachedEof || firstLineExceedsLimit
 						? {
 								content: selectedContent,
-								truncated: wasTruncated,
+								truncated: firstLineExceedsLimit || wasTruncated,
 								truncatedBy: stoppedByByteLimit ? "bytes" : wasTruncated ? "lines" : undefined,
-								totalLines: totalSelectedLines,
+								// The non-EOF partial-line placeholder total is not exposed in metadata.
+								totalLines: reachedEof ? totalSelectedLines : 0,
 								totalBytes: firstLineExceedsLimit ? (firstLineByteLength ?? previewBytes) : selectedBytes,
 								outputLines: firstLineExceedsLimit ? (previewBytes > 0 ? 1 : 0) : collectedLines.length,
 								outputBytes: firstLineExceedsLimit ? previewBytes : collectedBytes,
@@ -3509,23 +3510,17 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						}
 						sourcePath = renderAbsolutePath;
 						if (truncation) {
-							details = { truncation: toReadTruncationStats(truncation) };
+							details = reachedEof ? { truncation: toReadTruncationStats(truncation) } : {};
 							truncationInfo = {
 								result: truncation,
 								options: {
 									direction: "head",
 									startLine: startLineDisplay,
-									totalFileLines,
+									totalFileLines: reachedEof ? totalFileLines : undefined,
+									unknownTotalLines: !reachedEof,
 									maxBytes: maxBytesForRead,
 								},
 							};
-						} else {
-							outputText += shouldAddHashLines
-								? "\n\n[File not scanned to EOF]"
-								: `\n\n[Showing line ${startLineDisplay} (partial, ${formatBytes(
-										snippet.bytes,
-									)} of ${formatBytes(firstLineBytes)}); file not scanned to EOF]`;
-							details = {};
 						}
 					} else if (!reachedEof) {
 						const nextOffset = startLine + userLimitedLines + 1;

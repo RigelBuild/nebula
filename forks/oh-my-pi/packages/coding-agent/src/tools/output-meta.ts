@@ -66,6 +66,8 @@ export interface TruncationMetaInput {
 	direction: "head" | "tail" | "middle";
 	startLine?: number;
 	totalFileLines?: number;
+	/** The partial line was read without scanning the file to EOF. */
+	unknownTotalLines?: boolean;
 	artifactId?: string;
 	/** Byte budget that stopped the read, when truncation is byte-limited. */
 	maxBytes?: number;
@@ -121,10 +123,11 @@ export class OutputMetaBuilder {
 			// The window collected no complete line; the body is a byte-capped
 			// preview of one oversized line. Describe that partial line instead of
 			// deriving an empty range that renders "Showing 0 of N lines".
+			const totalLines = options.unknownTotalLines ? undefined : effectiveTotalLines;
 			this.#meta.truncation = {
 				direction,
 				truncatedBy: "bytes",
-				totalLines: effectiveTotalLines,
+				...(totalLines === undefined ? {} : { totalLines }),
 				totalBytes: result.totalBytes,
 				outputLines,
 				outputBytes,

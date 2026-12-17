@@ -2923,7 +2923,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						nextOffset?: number | null;
 						maxBytes?: number;
 					};
-			}
+			  }
 			| undefined;
 
 		if (isVideoPath(absolutePath)) {
@@ -3389,20 +3389,21 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 					// ~50 KB shown on screen.
 					const previewBytes = firstLineExceedsLimit ? (firstLinePreview?.bytes ?? 0) : 0;
 
-					const truncation: TruncationResult | undefined = reachedEof || firstLineExceedsLimit
-						? {
-								content: selectedContent,
-								truncated: firstLineExceedsLimit || wasTruncated,
-								truncatedBy: stoppedByByteLimit ? "bytes" : wasTruncated ? "lines" : undefined,
-								// The non-EOF partial-line placeholder total is not exposed in metadata.
-								totalLines: reachedEof ? totalSelectedLines : 0,
-								totalBytes: firstLineExceedsLimit ? (firstLineByteLength ?? previewBytes) : selectedBytes,
-								outputLines: firstLineExceedsLimit ? (previewBytes > 0 ? 1 : 0) : collectedLines.length,
-								outputBytes: firstLineExceedsLimit ? previewBytes : collectedBytes,
-								lastLinePartial: false,
-								firstLineExceedsLimit,
-							}
-						: undefined;
+					const truncation: TruncationResult | undefined =
+						reachedEof || firstLineExceedsLimit
+							? {
+									content: selectedContent,
+									truncated: firstLineExceedsLimit || wasTruncated,
+									truncatedBy: stoppedByByteLimit ? "bytes" : wasTruncated ? "lines" : undefined,
+									// The non-EOF partial-line placeholder total is not exposed in metadata.
+									totalLines: reachedEof ? totalSelectedLines : 0,
+									totalBytes: firstLineExceedsLimit ? (firstLineByteLength ?? previewBytes) : selectedBytes,
+									outputLines: firstLineExceedsLimit ? (previewBytes > 0 ? 1 : 0) : collectedLines.length,
+									outputBytes: firstLineExceedsLimit ? previewBytes : collectedBytes,
+									lastLinePartial: false,
+									firstLineExceedsLimit,
+								}
+							: undefined;
 
 					const shouldAddHashLines = !rawSelector && displayMode.hashLines;
 					const shouldAddLineNumbers = rawSelector ? false : shouldAddHashLines ? false : displayMode.lineNumbers;

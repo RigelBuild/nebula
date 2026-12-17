@@ -2919,6 +2919,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						direction: "head";
 						startLine?: number;
 						totalFileLines?: number;
+						unknownTotalLines?: boolean;
 						nextOffset?: number | null;
 						maxBytes?: number;
 					};

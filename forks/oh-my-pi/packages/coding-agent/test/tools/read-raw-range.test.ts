@@ -556,11 +556,21 @@ describe("read tool raw range exactness", () => {
 				const label = line === 4 ? otherLabel : beginLabel;
 				const markerBytes = Buffer.byteLength(marker("END", label));
 				expect(truncation.totalBytes).toBe(markerBytes);
-				expect(Object.hasOwn(truncation, "totalLines")).toBe(false);
 				const notice = formatTruncationMetaNotice(truncation);
 				expect(notice).toContain("(partial,");
-				expect(notice).not.toContain(`) of `);
-				expect(output.match(/file not scanned to EOF/g)).toHaveLength(1);
+				if (line === 4) {
+					expect(Object.hasOwn(truncation, "totalLines")).toBe(false);
+					expect(notice).not.toContain(`) of `);
+					expect(output.match(/file not scanned to EOF/g)).toHaveLength(1);
+				} else {
+					expect(truncation).toMatchObject({
+						totalLines: 9,
+						outputLines: 1,
+						shownRange: { start: 8, end: 8 },
+					});
+					expect(notice).toContain(") of 9");
+					expect(output).not.toContain("file not scanned to EOF");
+				}
 				expect(output).toContain(`[${notice}]`);
 
 				const bufferedPath = path.join(testDir, `buffered-long-label-${line}.txt`);
@@ -613,6 +623,7 @@ describe("read tool raw range exactness", () => {
 	it("keeps exact totals and the notice format for a complete streamed read", async () => {
 		const streamedFile = path.join(testDir, "streamed-complete-read.txt");
 		const lines = Array.from({ length: 320 }, (_, index) => `line-${index + 1}`);
+		const totalLines = lines.length + 1;
 		await Bun.write(streamedFile, `${"x".repeat(4 * 1024 * 1024 + 1)}\n${lines.join("\n")}`);
 		const read = wrapToolWithMetaNotice(tool);
 		const result = await read.execute("streamed-complete-read", { path: `${streamedFile}:raw:2-` });
@@ -620,9 +631,11 @@ describe("read tool raw range exactness", () => {
 		const truncation = result.details?.meta?.truncation;
 		expect(truncation).toBeDefined();
 		if (!truncation) throw new Error("expected streamed line-limit metadata");
-		expect(truncation.totalLines).toBe(lines.length);
-		expect(output).toEndWith(`\n\n[${formatTruncationMetaNotice(truncation)}]`);
-		expect(formatTruncationMetaNotice(truncation)).toContain(`of ${lines.length}`);
+		expect(truncation.totalLines).toBe(totalLines);
+		const notice = formatTruncationMetaNotice(truncation);
+		expect(output).toEndWith(`\n\n[${notice}]`);
+		expect(notice).toContain(`of ${totalLines}`);
+		expect(output).not.toContain("file not scanned to EOF");
 	});
 	it("masks private-key ranges across streamed pages without carrying state between reads", async () => {
 		const dash = "-".repeat(5);

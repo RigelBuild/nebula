@@ -2923,7 +2923,7 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails> {
 						nextOffset?: number | null;
 						maxBytes?: number;
 					};
-			  }
+			}
 			| undefined;
 
 		if (isVideoPath(absolutePath)) {

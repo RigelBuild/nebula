@@ -167,6 +167,7 @@ const status = async (): Promise<Record<string, unknown>> => JSON.parse(await te
 const initial = await status();
 check("the real MCP route reports the MeshAgent's live connected=true state", initial.connected === true, initial);
 check("the first status has no synthesized lastDrainedAt", !("lastDrainedAt" in initial), initial);
+check("a session that has evicted nothing reports no ambientEvictions", !("ambientEvictions" in initial), initial);
 check("the status route reports the live buffered count before the drain", initial.bufferedCount === 2, initial);
 check("the status route counts only automatic deliveries before the drain", initial.automaticCount === 1, initial);
 check(
@@ -348,9 +349,10 @@ check(
   await wedgedAgent.stop().catch(() => {});
 }
 
+
 await Promise.all([client.close(), server.close()]);
 
-const EXPECTED_CELLS = 26;
+const EXPECTED_CELLS = 27;
 const ran = pass + fail;
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: ${pass} passed, ${fail} failed`);
 console.log(`SUITE COMPLETE: ${ran} cells`);

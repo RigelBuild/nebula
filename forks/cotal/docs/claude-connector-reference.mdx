@@ -501,13 +501,15 @@ That matters most on the path where it is easiest to lose mail: reconnecting bri
 replay with it, so the largest payload and the least expendable message arrive in the same read.
 
 The local inbox is bounded. On pathological overflow it evicts pull-only items first, then other
-channel traffic, and a direct message or role request only when the whole buffer is directed mail.
-It never evicts a message the connector is handing to the session or a turn is still carrying.
-An evicted channel item is acknowledged. An evicted direct message or role request never is, and
-the broker redelivers it after the ack wait until a redelivery finds room. A direct message stays
-pending on the session's DM durable, where `cotal deliver pending <name>` counts it. A role request
-stays on its role's shared queue, which that command does not read. A full inbox therefore delays
-directed mail until the session drains it.
+channel traffic. An evicted ambient channel message is recorded in `ambientEvictions` before it is
+acknowledged; `cotal_connection_status` reports per-channel counts and the oldest and newest
+evicted-message timestamps, with counts capped at 200 per channel. This ambient-message path does not
+acknowledge or drop DMs or anycast. If the entire buffer is directed mail, local copies of direct
+messages or role requests may still be evicted; they remain unacknowledged for broker redelivery
+until a redelivery finds room. It never evicts a message the connector is handing to the session or a
+turn is still carrying. A direct message stays pending on the session's DM durable, where
+`cotal deliver pending <name>` counts it. A role request stays on its role's shared queue, which that
+command does not read. A full inbox therefore delays directed mail until the session drains it.
 If the bounded live/durable classification guard also fills, the connector fails closed:
 otherwise-normal ambient becomes pull-only until restart. Muted hard-drop and normal focus recall
 still take precedence. Focus also keeps a bounded exclusion list so mode toggles cannot recall

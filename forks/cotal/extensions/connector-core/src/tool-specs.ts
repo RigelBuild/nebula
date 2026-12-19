@@ -871,7 +871,10 @@ export function cotalToolSpecs(
         "`lastConnectionIssue` on a stopped session, where it is a post-mortem rather than a live " +
         "problem. Also reports how many automatic (connector-managed) deliveries are still queued, " +
         "the local receive time of the oldest of those, and how long that queue has gone without " +
-        "committing anything, so a seat that cannot be steered can say so. Read-only and local: it " +
+        "committing anything, so a seat that cannot be steered can say so. `ambientEvictions` lists, per " +
+        "channel, the channel messages the full inbox dropped and acknowledged unread, so they will not " +
+        "come back: each channel's count stops at 200 with `countCapped` once more were lost, and its " +
+        "oldest and newest sender timestamps remain available. Direct messages are never dropped this way. Read-only and local: it " +
         "reads this session's MeshAgent directly and does not call the manager or the broker.",
       run(agent) {
         const state = agent.connectionState;
@@ -914,6 +917,16 @@ export function cotalToolSpecs(
         // `lastAutomaticDrainedAt` and a frozen `lastAutomaticHeadDrainedAt`, and reporting only the
         // first describes that seat as busy and healthy while its oldest messages never arrive.
         const lastHeadAt = agent.lastAutomaticHeadDrainedAt;
+        const evictions = agent.ambientEvictionReport();
+        const iso = (e: { oldestMessageAt: number; newestMessageAt: number }) => ({
+          oldestMessageAt: new Date(e.oldestMessageAt).toISOString(),
+          newestMessageAt: new Date(e.newestMessageAt).toISOString(),
+        });
+        const evictionField = evictions === undefined ? {} : {
+          ambientEvictions: {
+            channels: evictions.channels.map((e) => ({ channel: e.channel, count: e.count, countCapped: e.countCapped, ...iso(e) })),
+          },
+        };
         return ok(
           JSON.stringify(
             {
@@ -936,6 +949,7 @@ export function cotalToolSpecs(
               ...(lastHeadAt !== undefined ? { lastAutomaticHeadDrainedAt: new Date(lastHeadAt).toISOString() } : {}),
               ...(oldestAutomaticAt !== undefined ? { oldestAutomaticAt: new Date(oldestAutomaticAt).toISOString() } : {}),
               ...(stalledForMs !== undefined ? { automaticQueueStalledForMs: stalledForMs } : {}),
+              ...evictionField,
             },
             null,
             2,

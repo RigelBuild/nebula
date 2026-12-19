@@ -194,6 +194,24 @@ export interface InboxSnapshot {
   items: InboxItem[];
 }
 
+/** Channel messages the overflow valve acked without handing them to the session. Acked means the
+ *  broker will not redeliver them, so this record is the only trace of the loss. */
+export interface AmbientEviction {
+  /** How many were evicted, saturating at {@link MAX_INBOX}. */
+  count: number;
+  /** More were evicted than {@link count} can show. */
+  countCapped: boolean;
+  /** Sender timestamps of the oldest and newest evicted messages. A live copy carries no stream
+   *  sequence, so the sender stamp is the one position every evicted copy has. */
+  oldestMessageAt: number;
+  newestMessageAt: number;
+}
+
+/** Every acked overflow eviction of channel traffic this session has recorded, with one row per channel. */
+export interface AmbientEvictionReport {
+  channels: Array<{ channel: string } & AmbientEviction>;
+}
+
 /** Reply correlation for outgoing messages (SPEC §5): `contextId` is the asker's conversation id,
  *  `replyTo` the id of the message being answered. */
 export interface Correlation {
@@ -507,6 +525,8 @@ export class MeshAgent extends EventEmitter {
    *  permanently degrades unknown ambient to pull-only for this session rather than risk a late
    *  live/durable copy changing from quiet to automatic. */
   private evictedClassifications = new Map<string, { pullOnly: boolean; channel: string }>();
+  /** Acked overflow evictions of channel traffic, by channel. See {@link recordAmbientEviction}. */
+  private ambientEvictions = new Map<string, AmbientEviction>();
   /** Surfaced to the host but not yet committed or abandoned, counted per holding frame because
    *  frames overlap. See {@link holdInFlight}. */
   private inFlightIds = new Map<string, number>();
@@ -1362,6 +1382,8 @@ export class MeshAgent extends EventEmitter {
         // it instead, as a per-id eviction count once did (#807), acked a message the sender had
         // seen stored and the live recipient never read, with one stderr line as the only trace:
         // a seat whose turn ran long lost its oldest DMs exactly that way (#2215).
+        // Record the loss before the ack makes it final: once acked, nothing else knows it happened.
+        if (!sacrificingDirected) this.recordAmbientEviction(evicted.item);
         if (!sacrificingDirected) evicted.ack();
       }
     }
@@ -1378,6 +1400,20 @@ export class MeshAgent extends EventEmitter {
       return;
     }
     this.evictedClassifications.set(p.item.id, { pullOnly: p.pullOnly, channel: p.item.channel });
+  }
+
+  /** Count one acked channel eviction against its channel. Every field is bounded. */
+  private recordAmbientEviction(item: InboxItem): void {
+    const channel = item.channel ?? "";
+    let entry = this.ambientEvictions.get(channel);
+    if (!entry) {
+      entry = { count: 0, countCapped: false, oldestMessageAt: item.ts, newestMessageAt: item.ts };
+      this.ambientEvictions.set(channel, entry);
+    }
+    if (entry.count < MAX_INBOX) entry.count++;
+    else entry.countCapped = true;
+    if (item.ts < entry.oldestMessageAt) entry.oldestMessageAt = item.ts;
+    if (item.ts > entry.newestMessageAt) entry.newestMessageAt = item.ts;
   }
 
   private excludeFromFocus(item: InboxItem): void {
@@ -1756,6 +1792,14 @@ export class MeshAgent extends EventEmitter {
       if (oldest === undefined || pending.receivedAt < oldest) oldest = pending.receivedAt;
     }
     return oldest;
+  }
+
+  /** Acked overflow evictions of channel traffic, or undefined when there have been none. */
+  ambientEvictionReport(): AmbientEvictionReport | undefined {
+    if (this.ambientEvictions.size === 0) return undefined;
+    return {
+      channels: [...this.ambientEvictions].map(([channel, e]) => ({ channel, ...e })),
+    };
   }
 
   /**

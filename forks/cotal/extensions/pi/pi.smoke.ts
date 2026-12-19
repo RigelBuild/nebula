@@ -1494,6 +1494,41 @@ const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve)
   ok(driver.state !== "held", "an external onAgentStart releases the spent state exactly as it releases a plain hold");
 }
 
+// Session shutdown cancels a lost-steer poll before Pi invalidates its captured context.
+{
+  const mesh = new FakeMesh();
+  mesh.items = [item("shutdown-watch")];
+  const host = new FakeHost();
+  const ctx = context();
+  const driver = new PiDriver(mesh as unknown as MeshAgent, 20);
+  driver.bind(host);
+  const nativeClearTimeout = globalThis.clearTimeout;
+  let clearedTimeouts = 0;
+  globalThis.clearTimeout = (timer: Parameters<typeof clearTimeout>[0]): void => {
+    clearedTimeouts++;
+    nativeClearTimeout(timer);
+  };
+  try {
+    driver.onSessionStart(ctx);
+    driver.onAgentStart(ctx);
+    driver.onAgentEnd([{ role: "assistant", stopReason: "stop" }], ctx);
+    const clearsBeforeShutdown = clearedTimeouts;
+    driver.onSessionShutdown();
+    ok(clearedTimeouts === clearsBeforeShutdown + 1,
+      "session shutdown cancels the outstanding lost-steer context poll");
+    let polledAfterShutdown = false;
+    ctx.isIdle = () => {
+      polledAfterShutdown = true;
+      throw new Error("disposed Pi context was polled");
+    };
+    await delay(150);
+    ok(!polledAfterShutdown, "a disposed session context is not polled after shutdown");
+  } finally {
+    globalThis.clearTimeout = nativeClearTimeout;
+    await driver.quit();
+  }
+}
+
 // Managed shutdown is absorbing even when Pi reports late lifecycle events.
 {
   const mesh = new FakeMesh();

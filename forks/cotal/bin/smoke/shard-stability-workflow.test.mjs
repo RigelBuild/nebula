@@ -28,19 +28,19 @@ const run = (baseWorkflow, headWorkflow, headRegistry = registry) => {
     { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const write = (path, value) => writeFileSync(join(root, path), value);
   try {
-    mkdirSync(join(root, '.github/workflows'), { recursive: true });
-    mkdirSync(join(root, 'bin/smoke/ci-suites.d'), { recursive: true });
-    write('.github/workflows/ci.yml', baseWorkflow);
-    write('bin/smoke/verify-shard-inputs.sh', verifier);
-    write('bin/smoke/ci-suites.txt', registry);
-    write('bin/smoke/ci-suite-costs.json', '{"count":4,"suites":{}}\n');
+    mkdirSync(join(root, 'forks/cotal/.github/workflows'), { recursive: true });
+    mkdirSync(join(root, 'forks/cotal/bin/smoke/ci-suites.d'), { recursive: true });
+    write('forks/cotal/.github/workflows/ci.yml', baseWorkflow);
+    write('forks/cotal/bin/smoke/verify-shard-inputs.sh', verifier);
+    write('forks/cotal/bin/smoke/ci-suites.txt', registry);
+    write('forks/cotal/bin/smoke/ci-suite-costs.json', '{"count":4,"suites":{}}\n');
     git('init', '-q');
     git('add', '.');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Topology control',
       '-c', 'user.email=topology-control@example.invalid', 'commit', '-qm', 'test: base topology');
     const base = git('rev-parse', 'HEAD');
-    write('.github/workflows/ci.yml', headWorkflow);
-    write('bin/smoke/ci-suites.txt', headRegistry);
+    write('forks/cotal/.github/workflows/ci.yml', headWorkflow);
+    write('forks/cotal/bin/smoke/ci-suites.txt', headRegistry);
     git('add', '.');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Topology control',
       '-c', 'user.email=topology-control@example.invalid', 'commit', '--allow-empty', '-qm', 'test: head topology');

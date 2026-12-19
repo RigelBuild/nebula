@@ -322,10 +322,10 @@ const proto = MeshAgent.prototype as unknown as {
     check("1229:h dm passes through the attributed ack sequence", ack.seq === 7, ack);
   }
 
-  // (i) M3 proof: recipientStatusAtSend reflects the roster snapshot at send for both an offline
-  //     and an idle card, the ack sequence passes through, and the cotal_dm tool text says where the
-  //     DM went for both.
-  for (const status of ["offline", "idle"] as const) {
+  // (i) The roster snapshot supplies presence, while the broker ack confirms only publication.
+  const noReceiptClaim = (text: string): boolean =>
+    !/\bSent to\b|\bdelivered\b|\breceived\b|\b(?:otto|foreman|recipient|peer)\s+(?:has\s+)?read\b|\b(?:read|received)\s+(?:the\s+)?(?:DM|message)\b|\b(?:DM|message)\s+(?:was|has been)\s+(?:read|received|delivered)\b/i.test(text);
+  for (const status of ["offline", "idle", "working", "waiting"] as const) {
     const peerCard = { card: { id: "OTTOID0000000000000000000000000000000000000", name: "otto", role: "worker" }, status };
     const agent = agentOverEp({
       card: { id: "ALICEID0000000000000000000000000000000000000", name: "alice" },
@@ -346,17 +346,23 @@ const proto = MeshAgent.prototype as unknown as {
     const dmTool = specsDm.find((s) => s.name === "cotal_dm")!;
     (agent as unknown as { dm: MeshAgentType["dm"] }).dm = async () => dmResult;
     const dmText = await Promise.resolve(dmTool.run(agent, cfgDm, { to: "otto", text: "x" }));
-    // #5490: where the DM went, who can't read it, and when the channel is the better place.
     check(
-      `1229:i cotal_dm text for a ${status} recipient says where it went and points shared facts at the channel`,
-      dmText.text.startsWith("Sent to otto.") &&
+      `1229:i cotal_dm reports publication for a ${status} recipient and points shared facts at the channel`,
+      dmText.text.startsWith("Published a DM for otto.") &&
         dmText.text.endsWith("Other agents can't read it. If others could use it, post it on the task's channel."),
       dmText.text,
     );
-    // Only an offline recipient gets the notice of what happens to the stored DM.
-    const notice = "otto is offline: the DM is delivered when otto reconnects, and a new agent spawned as otto does not receive it.";
+    check(`1229:i cotal_dm for a ${status} recipient makes no delivery or read claim`, noReceiptClaim(dmText.text), dmText.text);
+    if (status === "working" || status === "waiting") {
+      check(
+        `1229:i cotal_dm warns delivery is unconfirmed when otto is ${status}`,
+        dmText.text.includes(`The roster reports ${status}, but delivery is not confirmed.`),
+        dmText.text,
+      );
+    }
+    const notice = "otto is offline: the DM is stored until otto reconnects, and a new agent spawned as otto does not get it.";
     check(
-      `1229:i cotal_dm text for a ${status} recipient ${status === "offline" ? "says" : "does not say"} otto is offline and when the DM arrives`,
+      `1229:i cotal_dm text for a ${status} recipient ${status === "offline" ? "says" : "does not say"} otto is offline and when the DM is available`,
       status === "offline" ? dmText.text.includes(notice) : !dmText.text.includes("is offline"),
       dmText.text,
     );
@@ -399,6 +405,11 @@ const proto = MeshAgent.prototype as unknown as {
     check(
       "1229:p unchecked cotal_dm text says the presence service does not serve roster, not the manager",
       uncheckedText.text.includes("the presence service does not serve the roster command") && !uncheckedText.text.includes("this manager"),
+      uncheckedText.text,
+    );
+    check(
+      "1229:p unchecked cotal_dm warns that delivery is not confirmed and makes no receipt claim",
+      uncheckedText.text.includes("Delivery is not confirmed.") && noReceiptClaim(uncheckedText.text),
       uncheckedText.text,
     );
   }
@@ -452,6 +463,18 @@ const proto = MeshAgent.prototype as unknown as {
     );
     check("1229:l name DM reaches unicast by the last-known row's id", sent.ok && unicast.length === 1 && unicast[0]!.to === FOREMAN.card.id, sent.ok ? unicast : sent.message);
     check("1229:l name DM result says the name came from the last-known roster", sent.ok && sent.r.recipientStatusAtSend === "last-known" && sent.r.recipient.name === "foreman", sent.ok ? sent.r : sent.message);
+    if (sent.ok) {
+      const lastKnownTool = cotalToolSpecs(cfg1229, "smoke").find((s) => s.name === "cotal_dm")!;
+      (agent as unknown as { dm: MeshAgentType["dm"] }).dm = async () => sent.r;
+      const lastKnownText = await Promise.resolve(lastKnownTool.run(agent, cfg1229, { to: "foreman", text: "x" }));
+      check(
+        "1229:l last-known cotal_dm warns that delivery is unconfirmed and makes no receipt claim",
+        lastKnownText.text.includes("presence could not be read") &&
+          lastKnownText.text.includes("Delivery is not confirmed.") &&
+          noReceiptClaim(lastKnownText.text),
+        lastKnownText.text,
+      );
+    }
   }
 
   // (m) a name DM with no `roster` command and no retained row for the name: nothing else proves the

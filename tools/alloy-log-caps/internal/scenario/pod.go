@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/RigelBuild/nebula/tools/alloy-log-caps/internal/alloyrun"
 	"github.com/RigelBuild/nebula/tools/alloy-log-caps/internal/echo"
@@ -19,8 +20,12 @@ func (h *Harness) podScenario(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	replay := lines(replayText)
-	quiet := quietLines(338)
+	now := time.Now()
+	replay, err := anchoredReplay(lines(replayText), now)
+	if err != nil {
+		return err
+	}
+	quiet := quietLines(now, 338)
 	r, err := alloyrun.Run(ctx, "pod", h.PodAlloy, "stage.cri {}", stages, podStreams(replay, quiet))
 	if err != nil {
 		return err
@@ -59,12 +64,36 @@ func podFlood(replay []string, tag string) []string {
 	return out
 }
 
-func quietLines(n int) []string {
+// quietLines is a normal service's peak minute, stamped at now so older_than keeps it.
+func quietLines(now time.Time, n int) []string {
+	base := now.UTC().Format("2006-01-02T15:04:05")
 	out := make([]string, n)
 	for i := range out {
-		out[i] = fmt.Sprintf(`2026-10-15T17:00:00.%09dZ stdout F level=info msg="reconcile %d"`, i, i)
+		out[i] = fmt.Sprintf(`%s.%09dZ stdout F level=info msg="reconcile %d"`, base, i, i)
 	}
 	return out
+}
+
+// anchoredReplay moves the replay's leading stamps so its first line is at now.
+// Gaps between lines stay, so the burst keeps its shape and still passes older_than.
+func anchoredReplay(replay []string, now time.Time) ([]string, error) {
+	out := make([]string, len(replay))
+	var first time.Time
+	for i, l := range replay {
+		stamp, rest, ok := strings.Cut(l, " ")
+		if !ok {
+			return nil, fmt.Errorf("replay line %d: no leading timestamp", i)
+		}
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			return nil, fmt.Errorf("replay line %d: %w", i, err)
+		}
+		if i == 0 {
+			first = at
+		}
+		out[i] = now.Add(at.Sub(first)).UTC().Format("2006-01-02T15:04:05.000000000Z") + " " + rest
+	}
+	return out, nil
 }
 
 func (h *Harness) checkPod(r echo.Result, quiet []string) {

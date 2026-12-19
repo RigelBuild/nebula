@@ -1,3 +1,19 @@
+/*
+ * Copyright 2025 The Kubernetes Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 import chalk from 'chalk';
 import path from 'path';
 import fs from 'fs';
@@ -12,7 +28,7 @@ import {
 import { sanitizeVersion, isValidVersion } from '../utils/version.js';
 
 interface StartOptions {
-  noBranch?: boolean;
+  branch?: boolean;
 }
 
 export function startRelease(
@@ -37,15 +53,16 @@ export function startRelease(
 
   try {
     // Create branch unless --no-branch is specified
-    if (!options.noBranch) {
+    if (options.branch !== false) {
       if (branchExists(branchName)) {
-        console.log(
-          chalk.yellow(
-            `⚠️  Branch ${branchName} already exists, staying on current branch`,
-          ),
-        );
         const currentBranch = getCurrentBranch();
-        console.log(chalk.blue(`Current branch: ${currentBranch}`));
+        if (currentBranch !== branchName) {
+          throw new Error(
+            `Release branch ${branchName} already exists, but the current branch is ${currentBranch}. ` +
+              `Run 'git checkout ${branchName}' to resume, or use --no-branch to explicitly prepare the release on the current branch.`,
+          );
+        }
+        console.log(chalk.blue(`Continuing on release branch ${branchName}`));
       } else {
         console.log(
           chalk.blue(`Creating and checking out branch ${branchName}...`),
@@ -143,7 +160,7 @@ export function startRelease(
       console.log(chalk.blue(`Branch: ${branchName}`));
     }
     console.log(
-      `You can now create a tag with 'releaser tag' and publish with 'releaser publish ${version}'`,
+      `You can now create a signed tag with 'releaser tag' and publish with 'releaser publish ${version}'`,
     );
   } catch (error) {
     console.error(chalk.red('Error starting release:'));

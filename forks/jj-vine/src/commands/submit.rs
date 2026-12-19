@@ -936,8 +936,13 @@ fn warn_if_no_pre_push_hook(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("repository");
+        let check_warning = if repository.join("hk.pkl").is_file() {
+            "configured hook checks may still run"
+        } else {
+            "the push has no configured hook checks"
+        };
         output.log_message(&format!(
-            "warning: {name} has no executable Git pre-push hook; configured hook checks may still run"
+            "warning: {name} has no executable Git pre-push hook; {check_warning}"
         ));
     }
 }
@@ -948,8 +953,9 @@ mod hook_warning_tests {
     use crate::{output::BufferedOutput, tests::TestRepo};
 
     #[test]
-    fn warns_when_no_executable_git_hook_is_found() {
+    fn warns_without_claiming_configured_checks_when_no_hk_config_exists() {
         let repo = TestRepo::new();
+        assert!(!repo.path.join("hk.pkl").exists());
         let hooks_path = repo.path.join(".git/hooks");
         std::fs::create_dir_all(&hooks_path).expect("git hooks directory");
         let output = BufferedOutput::new();
@@ -958,7 +964,8 @@ mod hook_warning_tests {
 
         let warning = output.get_buffer();
         assert!(warning.contains("has no executable Git pre-push hook"));
-        assert!(warning.contains("configured hook checks may still run"));
+        assert!(warning.contains("the push has no configured hook checks"));
+        assert!(!warning.contains("configured hook checks may still run"));
         assert!(!warning.contains("nothing checks this push"));
     }
 
@@ -1028,7 +1035,7 @@ mod hook_warning_tests {
     }
 
     #[test]
-    fn hk_config_alone_does_not_claim_nothing_checks_the_push() {
+    fn hk_config_allows_configured_hook_checks_to_be_possible() {
         let repo = TestRepo::new();
         std::fs::write(repo.path.join("hk.pkl"), "// no installed hook").expect("hk config");
         let output = BufferedOutput::new();
@@ -1036,6 +1043,7 @@ mod hook_warning_tests {
         let warning = output.get_buffer();
         assert!(warning.contains("has no executable Git pre-push hook"));
         assert!(warning.contains("configured hook checks may still run"));
+        assert!(!warning.contains("the push has no configured hook checks"));
         assert!(!warning.contains("nothing checks this push"));
     }
 }

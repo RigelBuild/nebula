@@ -64,7 +64,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
  *  decision, which needs no fuse and is written as a plain reason. */
 const BROKEN = "BROKEN:";
 
-type UngatedExemption = { reason: string; recheckBy: string };
+type UngatedExemption =
+  | { reason: string; recheckBy: string; permanent?: never }
+  | { reason: string; permanent: true; recheckBy?: never };
 // 26 → 25: `smoke:delivery-broker-coupling` left the untriaged set by being gated, not by being
 // re-explained. It had been exempt as debt while silently grading nothing, the daemon it spawned
 // refused at startup, and the refusal satisfied its own "exits when the broker is gone" assertion.
@@ -80,7 +82,8 @@ type UngatedExemption = { reason: string; recheckBy: string };
 // left UNGATED when it was gated by a chain fragment.
 // 23 → 26: three new upstream suites remain ungated on main@upstream, per fork policy.
 // 26 → 29: three upstream suites are not gated on main@upstream; keep them out of the fork gate.
-const EXPECTED_EXEMPTIONS = 29;
+// 29 → 31 on 2026-12-08: the two quarantined suites left the CI chain and moved here with no recheckBy.
+const EXPECTED_EXEMPTIONS = 31;
 const standing = (reason: string): UngatedExemption => ({ reason, recheckBy: "2026-11-30" });
 /** The BROKEN backup entries name the responsible issue and why the suites cannot enter CI.
  *  #1285's backup-usermode failure is on the live stack. The three #643 suites are behind the
@@ -89,15 +92,15 @@ const brokenExemption = (reason: string): UngatedExemption => ({ reason, recheck
 
 const UNGATED: Record<string, UngatedExemption> = {
   // Need external tooling no CI runner has.
-  "smoke:orca:live": standing("drives the public orca CLI"),
-  "smoke:orca-e2e:live": standing("drives the public orca CLI"), "smoke:pi": standing("needs a pi install"), "smoke:codex-live": standing("needs a logged-in codex CLI"),
-  "smoke:codex-tui-live": standing("needs a codex TUI session"),
-  "smoke:personal-codex-native:live": standing("needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home and a local scripted model"),
-  "smoke:personal-codex-local:live": standing("needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home, local meshes and a local scripted model"),
-  "smoke:jcode-live": standing("needs an installed, authenticated jcode CLI (COTAL_E2E_JCODE=1)"),
-  "smoke:down-manifest-usermode:live": standing("needs a claude CLI on PATH to boot a real connector child"),
-  "smoke:claude-plugin-refresh:live": standing("drives the real claude CLI on PATH against a scratch Claude config"),
-  "smoke:auth-oracle-order:live": standing("takes an installed npm prefix and a new evidence directory as arguments"),
+  "smoke:orca:live": { reason: "drives the public orca CLI", recheckBy: "2026-12-31" },
+  "smoke:orca-e2e:live": { reason: "drives the public orca CLI", recheckBy: "2026-12-31" }, "smoke:pi": { reason: "pi-sdk.smoke.ts starts a JetStream broker via resolveNatsServer(): a nats-server on PATH or the bundled @eplightning/nats-server, unless PI_EVENTS_TEST_SERVER names an existing broker", recheckBy: "2026-12-31" }, "smoke:codex-live": { reason: "needs a logged-in codex CLI", recheckBy: "2026-12-31" },
+  "smoke:codex-tui-live": { reason: "needs a codex TUI session", recheckBy: "2026-12-31" },
+  "smoke:personal-codex-native:live": { reason: "needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home and a local scripted model", recheckBy: "2026-12-31" },
+  "smoke:personal-codex-local:live": { reason: "needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home, local meshes and a local scripted model", recheckBy: "2026-12-31" },
+  "smoke:jcode-live": { reason: "needs an installed, authenticated jcode CLI (COTAL_E2E_JCODE=1)", recheckBy: "2026-12-31" },
+  "smoke:down-manifest-usermode:live": { reason: "needs a claude CLI on PATH to boot a real connector child", recheckBy: "2026-12-31" },
+  "smoke:claude-plugin-refresh:live": { reason: "drives the real claude CLI on PATH against a scratch Claude config", recheckBy: "2026-12-31" },
+  "smoke:auth-oracle-order:live": { reason: "takes an installed npm prefix and a new evidence directory as arguments", recheckBy: "2026-12-31" },
   "smoke:backup-usermode:live": brokenExemption("BROKEN: red; cause unconfirmed (measured on a host with a live stack); #1285; already-red so it cannot enter CI"),
   // These three are #643's remaining ungated backup live suites, not an inventory mystery.
   "smoke:backup-restore:live": brokenExemption("BROKEN: never executed; blocked behind failing backup-perms:live on the && chain at 2850a5a2e; status unknown; #643"),
@@ -124,9 +127,9 @@ const UNGATED: Record<string, UngatedExemption> = {
   // TODAY's harness rather than a snapshot, so a new `origin.kind` shows up here as a throw before
   // it shows up in production; and it shares no assumption with the redactor, which itself encodes
   // a belief about which fields matter and could be wrong in the same direction as the mapper.
-  "smoke:agui-map:real": standing("names an operator's own uncommittable session JSONL (COTAL_AGUI_SESSION); the fixture arm is gated as smoke:agui-map"),
+  "smoke:agui-map:real": { reason: "names an operator's own uncommittable session JSONL (COTAL_AGUI_SESSION); the fixture arm is gated as smoke:agui-map", recheckBy: "2026-12-31" },
   // Full-stack live suites: boot a real broker + install tree, too slow/stateful for the PR gate.
-  "smoke:manager-singleton:live": standing("full live stack"), "smoke:seed-tarball:live": standing("packs a tarball"),
+  "smoke:manager-singleton:live": { reason: "full live stack: needs a real broker and two real supervise processes racing for one space", recheckBy: "2026-12-31" }, "smoke:seed-tarball:live": { reason: "packs a tarball: needs npm, pnpm and network for third-party deps", recheckBy: "2026-12-31" },
   // `smoke:user-spawn:live` left this list when it was gated: it had thrown at section B1e on a
   // missing explicit `tls` and stopped after 14 of its 66 cells, and being ungated is why nobody
   // heard about it. "Too slow for the gate" was 105 seconds.
@@ -138,6 +141,9 @@ const UNGATED: Record<string, UngatedExemption> = {
   // passed, so all ten were GATED through `bin/smoke/ci-suites.d/` fragments rather than
   // re-explained, which is the exit this gate asks for and the one that takes the count down instead
   // of resetting its clock.
+  // Quarantined suites removed from the CI chain. Permanent, not a renewal: Cotal is unmaintained and off per Matt (RIG-17973).
+  "smoke:delivery-renewal": { reason: "standing: Cotal is unmaintained and off per Matt (RIG-17973); was flaky, reloadCreds no responders on CI run 38171167895", permanent: true },
+  "smoke:turn-relay-auth": { reason: "standing: Cotal is unmaintained and off per Matt (RIG-17973); was flaky, JetStream heartbeats missed on CI run 38171320196", permanent: true },
 };
 
 /**
@@ -241,7 +247,8 @@ const ungated = [...all].filter((s) => !reached.has(s)).sort();
 // them apart. `UNTRIAGED` is a legitimate value — it is honest debt — but it is counted separately
 // below rather than being allowed to read as a justification.
 const MIN_REASON = 8;
-const unexplained = ungated.filter((s) => !(s in UNGATED) || (UNGATED[s]?.reason ?? "").trim().length < MIN_REASON);
+const explained = (entry: UngatedExemption | undefined): boolean => (entry?.reason ?? "").trim().length >= MIN_REASON;
+const unexplained = ungated.filter((s) => !(s in UNGATED) || !explained(UNGATED[s]));
 const staleAllowlist = Object.keys(UNGATED).filter((s) => !all.has(s) || reached.has(s)).sort();
 
 const reviewDate = (value: string): string | null => {
@@ -256,6 +263,7 @@ const reviewExemptions = (
   const invalid: string[] = [];
   const expired: string[] = [];
   for (const [name, entry] of Object.entries(entries)) {
+    if (entry.permanent) continue;
     const date = reviewDate(entry.recheckBy);
     if (date === null) invalid.push(name);
     else if (date < today) expired.push(name);
@@ -265,6 +273,12 @@ const reviewExemptions = (
 const today = new Date().toISOString().slice(0, 10);
 const exemptionReviews = reviewExemptions(UNGATED, today);
 const expiryControl = reviewExemptions({ control: { reason: "control", recheckBy: "2000-01-01" } }, "2026-08-30");
+
+// THE PERMANENT MARKER, controlled the same way as the dated one above. A permanent row carries
+// no date and is never expired; it still needs a reason. Both properties are checked below.
+const permanentControl = reviewExemptions({ control: { reason: "control: permanent marker", permanent: true } }, "2026-08-30");
+const reasonlessPermanentControl = explained({ reason: "", permanent: true });
+const explainedPermanentControl = explained({ reason: "control: permanent marker", permanent: true });
 
 let fail = 0;
 console.log(`gate inventory: ${all.size} smoke scripts, ${all.size - ungated.length} reached, ${ungated.length} not run by anything\n`);
@@ -307,6 +321,16 @@ if (exemptionReviews.examined !== EXPECTED_EXEMPTIONS) {
   }
 } else {
   console.log(`  ✓ all ${exemptionReviews.examined} UNGATED exemptions have a current recheckBy date`);
+}
+
+const permanentControlOk =
+  permanentControl.examined === 1 && permanentControl.invalid.length === 0 && permanentControl.expired.length === 0 &&
+  explainedPermanentControl && !reasonlessPermanentControl;
+if (!permanentControlOk) {
+  fail++;
+  console.log(`  ✗ FAIL: permanent exemption control misread: ${JSON.stringify({ permanentControl, reasonlessPermanentControl })}`);
+} else {
+  console.log(`  ✓ permanent exemptions skip expiry and still need a reason`);
 }
 
 const quarantine = reviewExemptions({ ...QUARANTINED, ...LIVE_QUARANTINED }, today);

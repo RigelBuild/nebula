@@ -131,7 +131,6 @@ smoke:supervise-registered-user
 smoke:supervise-registered-user-authority
 smoke:cred-lifetime
 smoke:standing-renewal
-smoke:delivery-renewal
 smoke:signing-key-rotation
 smoke:system-account-rotation
 smoke:cutover-restart-eviction

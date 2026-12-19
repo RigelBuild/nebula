@@ -6,6 +6,7 @@ import {
 } from '@tanstack/virtual-core'
 import type {
   Range,
+  ScrollToOptions,
   VirtualItem,
   VirtualizerOptions,
 } from '@tanstack/virtual-core'
@@ -28,7 +29,7 @@ export interface WindowVirtualizerInput {
   // Starting scroll offset. Defaults to reading the live window scroll position
   // (window.scrollY, or window.scrollX when horizontal) on the client and 0 on the
   // server. Pass a number to seed a server slice at a position (pairs with initialRect).
-  initialOffset?: number | (() => number)
+  initialOffset?: number | ((instance: Virtualizer<Window, Element>) => number)
   // Window viewport size for the render-time (server / pre-mount) slice. When omitted,
   // there is no server slice.
   initialRect?: { width: number; height: number }
@@ -84,6 +85,15 @@ export interface WindowVirtualizerInput {
   ) => number
 }
 
+// A scroll command issued before the virtualizer exists (before mount, or
+// after destroy) has nothing to scroll. Its `onSettled` is still owed a call.
+export function settleUnstarted(
+  options?: Pick<ScrollToOptions, 'onSettled'>,
+): void {
+  const onSettled = options?.onSettled
+  if (onSettled) queueMicrotask(() => onSettled(false))
+}
+
 // Single source of truth for the input -> virtual-core option mapping,
 // shared by the render-time seed, onMount (construction) and onUpdate (setOptions).
 // Optional inputs are forwarded possibly-undefined on purpose: virtual-core's
@@ -111,7 +121,7 @@ export function buildOptions(
       (() =>
         typeof document !== 'undefined'
           ? input.horizontal
-            ? window.scrollX
+            ? window.scrollX * (input.isRtl ? -1 : 1)
             : window.scrollY
           : 0),
     initialRect: input.initialRect,

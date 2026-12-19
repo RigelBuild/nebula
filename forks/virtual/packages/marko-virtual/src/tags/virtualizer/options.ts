@@ -6,6 +6,7 @@ import {
 } from '@tanstack/virtual-core'
 import type {
   Range,
+  ScrollToOptions,
   VirtualItem,
   VirtualizerOptions,
 } from '@tanstack/virtual-core'
@@ -25,7 +26,7 @@ export interface VirtualizerInput {
   scrollPaddingEnd?: number
   gap?: number
   lanes?: number
-  initialOffset?: number | (() => number)
+  initialOffset?: number | ((instance: Virtualizer<Element, Element>) => number)
   // Viewport size used for the render-time (server / pre-mount) slice. When omitted,
   // virtual-core's default 0x0 rect yields an empty window (totalSize is still correct).
   initialRect?: { width: number; height: number }
@@ -79,6 +80,15 @@ export interface VirtualizerInput {
     entry: ResizeObserverEntry | undefined,
     instance: Virtualizer<Element, Element>,
   ) => number
+}
+
+// A scroll command issued before the virtualizer exists (before mount, or
+// after destroy) has nothing to scroll. Its `onSettled` is still owed a call.
+export function settleUnstarted(
+  options?: Pick<ScrollToOptions, 'onSettled'>,
+): void {
+  const onSettled = options?.onSettled
+  if (onSettled) queueMicrotask(() => onSettled(false))
 }
 
 // Single source of truth for the input -> virtual-core option mapping,

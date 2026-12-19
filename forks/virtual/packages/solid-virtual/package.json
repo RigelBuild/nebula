@@ -1,9 +1,14 @@
 {
+<<<<<<< ours
   "name": "@rigelbuild/solid-virtual",
   "version": "3.0.0-rc.0",
   "publishConfig": {
     "access": "public"
   },
+=======
+  "name": "@tanstack/solid-virtual",
+  "version": "3.13.61",
+>>>>>>> theirs
   "description": "Headless UI for virtualizing scrollable elements in Solid",
   "author": "Tanner Linsley",
   "license": "MIT",

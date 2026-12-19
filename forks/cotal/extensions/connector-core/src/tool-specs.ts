@@ -1290,17 +1290,19 @@ export function cotalToolSpecs(
           const dup = ack.duplicate ? " duplicate publication." : "";
           const unrostered = recipientStatusAtSend === "unrostered"
             ? ` ${recipient.name} has no roster row: it messaged you from a connection that never joined the roster or has left it, so the space's DM history keeps this DM under its id and it may never reach an inbox.`
-            : recipientStatusAtSend === "unchecked"
-              ? ` Presence was not checked: the presence service does not serve the roster command, so the DM was stored under ${recipient.name}'s id without knowing whether it is online.`
-              : recipientStatusAtSend === "last-known"
-                ? ` ${recipient.name} came from the last-known roster: presence could not be read, so it is unconfirmed whether ${recipient.name} is online.`
-                : "";
-          // The DM durable belongs to the recipient's lifecycle (SPEC §8): the same session gets it on
-          // reconnect, and a new spawn under that name starts after it.
-          const offline = recipientStatusAtSend === "offline"
-            ? ` ${recipient.name} is offline: the DM is delivered when ${recipient.name} reconnects, and a new agent spawned as ${recipient.name} does not receive it.`
             : "";
-          return ok(`Sent to ${recipient.name}.${unrostered}${offline} Other agents can't read it. If others could use it, post it on the task's channel.${dup}`);
+          const presence = recipientStatusAtSend === "unchecked"
+            ? ` Presence was not checked: the presence service does not serve the roster command, so the DM was stored under ${recipient.name}'s id without knowing whether it is online. Delivery is not confirmed.`
+            : recipientStatusAtSend === "last-known"
+              ? ` ${recipient.name} came from the last-known roster: presence could not be read, so it is unconfirmed whether ${recipient.name} is online. Delivery is not confirmed.`
+              : recipientStatusAtSend === "working" || recipientStatusAtSend === "waiting"
+                ? ` The roster reports ${recipientStatusAtSend}, but delivery is not confirmed.`
+                : "";
+          // A broker ack confirms publication, not delivery to the remote peer.
+          const offline = recipientStatusAtSend === "offline"
+            ? ` ${recipient.name} is offline: the DM is stored until ${recipient.name} reconnects, and a new agent spawned as ${recipient.name} does not get it.`
+            : "";
+          return ok(`Published a DM for ${recipient.name}.${unrostered}${presence}${offline} Other agents can't read it. If others could use it, post it on the task's channel.${dup}`);
         } catch (e) {
           if (e instanceof AmbiguousPeerError) {
             const who = e.candidates

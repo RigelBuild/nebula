@@ -118,6 +118,7 @@ export class PiDriver {
   private overflowRetry = false;
   private continuationAttempts = 0;
   private continuationTimer?: ReturnType<typeof setTimeout>;
+  private lostSteerTimer?: NodeJS.Timeout;
   private _state: DriverState = "idle";
   private heldReason?: string;
   private retryableErrorHold = false;
@@ -183,6 +184,10 @@ export class PiDriver {
   }
 
   onSessionShutdown(): void {
+    if (this.lostSteerTimer) {
+      clearTimeout(this.lostSteerTimer);
+      this.lostSteerTimer = undefined;
+    }
     this.context = undefined;
   }
 
@@ -691,6 +696,8 @@ export class PiDriver {
    *  at once when a fresh automatic delivery waits behind the hold, or once the batch has waited the
    *  max wait. A copy Pi drains late is deduped by receive key in onContext. */
   private watchLostSteer(): void {
+    clearTimeout(this.lostSteerTimer);
+    this.lostSteerTimer = undefined;
     // Hosts build a fresh context per event, so watch the session-bound one, not agent_end's.
     const bound = this.context;
     if (!bound) return;
@@ -699,6 +706,7 @@ export class PiDriver {
     const armedHold = this.holdSeq;
     let settledSince: number | undefined;
     const check = (): void => {
+      this.lostSteerTimer = undefined;
       if (this._state !== "held" || this.runSeq !== seq || this.context !== bound || this.holdSeq !== armedHold) return;
       // The window covers post-run work (auto-compaction) before a host drains a steer it does not count.
       const settled = bound.isIdle() && !bound.hasPendingMessages();
@@ -710,7 +718,8 @@ export class PiDriver {
         (Date.now() - settledSince >= this.lostSteerSettleMs || this.freshAutomaticWaiting())) ||
         (bound.isIdle() && Date.now() - heldAt >= this.lostSteerMaxWaitMs);
       if (!due) {
-        setTimeout(check, LOST_STEER_POLL_MS).unref?.();
+        this.lostSteerTimer = setTimeout(check, LOST_STEER_POLL_MS);
+        this.lostSteerTimer.unref?.();
         return;
       }
       this.dropBatches((batch) => !batch.confirmed);
@@ -720,7 +729,8 @@ export class PiDriver {
       this.pump(true);
       if (this._state === "idle") this.publishIdleWhenSettled(bound);
     };
-    setTimeout(check, LOST_STEER_POLL_MS).unref?.();
+    this.lostSteerTimer = setTimeout(check, LOST_STEER_POLL_MS);
+    this.lostSteerTimer.unref?.();
   }
 
   /** A wakeable automatic delivery no batch carries: new traffic the hold is keeping from the session. */

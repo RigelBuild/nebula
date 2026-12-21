@@ -104,6 +104,44 @@ async def test_heartbeat_recovery_exact_fence_and_repeat(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_heartbeat_recovery_follows_original_tip_after_compression(tmp_path, monkeypatch):
+    import time
+    from gateway.run_heartbeat_acceptance import recover_stalled_heartbeat
+    import hermes_state_runtime
+
+    clock = [100.0]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    monkeypatch.setattr(hermes_state_runtime, 'get_session_admission', lambda *a, **kw: None)
+    calls = []
+
+    async def resolve(ref, admission, generation):
+        calls.append((ref.session_id, admission, generation))
+
+    db = SessionDB(tmp_path / 'state.db')
+    db.create_session('root', 'telegram')
+    for parent, child in (('root', 'original-tip'), ('original-tip', 'compressed-tip')):
+        db.publish_compression_child(
+            parent_session_id=parent, child_session_id=child, source='telegram',
+            require_compression_lease=False, model='offline', model_config={},
+            system_prompt='offline', messages=[{'role': 'user', 'content': 'retained'}])
+    authority = SimpleNamespace(db=db, profile_id='p',
+                                logical_owner=lambda sid: SessionAuthority.logical_owner(authority, sid),
+                                resolve_unknown_as_owner=resolve)
+    runner = SimpleNamespace()
+    state = HeartbeatState(prompt='check', interval_seconds=60, created_at=1)
+    row = {'status': 'unknown', 'admission_id': 'compressed-heartbeat', 'generation': 11,
+           'target_session_id': 'root',
+           'payload': {'local_automation_v1': {'heartbeat': 'original-tip'}}}
+
+    await recover_stalled_heartbeat(runner, authority, 'compressed-tip', 'route', state, [row])
+    clock[0] += 66
+    await recover_stalled_heartbeat(runner, authority, 'compressed-tip', 'route', state, [row])
+
+    assert calls == [('root', 'compressed-heartbeat', 11)]
+    db.close()
+
+
+@pytest.mark.asyncio
 async def test_recovery_reconstructs_committed_attempt_after_restart(tmp_path, monkeypatch):
     import json
     import time

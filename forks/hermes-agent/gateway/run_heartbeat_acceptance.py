@@ -201,7 +201,7 @@ async def recover_stalled_heartbeat(runner, authority, session_id, route, state,
             return
         row = next((row for row in rows if row['status'] == 'unknown' and is_unattended(row)
                     and row.get('target_session_id') == authority.logical_owner(session_id)
-                    and heartbeat_session(row) == session_id), None)
+                    and heartbeat_session(row)), None)
         if row is None:
             if recovery.pop('observation', None) is not None:
                 authority.db.set_meta(key, json.dumps(recovery))

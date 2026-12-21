@@ -209,8 +209,7 @@ def test_admission_lookup_matches_only_the_exact_durable_key(kanban_owner):
 
 
 def _lose_across_restart(authority, sid):
-    """Claim the card's admission under this owner, then a new owner epoch boots on the same store
-    and runs the real boot recovery (fence ``unknown``, then settle the unattended ones)."""
+    """Fence the card admission unknown on the next owner epoch."""
     from gateway.session_unattended_unknown import settle_recovered_unattended
     from hermes_state_runtime import (begin_runtime_epoch, claim_session_input, list_session_admissions,
                                       recover_session_inputs)
@@ -224,9 +223,8 @@ def _lose_across_restart(authority, sid):
     return row
 
 
-def test_kanban_card_fenced_unknown_across_owner_epochs_settles_interrupted(kanban_owner):
-    """#134889 KB-8: a card attempt lost across an owner restart has nobody to resend it; the
-    dispatcher's trusted marker makes boot recovery settle it interrupted instead of pausing."""
+def test_kanban_card_fenced_unknown_across_owner_epochs_stays_paused(kanban_owner):
+    """A lost card admission requires explicit operator recovery."""
     from gateway.session_kanban import run_task
 
     owner = kanban_owner(_CONFIG)
@@ -235,10 +233,7 @@ def test_kanban_card_fenced_unknown_across_owner_epochs_settles_interrupted(kanb
         try:
             sid = (await run_task(owner.connection, owner.params))['session_id']
             row = _lose_across_restart(owner.authority, sid)
-            assert (row['status'], row['outcome']) == ('terminal', 'interrupted'), row
-            notices = [m['content'] for m in owner.authority.db.get_messages(sid)
-                       if m.get('display_kind') == 'failed_turn']
-            assert notices and 'automat' in notices[0].lower(), notices
+            assert (row['status'], row['outcome']) == ('unknown', None), row
         finally:
             await owner.close()
 

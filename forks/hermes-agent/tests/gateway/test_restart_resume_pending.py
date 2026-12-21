@@ -746,10 +746,9 @@ async def test_worker_after_prior_boundary_auto_resumes_after_crash(tmp_path, mo
             authority.restart_fenced_admissions = _restart_fenced_admissions(db, authority.epoch)
             assert admitted['admission_id'] in authority.restart_fenced_admissions
             recover_session_inputs(db, epoch=authority.epoch)
-            assert await runner._schedule_resume_pending_sessions_async() == 1
-            await asyncio.gather(*list(runner._background_tasks))
-            assert get_session_admission(db, admission_id=lost['admission_id'])['outcome'] == 'interrupted'
-            adapter.handle_message.assert_awaited_once()
+            assert await runner._schedule_resume_pending_sessions_async() == 0
+            assert get_session_admission(db, admission_id=lost['admission_id'])['status'] == 'unknown'
+            adapter.handle_message.assert_not_called()
     finally:
         process.stdin.close()
         process.wait(timeout=5)
@@ -774,13 +773,10 @@ async def test_old_epoch_started_admission_does_not_block_resume(tmp_path, monke
         authority.epoch = begin_runtime_epoch(db, instance_id='restarted')
         recover_session_inputs(db, epoch=authority.epoch)
         scheduled = await runner._schedule_resume_pending_sessions_async()
-        await resumed.wait()
         row = get_session_admission(db, admission_id=lost['admission_id'])
-    assert (row['status'], row['outcome']) == ('terminal', 'interrupted')
-    assert scheduled == 1
-    adapter.handle_message.assert_awaited_once()
-    assert adapter.handle_message.await_args.args[0].text == ''
-
+    assert (row['status'], row['outcome']) == ('unknown', None)
+    assert scheduled == 0
+    adapter.handle_message.assert_not_called()
 
 @pytest.mark.asyncio
 async def test_unmarked_crash_resumes_only_its_fenced_admission(tmp_path, monkeypatch):
@@ -812,15 +808,13 @@ async def test_unmarked_crash_resumes_only_its_fenced_admission(tmp_path, monkey
         authority.epoch = begin_runtime_epoch(db, instance_id='restarted')
         recover_session_inputs(db, epoch=authority.epoch)
         scheduled = await runner._schedule_resume_pending_sessions_async()
-        await resumed.wait()
         row = get_session_admission(db, admission_id=lost['admission_id'])
         untouched = get_session_admission(db, admission_id=other['admission_id'])
-    assert (row['status'], row['outcome']) == ('terminal', 'interrupted')
+    assert (row['status'], row['outcome']) == ('unknown', None)
     assert untouched['status'] == 'unknown'
-    assert scheduled == 1
-    assert entry.resume_reason == 'restart_interrupted'
+    assert scheduled == 0
     assert adapter.sent == []
-    assert adapter.handle_message.await_args.args[0].text == ''
+    adapter.handle_message.assert_not_called()
 
 @pytest.mark.asyncio
 async def test_resume_precedes_queued_follower(tmp_path, monkeypatch):
@@ -855,13 +849,10 @@ async def test_resume_precedes_queued_follower(tmp_path, monkeypatch):
         monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
         authority.epoch = begin_runtime_epoch(db, instance_id='restart')
         recover_session_inputs(db, epoch=authority.epoch)
-        assert await runner._schedule_resume_pending_sessions_async() == 1
-        await resume_started.wait()
-        assert events == ['resume']
-        gate.set()
-        await follower_done.wait()
-    assert events == ['resume', 'follower']
-
+        assert await runner._schedule_resume_pending_sessions_async() == 0
+        assert events == []
+        from hermes_state_runtime import get_session_admission
+        assert get_session_admission(db, admission_id=lost['admission_id'])['status'] == 'unknown'
 
 @pytest.mark.asyncio
 async def test_cancelled_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
@@ -945,8 +936,8 @@ async def test_second_restart_after_resolution_still_resumes(tmp_path, monkeypat
         authority.restart_fenced_admissions = {lost['admission_id']}
         authority.epoch = begin_runtime_epoch(db, instance_id='restart')
         recover_session_inputs(db, epoch=authority.epoch)
-        from gateway.session_unattended_unknown import settle_recovered_session
-        await settle_recovered_session(authority, 's')
+        await authority.resolve_unknown_as_owner(SessionRef(authority.profile_id, 's'),
+                                                 lost['admission_id'], lost['generation'], restart_resume=True)
         authority.epoch = begin_runtime_epoch(db, instance_id='second-restart')
         authority.restart_fenced_admissions = set()
         authority.restart_resume_holds = set()
@@ -1005,8 +996,7 @@ async def test_settled_turn_that_did_not_restart_holds_its_session(tmp_path, mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settled_by", ["boot-recovery", "restart-cause"])
 async def test_unattended_interrupted_turn_holds_its_session(tmp_path, monkeypatch, settled_by):
-    """(c) An automation turn nobody sent has no one to resume it. Settled interrupted by boot
-    recovery, or by a restart cause, its row still holds the session (M2, RIG-10319)."""
+    """An unknown automation or an interrupted automation holds its session."""
     from gateway.session_unattended_unknown import settle_recovered_unattended
     from hermes_state_keys import CRON_PRINCIPAL_ID
     from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, recover_session_inputs
@@ -1031,7 +1021,7 @@ async def test_unattended_interrupted_turn_holds_its_session(tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_compression_child_recovers_owner_marker(tmp_path, monkeypatch):
     from hermes_state_runtime import begin_runtime_epoch, claim_session_input, recover_session_inputs
-    from gateway.session_unattended_unknown import settle_recovered_session
+    from gateway.session_contract import SessionRef
     from tests.gateway.test_session_authority_cancel_settlement import _submit
     db, authority = _restart_authority(tmp_path, monkeypatch)
     runner, adapter = make_restart_runner()
@@ -1049,7 +1039,8 @@ async def test_compression_child_recovers_owner_marker(tmp_path, monkeypatch):
         authority.restart_fenced_admissions = {lost['admission_id']}
         authority.epoch = begin_runtime_epoch(db, instance_id='first-restart')
         recover_session_inputs(db, epoch=authority.epoch)
-        await settle_recovered_session(authority, 's')
+        await authority.resolve_unknown_as_owner(SessionRef(authority.profile_id, 's'),
+                                                 lost['admission_id'], lost['generation'], restart_resume=True)
         db.publish_compression_child(parent_session_id='s', child_session_id='child', source='test',
                                      messages=[{'role': 'assistant', 'content': 'summary'}],
                                      require_compression_lease=False)
@@ -1195,17 +1186,11 @@ async def test_startup_auto_resume_resolves_fenced_unknown_without_replaying_inp
         authority.resolve_unknown = AsyncMock(side_effect=AssertionError("manual discard used"))
 
         scheduled = await runner._schedule_resume_pending_sessions_async()
-        await resumed.wait()
-
         admission = get_session_admission(db, admission_id=receipt.admission_id)
-        assert (admission['status'], admission['outcome']) == ('terminal', 'interrupted')
+        assert (admission['status'], admission['outcome']) == ('unknown', None)
 
-    assert scheduled == 1
-    adapter.handle_message.assert_awaited_once()
-    event = adapter.handle_message.await_args.args[0]
-    assert event.text == ""
-    assert event.internal
-    assert event.text != 'original payload'
+    assert scheduled == 0
+    adapter.handle_message.assert_not_called()
     authority.resolve_unknown.assert_not_called()
 
 
@@ -1971,4 +1956,34 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_startup_scan_warns_unknown_without_resume_candidate_and_retries(tmp_path, monkeypatch):
+    from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, recover_session_inputs, get_session_admission
+    from hermes_state_keys import CRON_PRINCIPAL_ID
+
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    runner, _adapter = make_restart_runner()
+    runner.session_authority = authority
+    authority.runner = runner
+    runner.session_store._entries = {}
+    transports = []
+    runner._served_home_channel_transports = lambda: transports
+    runner._send_home_channel_message = AsyncMock(side_effect=[False, True])
+    with db:
+        row = admit_session_input(db, epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID,
+                                  session_id='s', request_id='cron:lost', payload={'text': 'nightly'})
+        claim_session_input(db, epoch=authority.epoch, session_id='s')
+        authority.epoch = begin_runtime_epoch(db, instance_id='restart')
+        recover_session_inputs(db, epoch=authority.epoch)
+        await runner._schedule_resume_pending_sessions_async()
+        transports.append(('p', 'platform', None, 'home', 'transport'))
+        await runner._schedule_resume_pending_sessions_async()
+        await runner._schedule_resume_pending_sessions_async()
+        await runner._schedule_resume_pending_sessions_async()
+        assert runner._send_home_channel_message.await_count == 2
+        assert f"hermes sessions discard s --admission {row['admission_id']}" in (
+            runner._send_home_channel_message.await_args.args[3])
+        assert get_session_admission(db, admission_id=row['admission_id'])['status'] == 'unknown'
+
 

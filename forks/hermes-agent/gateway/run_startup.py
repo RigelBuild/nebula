@@ -663,7 +663,8 @@ class GatewayStartupMixin:
     async def _schedule_resume_pending_sessions_async(self, platform=None) -> int:
         """``_schedule_resume_pending_sessions`` for a coroutine: the held set is read in a worker thread."""
         from gateway.session_authorities import all_authorities, admission_owner
-        from gateway.session_unattended_unknown import is_unattended, settle_recovered_session
+        from gateway.session_unattended_unknown import is_unattended, settle_recovered_session, settle_unattended_unknown
+        from gateway.session_contract import SessionRef
         from gateway.run import _auto_continue_freshness_window, _is_fresh_gateway_interruption
         from hermes_state_runtime import _row
         authorities = all_authorities(self)
@@ -674,6 +675,10 @@ class GatewayStartupMixin:
         markers = {}
         for authority in authorities:
             try:
+                unknown_owners = await asyncio.to_thread(authority.db._read_all,
+                    "SELECT DISTINCT target_session_id FROM session_admissions WHERE status='unknown'")
+                for owner in unknown_owners:
+                    await settle_unattended_unknown(authority, SessionRef(authority.profile_id, owner['target_session_id']))
                 rows = await asyncio.to_thread(authority.db._read_all,
                     "SELECT * FROM session_admissions WHERE status='unknown' AND owner_epoch<?", (authority.epoch,))
                 for raw in rows:

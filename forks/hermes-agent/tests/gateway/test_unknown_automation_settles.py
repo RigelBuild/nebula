@@ -1,11 +1,4 @@
-"""GW-10 (#139532): an ``unknown`` admission no person is waiting on settles as interrupted.
-
-A turn lost across an owner restart is fenced ``unknown`` and pauses the session's FIFO until a
-person resolves it, because only they know whether to resend it. An automation delivery (a cron
-run, a ``local_automation_v1`` completion, a native automation envelope) has nobody to ask: it
-settles ``interrupted`` (never replayed), the transcript gets a notice, and the FIFO moves on.
-Real ``SessionStore`` SQLite, two real owner epochs; no store monkeypatching.
-"""
+"""Unknown non-heartbeat admissions pause their FIFO until operator resolution."""
 import queue
 from types import SimpleNamespace
 
@@ -103,22 +96,16 @@ def _statuses(db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
                          ids=['local_automation_v1', 'cron', 'webhook_delivery'])
-async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, admit_head):
+async def test_unknown_automation_pauses_fifo_after_restart(tmp_path, monkeypatch, admit_head):
     executed = []
     store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
     try:
-        # The restart settled the lost automation turn: terminal/interrupted, never `unknown`.
-        assert _statuses(authority.db)[head_id] == ('terminal', 'interrupted')
+        assert _statuses(authority.db)[head_id] == ('unknown', None)
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']
-        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
-        # The follower ran exactly once; the automation input was never replayed.
-        assert executed == ['FOLLOWER']
-        assert _statuses(authority.db)[follower_id] == ('terminal', 'completed')
-        # A Hermes notice in the transcript says the automated delivery was interrupted.
-        messages = authority.db.get_messages('s')
-        notices = [m for m in messages if m.get('display_kind') == 'failed_turn']
-        assert notices and 'automat' in notices[0]['content'].lower(), messages
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
+        assert executed == []
+        assert _statuses(authority.db)[follower_id] == ('queued', None)
     finally:
         store.close_all_db_handles()
 
@@ -139,9 +126,8 @@ async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_automation_fenced_unknown_in_this_owner_settles_on_the_drain(tmp_path, monkeypatch):
-    """The drain path: an automation head this owner fences ``unknown`` (a lost managed worker
-    commits that verdict without a restart) settles on the next claim instead of pausing."""
+async def test_automation_fenced_unknown_in_this_owner_pauses_on_the_drain(tmp_path, monkeypatch):
+    """A lost managed worker leaves its automation head and follower paused."""
     executed = []
     store, runner = _runner(tmp_path, monkeypatch, executed)
     db = store._db
@@ -162,14 +148,11 @@ async def test_automation_fenced_unknown_in_this_owner_settles_on_the_drain(tmp_
         del authority._schedule
         authority._schedule(ref)
         live = authority.sessions['s']
-        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
-        assert executed == ['FOLLOWER']
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
+        assert executed == []
         statuses = _statuses(db)
-        assert statuses[head_id] == ('terminal', 'interrupted')
-        assert statuses[follower.admission_id] == ('terminal', 'completed')
-        # Nothing restarted on this path: the notice must not claim a restart (review #141357).
-        notices = [m['content'] for m in db.get_messages('s') if m.get('display_kind') == 'failed_turn']
-        assert notices and all('restart' not in n.lower() for n in notices), notices
+        assert statuses[head_id] == ('unknown', None)
+        assert statuses[follower.admission_id] == ('queued', None)
     finally:
         store.close_all_db_handles()
 
@@ -203,7 +186,6 @@ async def test_captured_completed_automation_result_gets_no_restart_notice(tmp_p
     transcript must not also claim the turn was interrupted by a restart."""
     from gateway.session_results import admission_result
     from gateway.session_settlement_recovery import recover_failed_settlement
-    from gateway.session_unattended_unknown import settle_unattended_unknown
     store, runner = _runner(tmp_path, monkeypatch, [])
     db = store._db
     db.create_session('s', source='telegram')
@@ -219,19 +201,72 @@ async def test_captured_completed_automation_result_gets_no_restart_notice(tmp_p
         authority.pending_results[row['admission_id']] = {'result': {
             'final_response': 'REAL_FINISHED_ANSWER', 'completed': True, 'messages': []}, 'usage': {}}
         await recover_failed_settlement(authority, row)
-        assert await settle_unattended_unknown(authority, SessionRef('p', 's'))
+        await authority.resolve_unknown_as_owner(SessionRef('p', 's'), row['admission_id'], row['generation'])
         assert _statuses(db)[row['admission_id']] == ('terminal', 'completed')
         assert admission_result(db, row['admission_id'])['result']['final_response'] == 'REAL_FINISHED_ANSWER'
         assert not [m for m in db.get_messages('s') if m.get('display_kind') == 'failed_turn']
     finally:
         store.close_all_db_handles()
 
+@pytest.mark.asyncio
+async def test_unknown_person_turn_logs_exact_discard_command(monkeypatch, caplog):
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    import hermes_state_runtime
+
+    rows = [{'status': 'unknown', 'principal_id': 'user:alice', 'payload': {},
+             'admission_id': 'lost-1', 'generation': 4}]
+    monkeypatch.setattr(hermes_state_runtime, 'list_session_admissions', lambda *args, **kwargs: rows)
+    messages = []
+    async def send(*args):
+        messages.append(args[3])
+        return True
+    runner = SimpleNamespace(_served_home_channel_transports=lambda: [('p', 'platform', None, 'home', 'transport')],
+                             _send_home_channel_message=send)
+    authority = SimpleNamespace(db=object(), runner=runner)
+    assert not await settle_unattended_unknown(authority, SessionRef('p', 's'))
+    assert not await settle_unattended_unknown(authority, SessionRef('p', 's'))
+    assert 'hermes sessions discard s --admission lost-1' in caplog.text
+    assert len(messages) == 1
+    assert 'hermes sessions discard s --admission lost-1' in messages[0]
+
 
 @pytest.mark.asyncio
-async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queued_follower(tmp_path, monkeypatch):
-    """Review #141357 F2: a managed worker lost mid-turn fences its automation head ``unknown`` and
-    raises ManagedExecutionUnknown. That same drain settles it and runs the follower already queued,
-    without waiting for an unrelated wake."""
+async def test_unknown_warning_retries_without_transport_and_after_failure(monkeypatch):
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    import hermes_state_runtime
+
+    rows = [{'status': 'unknown', 'payload': {}, 'admission_id': 'lost', 'generation': 1}]
+    monkeypatch.setattr(hermes_state_runtime, 'list_session_admissions', lambda *a, **kw: rows)
+    transports = []
+    attempts = []
+    async def send(*args):
+        attempts.append(args[3])
+        return len(attempts) > 1
+    runner = SimpleNamespace(_served_home_channel_transports=lambda: transports, _send_home_channel_message=send)
+    authority = SimpleNamespace(db=object(), runner=runner)
+    ref = SessionRef('p', 's')
+    await settle_unattended_unknown(authority, ref)
+    assert not authority._unknown_alerted
+    transports.append(('p', 'platform', None, 'home', 'transport'))
+    await settle_unattended_unknown(authority, ref)
+    assert not authority._unknown_alerted
+    await settle_unattended_unknown(authority, ref)
+    await settle_unattended_unknown(authority, ref)
+    assert len(attempts) == 2
+    assert 'hermes sessions discard s --admission lost' in attempts[0]
+
+
+def test_heartbeat_unknown_reserved_for_route_recovery():
+    from gateway.session_unattended_unknown import _unattended_unknown
+    heartbeat = {'status': 'unknown', 'principal_id': 'automation:route',
+                 'payload': {'local_automation_v1': {'heartbeat': 'tip'}}}
+    cron = {'status': 'unknown', 'principal_id': CRON_PRINCIPAL_ID, 'payload': {}}
+    assert _unattended_unknown([heartbeat, cron]) == [cron]
+
+
+@pytest.mark.asyncio
+async def test_lost_automation_worker_pauses_queued_follower(tmp_path, monkeypatch):
+    """A managed worker lost mid-turn leaves the follower queued for an operator."""
     from gateway.session_managed_worker import ManagedExecutionUnknown
     from gateway.session_settlement_recovery import recover_failed_settlement
     store, runner = _runner(tmp_path, monkeypatch, [])
@@ -258,9 +293,9 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
         authority._schedule(ref)
         live = authority.sessions['s']
         await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
-        assert ran == ['FOLLOWER']
+        assert ran == []
         statuses = _statuses(db)
-        assert statuses[head_id] == ('terminal', 'interrupted')
-        assert statuses[follower.admission_id][0] == 'terminal'
+        assert statuses[head_id] == ('unknown', None)
+        assert statuses[follower.admission_id][0] == 'queued'
     finally:
         store.close_all_db_handles()

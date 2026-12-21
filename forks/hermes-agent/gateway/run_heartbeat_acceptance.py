@@ -131,6 +131,105 @@ def steer_busy_heartbeat(runner, source, session_id, route):
         manager.abandon_fire()
 
 
+async def recover_stalled_heartbeat(runner, authority, session_id, route, state, rows):
+    """Recover only an observed heartbeat fence, retaining history and undelivered notices."""
+    import json
+    import time
+    from gateway.session_contract import SessionRef
+    from gateway.session_unattended_unknown import heartbeat_session, is_unattended
+    from hermes_cli.heartbeat import POLL_SECONDS
+    from hermes_state_runtime import get_session_admission
+    from hermes_state_terminal import RESULT_PREFIX
+
+    now = time.time()
+    if state and state.status == 'active' and not state.schedule and state.interval_seconds > 0:
+        age = now - (state.last_fired_at or state.created_at)
+        warned = getattr(runner, '_heartbeat_stale_warned', None)
+        if warned is None:
+            warned = runner._heartbeat_stale_warned = set()
+        if age > 3 * state.interval_seconds:
+            if route not in warned:
+                logger.warning('Heartbeat route %s is stale by %.0fs', route, age)
+                warned.add(route)
+        else:
+            warned.discard(route)
+    if authority is None:
+        return
+    key = 'heartbeat:recovery:' + route
+    try:
+        recovery = json.loads(authority.db.get_meta(key) or '{}')
+        observation = recovery.get('observation')
+        if observation and observation.get('attempted'):
+            admission, generation = observation['identity']
+            terminal = get_session_admission(authority.db, admission_id=admission)
+            proven = (terminal is not None and terminal['generation'] == generation
+                      and terminal['target_session_id'] == authority.logical_owner(session_id)
+                      and terminal['status'] == 'terminal'
+                      and (terminal['outcome'] == 'interrupted'
+                           or authority.db.get_meta(RESULT_PREFIX + admission) is not None))
+            if proven:
+                recovered_at = observation.get('attempted_at', observation['since'])
+                repeated = ('last_recovery' in recovery
+                            and recovered_at - recovery['last_recovery'] < 3600)
+                message = (f"Heartbeat {'repeat stall' if repeated else 'recovered'}: session {session_id}, "
+                           f"admission {admission}, generation {generation}, "
+                           f"unknown age {recovered_at - observation['since']:.0f}s")
+                recovery['last_recovery'] = recovered_at
+                recovery.setdefault('notices', []).append(message)
+                recovery.pop('observation')
+                authority.db.set_meta(key, json.dumps(recovery))
+                logger.warning('%s', message)
+        notices = recovery.get('notices', [])
+        transports = list(getattr(runner, '_served_home_channel_transports', lambda: ())())
+        for message in notices[:]:
+            delivered = bool(transports)
+            for _profile, platform, _cfg, home, transport in transports:
+                try:
+                    if not await runner._send_home_channel_message(
+                            platform, home, transport, message, 'Heartbeat recovery notice failed: %s'):
+                        delivered = False
+                except Exception:
+                    delivered = False
+                    logger.warning('Heartbeat recovery notice failed', exc_info=True)
+            if delivered:
+                notices.remove(message)
+                authority.db.set_meta(key, json.dumps(recovery))
+        if not state or state.status != 'active' or state.schedule or state.interval_seconds <= 0:
+            return
+        observation = recovery.get('observation')
+        if observation and observation.get('attempted'):
+            return
+        row = next((row for row in rows if row['status'] == 'unknown' and is_unattended(row)
+                    and row.get('target_session_id') == authority.logical_owner(session_id)
+                    and heartbeat_session(row) == session_id), None)
+        if row is None:
+            if recovery.pop('observation', None) is not None:
+                authority.db.set_meta(key, json.dumps(recovery))
+            return
+        identity = [row['admission_id'], row['generation']]
+        if observation is None or observation['identity'] != identity:
+            recovery['observation'] = {'identity': identity, 'since': now, 'attempted': False}
+            authority.db.set_meta(key, json.dumps(recovery))
+            return
+        if now - observation['since'] <= state.interval_seconds + POLL_SECONDS:
+            return
+        observation['attempted'] = True
+        observation['attempted_at'] = now
+        authority.db.set_meta(key, json.dumps(recovery))
+    except Exception:
+        logger.warning('Heartbeat recovery state unavailable for %s; FIFO remains paused', route, exc_info=True)
+        return
+    try:
+        await authority.resolve_unknown_as_owner(
+            SessionRef(authority.profile_id, authority.logical_owner(session_id)), *identity)
+    except Exception:
+        logger.warning('Heartbeat recovery failed for %s admission %s generation %s; FIFO remains paused',
+                       session_id, *identity, exc_info=True)
+        return
+    # Reconcile from the durable row, just as a fresh runner does after a crash.
+    await recover_stalled_heartbeat(runner, authority, session_id, route, state, [])
+
+
 async def admit_heartbeat(runner, adapter, source, session_id, route):
     """Coalesce overdue ticks behind the canonical FIFO, not an adapter-local slot."""
     import json
@@ -165,6 +264,7 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
     # Admissions live on the route's logical owner (the compression root), not its transcript tip;
     # a LOCAL route's heartbeat rides local_automation_v1.
     pending = list_session_admissions(authority.db, session_id=authority.logical_owner(session_id))
+    await recover_stalled_heartbeat(runner, authority, session_id, route, manager.state, pending)
     if any(row['payload'].get('native_text_v1', {}).get('automation', {}).get('heartbeat')
            or row['payload'].get('local_automation_v1', {}).get('heartbeat') for row in pending):
         return

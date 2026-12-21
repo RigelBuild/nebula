@@ -2675,6 +2675,17 @@ class TestLaunchdUnloadedJobStderrStaysOffTerminal:
         assert "Boot-out failed: 1" in excinfo.value.stderr
         assert capfd.readouterr().err == ""
 
+    def test_stop_fails_when_gateway_remains_running(self, fake_launchctl, capfd, monkeypatch):
+        monkeypatch.setattr(gateway_cli, "_wait_for_gateway_exit", lambda *a, **k: False)
+
+        with pytest.raises(SystemExit) as excinfo:
+            gateway_cli.launchd_stop()
+
+        assert excinfo.value.code != 0
+        out, err = capfd.readouterr()
+        assert "✓ Service stopped" not in out + err
+        assert "Failed to stop the gateway" in out + err
+
 
 class TestRetryLaunchctlBootstrapUntilRegistered:
     """`_retry_launchctl_bootstrap_until_registered` — salvage of #53277.

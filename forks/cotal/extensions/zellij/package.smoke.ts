@@ -706,7 +706,7 @@ await withFakeZellij("probe-fails-then-exited", async (_logPath, session) => {
 // script(1) runs its command through the login shell, so a stand-in client keeps the fake on PATH.
 const fakeScript = (bin: string): string => {
   const path = join(bin, "script");
-  writeFileSync(path, `#!/bin/sh\necho script >> "$COTAL_ZELLIJ_TEST_LOG"\nsleep 10\n`);
+  writeFileSync(path, `#!/bin/sh\necho $$ >> "$COTAL_ZELLIJ_TEST_LOG.script-pids"\necho script >> "$COTAL_ZELLIJ_TEST_LOG"\nsleep 10\n`);
   chmodSync(path, 0o755);
   return path;
 };
@@ -742,14 +742,30 @@ await withFakeZellij("slow-client", (logPath, session) => {
 await withFakeZellij("no-client", (logPath, session) => {
   const stand = fakeScript(dirname(logPath));
   process.env.COTAL_ZELLIJ_SCRIPT = stand;
-  const scriptPids = (): number[] => readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).flatMap((entry) => {
+  // Track the direct child so the cleanup check works without procfs.
+  const scriptPids = (): { pids: number[]; reason?: string } => {
+    let raw: string;
     try {
-      const argv = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0");
-      return argv.some((arg) => arg === stand) ? [Number(entry)] : [];
-    } catch {
-      return [];
+      raw = readFileSync(`${logPath}.script-pids`, "utf8").trim();
+    } catch (error) {
+      return { pids: [], reason: `cannot read script PID file: ${error instanceof Error ? error.message : String(error)}` };
     }
-  });
+    const pid = Number(raw);
+    if (!Number.isSafeInteger(pid) || pid < 1) return { pids: [], reason: "script PID file has no valid PID" };
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ESRCH") return { pids: [] };
+      return { pids: [pid], reason: `process.kill failed: ${error instanceof Error ? error.message : String(error)}` };
+    }
+    const state = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    if (state.error) return { pids: [pid], reason: `ps failed: ${state.error.message}` };
+    const status = state.stdout.trim();
+    if (status.startsWith("Z")) return { pids: [] };
+    if (status === "" && state.status === 0 && state.stderr.trim() === "") return { pids: [] };
+    if (state.status !== 0) return { pids: [pid], reason: `ps could not determine PID state: ${state.stderr.trim() || state.status}` };
+    return { pids: [pid] };
+  };
   const started = (): boolean => existsSync(logPath) && readFileSync(logPath, "utf8").split("\n").includes("script");
   const start = realNow();
   const bound = start + 30_000;
@@ -757,11 +773,16 @@ await withFakeZellij("no-client", (logPath, session) => {
   const clock = (): number => started() || realNow() >= bound ? bound : start;
   const failed = thrownWithClock(clock, () => zellij.ensureClient(session, bound)) !== undefined;
   const deadline = Date.now() + 2_000;
-  while (scriptPids().length > 0 && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  let current = scriptPids();
+  while (current.pids.length > 0 && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    current = scriptPids();
+  }
   delete process.env.COTAL_ZELLIJ_SCRIPT;
   const leftover = scriptPids();
   check("a bounded attach that never sees a client kills the script client it started",
-    failed && started() && leftover.length === 0, `failed=${failed} script=${started()} pids=${JSON.stringify(leftover)}`);
+    failed && started() && leftover.pids.length === 0 && leftover.reason === undefined,
+    `failed=${failed} script=${started()} pids=${JSON.stringify(leftover.pids)}${leftover.reason === undefined ? "" : ` reason=${leftover.reason}`}`);
 });
 await withFakeZellij("clients-error", (logPath, session) => {
   process.env.COTAL_ZELLIJ_SCRIPT = fakeScript(dirname(logPath));

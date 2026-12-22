@@ -41,13 +41,11 @@ import { startDashboard } from "../client/src/state/boot.js";
 import { createStore } from "../client/src/state/store.js";
 import { initialState, type DashboardState } from "../client/src/state/types.js";
 import { bootReads, gate, page, unusedApi } from "./controller-harness.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
-let cells = 0, failed = 0;
+const suite = createSuite();
 function ok(name: string, cond: boolean, detail?: unknown) {
-  cells++;
-  if (cond) return;
-  failed++;
-  console.log(`  x FAIL  ${name}${detail === undefined ? "" : `: ${JSON.stringify(detail)}`}`);
+  suite.check(name, cond, detail);
 }
 
 /** Every event the feed can deliver, by the name of its handler. */
@@ -447,3 +445,4 @@ await main();
   ok("8.4 a concrete channel first seen in a member's row is read for too, and a family pattern is not a hub", reads() === before + 2, { before, after: reads() });
   d.dash.stop();
 }
+suite.finish();

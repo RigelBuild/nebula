@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { countedAssert, emitSentinel } from '../bin/smoke/sentinel.mjs';
 import { publish } from './rigel-release-publish.mjs';
+
+const counted = countedAssert(assert);
 
 const sha = 'a'.repeat(40);
 const tag = 'rigel-v1.0.0-aaaaaaaaaa';
@@ -15,15 +18,15 @@ const release = (isDraft, names) => ok(JSON.stringify({ isDraft, assets: names.m
 function scenario(steps, expectedError) {
   const remaining = [...steps];
   const run = (args) => {
-    assert.ok(remaining.length, `Unexpected command: ${args.join(' ')}`);
+    counted.assert.ok(remaining.length, `Unexpected command: ${args.join(' ')}`);
     const [expected, response] = remaining.shift();
-    assert.deepEqual(args, expected);
+    counted.assert.deepEqual(args, expected);
     return response;
   };
   const execute = () => publish({ repository: 'example/cotal', tag, sha, run });
-  if (expectedError) assert.throws(execute, (error) => error.message === expectedError.message);
+  if (expectedError) counted.assert.throws(execute, (error) => error.message === expectedError.message);
   else execute();
-  assert.equal(remaining.length, 0, 'Expected commands were not called');
+  counted.assert.equal(remaining.length, 0, 'Expected commands were not called');
 }
 
 scenario([
@@ -47,7 +50,7 @@ try {
     [view, release(false, assets)],
   ]);
 } finally { console.log = originalLog; }
-assert.deepEqual(logs, [`Release ${tag} already has all assets.`]);
+counted.assert.deepEqual(logs, [`Release ${tag} already has all assets.`]);
 scenario([
   [lookup, ref({ type: 'commit', sha })], [view, release(false, [assets[0]])], [upload, ok()],
 ]);
@@ -63,4 +66,4 @@ scenario([
   [view, { status: 1, stdout: '', stderr: 'HTTP 403 forbidden' }],
 ], { message: `gh release view ${tag} failed: HTTP 403 forbidden` });
 scenario([[lookup, { status: 1, stdout: 'HTTP/2 403 Forbidden\r\n\r\n{}', stderr: 'forbidden' }]], { message: `Could not look up ${tag}: forbidden` });
-console.log('RIGEL RELEASE PUBLISH SMOKE OK');
+emitSentinel({ passed: counted.cells(), failed: 0 });

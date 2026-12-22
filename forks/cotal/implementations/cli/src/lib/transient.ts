@@ -110,7 +110,7 @@ export async function openTransient(
     ? { owner: DEV_OWNER, actor: opts.senderActor } : undefined);
   const rosterRead = managerRoster || conn.bearer !== undefined || batchedRead(conn, presenceBucket(conn.space));
   const readOnce = rosterRead && batchedRead(conn, channelBucket(conn.space));
-  const once = managerRoster || (!opts.watch && (opts.presenceOnly ? rosterRead : readOnce));
+  const once = managerRoster || (conn.bearer !== undefined && opts.watch === true) || (!opts.watch && (opts.presenceOnly ? rosterRead : readOnce));
   const report = opts.report ?? ((level, e) => console.error(level === "error" ? c.red("! " + e.message) : c.yellow("! " + e.message)));
   // A connect the broker refuses or does not complete in time sends nothing, so it is tried again
   // with a new endpoint. What a failed attempt reported is dropped with it; a failure after the

@@ -28,6 +28,7 @@
  * the pty-launched agent child imports @cotal-ai/core from dist).
  */
 import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import type { Presence } from "@cotal-ai/core";
 
 // ---------- SELF-DISPATCH (must be the FIRST thing that runs) ----------
 // The manager builds the agent's bearer argv from `process.argv[1]` — which, in this in-process smoke,
@@ -455,6 +456,22 @@ let participant: InstanceType<typeof Manager> | undefined;
 let observer: InstanceType<typeof CotalEndpoint> | undefined;
 let shortEp: InstanceType<typeof CotalEndpoint> | undefined;
 const ctlEps: Array<InstanceType<typeof CotalEndpoint>> = []; // section O control callers, closed in finally
+type ObserverRoster = Presence[];
+let lastObserverRoster: ObserverRoster = [];
+const observerRoster = () => observer!.readPresence();
+const untilObserver = async (
+  condition: (roster: ObserverRoster) => boolean,
+  ms = 8000,
+): Promise<boolean> => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    lastObserverRoster = await observerRoster();
+    if (condition(lastObserverRoster)) return true;
+    await wait(100);
+  }
+  lastObserverRoster = await observerRoster();
+  return condition(lastObserverRoster);
+};
 let deliveryDaemon: { stop: () => Promise<void> } | undefined;
 try {
   // ---------- A. setup ----------
@@ -548,17 +565,18 @@ try {
   // the required-policy scenario above, so return this in-process fixture to unrestricted behavior.
   (manager as unknown as { eventsRequired: boolean }).eventsRequired = false;
   const alphaToken = readFileSync(incFiles("alpha").actorToken, "utf8").trim(); // capture for D + F
-  // Witness the presence join on the OPERATOR's OWN user bearer (login → exchange → connect), watching the roster.
+  // Witness the presence join on the OPERATOR's OWN user bearer (login → exchange → connect), polling the roster.
   const opCreds = await cotalAuthProvider.userCredentials({ store, dir, space: SPACE, actor: "cli" });
   observer = new CotalEndpoint({
     space: SPACE, servers: SERVER, bearer: opCreds.bearer, sentinelCreds: opCreds.sentinelCreds,
-    channels: [], consume: false, registerPresence: false, watchPresence: true,
+    lifecycleUid: cliRow0.lifecycleUid,
+    channels: [], consume: false, registerPresence: false, watchPresence: false,
     card: { name: "observer", kind: "endpoint" },
   });
   observer.on("error", () => {});
   await observer.start();
-  const seen = await until(() => observer!.getRoster().some((p) => p.card.id === alphaPrincipal && p.card.name === "alpha"));
-  check("observer (operator user bearer) sees alpha join as the owner.actor principal", seen, observer.getRoster().map((p) => p.card.id));
+  const seen = await untilObserver((roster) => roster.some((p) => p.card.id === alphaPrincipal && p.card.name === "alpha"));
+  check("observer (operator user bearer) sees alpha join as the owner.actor principal", seen, lastObserverRoster.map((p) => p.card.id));
 
   // ---- B1b. THE SECOND SPAWN OF THE SAME NAME (the arm nothing covered) ----------------------
   // Every other spawn in this suite uses a DISTINCT name — alpha, iota, kappa. That is exactly why
@@ -614,8 +632,8 @@ try {
     try { return principalKey(OWNER, secondName).key; } catch { return "<ungrammatical actor: the allocator emitted a name the mesh cannot mint>"; }
   })();
   check("...and the child JOINED presence as owner.<numbered> (end to end, not a string check)",
-    accepted && await until(() => observer!.getRoster().some((r) => r.card.id === secondPrincipal && r.card.name === secondName), 20000),
-    observer.getRoster().map((r) => r.card.id));
+    accepted && await untilObserver((roster) => roster.some((r) => r.card.id === secondPrincipal && r.card.name === secondName), 20000),
+    lastObserverRoster.map((r) => r.card.id));
   // RESTORE. The sections below assert over the managed-row set and the live roster, so the extra
   // seat is torn down and its teardown is WAITED FOR rather than assumed — a stop that had not
   // landed yet would silently widen every set those sections measure.
@@ -625,9 +643,9 @@ try {
   };
   if (accepted) await mAny.opStop({ name: secondName, graceful: false }, mAny.ep.ref().id, true).catch(() => undefined);
   check("...and the numbered seat leaves no trace, so the sections below see the state they expect",
-    await until(() => !existsSync(rowFile("managed", OWNER, secondName))
-      && !observer!.getRoster().some((r) => r.card.name === secondName && r.status !== "offline"), 20000),
-    { row: existsSync(rowFile("managed", OWNER, secondName)), roster: observer.getRoster().map((r) => `${r.card.name}:${r.status}`) });
+    await untilObserver((roster) => !existsSync(rowFile("managed", OWNER, secondName))
+      && !roster.some((r) => r.card.name === secondName && r.status !== "offline"), 20000),
+    { row: existsSync(rowFile("managed", OWNER, secondName)), roster: lastObserverRoster.map((r) => `${r.card.name}:${r.status}`) });
   // `mesh !== "absent"` accepted ANY other string, so a row carrying a value no roster can produce
   // read as live. The reach is a cast through `unknown`, which severs the local view from the real
   // return type, so no width declared above can catch that: the closed set has to be asserted here.

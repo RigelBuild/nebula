@@ -112,6 +112,51 @@ func TestJobGraphPreserved(t *testing.T) {
 	}
 }
 
+func TestJobDefaultsNeedRootCheckout(t *testing.T) {
+	const checkout = "      - uses: actions/checkout@v6\n"
+	const run = "      - name: Run\n        run: pwd\n"
+	const rootJob = "  other:\n    runs-on: ubuntu-latest\n    steps:\n" + checkout + run
+	tests := []struct {
+		name  string
+		steps string
+		want  bool
+	}{
+		{name: "no checkout", steps: run, want: false},
+		{name: "checkout before run", steps: checkout + run, want: true},
+		{name: "checkout after run", steps: run + checkout, want: false},
+		{name: "subdirectory checkout", steps: checkout + "        with:\n          path: src\n" + run, want: false},
+		{name: "explicit root path", steps: checkout + "        with:\n          path: .\n" + run, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The second job always matches, so the no-match error cannot fire.
+			in := "jobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n" + tt.steps + "\n" + rootJob
+			lines, err := jobDefaults(splitLines(in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := map[string]any{}
+			if err := yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &doc); err != nil {
+				t.Fatal(err)
+			}
+			jobs := jobsOf(t, doc)
+			if _, got := jobs["job"]["defaults"]; got != tt.want {
+				t.Errorf("job has defaults = %v, want %v", got, tt.want)
+			}
+			if _, got := jobs["other"]["defaults"]; !got {
+				t.Error("job with a root checkout lost its defaults")
+			}
+		})
+	}
+}
+
+func TestJobDefaultsFailsWithoutMatch(t *testing.T) {
+	in := "jobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pwd\n"
+	if _, err := jobDefaults(splitLines(in)); err == nil {
+		t.Error("jobDefaults matched nothing but returned no error")
+	}
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

@@ -3,10 +3,10 @@
 //
 // The fork is a subdirectory of this repository, and GitHub reads workflows only
 // from the repository root. Every path in a generated file therefore resolves
-// from the root: run steps default to forks/cotal, checkout and artifact paths
-// gain the forks/cotal prefix, and pnpm and cache steps point at the fork's
-// package.json and lockfile. The root triggers run only for changes under the
-// fork, the generator, or the generated files.
+// from the root: run steps default to forks/cotal in jobs that check out the
+// root, checkout and artifact paths gain the forks/cotal prefix, and pnpm and
+// cache steps point at the fork's package.json and lockfile. The root triggers
+// run only for changes under the fork, the generator, or the generated files.
 //
 // Run from the repository root with:
 //
@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -208,19 +209,68 @@ func relativeToRoot(value string) bool {
 	return value != forkDir && !strings.HasPrefix(value, forkDir+"/")
 }
 
-// jobDefaults sets forks/cotal as the run directory of every job that has steps,
-// so bare run commands such as pnpm and node resolve inside the fork.
+// jobDefaults sets forks/cotal as the run directory of every job that checks out
+// the repository root before its first run step. Without that checkout the
+// directory does not exist, and the runner fails the step before it starts.
 func jobDefaults(lines []string) ([]string, error) {
 	var out []string
-	n := 0
-	for _, line := range lines {
+	n, job := 0, 0
+	for i, line := range lines {
 		out = append(out, line)
-		if strings.HasPrefix(line, "    runs-on:") {
+		if len(indentOf(line)) == 2 {
+			job = i + 1
+		}
+		if strings.HasPrefix(line, "    runs-on:") && rootCheckoutBeforeRun(lines[job:]) {
 			out = append(out, "    defaults:", "      run:", "        working-directory: "+forkDir)
 			n++
 		}
 	}
-	return out, require(n, "job runs-on")
+	return out, require(n, "job runs-on with a root checkout")
+}
+
+// rootCheckoutBeforeRun reports whether the job whose body starts at lines[0]
+// checks out the repository root before its first run step.
+func rootCheckoutBeforeRun(lines []string) bool {
+	inSteps, checkout, root := false, false, true
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(indentOf(line))
+		if indent <= 2 {
+			break
+		}
+		if indent == 4 {
+			if inSteps {
+				break
+			}
+			inSteps = trimmed == "steps:"
+			continue
+		}
+		if !inSteps {
+			continue
+		}
+		field, first := strings.CutPrefix(line, "      - ")
+		if first {
+			if checkout && root {
+				return true
+			}
+			checkout, root = false, true
+		} else if indent == 8 {
+			field = trimmed
+		}
+		if strings.HasPrefix(field, "run:") {
+			return false
+		}
+		if strings.HasPrefix(field, "uses: actions/checkout@") {
+			checkout = true
+		}
+		if value, ok := strings.CutPrefix(line, "          path: "); ok {
+			root = path.Clean(strings.Trim(value, `"'`)) == "."
+		}
+	}
+	return checkout && root
 }
 
 // pnpmPackageFile points pnpm/action-setup at the fork's package.json, which

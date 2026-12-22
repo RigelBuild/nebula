@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -211,7 +212,17 @@ func TestPruneRemovesIdleWorkspacesAndKeepsBusyOnes(t *testing.T) {
 	// Pid 200 has no cwd entry, as an exited process does; it must not abort the run.
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +247,17 @@ func TestPruneRemovesNothingWhenCwdReadFails(t *testing.T) {
 	}
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err == nil {
 		t.Fatal("prune succeeded with an unreadable cwd")
 	}
@@ -251,7 +272,17 @@ func TestPruneDryRunReportsWithoutRemoving(t *testing.T) {
 	procDir := makeProcTable(t)
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, dryRun: true, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   true,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +324,17 @@ func TestPruneSymlinkSwapCannotDeleteOutsideRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	procDir := makeProcTable(t)
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	var out strings.Builder
 	if err := pruneCandidate(r, candidates[0], nil, opts, testNow, &printer{w: &out}); err == nil {
 		t.Fatalf("pruneCandidate followed a symlink out of the root; output %q", out.String())
@@ -322,7 +363,17 @@ func TestPruneBusyAfterStageIsRenamedBack(t *testing.T) {
 
 	r := openRootForTest(t, root)
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: readLink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  readLink,
+	}
 	candidates, err := idleCandidates(r, testNow, opts.maxIdle, &printer{w: io.Discard})
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +424,17 @@ func TestPruneRecreatedNameIsNotReplaced(t *testing.T) {
 	}
 
 	r := openRootForTest(t, root)
-	opts := options{root: resolved, maxIdle: 24 * time.Hour, procDir: procDir, readCwd: readLink}
+	opts := options{
+		root:     resolved,
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  readLink,
+	}
 	busy, err := busyRelative(procDir, resolved, readLink)
 	if err != nil {
 		t.Fatal(err)
@@ -428,7 +489,17 @@ func TestPruneStagedAndRecreatedBothBusyLeavesBoth(t *testing.T) {
 	}
 
 	r := openRootForTest(t, root)
-	opts := options{root: resolved, maxIdle: 24 * time.Hour, procDir: procDir, readCwd: readLink}
+	opts := options{
+		root:     resolved,
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  readLink,
+	}
 	busy, err := busyRelative(procDir, resolved, readLink)
 	if err != nil {
 		t.Fatal(err)
@@ -507,7 +578,17 @@ func TestGlobPrune(t *testing.T) {
 				writeSlotOwner(t, root, 0, "pending held\n")
 			}
 			var out strings.Builder
-			opts := options{root: resolvedRoot(t, root), pattern: tc.pattern, maxIdle: 24 * time.Hour, procDir: proc, readCwd: os.Readlink}
+			opts := options{
+				root:     resolvedRoot(t, root),
+				pattern:  tc.pattern,
+				maxIdle:  24 * time.Hour,
+				procDir:  proc,
+				dryRun:   false,
+				home:     false,
+				keepHome: nil,
+				walk:     homeWalk{budget: 0, clock: nil},
+				readCwd:  os.Readlink,
+			}
 			if err := prune(opts, testNow, &out); err != nil {
 				t.Fatal(err)
 			}
@@ -531,7 +612,18 @@ func TestGlobRejectsSymlinkedParent(t *testing.T) {
 	proc := makeProcTable(t, "100")
 	linkCwd(t, proc, "100", resolvedRoot(t, live))
 	var out strings.Builder
-	if err := prune(options{root: resolvedRoot(t, root), pattern: "workspaces/*/*", maxIdle: 24 * time.Hour, procDir: proc, readCwd: os.Readlink}, testNow, &out); err != nil {
+	err := prune(options{
+		root:     resolvedRoot(t, root),
+		pattern:  "workspaces/*/*",
+		maxIdle:  24 * time.Hour,
+		procDir:  proc,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}, testNow, &out)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(live); err != nil {
@@ -564,16 +656,26 @@ func TestTreeIdleVanishingEntry(t *testing.T) {
 	root := t.TempDir()
 	path := idleTree(t, root, "seat/ws")
 	vanished := false
-	scan := homeScan{root: openRootForTest(t, root), now: testNow, maxIdle: 24 * time.Hour, budget: defaultWalkBudget, clock: time.Now, out: &printer{w: io.Discard}, entryInfo: func(entry fs.DirEntry) (fs.FileInfo, error) {
-		if entry.Name() == "data" {
-			vanished = true
-			if err := os.Remove(filepath.Join(path, "data")); err != nil {
-				return nil, err
+	scan := homeScan{
+		root:     openRootForTest(t, root),
+		now:      testNow,
+		maxIdle:  24 * time.Hour,
+		budget:   defaultWalkBudget,
+		clock:    time.Now,
+		out:      &printer{w: io.Discard, err: nil},
+		keepHome: nil,
+		entryInfo: func(entry fs.DirEntry) (fs.FileInfo, error) {
+			if entry.Name() == "data" {
+				vanished = true
+				err := os.Remove(filepath.Join(path, "data"))
+				if err != nil {
+					return nil, fmt.Errorf("remove vanished entry: %w", err)
+				}
+				return os.Stat(filepath.Join(path, "data"))
 			}
-			return os.Stat(filepath.Join(path, "data"))
-		}
-		return entry.Info()
-	}}
+			return entry.Info()
+		},
+	}
 	idle, err := scan.treeIdle("seat/ws")
 	if !vanished || err != nil || !idle {
 		t.Fatalf("vanished=%v idle=%v err=%v", vanished, idle, err)
@@ -603,7 +705,17 @@ func TestPruneRescanSafety(t *testing.T) {
 				}
 				return "", syscall.EACCES
 			}
-			opts := options{root: resolvedRoot(t, root), procDir: proc, readCwd: reader}
+			opts := options{
+				root:     resolvedRoot(t, root),
+				pattern:  "",
+				maxIdle:  0,
+				procDir:  proc,
+				dryRun:   false,
+				home:     false,
+				keepHome: nil,
+				walk:     homeWalk{budget: 0, clock: nil},
+				readCwd:  reader,
+			}
 			var out strings.Builder
 			rel := filepath.Join("seat", name)
 			var err error
@@ -651,7 +763,17 @@ func TestGlobStagedAndSibling(t *testing.T) {
 				}
 			}
 			var out strings.Builder
-			opts := options{root: resolvedRoot(t, root), pattern: "workspaces/*/*", maxIdle: 24 * time.Hour, procDir: proc, readCwd: os.Readlink}
+			opts := options{
+				root:     resolvedRoot(t, root),
+				pattern:  "workspaces/*/*",
+				maxIdle:  24 * time.Hour,
+				procDir:  proc,
+				dryRun:   false,
+				home:     false,
+				keepHome: nil,
+				walk:     homeWalk{budget: 0, clock: nil},
+				readCwd:  os.Readlink,
+			}
 			if err := prune(opts, testNow, &out); err != nil {
 				t.Fatal(err)
 			}
@@ -673,7 +795,17 @@ func TestPruneRemovesIdleLeftoverFromCrashedRun(t *testing.T) {
 	procDir := makeProcTable(t)
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +825,17 @@ func TestPruneKeepsBusyLeftover(t *testing.T) {
 	linkCwd(t, procDir, "100", filepath.Join(leftover, "work"))
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -710,7 +852,17 @@ func TestPruneKeepsRecentLeftover(t *testing.T) {
 	procDir := makeProcTable(t)
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if err := prune(opts, testNow, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -746,7 +898,17 @@ func TestPruneRemoveErrorIsReturned(t *testing.T) {
 	procDir := makeProcTable(t)
 
 	var out strings.Builder
-	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: procDir, readCwd: os.Readlink}
+	opts := options{
+		root:     resolvedRoot(t, root),
+		pattern:  "",
+		maxIdle:  24 * time.Hour,
+		procDir:  procDir,
+		dryRun:   false,
+		home:     false,
+		keepHome: nil,
+		walk:     homeWalk{budget: 0, clock: nil},
+		readCwd:  os.Readlink,
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions; remove-error path needs an unprivileged user")
 	}
@@ -771,16 +933,41 @@ func TestRunWithMissingRootIsNoOp(t *testing.T) {
 }
 
 func TestRunRejectsMissingRootAndBadArguments(t *testing.T) {
-	cases := [][]string{
-		{},
-		{"--root", t.TempDir(), "--max-idle", "0s"},
-		{"--root", t.TempDir(), "extra"},
+	root := t.TempDir()
+	idle := setWorkspace(t, root, "seat", "idle", testNow.Add(-48*time.Hour))
+	cases := []struct {
+		name     string
+		args     []string
+		wantErr  error
+		keepPath string
+	}{
+		{name: "missing root", args: []string{}, wantErr: nil, keepPath: ""},
+		{name: "invalid max idle", args: []string{"--root", t.TempDir(), "--max-idle", "0s"}, wantErr: nil, keepPath: ""},
+		{name: "unexpected positional argument", args: []string{"--root", t.TempDir(), "extra"}, wantErr: nil, keepPath: ""},
+		{
+			name:     "keep home requires home",
+			args:     []string{"--root", root, "--keep-home", "custom"},
+			wantErr:  errKeepHomeRequiresHome,
+			keepPath: idle,
+		},
 	}
-	for _, args := range cases {
-		var stdout, stderr strings.Builder
-		if err := run(args, &stdout, &stderr); err == nil {
-			t.Fatalf("run(%q) succeeded", args)
-		}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			err := run(tt.args, &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("run(%q) succeeded", tt.args)
+			}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Fatalf("run(%q) error = %v, want %v", tt.args, err, tt.wantErr)
+			}
+			if tt.keepPath != "" {
+				_, statErr := os.Stat(tt.keepPath)
+				if statErr != nil {
+					t.Fatalf("rejected --keep-home allowed pruning idle workspace: %v", statErr)
+				}
+			}
+		})
 	}
 }
 

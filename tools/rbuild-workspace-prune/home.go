@@ -51,13 +51,23 @@ type homeScan struct {
 	budget    time.Duration
 	clock     func() time.Time
 	out       *printer
+	keepHome  []string
 	entryInfo func(fs.DirEntry) (fs.FileInfo, error)
 }
 
 // selectCandidates returns the idle workspaces and staged leftovers to prune.
 func selectCandidates(root *os.Root, now time.Time, opts options, out *printer) (candidates, leftovers []string, err error) {
 	if opts.home {
-		s := homeScan{root: root, now: now, maxIdle: opts.maxIdle, budget: opts.walk.budget, clock: opts.walk.clock, out: out}
+		s := homeScan{
+			root:      root,
+			now:       now,
+			maxIdle:   opts.maxIdle,
+			budget:    opts.walk.budget,
+			clock:     opts.walk.clock,
+			out:       out,
+			keepHome:  opts.keepHome,
+			entryInfo: nil,
+		}
 		if s.budget <= 0 {
 			s.budget = defaultWalkBudget
 		}
@@ -154,7 +164,10 @@ func (s homeScan) candidates() ([]string, error) {
 	var out []string
 	for _, entry := range top {
 		name := entry.Name()
-		if protectedHome(name) || (entry.IsDir() && slices.Contains(homeContainers, name)) {
+		if protectedHome(name) || slices.Contains(s.keepHome, name) {
+			continue
+		}
+		if entry.IsDir() && slices.Contains(homeContainers, name) {
 			continue
 		}
 		idle, err := s.treeIdle(name)

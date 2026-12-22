@@ -15,14 +15,14 @@
  */
 import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createSuite, freePort } from "@cotal-ai/smoke-kit";
 import { clean, COTAL, cotalPty, nodePty, repoRoot, screen, wait, type Pty } from "./_console-pty.js";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "cotal-cli-pty-")));
 const env: Record<string, string> = {};
-for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("COTAL_")) env[key] = value;
+for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("COTAL_") && key !== "FORCE_COLOR" && key !== "NO_COLOR") env[key] = value;
 Object.assign(env, { COTAL_HOME: home, XDG_CONFIG_HOME: join(home, "xdg"), COTAL_SKIP_CONNECTOR_SEED: "1", TERM: "xterm-256color" });
 const { version } = JSON.parse(readFileSync(join(repoRoot, "bin", "package.json"), "utf8")) as { version: string };
 const { check, finish } = createSuite();
@@ -239,7 +239,7 @@ try {
 
   // A classified failure is a report: its message, a labeled record of outcome and code, and the
   // remedy under `Next`, which wraps at spaces with its continuation under its text.
-  const failPty = cotalPty(["ps"], { cwd: home, env, cols: 40, rows: 20 });
+  const failPty = cotalPty(["ps"], { cwd: parse(tmpdir()).root, env, cols: 40, rows: 20 });
   ptys.push(failPty);
   const f = session(failPty);
   await until(() => f.exitCode !== undefined);
@@ -398,7 +398,8 @@ try {
   // A project catalog must be outside the Cotal control home.
   const catalog = realpathSync(mkdtempSync(join(tmpdir(), "cotal-cli-pty-catalog-")));
   mkdirSync(join(catalog, ".cotal", "agents"), { recursive: true });
-  writeFileSync(join(catalog, ".cotal", "agents", "evb.md"), "---\nname: evb\nsubscribe: []\n---\nbody \x1b]0;PWN\x07\x1b[2JB\n");
+  const personaPath = join(catalog, ".cotal", "agents", "evb.md");
+  writeFileSync(personaPath, "---\nname: evb\nsubscribe: []\n---\nbody \x1b]0;PWN\x07\x1b[2JB\n");
   const showPty = cotalPty(["personas", "show", "evb"], { cwd: catalog, env });
   ptys.push(showPty);
   const shownCard = session(showPty);
@@ -408,6 +409,7 @@ try {
 
   // A cancelled `persona remove` says once that it was cancelled, and its warning says what that
   // left, whether Enter takes the default or `--plain` takes the numbered choice.
+  const cancellationPrefix = "Removal cancelled: evb is kept at";
   const spacePty = cotalPty(["space", "create", "ptyspace", "--root", catalog, "--plain"], { cwd: catalog, env });
   ptys.push(spacePty);
   const created = session(spacePty);
@@ -421,9 +423,12 @@ try {
     removePty.write(answer);
     await until(() => r.exitCode !== undefined);
     const shown = await screen(r.raw, 80, 24);
+    const flattened = shown.replace(/\s+/g, " ");
+    const displayPath = personaPath.replace(/\s+/g, " ");
     check(`persona remove cancelled by ${label} says so once and keeps the file`,
-      asked && r.exitCode === 0 && shown.split("Removal cancelled: evb is kept at ").length === 2 && shown.includes("nothing was removed") && !shown.includes("persona removal cancelled")
-        && readFileSync(join(catalog, ".cotal", "agents", "evb.md"), "utf8").startsWith("---\nname: evb\n"), shown);
+      asked && r.exitCode === 0 && flattened.split(cancellationPrefix).length === 2 && flattened.includes(`${cancellationPrefix} ${displayPath}.`)
+        && flattened.includes("nothing was removed") && !flattened.includes("persona removal cancelled")
+        && readFileSync(personaPath, "utf8").startsWith("---\nname: evb\n"), shown);
   }
 } catch (err) {
   check(`suite ran without throwing: ${err instanceof Error ? err.message : String(err)}`, false, err instanceof Error ? err.stack : err);

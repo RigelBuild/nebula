@@ -45,28 +45,30 @@ type homeWalk struct {
 
 // homeScan selects home candidates and keeps trees whose walks exceed their bounds.
 type homeScan struct {
-	root      *os.Root
-	now       time.Time
-	maxIdle   time.Duration
-	budget    time.Duration
-	clock     func() time.Time
-	out       *printer
-	keepHome  []string
-	entryInfo func(fs.DirEntry) (fs.FileInfo, error)
+	root             *os.Root
+	now              time.Time
+	maxIdle          time.Duration
+	budget           time.Duration
+	clock            func() time.Time
+	out              *printer
+	keepHome         []string
+	entryInfo        func(fs.DirEntry) (fs.FileInfo, error)
+	reportedSymlinks map[string]bool
 }
 
 // selectCandidates returns the idle workspaces and staged leftovers to prune.
 func selectCandidates(root *os.Root, now time.Time, opts options, out *printer) (candidates, leftovers []string, err error) {
 	if opts.home {
 		s := homeScan{
-			root:      root,
-			now:       now,
-			maxIdle:   opts.maxIdle,
-			budget:    opts.walk.budget,
-			clock:     opts.walk.clock,
-			out:       out,
-			keepHome:  opts.keepHome,
-			entryInfo: nil,
+			root:             root,
+			now:              now,
+			maxIdle:          opts.maxIdle,
+			budget:           opts.walk.budget,
+			clock:            opts.walk.clock,
+			out:              out,
+			keepHome:         opts.keepHome,
+			entryInfo:        nil,
+			reportedSymlinks: make(map[string]bool),
 		}
 		if s.budget <= 0 {
 			s.budget = defaultWalkBudget
@@ -283,7 +285,12 @@ func (s homeScan) childEntries(dir string) ([]fs.DirEntry, error) {
 			return nil, fmt.Errorf("inspect %s: %w", path, err)
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
-			s.out.printf("symlink at %s; keeping path\n", path)
+			if !s.reportedSymlinks[path] {
+				s.out.printf("symlink at %s; keeping path\n", path)
+				if s.reportedSymlinks != nil {
+					s.reportedSymlinks[path] = true
+				}
+			}
 			return nil, nil
 		}
 		if !info.IsDir() {

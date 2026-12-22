@@ -198,13 +198,19 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		out.printf("would remove %s\n", rel)
 		return nil
 	}
+	parent, err := openParent(root, rel)
+	if err != nil {
+		return fmt.Errorf("stage %s: %w", rel, err)
+	}
+	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	base := filepath.Base(rel)
 	staged := stagedName(rel)
-	if err := root.Rename(rel, staged); err != nil {
+	if err := parent.Rename(base, filepath.Base(staged)); err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
 	rescan, err := scanBusy(opts)
 	if err != nil {
-		restoreErr := root.Rename(staged, rel)
+		restoreErr := parent.Rename(filepath.Base(staged), base)
 		return errors.Join(fmt.Errorf("refusing to prune %s: %w", rel, err), restoreErr)
 	}
 	if isBusy(staged, rescan) {
@@ -213,13 +219,13 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 			// A busy rel belongs to a new run; leave staged for a later run.
 			return nil
 		}
-		if err := root.Rename(staged, rel); err != nil {
+		if err := parent.Rename(filepath.Base(staged), base); err != nil {
 			return fmt.Errorf("restore %s: %w", rel, err)
 		}
 		return nil
 	}
 	// The staged copy is idle; a busy rel is a new workspace and is left alone.
-	return removeStaged(root, staged, rel, out)
+	return removeStaged(parent, filepath.Base(staged), rel, out)
 }
 
 // pruneStaged deletes a workspace left staged by a crashed run, if it is idle.
@@ -232,6 +238,13 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, out 
 		out.printf("would remove leftover %s\n", staged)
 		return nil
 	}
+	parent, err := openParent(root, staged)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove %s: %w", staged, err)
+	}
+	if parent != nil {
+		defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	}
 	rescan, err := scanBusy(opts)
 	if err != nil {
 		return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
@@ -240,17 +253,61 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, out 
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
 	}
-	return removeStaged(root, staged, staged, out)
+	if parent == nil {
+		out.printf("removed %s\n", staged)
+		return nil
+	}
+	return removeStaged(parent, filepath.Base(staged), staged, out)
 }
 
 // removeStaged deletes name through the root and reports success under label.
 // Errors name the staged path, which is where the leftover stays.
 func removeStaged(root *os.Root, name, label string, out *printer) error {
 	if err := root.RemoveAll(name); err != nil {
-		return fmt.Errorf("remove %s: %w", name, err)
+		return fmt.Errorf("remove %s: %w", filepath.Join(filepath.Dir(label), name), err)
 	}
 	out.printf("removed %s\n", label)
 	return nil
+}
+
+func openParent(root *os.Root, rel string) (*os.Root, error) {
+	parent, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	path := ""
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Dir(rel)), "/") {
+		if part == "." || part == "" {
+			continue
+		}
+		path = filepath.Join(path, part)
+		info, err := parent.Lstat(part)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("parent %q: %w", path, err), parent.Close())
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return nil, errors.Join(fmt.Errorf("parent %q is a symlink", path), parent.Close())
+		}
+		if !info.IsDir() {
+			return nil, errors.Join(fmt.Errorf("parent %q is not a directory", path), parent.Close())
+		}
+		next, err := parent.OpenRoot(part)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("open parent %q: %w", path, err), parent.Close())
+		}
+		if err := parent.Close(); err != nil {
+			return nil, errors.Join(err, next.Close())
+		}
+		parent = next
+		opened, err := parent.Stat(".")
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("stat parent %q: %w", path, err), parent.Close())
+		}
+		if !os.SameFile(info, opened) {
+			return nil, errors.Join(fmt.Errorf("parent %q was replaced", path), parent.Close())
+		}
+	}
+	return parent, nil
 }
 
 // stagedName returns the staging name for rel, e.g. seat/.prune-ws-<pid>.

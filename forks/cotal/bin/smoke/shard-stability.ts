@@ -302,7 +302,7 @@ const shardCountFromWorkflow = (yml: string, requireCommittedInputs = true, requ
 
 const ciShardCount = (sha: string, requireCommittedInputs: boolean): number | null => {
   try {
-    const yml = execFileSync("git", ["--no-replace-objects", "show", `${sha}:.github/workflows/ci.yml`], {
+    const yml = execFileSync("git", ["--no-replace-objects", "show", `${sha}:./.github/workflows/ci.yml`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -314,11 +314,11 @@ const ciShardCount = (sha: string, requireCommittedInputs: boolean): number | nu
 
 const verifierMatches = (sha: string): boolean => {
   try {
-    const source = execFileSync("git", ["--no-replace-objects", "show", `${sha}:bin/smoke/verify-shard-inputs.sh`], {
+    const source = execFileSync("git", ["--no-replace-objects", "show", `${sha}:./bin/smoke/verify-shard-inputs.sh`], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const actual = createHash("sha256").update(source).digest("hex");
-    return actual === "9a73df1cb332d8f38f260db870e89bba928a8a09376b637ae90e878e07c0f2e5";
+    return actual === "f1c3dd5ba5cb7d50953718a5051c22274bfd12e8c50e7e5db25542c109b3ff5a";
   } catch {
     return false;
   }
@@ -350,7 +350,7 @@ const readBlob = (sha: string, path: string): string => {
   // this in reports a typo as a production finding. The bogus-sha control once returned
   // exit 1 where the README promised 2.
   try {
-    return execFileSync("git", ["--no-replace-objects", "show", `${sha}:${path}`], {
+    return execFileSync("git", ["--no-replace-objects", "show", `${sha}:./${path}`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -456,7 +456,7 @@ const replaceRefRuntimeControl = (): boolean => {
     mkdirSync(join(root, "bin/smoke/ci-suites.d"), { recursive: true });
     const verifier = execFileSync(
       "git",
-      ["--no-replace-objects", "show", `${head}:bin/smoke/verify-shard-inputs.sh`],
+      ["--no-replace-objects", "show", `${head}:./bin/smoke/verify-shard-inputs.sh`],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
     const inputs = new Map([
@@ -665,7 +665,7 @@ const duplicateLeadingStep = `      - id: smoke-tools
 `;
 const headWorkflowForControls = (() => {
   try {
-    return execFileSync("git", ["--no-replace-objects", "show", `${head}:.github/workflows/ci.yml`], {
+    return execFileSync("git", ["--no-replace-objects", "show", `${head}:./.github/workflows/ci.yml`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });

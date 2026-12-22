@@ -22,18 +22,25 @@ for (const key of ['BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS']) delete env[key];
 const registry = Array.from({ length: 24 }, (_, i) => `smoke:topology-${i}`).join('\n') + '\n';
 const withCondition = condition => workflow.replace(header,
   `  smoke:\n${condition === null ? '' : `    if: ${condition}\n`}`);
-const run = (baseWorkflow, headWorkflow, headRegistry = registry) => {
+const run = (baseWorkflow, headWorkflow, headRegistry = registry, forkDirectory = '', headCosts) => {
   const root = mkdtempSync(join(tmpdir(), 'shard-workflow-regression-'));
+  const cwd = forkDirectory ? join(root, forkDirectory) : root;
   const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args],
     { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const write = (path, value) => writeFileSync(join(root, path), value);
+  const write = (path, value) => writeFileSync(join(cwd, path), value);
   try {
-    mkdirSync(join(root, '.github/workflows'), { recursive: true });
-    mkdirSync(join(root, 'bin/smoke/ci-suites.d'), { recursive: true });
+    mkdirSync(join(cwd, '.github/workflows'), { recursive: true });
+    mkdirSync(join(cwd, 'bin/smoke/ci-suites.d'), { recursive: true });
     write('.github/workflows/ci.yml', baseWorkflow);
     write('bin/smoke/verify-shard-inputs.sh', verifier);
     write('bin/smoke/ci-suites.txt', registry);
-    write('bin/smoke/ci-suite-costs.json', '{"count":4,"suites":{}}\n');
+    write('bin/smoke/ci-suite-costs.json', forkDirectory
+      ? '{"count":4,"suites":{"smoke:topology-0":{"seconds":1,"shard":0}}}\n'
+      : '{"count":4,"suites":{}}\n');
+    if (forkDirectory) {
+      write('bin/smoke/ci-suites.d/844af13f22711cf0679e1745ecf46db9e410449f6e53213f266454bfe5555ab8.txt',
+        'smoke:subfolder-fragment\n');
+    }
     git('init', '-q');
     git('add', '.');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Topology control',
@@ -41,12 +48,13 @@ const run = (baseWorkflow, headWorkflow, headRegistry = registry) => {
     const base = git('rev-parse', 'HEAD');
     write('.github/workflows/ci.yml', headWorkflow);
     write('bin/smoke/ci-suites.txt', headRegistry);
+    if (headCosts !== undefined) write('bin/smoke/ci-suite-costs.json', headCosts);
     git('add', '.');
     git('-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Topology control',
       '-c', 'user.email=topology-control@example.invalid', 'commit', '--allow-empty', '-qm', 'test: head topology');
     const head = git('rev-parse', 'HEAD');
     const result = spawnSync(process.execPath, ['--import', tsx, detector, base, head],
-      { cwd: root, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
+      { cwd, env, encoding: 'utf8', timeout: 60_000, maxBuffer: 2 * 1024 * 1024 });
     assert.equal(result.error, undefined, 'The actual detector must return, not time out');
     assert.equal(result.signal, null);
     const output = result.stdout + result.stderr;
@@ -93,6 +101,14 @@ test('the shipped detector still detects a real index move with the manual exclu
   const result = run(workflow, workflow, changed);
   expect(result, 1, 'RESHARD');
   assert.match(result.output, /frozen legacy suites CHANGING INDEX: 2 of 24 examined/);
+  const nestedStable = run(workflow, workflow, registry, 'forks/cotal');
+  expect(nestedStable, 0, 'STABLE');
+  assert.match(nestedStable.output, /suites: 25 -> 25/);
+  expect(run(workflow, workflow, changed, 'forks/cotal'), 1, 'RESHARD');
+  const nestedRebalanced = run(workflow, workflow, registry, 'forks/cotal',
+    '{"count":4,"suites":{"smoke:topology-0":{"seconds":1,"shard":1}}}\n');
+  expect(nestedRebalanced, 0, 'REBALANCED');
+  assert.match(nestedRebalanced.output, /REBALANCED smoke:topology-0: shard 0 -> 1/);
 });
 test('the shipped detector refuses unsupported smoke job conditions instead of inventing topology', () => {
   for (const condition of ['${{ false }}', '${{ true }}',

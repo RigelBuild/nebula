@@ -340,12 +340,25 @@ jobs:
       - name: Run affected projects
         env:
           MOON_CACHE_BASIC: ${{ secrets.MOON_CACHE_BASIC }}
+          MOON_PUSH_BEFORE: ${{ github.event.before }}
         run: |
+          set -euo pipefail
+          if [ -n "${MOON_REMOTE_HOST:-}" ]; then test -n "${MOON_CACHE_BASIC:-}" || { echo '::error::missing secret'; exit 1; }; fi
           mkdir -p ~/.moon
-          if [ -n "$MOON_REMOTE_HOST" ]; then test -n "$MOON_CACHE_BASIC" || { echo '::error::missing secret'; exit 1; }; fi
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git" || true
-          git fetch origin main
-          nix develop --command moon ci --base origin/main
+          head="$(git rev-parse --verify 'HEAD^{commit}')"
+          base=
+          if [[ -n "$MOON_PUSH_BEFORE" && ! "$MOON_PUSH_BEFORE" =~ ^0+$ ]] &&
+             base="$(git rev-parse --verify "${MOON_PUSH_BEFORE}^{commit}" 2>/dev/null)" &&
+             git merge-base --is-ancestor "$base" "$head"; then
+            echo "Using push-before commit as Moon base: $base"
+          else
+            if ! base="$(git rev-parse --verify 'HEAD^1^{commit}' 2>/dev/null)"; then
+              echo '::error::Cannot resolve Moon base: push-before is empty, all-zero, missing, or not an ancestor, and HEAD^1 is unavailable'
+              exit 1
+            fi
+            echo "Using first parent as Moon base: $base"
+          fi
+          MOON_BASE="$base" MOON_HEAD="$head" nix develop --command moon ci
   ref-gate:
     name: ref-gate
     if: >-

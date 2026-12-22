@@ -20,7 +20,7 @@
  */
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +29,7 @@ import type { MeshTarget, PreflightFailure } from "@cotal-ai/workspace"; // eras
 
 // Sandbox the registry BEFORE importing core — homeCotalDir() reads COTAL_HOME per call, so the
 // real ~/.cotal is never touched by recordMesh/pruneStaleMeshes below.
-const home = mkdtempSync(join(tmpdir(), "cotal-preflight-home-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "cotal-preflight-home-")));
 process.env.COTAL_HOME = home;
 
 const {

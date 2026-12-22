@@ -120,6 +120,11 @@ jobs:
           done
       - name: Set up Moon
         run: nix develop --command moon --version
+      # Ubuntu 24.04 runners block unprivileged user namespaces via AppArmor; the seat's
+      # reused-pid cell needs one to own ns_last_pid.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run affected projects
         run: |
           mkdir -p ~/.moon
@@ -178,6 +183,11 @@ jobs:
           no-cache: true
       - name: Set up Moon
         run: nix develop --command moon --version
+      # Ubuntu 24.04 runners block unprivileged user namespaces via AppArmor; the seat's
+      # reused-pid cell needs one to own ns_last_pid.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run affected projects
         env:
           # Fork code never reaches the shared Moon remote cache.
@@ -284,6 +294,11 @@ jobs:
           fi
       - name: Set up Moon
         run: nix develop --command moon --version
+      # Ubuntu 24.04 runners block unprivileged user namespaces via AppArmor; the seat's
+      # reused-pid cell needs one to own ns_last_pid.
+      - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run affected projects
         env:
           MOON_CACHE_BASIC: ${{ secrets.MOON_CACHE_BASIC }}

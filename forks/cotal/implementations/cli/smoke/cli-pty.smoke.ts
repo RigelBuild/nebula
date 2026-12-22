@@ -13,14 +13,14 @@
  *
  * Run: pnpm smoke:cli-pty
  */
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createSuite, freePort } from "@cotal-ai/smoke-kit";
 import { clean, COTAL, cotalPty, nodePty, repoRoot, screen, wait, type Pty } from "./_console-pty.js";
 
-const home = mkdtempSync(join(tmpdir(), "cotal-cli-pty-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "cotal-cli-pty-")));
 const env: Record<string, string> = {};
 for (const [key, value] of Object.entries(process.env)) if (value !== undefined && !key.startsWith("COTAL_")) env[key] = value;
 Object.assign(env, { COTAL_HOME: home, XDG_CONFIG_HOME: join(home, "xdg"), COTAL_SKIP_CONNECTOR_SEED: "1", TERM: "xterm-256color" });

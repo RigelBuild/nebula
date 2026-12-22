@@ -3,7 +3,7 @@
 import nodeAssert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,7 @@ import { cotalAuthProvider, ensureCalloutAuth, ensureOwnerSecret, ensurePinnedId
 const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const root = mkdtempSync(join(tmpdir(), "cotal-auth-json-"));
+const root = realpathSync(mkdtempSync(join(tmpdir(), "cotal-auth-json-")));
 const previous = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, COTAL_HOME: process.env.COTAL_HOME };
 const cwd = process.cwd();
 process.env.HOME = join(root, "home");

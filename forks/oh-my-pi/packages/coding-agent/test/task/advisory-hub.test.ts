@@ -68,7 +68,7 @@ it("omits unavailable assignment metadata", () => {
 it("resets sources on wake and parked revival", () => {
 	const { hub, ref } = fixture();
 	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
-	hub.publishEvent("child", "c", { kind: "assistant-usage", id: "first", usage: { input: 5 } });
+	hub.publishEvent("child", "c", { kind: "assistant-usage", id: "first", usage: { output: 5 } });
 	expect(hub.current("child")?.workTokens).toBe(5);
 	hub.terminal("child", ref.assignmentId);
 	hub.wake("child");

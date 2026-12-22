@@ -63,9 +63,11 @@ export class AdvisorySnapshotSource {
 					usage.cacheWrite === undefined
 				) {
 					this.#usageDisabled = true;
+				} else if (usage.output === undefined) {
+					this.#usagePartial = true;
 				} else {
 					this.#usageKnown = true;
-					this.#workTokens += (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheWrite ?? 0);
+					this.#workTokens += usage.output;
 				}
 				break;
 			}

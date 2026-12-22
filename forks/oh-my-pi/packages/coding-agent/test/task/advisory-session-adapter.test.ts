@@ -54,7 +54,7 @@ test("maps lifecycle events and the source handles repeated readiness and usage 
 		wallMs: 120,
 		unblockedMs: 20,
 		waitReasons: [],
-		workTokens: 5,
+		workTokens: 2,
 		completedToolCalls: 2,
 		usagePartial: false,
 	});

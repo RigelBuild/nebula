@@ -796,12 +796,14 @@ for (const [profile, rows] of Object.entries(untrusted)) {
   c(`${profile}: no records/auth KV write rows`, kvWrites.length === 0, kvWrites);
 }
 // The agent's ep reach = its minted caller rows PLUS the normative Appendix-B baseline
-// (wildcard describe + delivery join/leave/list + the self-mode lifecycle set: stop, the native
+// (wildcard describe + auth and manager roster + delivery join/leave/list + the self-mode lifecycle set: stop, the native
 // participation opt-in (SPEC "Native personal participation"), the turn relay and its unconfirmed
 // handoff report, and caller-bound run-answer), pinned EXACTLY here so a widened baseline (or a stray extra
 // row) fails this audit, not just the grants smoke.
 const BASELINE_PUB = [
   `cotal.${S}.ep.one.*.describe.u_abc.cli.${UID}.*`,
+  `cotal.${S}.ep.one.auth.roster.u_abc.cli.${UID}.*`,
+  `cotal.${S}.ep.one.manager.roster.u_abc.cli.${UID}.*`,
   `cotal.${S}.ep.one.delivery.join.u_abc.cli.${UID}.*`,
   `cotal.${S}.ep.one.delivery.leave.u_abc.cli.${UID}.*`,
   `cotal.${S}.ep.one.delivery.list.u_abc.cli.${UID}.*`,
@@ -883,6 +885,12 @@ console.log("4. the auth endpoint rail profiles (piece 3)");
         `cotal.${S}.ep.v1.one.auth.retire-lifecycle.> auth`,
         `cotal.${S}.ep.v1.all.auth.retire-lifecycle.>`,
         `cotal.${S}.ep.v1.inst.auth.${RESP.instanceId}.retire-lifecycle.>`,
+        `cotal.${S}.ep.one.auth.roster.> auth`,
+        `cotal.${S}.ep.all.auth.roster.>`,
+        `cotal.${S}.ep.inst.auth.${RESP.instanceId}.roster.>`,
+        `cotal.${S}.ep.v1.one.auth.roster.> auth`,
+        `cotal.${S}.ep.v1.all.auth.roster.>`,
+        `cotal.${S}.ep.v1.inst.auth.${RESP.instanceId}.roster.>`,
         `cotal.${S}.ep.one.auth.verify-placement-enrollment.> auth`,
         `cotal.${S}.ep.all.auth.verify-placement-enrollment.>`,
         `cotal.${S}.ep.inst.auth.${RESP.instanceId}.verify-placement-enrollment.>`,

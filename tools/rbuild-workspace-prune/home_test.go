@@ -244,6 +244,129 @@ func TestHomePruneHandlesStagedLeftovers(t *testing.T) {
 	}
 }
 
+func TestRunHomeRejectsPrunePrefixedKeepBeforePruning(t *testing.T) {
+	home := t.TempDir()
+	kept := idleTree(t, home, ".prune-custom-99")
+	idle := idleTree(t, home, "ordinary")
+	var stdout, stderr strings.Builder
+	err := run([]string{"--home", home, "--proc", makeProcTable(t), "--keep-home", ".prune-custom-99"}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("run accepted a staged name as --keep-home")
+	}
+	for _, path := range []string{kept, idle} {
+		_, err := os.Stat(filepath.Join(path, "data"))
+		if err != nil {
+			t.Fatalf("invalid flag allowed pruning of %s: %v", path, err)
+		}
+	}
+}
+
+func TestHomePruneKeepsStagedCopyOfKeptHome(t *testing.T) {
+	home := t.TempDir()
+	staged := idleTree(t, home, stagedName("custom"))
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"custom"}
+
+	out := pruneHome(t, opts)
+	if !strings.Contains(out, "matches kept home custom") {
+		t.Fatalf("output %q does not report the kept staged copy", out)
+	}
+	_, err := os.Stat(filepath.Join(staged, "data"))
+	if err != nil {
+		t.Fatalf("staged copy of explicitly kept home removed: %v", err)
+	}
+}
+
+func TestHomePruneStagedKeepRequiresExactName(t *testing.T) {
+	home := t.TempDir()
+	kept := idleTree(t, home, ".prune-custom-123")
+	other := idleTree(t, home, ".prune-custom-other-123")
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"custom"}
+	pruneHome(t, opts)
+	_, err := os.Stat(filepath.Join(kept, "data"))
+	if err != nil {
+		t.Fatalf("kept staged copy removed: %v", err)
+	}
+	_, err = os.Stat(other)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("other staged copy survived: %v", err)
+	}
+}
+
+func TestHomePruneKeptContainerStillPrunesChildren(t *testing.T) {
+	home := t.TempDir()
+	child := idleTree(t, home, filepath.Join("work", "job"))
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"work"}
+	pruneHome(t, opts)
+	_, err := os.Stat(child)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("idle child of kept container survived: %v", err)
+	}
+	_, err = os.Stat(filepath.Join(home, "work"))
+	if err != nil {
+		t.Fatalf("kept container removed: %v", err)
+	}
+}
+
+func TestHomePruneDoesNotFollowSymlinkedContainer(t *testing.T) {
+	home := t.TempDir()
+	kept := idleTree(t, home, filepath.Join("kept", "jobs", "old"))
+	err := os.Symlink(filepath.Join("kept", "jobs"), filepath.Join(home, "harness"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"kept"}
+	out := pruneHome(t, opts)
+	_, err = os.Stat(filepath.Join(kept, "data"))
+	if err != nil {
+		t.Fatalf("data behind symlinked container removed: %v", err)
+	}
+	if !strings.Contains(out, "symlink") {
+		t.Fatalf("output %q does not explain why the container was kept", out)
+	}
+}
+
+func TestHomePruneDoesNotFollowSymlinkedCache(t *testing.T) {
+	home := t.TempDir()
+	kept := idleTree(t, home, filepath.Join("shared-cache", "job"))
+	err := os.Symlink("shared-cache", filepath.Join(home, homeCache))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"shared-cache"}
+	out := pruneHome(t, opts)
+	_, err = os.Stat(filepath.Join(kept, "data"))
+	if err != nil {
+		t.Fatalf("data behind symlinked .cache removed: %v", err)
+	}
+	if !strings.Contains(out, "symlink") {
+		t.Fatalf("output %q does not explain why .cache was kept", out)
+	}
+}
+
+func TestHomePruneDoesNotFollowNestedSymlinkedContainer(t *testing.T) {
+	home := t.TempDir()
+	kept := idleTree(t, home, filepath.Join("kept", "tmp", "old"))
+	err := os.Symlink("kept", filepath.Join(home, "rjc-hook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.keepHome = []string{"kept"}
+	out := pruneHome(t, opts)
+	_, err = os.Stat(filepath.Join(kept, "data"))
+	if err != nil {
+		t.Fatalf("data behind nested symlinked container removed: %v", err)
+	}
+	if !strings.Contains(out, "symlink at rjc-hook") {
+		t.Fatalf("output %q does not report the symlink", out)
+	}
+}
+
 func TestRunHomeRemovesIdleTopLevelEntry(t *testing.T) {
 	home := t.TempDir()
 	idle := setWorkspace(t, home, "", "web-idle", homeOld)

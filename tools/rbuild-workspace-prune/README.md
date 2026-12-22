@@ -17,5 +17,8 @@ Each candidate must have no recently modified entry anywhere in its tree. The to
 
 `--home` selects the fleet home layout instead of `--root`. A home tree whose
 idle walk exceeds its depth or time bound is kept. Repeat `--keep-home NAME`
-to preserve additional top-level names in that home; built-in keep names are
-unchanged.
+to preserve additional top-level names; names starting with `.prune-` are
+refused. Staged leftovers matching a kept name are also kept. Keeping a
+container such as `work` still prunes its idle children. Symlinked containers
+and `.cache` are skipped and reported. Keeping a symlink does not protect its
+target.

@@ -35,8 +35,10 @@ version.
 
 GitHub Actions runs advisory, affected-project CI on Linux x86_64, Linux ARM64,
 and Apple Silicon macOS. Same-repository pull requests use the `ci` environment.
-Fork pull requests run through `pull_request_target` and the reviewer-gated
-`external` environment before checking out the approved head commit.
+Fork pull requests run on `pull_request` with a read-only token and no secrets.
+The repository's fork approval setting requires a maintainer to approve
+workflow runs from outside contributors. Because the workflow file comes from
+the pull request, the `external` environment is not a security gate.
 
 CI reads four repository variables: `NIX_CACHE_SUBSTITUTER`,
 `NIX_CACHE_PUBLIC_KEY`, `MOON_REMOTE_CACHE_HOST`, and

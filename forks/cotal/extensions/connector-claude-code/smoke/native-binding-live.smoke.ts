@@ -6,7 +6,8 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const root = mkdtempSync(join(tmpdir(), "cotal-native-binding-live-"));
+// Short prefix: the feed's `.sock.native` path must fit the Unix socket limit under CI's deep TMPDIR.
+const root = mkdtempSync(join(tmpdir(), "nb-"));
 const original = process.env.TMPDIR;
 process.env.TMPDIR = root;
 const { openWakeFeed } = await import("../src/wake-feed.js");

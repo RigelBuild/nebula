@@ -51,6 +51,8 @@ tasks:
       - 'pnpm-workspace.yaml'
       - 'tsconfig*.json'
     options:
+      # test and check-docsbundle delete and rebuild package dist folders that all three tasks read.
+      mutex: 'cotal-dist'
       runInCI: true
   test:
     command: 'pnpm'
@@ -71,6 +73,7 @@ tasks:
       - 'pnpm-workspace.yaml'
       - 'tsconfig*.json'
     options:
+      mutex: 'cotal-dist'
       runInCI: true
   website-install:
     command: 'npm'
@@ -109,4 +112,5 @@ tasks:
       - 'llms.txt'
     options:
       cache: false
+      mutex: 'cotal-dist'
       runInCI: true

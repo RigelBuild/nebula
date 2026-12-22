@@ -710,14 +710,31 @@ const fakeScript = (bin: string): string => {
   chmodSync(path, 0o755);
   return path;
 };
+// The driver reads its deadline from Date.now, so a test clock ties expiry to a logged event, not to runner speed.
+// Returns the message `run` threw, or undefined when it did not throw.
+const realNow = Date.now;
+const thrownWithClock = (now: () => number, run: () => void): string | undefined => {
+  Date.now = now;
+  try {
+    run();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  } finally {
+    Date.now = realNow;
+  }
+};
 await withFakeZellij("slow-client", (logPath, session) => {
   process.env.COTAL_ZELLIJ_SCRIPT = fakeScript(dirname(logPath));
-  let refusal = "";
-  try {
-    zellij.ensureClient(session, Date.now() + 300);
-  } catch (error) {
-    refusal = error instanceof Error ? error.message : String(error);
-  }
+  const start = realNow();
+  const deadline = start + 30_000;
+  let probing: number | undefined;
+  // The session probe gets the whole budget; the 600 ms client probe then gets only the last 300 ms.
+  const clock = (): number => {
+    if (probing === undefined && existsSync(logPath) && readFileSync(logPath, "utf8").includes("list-sessions")) probing = realNow();
+    return probing === undefined ? start : deadline - 300 + (realNow() - probing);
+  };
+  const refusal = thrownWithClock(clock, () => zellij.ensureClient(session, deadline)) ?? "";
   delete process.env.COTAL_ZELLIJ_SCRIPT;
   check("a deadline that expires during the client probe starts no headless client",
     refusal.includes("deadline passed before a client could start") && !readFileSync(logPath, "utf8").includes("script"), refusal);
@@ -733,17 +750,18 @@ await withFakeZellij("no-client", (logPath, session) => {
       return [];
     }
   });
-  let failed = false;
-  try {
-    zellij.ensureClient(session, Date.now() + 400);
-  } catch {
-    failed = true;
-  }
+  const started = (): boolean => existsSync(logPath) && readFileSync(logPath, "utf8").split("\n").includes("script");
+  const start = realNow();
+  const bound = start + 30_000;
+  // Time stands still until the stand-in has logged; the real-time cap fails the check if it never does.
+  const clock = (): number => started() || realNow() >= bound ? bound : start;
+  const failed = thrownWithClock(clock, () => zellij.ensureClient(session, bound)) !== undefined;
   const deadline = Date.now() + 2_000;
   while (scriptPids().length > 0 && Date.now() < deadline) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   delete process.env.COTAL_ZELLIJ_SCRIPT;
+  const leftover = scriptPids();
   check("a bounded attach that never sees a client kills the script client it started",
-    failed && readFileSync(logPath, "utf8").includes("script") && scriptPids().length === 0, scriptPids());
+    failed && started() && leftover.length === 0, `failed=${failed} script=${started()} pids=${JSON.stringify(leftover)}`);
 });
 await withFakeZellij("clients-error", (logPath, session) => {
   process.env.COTAL_ZELLIJ_SCRIPT = fakeScript(dirname(logPath));

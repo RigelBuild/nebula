@@ -312,6 +312,14 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.sha }}
         run: /usr/bin/git --no-replace-objects show "$GITHUB_SHA:forks/cotal/bin/smoke/verify-shard-inputs.sh" | /usr/bin/bash --noprofile --norc -s -- "$GITHUB_SHA" ${{ matrix.shard }} 4 ci "${{ steps.smoke-tools.outputs.node_path }}" "${{ steps.smoke-tools.outputs.node_target }}" "${{ steps.smoke-tools.outputs.node_sha }}" "${{ steps.smoke-tools.outputs.pnpm_path }}" "${{ steps.smoke-tools.outputs.pnpm_target }}" "${{ steps.smoke-tools.outputs.pnpm_sha }}"
+      # Seat cgroup cells need a delegated scope and a distinct agent uid. Only shard 1 runs
+      # them; the other shards stay unprivileged. REQUIRE turns any skipped cell into a failure.
+      - name: Seat cgroup custody (distinct uid, shard 1)
+        if: ${{ matrix.shard == 1 }}
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin cotal-seat-agent
+          d="$GITHUB_WORKSPACE"; while [ "$d" != / ]; do sudo chmod o+x "$d"; d="$(dirname "$d")"; done
+          sudo env "PATH=$PATH" COTAL_SEAT_CGROUP_DELEGATED=1 COTAL_SEAT_CGROUP_REQUIRE=1 COTAL_SEAT_SMOKE_AGENT_UID="$(id -u cotal-seat-agent)" pnpm smoke:seat-cgroup
 
   live:
     if: ${{ github.event_name != 'workflow_dispatch' }}

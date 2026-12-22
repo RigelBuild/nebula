@@ -1,6 +1,10 @@
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import type { Presence } from "@cotal-ai/core";
 import { answerAuthRoster, createRosterSnapshotCache } from "@cotal-ai/core";
+import { countedAssert, emitSentinel } from "@cotal-ai/smoke-kit";
+
+const counted = countedAssert(nodeAssert);
+const assert: typeof nodeAssert = counted.assert;
 
 const row = (id: string, activity: string): Presence => ({ card: { id, name: id, kind: "agent" }, status: "idle", ts: Date.now(), activity });
 const rows = [row("a", "x".repeat(1000)), row("b", "live")];
@@ -40,3 +44,4 @@ const pending = slow.read();
 connection = first;
 release?.();
 await assert.rejects(pending, /connection changed/);
+emitSentinel({ passed: counted.cells(), failed: 0 });

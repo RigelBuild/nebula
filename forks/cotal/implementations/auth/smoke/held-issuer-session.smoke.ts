@@ -320,8 +320,15 @@ try {
   ok(closedA.length >= 2 && closedA.every((c) => c.reason === "Client Closed"), "every replaced issuer connection was drained by A; the broker expired none", closedA.map((c) => c.reason));
 
   // ---- 4. a lost connection is dialed again ----
-  const before = (await named(a.acct, a.issuerName)).conns.map((c) => c.cid);
-  ok(await kick(a.acct, a.issuerName) >= 1, "A's held issuer connection was kicked");
+  // Renewal can drain the idle session before it is kicked.
+  let before: number[] = [];
+  let kicked = 0;
+  for (let attempt = 0; attempt < 5 && kicked === 0; attempt++) {
+    await issueOnce(a);
+    before = (await named(a.acct, a.issuerName)).conns.map((c) => c.cid);
+    kicked = await kick(a.acct, a.issuerName);
+  }
+  ok(kicked >= 1, "A's held issuer connection was kicked");
   await until(async () => (await named(a.acct, a.issuerName)).conns.every((c) => !before.includes(c.cid)));
   await issueOnce(a);
   const after = (await named(a.acct, a.issuerName)).conns;

@@ -762,8 +762,13 @@ try {
       if (fixture.exitCode !== 0 && fixture.exitCode !== null) cleanupErrors.push(`root fixture exited ${fixture.exitCode}: ${fixtureDetail()}`);
       if (!fixtureOutput.includes("__ROOT_FIXTURE_CLEANED__")) cleanupErrors.push("root fixture did not confirm PID-identity cleanup");
       if (cleanupErrors.length === 0 && existsSync(expectedRootDir)) {
-        try { rmSync(expectedRootDir, { recursive: true, force: true }); }
-        catch (error) { cleanupErrors.push(`could not remove cleaned fixture directory ${expectedRootDir}: ${error instanceof Error ? error.message : String(error)}`); }
+        const removal = sudo(["rm", "-rf", "--", expectedRootDir]);
+        if (removal.error instanceof Error) {
+          cleanupErrors.push(`could not remove cleaned fixture directory ${expectedRootDir}: ${removal.error.message}`);
+        } else if (removal.status !== 0) {
+          cleanupErrors.push(`could not remove cleaned fixture directory ${expectedRootDir}: sudo rm exited ${removal.status}: ${(removal.stderr ?? "").trim()}`);
+        }
+        if (existsSync(expectedRootDir)) cleanupErrors.push(`cleaned fixture directory still exists after privileged removal: ${expectedRootDir}`);
       }
       check("root fixture cleanup completed using pinned PID identities", cleanupErrors.length === 0, cleanupErrors.join(" | "));
     }

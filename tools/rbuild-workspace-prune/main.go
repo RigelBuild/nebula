@@ -47,6 +47,9 @@ func (f *homeKeepFlags) Set(value string) error {
 	if value == "" || value == "." || value == ".." || strings.Contains(value, "/") {
 		return fmt.Errorf("%w %q must be nonempty, not '.' or '..', and contain no '/'", errInvalidKeepHomeName, value)
 	}
+	if strings.HasPrefix(value, pruneStagePrefix) {
+		return fmt.Errorf("%w %q must not start with %q", errInvalidKeepHomeName, value, pruneStagePrefix)
+	}
 	*f = append(*f, value)
 	return nil
 }

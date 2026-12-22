@@ -167,7 +167,7 @@ func (s homeScan) candidates() ([]string, error) {
 		if protectedHome(name) || slices.Contains(s.keepHome, name) {
 			continue
 		}
-		if entry.IsDir() && slices.Contains(homeContainers, name) {
+		if (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) && slices.Contains(homeContainers, name) {
 			continue
 		}
 		idle, err := s.treeIdle(name)
@@ -199,12 +199,9 @@ func (s homeScan) candidates() ([]string, error) {
 // idleChildren returns the root-relative entries directly under dir that are idle longer than
 // maxIdle, skipping keep, dot-prefixed names and a dir that is gone or not a dir.
 func (s homeScan) idleChildren(dir string, keep []string) ([]string, error) {
-	entries, err := readDirFS(s.root, dir)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, nil
-	}
+	entries, err := s.childEntries(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", dir, err)
+		return nil, err
 	}
 	var out []string
 	for _, entry := range entries {
@@ -243,12 +240,9 @@ func (s homeScan) leftovers() ([]string, error) {
 
 // stagedIn returns the staged .prune-* entries directly under dir that are idle longer than maxIdle.
 func (s homeScan) stagedIn(dir string) ([]string, error) {
-	entries, err := readDirFS(s.root, dir)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil, nil
-	}
+	entries, err := s.childEntries(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", dir, err)
+		return nil, err
 	}
 	var out []string
 	for _, entry := range entries {
@@ -256,6 +250,9 @@ func (s homeScan) stagedIn(dir string) ([]string, error) {
 			continue
 		}
 		rel := filepath.Join(dir, entry.Name())
+		if s.keptStagedName(dir, entry.Name()) {
+			continue
+		}
 		idle, err := s.treeIdle(rel)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -268,6 +265,54 @@ func (s homeScan) stagedIn(dir string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// childEntries lists home children without following symlinked components.
+func (s homeScan) childEntries(dir string) ([]fs.DirEntry, error) {
+	path := ""
+	for part := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		path = filepath.Join(path, part)
+		info, err := s.root.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", path, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			s.out.printf("symlink at %s; keeping path\n", path)
+			return nil, nil
+		}
+		if !info.IsDir() {
+			return nil, nil
+		}
+	}
+	entries, err := readDirFS(s.root, dir)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	return entries, nil
+}
+
+// keptStagedName reports whether a staged path matches an explicitly kept home.
+func (s homeScan) keptStagedName(dir, name string) bool {
+	if dir != "." {
+		return false
+	}
+	for _, keep := range s.keepHome {
+		suffix, ok := strings.CutPrefix(name, pruneStagePrefix+keep+"-")
+		if ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			s.out.printf("staged path %s matches kept home %s; keeping path\n", name, keep)
+			return true
+		}
+	}
+	return false
 }
 
 // treeIdle checks all descendants without following symlinks. A tree whose walk

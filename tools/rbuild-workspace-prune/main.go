@@ -213,6 +213,10 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		restoreErr := parent.Rename(filepath.Base(staged), base)
 		return errors.Join(fmt.Errorf("refusing to prune %s: %w", rel, err), restoreErr)
 	}
+	if err := sameParent(root, parent, rel); err != nil {
+		restoreErr := parent.Rename(filepath.Base(staged), base)
+		return errors.Join(fmt.Errorf("refusing to prune %s: %w", rel, err), restoreErr)
+	}
 	if isBusy(staged, rescan) {
 		out.printf("skip busy after stage %s\n", rel)
 		if isBusy(rel, rescan) {
@@ -249,6 +253,11 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, out 
 	if err != nil {
 		return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
 	}
+	if parent != nil {
+		if err := sameParent(root, parent, staged); err != nil {
+			return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
+		}
+	}
 	if isBusy(staged, rescan) {
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
@@ -260,7 +269,7 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, out 
 	return removeStaged(parent, filepath.Base(staged), staged, out)
 }
 
-// removeStaged deletes name through the root and reports success under label.
+// removeStaged deletes name through its parent handle and reports success under label.
 // Errors name the staged path, which is where the leftover stays.
 func removeStaged(root *os.Root, name, label string, out *printer) error {
 	if err := root.RemoveAll(name); err != nil {
@@ -270,6 +279,28 @@ func removeStaged(root *os.Root, name, label string, out *printer) error {
 	return nil
 }
 
+func sameParent(root, held *os.Root, rel string) (err error) {
+	current, err := openParent(root, rel)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, current.Close()) }()
+	heldInfo, err := held.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat held parent: %w", err)
+	}
+	currentInfo, err := current.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat current parent: %w", err)
+	}
+	if !os.SameFile(heldInfo, currentInfo) {
+		return fmt.Errorf("parent %q was replaced", filepath.Dir(rel))
+	}
+	return nil
+}
+
+// openParent opens each parent component without following symlinks.
+// It checks that each opened directory is the one just inspected.
 func openParent(root *os.Root, rel string) (*os.Root, error) {
 	parent, err := root.OpenRoot(".")
 	if err != nil {

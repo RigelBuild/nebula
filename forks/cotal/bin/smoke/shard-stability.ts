@@ -300,13 +300,9 @@ const shardCountFromWorkflow = (yml: string, requireCommittedInputs = true, requ
   return commandCount === indices.length ? commandCount : null;
 };
 
-// The smoke matrix and its inputs live in the fork, not at the repo root.
-const FORK_ROOT = "forks/cotal/";
-const forkPath = (path: string): string => `${FORK_ROOT}${path}`;
-
 const ciShardCount = (sha: string, requireCommittedInputs: boolean): number | null => {
   try {
-    const yml = execFileSync("git", ["--no-replace-objects", "show", `${sha}:${forkPath(".github/workflows/ci.yml")}`], {
+    const yml = execFileSync("git", ["--no-replace-objects", "show", `${sha}:./.github/workflows/ci.yml`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -318,7 +314,7 @@ const ciShardCount = (sha: string, requireCommittedInputs: boolean): number | nu
 
 const verifierMatches = (sha: string): boolean => {
   try {
-    const source = execFileSync("git", ["--no-replace-objects", "show", `${sha}:${forkPath("bin/smoke/verify-shard-inputs.sh")}`], {
+    const source = execFileSync("git", ["--no-replace-objects", "show", `${sha}:./bin/smoke/verify-shard-inputs.sh`], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const actual = createHash("sha256").update(source).digest("hex");
@@ -331,10 +327,10 @@ const verifierMatches = (sha: string): boolean => {
 const baseCount = ciShardCount(base, false);
 const declaredHeadCount = ciShardCount(head, true);
 if (baseCount === null) {
-  verdict("ABORT", `cannot read a complete smoke shard topology from forks/cotal/.github/workflows/ci.yml at '${base}'`, 2);
+  verdict("ABORT", `cannot read a complete smoke shard topology from .github/workflows/ci.yml at '${base}'`, 2);
 }
 if (declaredHeadCount === null) {
-  verdict("ABORT", `cannot read a complete smoke shard topology from forks/cotal/.github/workflows/ci.yml at '${head}'`, 2);
+  verdict("ABORT", `cannot read a complete smoke shard topology from .github/workflows/ci.yml at '${head}'`, 2);
 }
 if (!verifierMatches(head)) {
   verdict("ABORT", `verifier blob at '${head}' does not match the fail-closed implementation pinned by this detector`, 2);
@@ -354,7 +350,7 @@ const readBlob = (sha: string, path: string): string => {
   // this in reports a typo as a production finding. The bogus-sha control once returned
   // exit 1 where the README promised 2.
   try {
-    return execFileSync("git", ["--no-replace-objects", "show", `${sha}:${forkPath(path)}`], {
+    return execFileSync("git", ["--no-replace-objects", "show", `${sha}:./${path}`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -381,9 +377,9 @@ const fragmentPaths = (sha: string): string[] => {
   try {
     return execFileSync(
       "git",
-      ["--no-replace-objects", "ls-tree", "-r", "--name-only", "--full-tree", sha, "--", forkPath("bin/smoke/ci-suites.d")],
+      ["--no-replace-objects", "ls-tree", "-r", "--name-only", sha, "--", "bin/smoke/ci-suites.d"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-    ).split("\n").map((line) => line.trim()).filter((line) => line.startsWith(FORK_ROOT) && line.endsWith(".txt")).map((line) => line.slice(FORK_ROOT.length)).sort();
+    ).split("\n").map((line) => line.trim()).filter((line) => line.endsWith(".txt")).sort();
   } catch {
     verdict("ABORT", `cannot enumerate bin/smoke/ci-suites.d at '${sha}'`, 2);
   }
@@ -460,7 +456,7 @@ const replaceRefRuntimeControl = (): boolean => {
     mkdirSync(join(root, "bin/smoke/ci-suites.d"), { recursive: true });
     const verifier = execFileSync(
       "git",
-      ["--no-replace-objects", "show", `${head}:${forkPath("bin/smoke/verify-shard-inputs.sh")}`],
+      ["--no-replace-objects", "show", `${head}:./bin/smoke/verify-shard-inputs.sh`],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
     const inputs = new Map([
@@ -530,7 +526,7 @@ const costsAt = (sha: string): ShardCosts => {
   const path = "bin/smoke/ci-suite-costs.json";
   let listed: string;
   try {
-    listed = execFileSync("git", ["--no-replace-objects", "ls-tree", "--name-only", "--full-tree", sha, "--", forkPath(path)], {
+    listed = execFileSync("git", ["--no-replace-objects", "ls-tree", "--name-only", sha, "--", path], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
@@ -669,7 +665,7 @@ const duplicateLeadingStep = `      - id: smoke-tools
 `;
 const headWorkflowForControls = (() => {
   try {
-    return execFileSync("git", ["--no-replace-objects", "show", `${head}:${forkPath(".github/workflows/ci.yml")}`], {
+    return execFileSync("git", ["--no-replace-objects", "show", `${head}:./.github/workflows/ci.yml`], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });

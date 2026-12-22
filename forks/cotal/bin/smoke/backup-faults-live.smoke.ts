@@ -6,7 +6,7 @@
  *  missing path refuse TARGET_NOT_FOUND before any lock, and so are a destination inside the store
  *  and one in a folder this account cannot write. A `--store-dir` that is not the cut's store
  *  refuses CONFLICT naming both. */
-import assert from "node:assert/strict";
+import nodeAssert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -18,8 +18,11 @@ import {
   type SpaceBackupSelection,
 } from "@cotal-ai/core";
 import { acquireMaintenanceLock, authDir, loadSoleSpaceAuth, releaseMaintenanceLock } from "@cotal-ai/workspace";
-import { assertSmokeSandboxDown, freePort, recordSmokeSandbox } from "@cotal-ai/smoke-kit";
+import { assertSmokeSandboxDown, countedAssert, emitSentinel, freePort, recordSmokeSandbox } from "@cotal-ai/smoke-kit";
 import { BACKUP_MANIFEST_FORMAT, type BackupManifest } from "../../implementations/cli/src/lib/backup-artifact.js";
+const counted = countedAssert(nodeAssert);
+const assert: typeof nodeAssert = counted.assert;
+const cells = counted.cells;
 
 const worktree = resolve(import.meta.dirname, "..", "..");
 const cliPath = join(worktree, "bin", "cotal.ts");
@@ -549,3 +552,4 @@ await restoreExactIdTimeoutReplayScenario();
 await interruptedRestoreScenario();
 await interruptedCreateScenario();
 console.log("backup faults live smoke: ok");
+emitSentinel({ passed: cells(), failed: 0 });

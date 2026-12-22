@@ -257,6 +257,73 @@ func TestRunHomeRemovesIdleTopLevelEntry(t *testing.T) {
 	}
 }
 
+func TestRunHomeKeepsRepeatedAdditionalTopLevelNames(t *testing.T) {
+	home := t.TempDir()
+	kept := setWorkspace(t, home, "", "custom-one", homeOld)
+	alsoKept := setWorkspace(t, home, "", "custom-two", homeOld)
+	nested := setWorkspace(t, home, "harness", "custom-one", homeOld)
+	cacheNested := setWorkspace(t, home, ".cache", "custom-one", homeOld)
+	idle := setWorkspace(t, home, "", "ordinary-idle", homeOld)
+	var stdout, stderr strings.Builder
+	args := []string{
+		"--home", home,
+		"--max-idle", "72h",
+		"--proc", makeProcTable(t),
+		"--keep-home", "custom-one",
+		"--keep-home", "custom-two",
+	}
+	err := run(args, &stdout, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{kept, alsoKept} {
+		_, err := os.Stat(path)
+		if err != nil {
+			t.Errorf("kept home entry %q was removed: %v", path, err)
+		}
+	}
+	_, err = os.Stat(idle)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("run --home left ordinary idle entry: %v", err)
+	}
+	_, err = os.Stat(nested)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("custom keep name protected nested entry: %v", err)
+	}
+	_, err = os.Stat(cacheNested)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("custom keep name protected nested cache entry: %v", err)
+	}
+}
+
+func TestRunHomeRejectsInvalidKeepHomeBeforePruning(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{name: "empty", value: ""},
+		{name: "dot", value: "."},
+		{name: "dot-dot", value: ".."},
+		{name: "slash", value: "nested/name"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			idle := setWorkspace(t, home, "", "ordinary-idle", homeOld)
+			var stdout, stderr strings.Builder
+			args := []string{"--home", home, "--proc", makeProcTable(t), "--keep-home", tt.value}
+			err := run(args, &stdout, &stderr)
+			if err == nil {
+				t.Fatalf("run accepted invalid --keep-home value %q", tt.value)
+			}
+			_, err = os.Stat(idle)
+			if err != nil {
+				t.Fatalf("invalid --keep-home value %q allowed pruning: %v", tt.value, err)
+			}
+		})
+	}
+}
+
 func TestRunRootAndHomeAreExclusive(t *testing.T) {
 	var stdout, stderr strings.Builder
 	if err := run([]string{"--root", t.TempDir(), "--home", t.TempDir()}, &stdout, &stderr); err == nil {

@@ -24,14 +24,31 @@ const (
 
 // options holds settings for one prune root.
 type options struct {
-	root    string
-	pattern string
-	maxIdle time.Duration
-	procDir string
-	dryRun  bool
-	home    bool                         // prunes the fleet home tree (see home.go) instead of seat workspaces
-	walk    homeWalk                     // bounds the home idle walk; the zero value uses the defaults
-	readCwd func(string) (string, error) // reads one cwd link; tests substitute it
+	root     string
+	pattern  string
+	maxIdle  time.Duration
+	procDir  string
+	dryRun   bool
+	home     bool                         // prunes the fleet home tree (see home.go) instead of seat workspaces
+	keepHome []string                     // additional top-level home names to keep
+	walk     homeWalk                     // bounds the home idle walk; the zero value uses the defaults
+	readCwd  func(string) (string, error) // reads one cwd link; tests substitute it
+}
+
+// homeKeepFlags accepts repeated top-level names that the home prune must keep.
+type homeKeepFlags []string
+
+func (f *homeKeepFlags) String() string { return "" }
+
+var errInvalidKeepHomeName = errors.New("--keep-home name")
+var errKeepHomeRequiresHome = errors.New("--keep-home requires --home")
+
+func (f *homeKeepFlags) Set(value string) error {
+	if value == "" || value == "." || value == ".." || strings.Contains(value, "/") {
+		return fmt.Errorf("%w %q must be nonempty, not '.' or '..', and contain no '/'", errInvalidKeepHomeName, value)
+	}
+	*f = append(*f, value)
+	return nil
 }
 
 type rootSpec struct {
@@ -85,8 +102,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	var opts options
 	var roots rootFlags
+	var keepHome homeKeepFlags
 	var home, maxIdleText string
 	flags.Var(&roots, "root", "prune a root directory, optionally followed by =GLOB")
+	flags.Var(&keepHome, "keep-home", "additional top-level home name to keep; may be repeated")
 	flags.StringVar(&home, "home", "", "rbuild home to prune instead of --root, for example $HOME")
 	flags.StringVar(&maxIdleText, "max-idle", defaultMaxIdle.String(), "remove workspaces untouched for longer than this")
 	flags.StringVar(&opts.procDir, "proc", "/proc", "process table checked for busy workspaces")
@@ -97,6 +116,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	if len(keepHome) != 0 && home == "" {
+		return errKeepHomeRequiresHome
+	}
 	if (len(roots) == 0) == (home == "") {
 		return errors.New("exactly one of --root or --home is required")
 	}
@@ -104,7 +126,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil || maxIdle <= 0 {
 		return errors.New("--max-idle must be a positive duration")
 	}
-	opts.maxIdle, opts.readCwd = maxIdle, os.Readlink
+	opts.maxIdle, opts.readCwd, opts.keepHome = maxIdle, os.Readlink, []string(keepHome)
 	if home != "" {
 		roots = append(roots, rootSpec{dir: home})
 		opts.home = true
@@ -266,7 +288,13 @@ func idleCandidates(root *os.Root, now time.Time, maxIdle time.Duration, out *pr
 
 // idleLongerThan checks the entire tree and keeps it when the walk is bounded.
 func idleLongerThan(root *os.Root, rel string, now time.Time, maxIdle time.Duration, out *printer) (bool, error) {
-	scan := homeScan{root: root, now: now, maxIdle: maxIdle, budget: defaultWalkBudget, clock: time.Now, out: out}
+	scan := homeScan{
+		root: root, now: now, maxIdle: maxIdle, budget: defaultWalkBudget,
+		clock:     time.Now,
+		out:       out,
+		keepHome:  nil,
+		entryInfo: nil,
+	}
 	idle, err := scan.treeIdle(rel)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil

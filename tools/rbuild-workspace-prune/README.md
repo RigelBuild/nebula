@@ -15,4 +15,7 @@ The exact-level patterns leave bare `*.git` caches and the rjc-hook `tools`, `sl
 
 Each candidate must have no recently modified entry anywhere in its tree. The tool checks process working directories and open files, stages each candidate by renaming it, and scans processes again before deletion. It also rescans staged leftovers. A held slot lock does not block pruning; a run that has acquired a slot but has not yet opened or entered an idle tree is not visible to the process scan.
 
-`--home` selects the fleet home layout instead of `--root`. A home tree whose idle walk exceeds its depth or time bound is kept.
+`--home` selects the fleet home layout instead of `--root`. A home tree whose
+idle walk exceeds its depth or time bound is kept. Repeat `--keep-home NAME`
+to preserve additional top-level names in that home; built-in keep names are
+unchanged.

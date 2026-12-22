@@ -1363,10 +1363,22 @@
   "ep:manager:release-seat.alias": "current:endpoint invoke --args",
   "ep:manager:release-seat.lifecycleUid": "current:endpoint invoke --args",
   "ep:manager:release-seat.reason": "current:endpoint invoke --args",
-  "ep:manager:roster": "current:who",
-  "ep:manager:roster#ephemeral/manager.read": "current:who",
-  "ep:manager:roster.after": "current:who",
-  "ep:manager:roster.limit": "current:endpoint invoke --args",
+  "ep:manager:roster": [
+   "current:who",
+   "current:send",
+   "current:endpoints"
+  ],
+  "ep:manager:roster#ephemeral/manager.read": [
+   "current:who",
+   "current:send",
+   "current:endpoints"
+  ],
+  "ep:manager:roster.after": [
+   "current:who",
+   "current:send",
+   "current:endpoints"
+  ],
+  "ep:manager:roster.limit": "pending:endpoint invoke --args",
   "ep:manager:attest-gone": "current:stop --attest-gone",
   "ep:manager:attest-gone#ephemeral/manager.admin": "current:stop --attest-gone",
   "ep:manager:attest-gone.name": "current:stop",
@@ -1399,9 +1411,30 @@
   "cli:history--dm-max-age": "current:history limit --dm-max-age",
   "cli:history--dm-per-sender": "current:history limit --dm-per-sender",
   "env:COTAL_WORKSPACE_ROOT": "pending:config",
-  "ep:auth:roster": "current:endpoint invoke",
-  "ep:auth:roster#ephemeral/auth.roster": "current:endpoint invoke",
-  "ep:auth:roster.after": "current:endpoint invoke --args",
+  "ep:auth:roster": [
+   "current:endpoint invoke",
+   "current:send",
+   "current:endpoints",
+   "current:personas list --running",
+   "current:ps",
+   "current:who"
+  ],
+  "ep:auth:roster#ephemeral/auth.roster": [
+   "current:endpoint invoke",
+   "current:send",
+   "current:endpoints",
+   "current:personas list --running",
+   "current:ps",
+   "current:who"
+  ],
+  "ep:auth:roster.after": [
+   "current:endpoint invoke --args",
+   "current:send",
+   "current:endpoints",
+   "current:personas list --running",
+   "current:ps",
+   "current:who"
+  ],
   "ep:auth:roster.limit": "current:endpoint invoke --args",
   "ep:auth:retire-lifecycle": "pending:auth retire",
   "ep:auth:retire-lifecycle#ephemeral/auth.admin": "pending:auth retire",

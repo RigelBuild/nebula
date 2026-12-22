@@ -32,8 +32,6 @@ jobs:
       # Repository variables. An unset variable leaves its setting empty.
       NIX_CACHE_SUBSTITUTER: ${{ vars.NIX_CACHE_SUBSTITUTER }}
       NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
-      MOON_REMOTE_HOST: ${{ vars.TS_OIDC_CLIENT_ID != '' && vars.MOON_REMOTE_CACHE_HOST || '' }}
-      MOON_REMOTE_CACHE_INSTANCE_NAME: ${{ vars.MOON_REMOTE_CACHE_INSTANCE_NAME }}
     steps:
       - name: Check out approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -88,6 +86,42 @@ jobs:
       - name: Warn when tailnet cache auth is unavailable
         if: vars.TS_OIDC_CLIENT_ID == ''
         run: echo "::warning::TS_OIDC_CLIENT_ID is unset; running without the tailnet caches"
+      # With max-jobs = 0 Nix downloads cached inputs and compiles nothing, so a target that
+      # needs a build fails here. The build steps below still catch every real error.
+      - name: Fetch cached Nix paths
+        if: vars.TS_OIDC_CLIENT_ID != ''
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          # No eval cache: a failure recorded here must not be replayed by the build steps.
+          fetch() { nix build --no-link --keep-going --max-jobs 0 --option eval-cache false "$@" || echo "$*: some paths need a build"; }
+          system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+          for output in packages checks; do
+            names="$(nix eval --raw ".#${output}.${system}" --apply 'ps: builtins.concatStringsSep "\n" (builtins.attrNames ps)')"
+            attrs=(); while IFS= read -r a; do attrs+=("$a"); done <<<"$names"
+            fetch "${attrs[@]/#/.#${output}.${system}.}"
+          done
+          for f in tools/*/component.cue forks/*/component.cue; do
+            grep -q 'kind: *"nix"' "$f" || continue
+            fetch "./$(dirname "$f")#$(sed -n 's/.*attr: *"\([^"]*\)".*/\1/p' "$f" | head -1)"
+          done
+      # Drops the tailnet cache from Nix first, so later steps never wait on a host they cannot reach.
+      - name: Leave the tailnet
+        if: vars.TS_OIDC_CLIENT_ID != ''
+        run: |
+          set -euo pipefail
+          current="$(nix config show substituters)"
+          public=""
+          for s in $current; do
+            [ "${s%/}" = "${NIX_CACHE_SUBSTITUTER%/}" ] || public="$public $s"
+          done
+          echo "NIX_CONFIG=substituters =$public" >> "$GITHUB_ENV"
+          # The action points macOS DNS at the tailnet resolver, which stops answering after logout.
+          if [ "$RUNNER_OS" = macOS ]; then
+            { networksetup -setdnsservers Ethernet Empty && networksetup -setsearchdomains Ethernet Empty; } ||
+              echo "::warning::could not reset macOS DNS"
+          fi
+          sudo -E tailscale logout || echo "::warning::tailscale logout failed; the action's post step retries it"
       # Builds every package so a stale vendorHash or FOD hash fails CI.
       - name: Build packages
         run: |
@@ -126,6 +160,10 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run affected projects
+        env:
+          # The job has left the tailnet by now. Pull request jobs can read the remote cache
+          # but not write to it, and recent runs got no hits.
+          MOON_REMOTE_HOST: ''
         run: |
           mkdir -p ~/.moon
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git" || true

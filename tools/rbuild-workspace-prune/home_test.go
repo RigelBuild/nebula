@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -369,7 +371,7 @@ func TestHomePruneParentSymlinkSwap(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.staged {
-				err = pruneStaged(root, rel, nil, opts, printer)
+				err = pruneStaged(root, rel, nil, opts, testNow, printer)
 			} else {
 				err = pruneCandidate(root, rel, nil, opts, testNow, printer)
 			}
@@ -405,6 +407,9 @@ func TestHomePruneParentMovedDuringRescan(t *testing.T) {
 		{name: "nested symlink", parent: "rjc-hook/tmp", entry: "old", link: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.staged && runtime.GOOS != "linux" {
+				t.Skip("restoring a staged candidate requires Linux renameat2")
+			}
 			home := t.TempDir()
 			rel := filepath.Join(tc.parent, tc.entry)
 			idleTree(t, home, rel)
@@ -443,7 +448,7 @@ func TestHomePruneParentMovedDuringRescan(t *testing.T) {
 				return filepath.Join(home, "moved", nested, name), nil
 			}
 			if tc.staged {
-				err = pruneStaged(root, rel, nil, opts, printer)
+				err = pruneStaged(root, rel, nil, opts, testNow, printer)
 			} else {
 				err = pruneCandidate(root, rel, nil, opts, testNow, printer)
 			}
@@ -457,6 +462,66 @@ func TestHomePruneParentMovedDuringRescan(t *testing.T) {
 				t.Errorf("kept data missing: %v", err)
 			}
 		})
+	}
+}
+
+func TestHomePruneLeftoverBecomesFreshDuringScan(t *testing.T) {
+	home := t.TempDir()
+	rel := filepath.Join("harness", ".prune-old-123")
+	path := idleTree(t, home, rel)
+	opts := homeOpts(t, home, makeProcTable(t, "100"))
+	opts.readCwd = func(string) (string, error) {
+		setMtime(t, filepath.Join(path, "data"), testNow)
+		return "", fs.ErrNotExist
+	}
+	var out strings.Builder
+	err := pruneStaged(openRootForTest(t, home), rel, nil, opts, testNow, &printer{w: &out})
+	if err != nil || !strings.Contains(out.String(), "skip non-idle leftover") {
+		t.Fatalf("prune output = %q, error = %v; want non-idle skip", out.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "data")); err != nil {
+		t.Fatalf("fresh leftover missing: %v", err)
+	}
+}
+
+func TestHomePruneLeftoverRecheckErrorKeepsData(t *testing.T) {
+	home := t.TempDir()
+	rel := filepath.Join("harness", ".prune-old-123")
+	path := idleTree(t, home, rel)
+	opts := homeOpts(t, home, makeProcTable(t))
+	opts.walk.entryInfo = func(fs.DirEntry) (fs.FileInfo, error) { return nil, fs.ErrPermission }
+	err := pruneStaged(openRootForTest(t, home), rel, nil, opts, testNow, &printer{w: io.Discard})
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("prune error = %v, want permission error", err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "data")); err != nil {
+		t.Fatalf("leftover data missing: %v", err)
+	}
+}
+
+func TestHomePruneMissingLeftoverParent(t *testing.T) {
+	home := t.TempDir()
+	rel := filepath.Join("harness", ".prune-old-123")
+	idleTree(t, home, rel)
+	opts := homeOpts(t, home, makeProcTable(t))
+	root := openRootForTest(t, home)
+	var out strings.Builder
+	printer := &printer{w: &out}
+	_, leftovers, err := selectCandidates(root, testNow, opts, printer)
+	if err != nil || len(leftovers) != 1 || leftovers[0] != rel {
+		t.Fatalf("leftovers = %v, error = %v", leftovers, err)
+	}
+	if err := os.Rename(filepath.Join(home, "harness"), filepath.Join(home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneStaged(root, rel, nil, opts, testNow, printer); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "skip missing leftover "+rel) || strings.Contains(out.String(), "removed "+rel) {
+		t.Fatalf("output = %q, want missing skip without removal", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, "moved", filepath.Base(rel), "data")); err != nil {
+		t.Fatalf("moved data missing: %v", err)
 	}
 }
 

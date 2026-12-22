@@ -57,7 +57,7 @@
         node-removal = null;
         omp-pool = null;
         openbao-agent-macos-smoke = null;
-        rbuild-workspace-prune = null;
+        rbuild-workspace-prune = "sha256-3/tNPMYKxKjwprceoPRjRJuTNBwJSJE4LD8grnh+haI=";
         reddit-fetch = null;
         ref-gate = "sha256-WVoZkg5kdUYlATXDDxAA/yozThBwyYSKHwLoUsuIBfg=";
         rigel-backup-sync = "sha256-7K17JaXFsjf163g5PXCb5ng2gYdotnZ2IDKk8KFjNj0=";

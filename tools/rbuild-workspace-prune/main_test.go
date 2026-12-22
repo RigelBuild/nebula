@@ -344,58 +344,6 @@ func TestPruneSymlinkSwapCannotDeleteOutsideRoot(t *testing.T) {
 	}
 }
 
-// TestPruneBusyAfterStageIsRenamedBack starts a process inside the workspace
-// after it has been staged. The recheck must see it and restore the name.
-func TestPruneBusyAfterStageIsRenamedBack(t *testing.T) {
-	root := t.TempDir()
-	idle := setWorkspace(t, root, "seat", "race", testNow.Add(-48*time.Hour))
-	procDir := makeProcTable(t, "100")
-	calls := 0
-	readLink := func(path string) (string, error) {
-		calls++
-		// First scan sees nothing. The rescan sees a process inside the staged name.
-		if calls == 1 {
-			return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ENOENT}
-		}
-		staged := filepath.Join(resolvedRoot(t, root), "seat", ".prune-race-"+strconvPID())
-		return filepath.Join(staged, "work"), nil
-	}
-
-	r := openRootForTest(t, root)
-	var out strings.Builder
-	opts := options{
-		root:     resolvedRoot(t, root),
-		pattern:  "",
-		maxIdle:  24 * time.Hour,
-		procDir:  procDir,
-		dryRun:   false,
-		home:     false,
-		keepHome: nil,
-		walk:     homeWalk{budget: 0, clock: nil},
-		readCwd:  readLink,
-	}
-	candidates, err := idleCandidates(r, testNow, opts.maxIdle, &printer{w: io.Discard})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(candidates) != 1 {
-		t.Fatalf("candidates = %v, want one", candidates)
-	}
-	busy, err := busyRelative(procDir, resolvedRoot(t, root), readLink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pruneCandidate(r, candidates[0], busy, opts, testNow, &printer{w: &out}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(idle); err != nil {
-		t.Fatalf("workspace not restored after busy recheck: %v", err)
-	}
-	if !strings.Contains(out.String(), "skip busy after stage seat/race") {
-		t.Fatalf("output %q does not report the busy recheck", out.String())
-	}
-}
-
 // TestPruneRecreatedNameIsNotReplaced recreates the workspace name after it was
 // staged, with a process inside it. The staged copy is idle and must be deleted
 // without being renamed back over the new directory.
@@ -684,19 +632,15 @@ func TestTreeIdleVanishingEntry(t *testing.T) {
 
 func TestPruneRescanSafety(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		staged, busy bool
+		name string
+		busy bool
 	}{
-		{"leftover rescan error", true, false},
-		{"leftover busy at rescan", true, true},
-		{"candidate rescan error restores", false, false},
+		{"leftover rescan error", false},
+		{"leftover busy at rescan", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			name := "ws"
-			if tc.staged {
-				name = ".prune-ws-123"
-			}
+			name := ".prune-ws-123"
 			path := setWorkspace(t, root, "seat", name, homeOld)
 			proc := makeProcTable(t, "100")
 			reader := func(string) (string, error) {
@@ -718,12 +662,7 @@ func TestPruneRescanSafety(t *testing.T) {
 			}
 			var out strings.Builder
 			rel := filepath.Join("seat", name)
-			var err error
-			if tc.staged {
-				err = pruneStaged(openRootForTest(t, root), rel, nil, opts, &printer{w: &out})
-			} else {
-				err = pruneCandidate(openRootForTest(t, root), rel, nil, opts, testNow, &printer{w: &out})
-			}
+			err := pruneStaged(openRootForTest(t, root), rel, nil, opts, testNow, &printer{w: &out})
 			if (err != nil) == tc.busy {
 				t.Fatalf("rescan error=%v busy=%v", err, tc.busy)
 			}

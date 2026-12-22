@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -24,15 +23,16 @@ const (
 
 // options holds settings for one prune root.
 type options struct {
-	root     string
-	pattern  string
-	maxIdle  time.Duration
-	procDir  string
-	dryRun   bool
-	home     bool                         // prunes the fleet home tree (see home.go) instead of seat workspaces
-	keepHome []string                     // additional top-level home names to keep
-	walk     homeWalk                     // bounds the home idle walk; the zero value uses the defaults
-	readCwd  func(string) (string, error) // reads one cwd link; tests substitute it
+	root            string
+	pattern         string
+	maxIdle         time.Duration
+	procDir         string
+	dryRun          bool
+	home            bool                         // prunes the fleet home tree (see home.go) instead of seat workspaces
+	keepHome        []string                     // additional top-level home names to keep
+	walk            homeWalk                     // bounds the home idle walk; the zero value uses the defaults
+	readCwd         func(string) (string, error) // reads one cwd link; tests substitute it
+	afterOpenParent func()                       // tests move the held parent before staging
 }
 
 // homeKeepFlags accepts repeated top-level names that the home prune must keep.
@@ -152,10 +152,10 @@ func run(args []string, stdout, stderr io.Writer) error {
 }
 
 // prune removes idle, unbusy workspaces under opts.root.
-//
-// Candidates are listed before /proc is read. Each one is then renamed out of
-// its name and /proc is read again, so a process that entered the workspace
-// after the first read keeps its cwd under the staged name and is seen.
+// Candidates are staged and the process table is scanned again. A process can
+// be missed during or after that scan; renaming the staged directory itself
+// also defeats detection. A recreated original name leaves the copy staged; a
+// failed restore returns an error and two busy copies are reported.
 func prune(opts options, now time.Time, stdout io.Writer) error {
 	root, err := os.OpenRoot(opts.root)
 	if err != nil {
@@ -168,13 +168,13 @@ func prune(opts options, now time.Time, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	busy, err := scanBusy(opts)
+	busy, err := scanBusy(opts, "")
 	if err != nil {
 		return fmt.Errorf("refusing to prune: %w", err)
 	}
 	var removeErrs []error
 	for _, staged := range leftovers {
-		if err := pruneStaged(root, staged, busy, opts, out); err != nil {
+		if err := pruneStaged(root, staged, busy, opts, now, out); err != nil {
 			removeErrs = append(removeErrs, err)
 		}
 	}
@@ -186,9 +186,9 @@ func prune(opts options, now time.Time, stdout io.Writer) error {
 	return errors.Join(append(removeErrs, out.err)...)
 }
 
-// pruneCandidate stages one candidate, rescans /proc, and deletes it if it is
-// still idle. A busy staged copy is restored unless a new run recreated its
-// original name, in which case it stays staged for a later run.
+// pruneCandidate stages a candidate, rescans processes and rechecks its idle
+// tree before deletion. Busy or non-idle copies are restored unless their name
+// was recreated, in which case the staged copy is kept.
 func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now time.Time, out *printer) error {
 	if isBusy(rel, busy) {
 		out.printf("skip busy %s\n", rel)
@@ -198,42 +198,53 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		out.printf("would remove %s\n", rel)
 		return nil
 	}
-	parent, err := openParent(root, rel)
+	parent, err := openParent(root, rel, nil)
 	if err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	if opts.afterOpenParent != nil {
+		opts.afterOpenParent()
+	}
 	base := filepath.Base(rel)
 	staged := stagedName(rel)
-	if err := parent.Rename(base, filepath.Base(staged)); err != nil {
+	if err := stageCandidate(parent, base, filepath.Base(staged)); err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
-	rescan, err := scanBusy(opts)
+	rescan, err := scanBusy(opts, staged)
 	if err != nil {
-		restoreErr := parent.Rename(filepath.Base(staged), base)
+		restoreErr := restoreStaged(parent, staged, base)
 		return errors.Join(fmt.Errorf("refusing to prune %s: %w", rel, err), restoreErr)
 	}
 	if err := sameParent(root, parent, rel); err != nil {
-		restoreErr := parent.Rename(filepath.Base(staged), base)
+		restoreErr := restoreStaged(parent, staged, base)
 		return errors.Join(fmt.Errorf("refusing to prune %s: %w", rel, err), restoreErr)
 	}
 	if isBusy(staged, rescan) {
 		out.printf("skip busy after stage %s\n", rel)
 		if isBusy(rel, rescan) {
-			// A busy rel belongs to a new run; leave staged for a later run.
+			out.printf("staged copy remains at %s\n", staged)
 			return nil
 		}
-		if err := parent.Rename(filepath.Base(staged), base); err != nil {
-			return fmt.Errorf("restore %s: %w", rel, err)
+		if err := restoreStaged(parent, staged, base); err != nil {
+			return err
 		}
 		return nil
+	}
+	idle, err := stagedIdle(parent, filepath.Base(staged), now, opts, out)
+	if err != nil {
+		return errors.Join(fmt.Errorf("recheck %s: %w", staged, err), restoreStaged(parent, staged, base))
+	}
+	if !idle {
+		out.printf("skip non-idle after stage %s\n", rel)
+		return restoreStaged(parent, staged, base)
 	}
 	// The staged copy is idle; a busy rel is a new workspace and is left alone.
 	return removeStaged(parent, filepath.Base(staged), rel, out)
 }
 
 // pruneStaged deletes a workspace left staged by a crashed run, if it is idle.
-func pruneStaged(root *os.Root, staged string, busy []string, opts options, out *printer) error {
+func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) error {
 	if isBusy(staged, busy) {
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
@@ -242,28 +253,32 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, out 
 		out.printf("would remove leftover %s\n", staged)
 		return nil
 	}
-	parent, err := openParent(root, staged)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	parent, err := openParent(root, staged, nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		out.printf("skip missing leftover %s\n", staged)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("remove %s: %w", staged, err)
 	}
-	if parent != nil {
-		defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
-	}
-	rescan, err := scanBusy(opts)
+	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	rescan, err := scanBusy(opts, staged)
 	if err != nil {
 		return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
 	}
-	if parent != nil {
-		if err := sameParent(root, parent, staged); err != nil {
-			return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
-		}
+	if err := sameParent(root, parent, staged); err != nil {
+		return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
 	}
 	if isBusy(staged, rescan) {
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
 	}
-	if parent == nil {
-		out.printf("removed %s\n", staged)
+	idle, err := stagedIdle(parent, filepath.Base(staged), now, opts, out)
+	if err != nil {
+		return fmt.Errorf("recheck leftover %s: %w", staged, err)
+	}
+	if !idle {
+		out.printf("skip non-idle leftover %s\n", staged)
 		return nil
 	}
 	return removeStaged(parent, filepath.Base(staged), staged, out)
@@ -280,7 +295,7 @@ func removeStaged(root *os.Root, name, label string, out *printer) error {
 }
 
 func sameParent(root, held *os.Root, rel string) (err error) {
-	current, err := openParent(root, rel)
+	current, err := openParent(root, rel, nil)
 	if err != nil {
 		return err
 	}
@@ -301,7 +316,7 @@ func sameParent(root, held *os.Root, rel string) (err error) {
 
 // openParent opens each parent component without following symlinks.
 // It checks that each opened directory is the one just inspected.
-func openParent(root *os.Root, rel string) (*os.Root, error) {
+func openParent(root *os.Root, rel string, afterStat func()) (*os.Root, error) {
 	parent, err := root.OpenRoot(".")
 	if err != nil {
 		return nil, err
@@ -321,6 +336,9 @@ func openParent(root *os.Root, rel string) (*os.Root, error) {
 		}
 		if !info.IsDir() {
 			return nil, errors.Join(fmt.Errorf("parent %q is not a directory", path), parent.Close())
+		}
+		if afterStat != nil {
+			afterStat()
 		}
 		next, err := parent.OpenRoot(part)
 		if err != nil {
@@ -446,63 +464,4 @@ func readDirFS(root *os.Root, name string) ([]fs.DirEntry, error) {
 	}
 	defer func() { _ = dir.Close() }()
 	return dir.ReadDir(-1)
-}
-
-// busyRelative returns each readable process cwd under root, as a root-relative
-// path. A cwd that cannot be read because the process exited (ENOENT or ESRCH),
-// or a cwd outside root, is skipped. Any other read error is returned so the
-// caller removes nothing.
-func busyRelative(procDir, root string, readLink func(string) (string, error)) ([]string, error) {
-	entries, err := os.ReadDir(procDir)
-	if err != nil {
-		return nil, fmt.Errorf("read process table: %w", err)
-	}
-	var busy []string
-	for _, entry := range entries {
-		if !isPID(entry.Name()) {
-			continue
-		}
-		cwd, err := readLink(filepath.Join(procDir, entry.Name(), "cwd"))
-		if exitedProcess(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read cwd of pid %s: %w", entry.Name(), err)
-		}
-		rel, ok := relativeUnder(root, cwd)
-		if !ok {
-			continue
-		}
-		busy = append(busy, rel)
-	}
-	return busy, nil
-}
-
-// relativeUnder returns path relative to root when path is root or inside it.
-func relativeUnder(root, path string) (string, bool) {
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return rel, true
-}
-
-// isBusy reports whether a busy cwd is rel itself or lies inside it.
-func isBusy(rel string, busy []string) bool {
-	for _, cwd := range busy {
-		if cwd == rel || strings.HasPrefix(cwd, rel+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
-// exitedProcess reports whether err means the process exited during the scan.
-func exitedProcess(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
-}
-
-func isPID(name string) bool {
-	_, err := strconv.Atoi(name)
-	return err == nil
 }

@@ -39,8 +39,9 @@ var errWalkBound = errors.New("idle walk bound reached")
 
 // homeWalk overrides the idle walk's time budget and clock; tests inject both.
 type homeWalk struct {
-	budget time.Duration
-	clock  func() time.Time
+	budget    time.Duration
+	clock     func() time.Time
+	entryInfo func(fs.DirEntry) (fs.FileInfo, error) // tests inject a staged walk error
 }
 
 // homeScan selects home candidates and keeps trees whose walks exceed their bounds.
@@ -386,48 +387,15 @@ func protectedHome(name string) bool {
 	return strings.HasPrefix(name, ".") || slices.Contains(homeKept, name)
 }
 
-// scanBusy returns root-relative process working directories and open files.
-func scanBusy(opts options) ([]string, error) {
-	busy, err := busyRelative(opts.procDir, opts.root, opts.readCwd)
-	if err != nil {
-		return nil, err
+// stagedIdle rechecks a staged entry through its held parent with the configured walk bounds.
+func stagedIdle(parent *os.Root, name string, now time.Time, opts options, out *printer) (bool, error) {
+	budget, clock := opts.walk.budget, opts.walk.clock
+	if budget <= 0 {
+		budget = defaultWalkBudget
 	}
-	open, err := openFilesRelative(opts.procDir, opts.root)
-	return append(busy, open...), err
-}
-
-// openFilesRelative returns the root-relative files that live processes hold open.
-// A process that exits during the scan is skipped; any other read error is returned.
-func openFilesRelative(procDir, root string) ([]string, error) {
-	pids, err := os.ReadDir(procDir)
-	if err != nil {
-		return nil, fmt.Errorf("read process table: %w", err)
+	if clock == nil {
+		clock = time.Now
 	}
-	var open []string
-	for _, pid := range pids {
-		if !isPID(pid.Name()) {
-			continue
-		}
-		fdDir := filepath.Join(procDir, pid.Name(), "fd")
-		fds, err := os.ReadDir(fdDir)
-		if exitedProcess(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read open files of pid %s: %w", pid.Name(), err)
-		}
-		for _, fd := range fds {
-			target, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-			if exitedProcess(err) {
-				continue
-			}
-			if err != nil {
-				return nil, fmt.Errorf("read fd %s of pid %s: %w", fd.Name(), pid.Name(), err)
-			}
-			if rel, ok := relativeUnder(root, target); ok {
-				open = append(open, rel)
-			}
-		}
-	}
-	return open, nil
+	scan := homeScan{root: parent, now: now, maxIdle: opts.maxIdle, budget: budget, clock: clock, out: out, entryInfo: opts.walk.entryInfo}
+	return scan.treeIdle(name)
 }

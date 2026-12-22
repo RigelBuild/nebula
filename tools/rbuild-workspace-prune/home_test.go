@@ -329,6 +329,148 @@ func TestHomePruneDoesNotFollowSymlinkedContainer(t *testing.T) {
 	}
 }
 
+func TestHomePruneParentSymlinkSwap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+		entry  string
+		staged bool
+	}{
+		{name: "candidate", parent: "harness", entry: "old"},
+		{name: "leftover", parent: "harness", entry: ".prune-old-123", staged: true},
+		{name: "nested", parent: "rjc-hook/tmp", entry: "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			rel := filepath.Join(tc.parent, tc.entry)
+			idleTree(t, home, rel)
+			top, nested, _ := strings.Cut(tc.parent, "/")
+			kept := idleTree(t, home, filepath.Join("kept", "jobs", nested, tc.entry))
+			opts := homeOpts(t, home, makeProcTable(t))
+			opts.keepHome = []string{"kept"}
+			root := openRootForTest(t, home)
+			var out strings.Builder
+			printer := &printer{w: &out}
+			candidates, leftovers, err := selectCandidates(root, testNow, opts, printer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := candidates
+			if tc.staged {
+				selected = leftovers
+			}
+			if len(selected) != 1 || selected[0] != rel {
+				t.Fatalf("selected = %v, want %s", selected, rel)
+			}
+			if err := os.RemoveAll(filepath.Join(home, top)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join("kept", "jobs"), filepath.Join(home, top)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.staged {
+				err = pruneStaged(root, rel, nil, opts, printer)
+			} else {
+				err = pruneCandidate(root, rel, nil, opts, testNow, printer)
+			}
+			if err == nil || !strings.Contains(err.Error(), rel) || !strings.Contains(err.Error(), "symlink") {
+				t.Errorf("prune error = %v, want path and symlink reason", err)
+			}
+			if _, err := os.Stat(filepath.Join(kept, "data")); err != nil {
+				t.Errorf("kept data removed: %v", err)
+			}
+			other := idleTree(t, home, filepath.Join("build", "other"))
+			if err := pruneCandidate(root, filepath.Join("build", "other"), nil, opts, testNow, printer); err != nil {
+				t.Errorf("prune next candidate: %v", err)
+			}
+			if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("next candidate not removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestHomePruneParentMovedDuringRescan(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+		entry  string
+		staged bool
+		link   bool
+	}{
+		{name: "candidate renamed", parent: "harness", entry: "old"},
+		{name: "leftover renamed", parent: "harness", entry: ".prune-old-123", staged: true},
+		{name: "candidate symlink", parent: "harness", entry: "old", link: true},
+		{name: "leftover symlink", parent: "harness", entry: ".prune-old-123", staged: true, link: true},
+		{name: "nested symlink", parent: "rjc-hook/tmp", entry: "old", link: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			rel := filepath.Join(tc.parent, tc.entry)
+			idleTree(t, home, rel)
+			movedPart := strings.Split(tc.parent, "/")[0]
+			nested := strings.TrimPrefix(tc.parent, movedPart)
+			kept := idleTree(t, home, filepath.Join("kept", "jobs", strings.TrimPrefix(nested, "/"), tc.entry))
+			opts := homeOpts(t, home, makeProcTable(t, "100"))
+			opts.keepHome = []string{"kept"}
+			root := openRootForTest(t, home)
+			var out strings.Builder
+			printer := &printer{w: &out}
+			candidates, leftovers, err := selectCandidates(root, testNow, opts, printer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected := candidates
+			if tc.staged {
+				selected = leftovers
+			}
+			if len(selected) != 1 || selected[0] != rel {
+				t.Fatalf("selected = %v, want %s", selected, rel)
+			}
+			opts.readCwd = func(string) (string, error) {
+				if err := os.Rename(filepath.Join(home, movedPart), filepath.Join(home, "moved")); err != nil {
+					t.Fatal(err)
+				}
+				if tc.link {
+					if err := os.Symlink(filepath.Join("kept", "jobs"), filepath.Join(home, movedPart)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				name := tc.entry
+				if !tc.staged {
+					name = filepath.Base(stagedName(rel))
+				}
+				return filepath.Join(home, "moved", nested, name), nil
+			}
+			if tc.staged {
+				err = pruneStaged(root, rel, nil, opts, printer)
+			} else {
+				err = pruneCandidate(root, rel, nil, opts, testNow, printer)
+			}
+			if err == nil || !strings.Contains(err.Error(), rel) {
+				t.Errorf("prune error = %v, want error naming %s", err, rel)
+			}
+			if _, err := os.Stat(filepath.Join(home, "moved", nested, tc.entry, "data")); err != nil {
+				t.Errorf("moved data missing: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(kept, "data")); err != nil {
+				t.Errorf("kept data missing: %v", err)
+			}
+		})
+	}
+}
+
+func TestHomePruneReportsSymlinkedContainerOnce(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Symlink("kept", filepath.Join(home, "harness")); err != nil {
+		t.Fatal(err)
+	}
+	out := pruneHome(t, homeOpts(t, home, makeProcTable(t)))
+	if count := strings.Count(out, "symlink at harness;"); count != 1 {
+		t.Fatalf("symlink reported %d times: %q", count, out)
+	}
+}
+
 func TestHomePruneDoesNotFollowSymlinkedCache(t *testing.T) {
 	home := t.TempDir()
 	kept := idleTree(t, home, filepath.Join("shared-cache", "job"))

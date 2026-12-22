@@ -239,6 +239,7 @@ try {
 
   // A classified failure is a report: its message, a labeled record of outcome and code, and the
   // remedy under `Next`, which wraps at spaces with its continuation under its text.
+  // A `.cotal` in a parent folder changes the error text.
   const failPty = cotalPty(["ps"], { cwd: parse(tmpdir()).root, env, cols: 40, rows: 20 });
   ptys.push(failPty);
   const f = session(failPty);
@@ -359,8 +360,6 @@ try {
   if (process.platform !== "win32") {
     const sgr = /\x1b\[[0-9;]*m/;
     const auto = { ...env };
-    delete auto.FORCE_COLOR;
-    delete auto.NO_COLOR;
     const redirected = async (file: "stdout" | "stderr", name: string, extra: Record<string, string> = {}, runs?: string[][]) => {
       const path = join(home, `${name}.txt`);
       const pty = nodePty(["--input-type=module", "-e", REDIRECT, file, path, ...(runs ? [JSON.stringify(runs)] : [])], { cwd: home, env: { ...auto, ...extra } });

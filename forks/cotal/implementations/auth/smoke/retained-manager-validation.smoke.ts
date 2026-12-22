@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { AGENT_LIFECYCLE_HELD, createSpaceAuth, EpEnvelopeError, mintLifecycleUid, newIdentity, remoteManagerActors, resolveAuthProvider, type RemoteRetainedAgentValidationRequest } from "@cotal-ai/core";
 import { recordMesh, userAuthStateDir, workspaceSecretStore } from "@cotal-ai/workspace";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -207,7 +207,7 @@ await cell("provider client sends one authenticated closed request and refuses r
   }
 });
 await cell("remote provider derives the fixed authority path and refuses insecure exchange pins before fetch", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cotal-retained-remote-client-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cotal-retained-remote-client-")));
   const priorHome = process.env.COTAL_HOME;
   const priorFetch = globalThis.fetch;
   try {
@@ -250,7 +250,7 @@ await cell("remote provider derives the fixed authority path and refuses insecur
 });
 
 await cell("every shared provider method decodes manager-authority answers from a loopback endpoint", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cotal-authority-transport-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cotal-authority-transport-")));
   const priorEnv = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, COTAL_HOME: process.env.COTAL_HOME };
   let answer = { status: 200, type: "application/json", body: "{}", location: "" };
   const server = createServer((req, res) => {

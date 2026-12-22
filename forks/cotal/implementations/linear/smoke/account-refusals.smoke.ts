@@ -16,12 +16,12 @@
  * Run: pnpm smoke:linear-accounts   (needs `pnpm build` of core and workspace first)
  */
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Every account and registry file this run touches lives under a throwaway home.
-const home = mkdtempSync(join(tmpdir(), "linear-accounts-smoke-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "linear-accounts-smoke-")));
 process.env.COTAL_HOME = join(home, "cotal");
 process.env.HOME = home;
 const { homeCotalDirFallbacks, isCommandFailure, recordMesh } = await import("@cotal-ai/workspace");

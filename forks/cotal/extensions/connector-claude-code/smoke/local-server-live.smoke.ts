@@ -157,7 +157,8 @@ try {
     const s = { root, sandbox: recordSmokeSandbox({ root, cotalHome: home, xdgConfigHome: config }), up: false, port: await freePort() };
     sandboxes.push(s);
     const space = `cl${kind}${process.pid}`;
-    const up = cotal(s, "up", "--detach", "--no-manager", "--server", `nats://127.0.0.1:${s.port}`, "--space", space, ...(kind === "open" ? ["--open"] : []));
+    // Static agent credentials read the roster through manager.roster; open agents can read directly.
+    const up = cotal(s, "up", "--detach", ...(kind === "open" ? ["--no-manager"] : []), "--server", `nats://127.0.0.1:${s.port}`, "--space", space, ...(kind === "open" ? ["--open"] : []));
     s.up = true;
     check(`the isolated ${kind} mesh starts`, up.status === 0 && await portOpen(s.port), `${up.stdout}${up.stderr}`);
 

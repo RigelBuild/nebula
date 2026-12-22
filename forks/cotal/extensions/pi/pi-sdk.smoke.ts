@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isReachable } from "@cotal-ai/core";
 import { pickFreePort } from "../../packages/core/smoke/_free-port.js";
+import { deferred } from "../../implementations/auth/smoke/_deferred.js";
 import { CotalEndpoint, DEV_OWNER, eventChannel, principalKey } from "@cotal-ai/core";
 import { acquirePrincipalLock, eventWalLocation, isAguiFramePart, parseAguiFrame } from "@cotal-ai/connector-core";
 import { fauxToolCall } from "@earendil-works/pi-ai";
@@ -361,8 +362,8 @@ try {
   const trace: string[] = [];
   const requests: string[] = [];
   let completed = false;
-  const firstToolGate = Promise.withResolvers<void>();
-  const secondResponseGate = Promise.withResolvers<void>();
+  const firstToolGate = deferred<void>();
+  const secondResponseGate = deferred<void>();
   type Runtime = { mesh: { connected: boolean; inboxCount(): number; stop(): Promise<void> }; driver: { status: { unconfirmedBatchCount: number } } };
   let runtime: Runtime | undefined;
   const http = createServer(async (req, res) => {
@@ -401,7 +402,7 @@ try {
     symlinkSync(resolve(import.meta.dirname, "node_modules"), join(bundleRoot, "node_modules"), "dir");
     const bundle: { default: (pi: ExtensionAPI) => Promise<void> } = await import(pathToFileURL(runtimeBundlePath).href);
     const auth = AuthStorage.inMemory();
-    const model: Model = {
+    const model: Model<"openai-completions"> = {
       id: "midturn",
       name: "Midturn HTTP fixture",
       api: "openai-completions",

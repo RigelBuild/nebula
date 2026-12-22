@@ -178,6 +178,31 @@ const migratedCheckpoint = validatePersistentConsumerInventory(space, byStream, 
 assert.equal(migratedCheckpoint.creationLowerBound, 20);
 assert.equal(consumerConfigFromCheckpoint(space, migratedCheckpoint).opt_start_seq, 20);
 
+// A zero-delivery New durable on nats-server 2.12.12: delivered.stream_seq holds the sequence before the
+// creation frontier, and ack_floor.stream_seq reads 0 until an ACK. The lower bound must come from that
+// frontier, or a restore replays the message that predates the consumer.
+
+const bornFanout: ConsumerInfo = {
+  ...consumer(chatStream(space), "fanout", fanoutDurableConfig(space), 0),
+  delivered: { consumer_seq: 0, stream_seq: 1, last_active: 0 },
+};
+const bornCheckpoint = validatePersistentConsumerInventory(space, { ...byStream, [chatStream(space)]: [bornFanout] }, statesByStream)
+  .find((checkpoint) => checkpoint.name === "fanout")!;
+assert.equal(bornCheckpoint.creationLowerBound, 2, "zero-delivery New fanout keeps its creation frontier when ack_floor is 0");
+// After a delivery delivered.stream_seq is the pulled message, not the creation frontier, so the bound
+// comes from the ACK floor: 1 where 2.12.12 reports floor 0, floor plus one where 2.14.4 reports floor 3.
+// Taking delivered.stream_seq + 1 here would skip the unacked pulled message on restore.
+const pulledFanout = (ackFloorStreamSeq: number): ConsumerInfo => ({
+  ...consumer(chatStream(space), "fanout", fanoutDurableConfig(space), 0),
+  delivered: { consumer_seq: 1, stream_seq: 4, last_active: 0 },
+  ack_floor: { consumer_seq: 0, stream_seq: ackFloorStreamSeq, last_active: 0 },
+});
+for (const [floor, bound] of [[0, 1], [3, 4]] as const) {
+  const pulled = validatePersistentConsumerInventory(space, { ...byStream, [chatStream(space)]: [pulledFanout(floor)] }, statesByStream)
+    .find((checkpoint) => checkpoint.name === "fanout")!;
+  assert.equal(pulled.creationLowerBound, bound, `pulled New fanout with ack floor ${floor} takes its bound from the ACK floor`);
+}
+
 assert.throws(
   () => validatePersistentConsumer(space, dmStream(space), {
     ...infos[2],

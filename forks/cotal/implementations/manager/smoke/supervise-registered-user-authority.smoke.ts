@@ -352,6 +352,7 @@ try {
     lifecycleUid: payload.act.lifecycleUid,
     channels: [],
     consume: false,
+    watchPresence: false,
     watchChannels: false,
     card: { owner: payload.sub, actor: payload.act.actor, name: "registered-participant", kind: "endpoint" },
   });

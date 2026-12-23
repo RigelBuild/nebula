@@ -85,6 +85,7 @@ function runDelegatedFixture(): { status: number | null; timedOut: boolean; out:
   const brokerScope = `delegated-scope-${process.pid}-${randomUUID()}`;
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true, packageManager, scripts: { "smoke:manager-stop-reap": "node delegated-leak.mjs" } }));
+    const leakPath = fileURLToPath(new URL("./fixtures/delegated-reaper-leak.mjs", import.meta.url));
     const listPath = join(dir, "ci-suites.txt");
     writeFileSync(listPath, "smoke:manager-stop-reap\n");
     const body = readFileSync(leakPath, "utf8").replace("const fixtureReportPath = process.env.COTAL_FIXTURE_REPORT;", `const fixtureReportPath = ${JSON.stringify(fixtureReportPath)};`);
@@ -98,7 +99,7 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 if [ "$1" = "bin/smoke/manager-stop-reaps-agents.smoke.ts" ]; then
-  exec ${JSON.stringify(join(ROOT, "node_modules/.bin/tsx"))} "$1"
+  exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(dir, "delegated-leak.mjs"))}
 fi
 exit 2
 `,

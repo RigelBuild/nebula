@@ -1376,7 +1376,7 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
         self._hm_evict_idle_stale_agent(_quick_key)
         if self._is_session_running(_quick_key):
             self._hm_evict_reaped_agent(_quick_key)
-        _resume_slot = getattr(event, '_startup_resume_slot', False)
+        _resume_slot = getattr(event, '_startup_resume_slot', False) is True
         _state = self._peek_session_state(_quick_key)
         _owns_slot = (_resume_slot and _state is not None
                       and _state.turn.agent is _AGENT_PENDING_SENTINEL and _state.turn.event is event)

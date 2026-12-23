@@ -331,6 +331,66 @@ func TestHomePruneDoesNotFollowSymlinkedContainer(t *testing.T) {
 	}
 }
 
+func TestHomePruneDoesNotFollowSymlinkedContainerOutsideHome(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	outsideJob := idleTree(t, outside, "job")
+	outsideData := filepath.Join(outsideJob, "data")
+	wantData := []byte("outside idle data")
+	if err := os.WriteFile(outsideData, wantData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setMtime(t, outsideData, homeOld)
+
+	link := filepath.Join(home, "harness")
+	if err := os.Symlink(outsideJob, link); err != nil {
+		t.Fatal(err)
+	}
+	idle := idleTree(t, home, filepath.Join("work", "old"))
+	var log strings.Builder
+	// os.Chtimes follows links, so move the prune clock forward to make the link itself idle.
+	if err := prune(homeOpts(t, home, makeProcTable(t)), time.Now().Add(2*fleetMaxIdle), &log); err != nil {
+		t.Fatal(err)
+	}
+	out := log.String()
+
+	linkInfo, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("job symlink was removed: %v", err)
+	}
+	if linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("job path is no longer a symlink: %v", linkInfo.Mode())
+	}
+	gotTarget, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTarget != outsideJob {
+		t.Fatalf("job symlink target = %q, want %q", gotTarget, outsideJob)
+	}
+
+	gotData, err := os.ReadFile(outsideData)
+	if err != nil {
+		t.Fatalf("outside data was removed: %v", err)
+	}
+	if string(gotData) != string(wantData) {
+		t.Fatalf("outside data = %q, want %q", gotData, wantData)
+	}
+	dataInfo, err := os.Stat(outsideData)
+	if err != nil {
+		t.Fatalf("stat outside data: %v", err)
+	}
+	if !dataInfo.ModTime().Equal(homeOld) {
+		t.Fatalf("outside data mtime = %v, want %v", dataInfo.ModTime(), homeOld)
+	}
+	if count := strings.Count(out, "symlink at harness; keeping path"); count != 1 {
+		t.Fatalf("job symlink reported %d times: %q", count, out)
+	}
+	if _, err := os.Stat(idle); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("idle home entry survived: %v", err)
+	}
+}
+
 func TestHomePruneParentSymlinkSwap(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

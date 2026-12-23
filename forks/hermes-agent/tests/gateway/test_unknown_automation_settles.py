@@ -1,4 +1,4 @@
-"""Unknown non-heartbeat admissions pause their FIFO until operator resolution."""
+"""Unknown unattended admissions settle interrupted; people and heartbeats still pause."""
 import queue
 from types import SimpleNamespace
 
@@ -82,6 +82,14 @@ async def _webhook_head(authority, _actor, _ref):
                                   'webhook_route': 'digest'}})
     return row['admission_id']
 
+async def _heartbeat_head(authority, _actor, _ref):
+    row = admit_session_input(authority.db, epoch=authority.epoch, principal_id='automation:agent:main:telegram:dm:gw10',
+                              session_id='s', request_id='heartbeat-1',
+                              payload={'text': 'HEARTBEAT', 'local_automation_v1': {'heartbeat': 'tip'}})
+    return row['admission_id']
+
+
+
 
 async def _person_head(authority, actor, ref):
     receipt = await authority.submit(actor, Submission('head', ref, {'text': 'HEAD'}, 'queue'))
@@ -96,18 +104,39 @@ def _statuses(db):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
                          ids=['local_automation_v1', 'cron', 'webhook_delivery'])
-async def test_unknown_automation_pauses_fifo_after_restart(tmp_path, monkeypatch, admit_head):
+async def test_unknown_automation_settles_and_runs_follower_after_restart(tmp_path, monkeypatch, admit_head):
     executed = []
     store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
+    try:
+        authority._schedule(SessionRef('p', 's'))
+        live = authority.sessions['s']
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
+        statuses = _statuses(authority.db)
+        assert statuses[head_id] == ('terminal', 'interrupted')
+        assert statuses[follower_id] == ('terminal', 'completed')
+        assert executed == ['FOLLOWER']
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_unknown_stays_paused_after_restart(tmp_path, monkeypatch):
+    executed = []
+    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _heartbeat_head)
     try:
         assert _statuses(authority.db)[head_id] == ('unknown', None)
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']
-        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='heartbeat drain paused')
         assert executed == []
         assert _statuses(authority.db)[follower_id] == ('queued', None)
+        assert _statuses(authority.db)[head_id] == ('unknown', None)
     finally:
         store.close_all_db_handles()
+
+
+
+
 
 
 @pytest.mark.asyncio
@@ -126,8 +155,8 @@ async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_automation_fenced_unknown_in_this_owner_pauses_on_the_drain(tmp_path, monkeypatch):
-    """A lost managed worker leaves its automation head and follower paused."""
+async def test_automation_fenced_unknown_in_this_owner_settles_and_runs_follower(tmp_path, monkeypatch):
+    """A lost managed worker's unattended head settles interrupted, then its follower runs."""
     executed = []
     store, runner = _runner(tmp_path, monkeypatch, executed)
     db = store._db
@@ -142,17 +171,16 @@ async def test_automation_fenced_unknown_in_this_owner_pauses_on_the_drain(tmp_p
     follower = await authority.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
     claimed = claim_session_input(db, epoch=authority.epoch, session_id='s')
     assert claimed['admission_id'] == head_id
-    # The managed-worker verdict: the claimed row is committed ``unknown`` under this same epoch.
     db._execute_write(lambda c: c.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (head_id,)))
     try:
         del authority._schedule
         authority._schedule(ref)
         live = authority.sessions['s']
-        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
-        assert executed == []
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
         statuses = _statuses(db)
-        assert statuses[head_id] == ('unknown', None)
-        assert statuses[follower.admission_id] == ('queued', None)
+        assert executed == ['FOLLOWER']
+        assert statuses[head_id] == ('terminal', 'interrupted')
+        assert statuses[follower.admission_id] == ('terminal', 'completed')
     finally:
         store.close_all_db_handles()
 
@@ -210,7 +238,7 @@ async def test_captured_completed_automation_result_gets_no_restart_notice(tmp_p
 
 @pytest.mark.asyncio
 async def test_unknown_person_turn_logs_exact_discard_command(monkeypatch, caplog):
-    from gateway.session_unattended_unknown import settle_unattended_unknown
+    from gateway.session_unattended_unknown import warn_unattended_unknown
     import hermes_state_runtime
 
     rows = [{'status': 'unknown', 'principal_id': 'user:alice', 'payload': {},
@@ -223,8 +251,8 @@ async def test_unknown_person_turn_logs_exact_discard_command(monkeypatch, caplo
     runner = SimpleNamespace(_served_home_channel_transports=lambda: [('p', 'platform', None, 'home', 'transport')],
                              _send_home_channel_message=send)
     authority = SimpleNamespace(db=object(), runner=runner)
-    assert not await settle_unattended_unknown(authority, SessionRef('p', 's'))
-    assert not await settle_unattended_unknown(authority, SessionRef('p', 's'))
+    await warn_unattended_unknown(authority, SessionRef('p', 's'))
+    await warn_unattended_unknown(authority, SessionRef('p', 's'))
     assert 'hermes sessions discard s --admission lost-1' in caplog.text
     assert len(messages) == 1
     assert 'hermes sessions discard s --admission lost-1' in messages[0]
@@ -232,10 +260,10 @@ async def test_unknown_person_turn_logs_exact_discard_command(monkeypatch, caplo
 
 @pytest.mark.asyncio
 async def test_unknown_warning_retries_without_transport_and_after_failure(monkeypatch):
-    from gateway.session_unattended_unknown import settle_unattended_unknown
+    from gateway.session_unattended_unknown import warn_unattended_unknown
     import hermes_state_runtime
 
-    rows = [{'status': 'unknown', 'payload': {}, 'admission_id': 'lost', 'generation': 1}]
+    rows = [{'status': 'unknown', 'principal_id': 'user:alice', 'payload': {}, 'admission_id': 'lost', 'generation': 1}]
     monkeypatch.setattr(hermes_state_runtime, 'list_session_admissions', lambda *a, **kw: rows)
     transports = []
     attempts = []
@@ -245,16 +273,15 @@ async def test_unknown_warning_retries_without_transport_and_after_failure(monke
     runner = SimpleNamespace(_served_home_channel_transports=lambda: transports, _send_home_channel_message=send)
     authority = SimpleNamespace(db=object(), runner=runner)
     ref = SessionRef('p', 's')
-    await settle_unattended_unknown(authority, ref)
+    await warn_unattended_unknown(authority, ref)
     assert not authority._unknown_alerted
     transports.append(('p', 'platform', None, 'home', 'transport'))
-    await settle_unattended_unknown(authority, ref)
+    await warn_unattended_unknown(authority, ref)
     assert not authority._unknown_alerted
-    await settle_unattended_unknown(authority, ref)
-    await settle_unattended_unknown(authority, ref)
+    await warn_unattended_unknown(authority, ref)
+    await warn_unattended_unknown(authority, ref)
     assert len(attempts) == 2
     assert 'hermes sessions discard s --admission lost' in attempts[0]
-
 
 def test_heartbeat_unknown_reserved_for_route_recovery():
     from gateway.session_unattended_unknown import _unattended_unknown
@@ -264,9 +291,12 @@ def test_heartbeat_unknown_reserved_for_route_recovery():
     assert _unattended_unknown([heartbeat, cron]) == [cron]
 
 
+
+
+
 @pytest.mark.asyncio
-async def test_lost_automation_worker_pauses_queued_follower(tmp_path, monkeypatch):
-    """A managed worker lost mid-turn leaves the follower queued for an operator."""
+async def test_lost_automation_worker_settles_and_runs_queued_follower(tmp_path, monkeypatch):
+    """A managed worker lost mid-turn settles unattended and lets the FIFO advance."""
     from gateway.session_managed_worker import ManagedExecutionUnknown
     from gateway.session_settlement_recovery import recover_failed_settlement
     store, runner = _runner(tmp_path, monkeypatch, [])
@@ -293,9 +323,9 @@ async def test_lost_automation_worker_pauses_queued_follower(tmp_path, monkeypat
         authority._schedule(ref)
         live = authority.sessions['s']
         await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
-        assert ran == []
         statuses = _statuses(db)
-        assert statuses[head_id] == ('unknown', None)
-        assert statuses[follower.admission_id][0] == 'queued'
+        assert ran == ['FOLLOWER']
+        assert statuses[head_id] == ('terminal', 'interrupted')
+        assert statuses[follower.admission_id][0] == 'terminal'
     finally:
         store.close_all_db_handles()

@@ -124,13 +124,41 @@ class GatewayStartupMixin:
         )
         return True
 
+    async def _release_restart_resume_hold(self, authority, owner, session_id):
+        from gateway.session_contract import SessionRef
+
+        holds = getattr(authority, 'restart_resume_holds', set())
+        if owner not in holds:
+            return
+        retries = self.__dict__.setdefault('_restart_hold_release_retries', {})
+        retries[(id(authority), owner)] = (authority, owner, session_id)
+        try:
+            await asyncio.to_thread(authority.db._execute_write, lambda conn: conn.execute(
+                "DELETE FROM state_meta WHERE key LIKE 'restart_resume:%' AND value=?", (owner,)))
+        except Exception:
+            logger.warning('Could not delete restart marker for session %s', session_id, exc_info=True)
+            task = self.__dict__.get('_restart_hold_retry_task')
+            if task is None or task.done():
+                self._restart_hold_retry_task = self._retain_background_task(
+                    asyncio.create_task(self._retry_restart_hold_releases()))
+            return
+        retries.pop((id(authority), owner), None)
+        holds.discard(owner)
+        authority._schedule(SessionRef(authority.profile_id, owner))
+
+    async def _retry_restart_hold_releases(self):
+        while self.__dict__.get('_restart_hold_release_retries'):
+            await asyncio.sleep(5)
+            for authority, owner, session_id in list(self._restart_hold_release_retries.values()):
+                await self._release_restart_resume_hold(authority, owner, session_id)
+
     async def _run_startup_resume_event(
         self, adapter: BasePlatformAdapter, event: MessageEvent, session_key: str,
     ) -> None:
         """Dispatch one synthetic startup resume and wait for its agent turn (inbound stays queued
         until it finishes, else a user message can race it)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
-        cancelled = False
+        completed = False
         try:
             if adapter.platform == Platform.LOCAL:
                 state = self._peek_session_state(session_key)
@@ -143,26 +171,19 @@ class GatewayStartupMixin:
             task = session_tasks.get(session_key) if isinstance(session_tasks, dict) else None
             if task is not None:
                 await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
+            completed = True
         finally:
             # Release the pre-claimed slot if handle_message raised before _handle_message took ownership.
             _pre_state = self._peek_session_state(session_key)
             if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
                 self._release_running_agent_state(session_key)
-            from gateway.session_authorities import all_authorities, admission_owner
-            from gateway.session_contract import SessionRef
-            entry = self.session_store._entries.get(session_key)
-            if not cancelled and entry is not None:
-                for authority in all_authorities(self):
-                    owner = await asyncio.to_thread(admission_owner, authority, entry.session_id)
-                    holds = getattr(authority, 'restart_resume_holds', set())
-                    if owner in holds:
-                        await asyncio.to_thread(authority.db._execute_write, lambda conn: conn.execute(
-                            "DELETE FROM state_meta WHERE key LIKE 'restart_resume:%' AND value=?", (owner,)))
-                        holds.discard(owner)
-                        authority._schedule(SessionRef(authority.profile_id, owner))
+            if completed:
+                from gateway.session_authorities import all_authorities, admission_owner
+                entry = self.session_store._entries.get(session_key)
+                if entry is not None:
+                    for authority in all_authorities(self):
+                        owner = await asyncio.to_thread(admission_owner, authority, entry.session_id)
+                        await self._release_restart_resume_hold(authority, owner, entry.session_id)
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
@@ -663,7 +684,7 @@ class GatewayStartupMixin:
     async def _schedule_resume_pending_sessions_async(self, platform=None) -> int:
         """``_schedule_resume_pending_sessions`` for a coroutine: the held set is read in a worker thread."""
         from gateway.session_authorities import all_authorities, admission_owner
-        from gateway.session_unattended_unknown import is_unattended, settle_recovered_session, settle_unattended_unknown
+        from gateway.session_unattended_unknown import is_unattended, settle_recovered_session, warn_unattended_unknown
         from gateway.session_contract import SessionRef
         from gateway.run import _auto_continue_freshness_window, _is_fresh_gateway_interruption
         from hermes_state_runtime import _row
@@ -671,14 +692,14 @@ class GatewayStartupMixin:
         with self.session_store._lock:
             self.session_store._ensure_loaded_locked()
             entries = list(self.session_store._entries.values())
+        unknown_sessions = []
         recovered = {}
         markers = {}
         for authority in authorities:
             try:
                 unknown_owners = await asyncio.to_thread(authority.db._read_all,
                     "SELECT DISTINCT target_session_id FROM session_admissions WHERE status='unknown'")
-                for owner in unknown_owners:
-                    await settle_unattended_unknown(authority, SessionRef(authority.profile_id, owner['target_session_id']))
+                unknown_sessions.extend((authority, owner['target_session_id']) for owner in unknown_owners)
                 rows = await asyncio.to_thread(authority.db._read_all,
                     "SELECT * FROM session_admissions WHERE status='unknown' AND owner_epoch<?", (authority.epoch,))
                 for raw in rows:
@@ -715,6 +736,8 @@ class GatewayStartupMixin:
                 logger.warning('Could not mark restart session %s', entry.session_id, exc_info=True)
         candidates = self._resume_pending_candidates(platform)
         if not candidates:
+            for authority, session_id in unknown_sessions:
+                await warn_unattended_unknown(authority, SessionRef(authority.profile_id, session_id))
             return 0
         resolved_admissions = set()
         resolved_sessions = set()
@@ -728,6 +751,18 @@ class GatewayStartupMixin:
                     continue
                 source = self._restored_source(entry)
                 if self._delivery_adapter_for(source) is None or not self._resume_owner_authorized(entry.session_key, source):
+                    continue
+                # A durable marker must not be consumed without a live FIFO to hold followers.
+                from gateway.session_route_recovery import restore_routed_session
+                unavailable = False
+                for authority in authorities:
+                    owner = owners.get((id(authority), entry.session_id))
+                    if any(a is authority for a, _ in markers.get(owner, ())):
+                        if owner not in authority.sessions:
+                            restore_routed_session(authority, owner)
+                        if owner not in authority.sessions:
+                            unavailable = True
+                if unavailable:
                     continue
                 eligible.append(entry)
                 for authority in authorities:
@@ -754,18 +789,33 @@ class GatewayStartupMixin:
                 logger.warning('Could not recover restart session %s', entry.session_id, exc_info=True)
         held = await asyncio.to_thread(self._held_resume_sessions, authorities, eligible, resolved_admissions, resolved_sessions)
         scheduled = self._schedule_resume_pending_sessions(platform=platform, candidates=eligible, held=held)
-        from gateway.session_contract import SessionRef
         for entry in eligible:
-            if self._is_session_running(entry.session_key):
+            if entry.session_key in self.__dict__.get('_startup_resume_tasks_by_session', {}):
                 continue
             for authority in authorities:
-                holds = getattr(authority, 'restart_resume_holds', set())
                 owner = owners.get((id(authority), entry.session_id))
-                if owner in holds:
-                    await asyncio.to_thread(authority.db._execute_write, lambda conn: conn.execute(
-                        "DELETE FROM state_meta WHERE key LIKE 'restart_resume:%' AND value=?", (owner,)))
-                    holds.discard(owner)
-                    authority._schedule(SessionRef(authority.profile_id, owner))
+                if owner not in getattr(authority, 'restart_resume_holds', ()):
+                    continue
+                if not self._still_resume_pending(entry.session_key):
+                    await self._release_restart_resume_hold(authority, owner, entry.session_id)
+                    continue
+                if entry.session_id not in held:
+                    continue
+                # Pending canonical work still owns the FIFO. A final newest admission
+                # declines this resume, so the restart hold no longer applies.
+                def final_admission():
+                    if authority.db._read_one(
+                            "SELECT 1 FROM session_admissions WHERE target_session_id=? "
+                            "AND status IN ('started','unknown') LIMIT 1", (owner,)):
+                        return False
+                    row = authority.db._read_one(
+                        "SELECT status FROM session_admissions WHERE target_session_id=? ORDER BY seq DESC LIMIT 1",
+                        (owner,))
+                    return row is not None and row['status'] == 'terminal'
+                if await asyncio.to_thread(final_admission):
+                    await self._release_restart_resume_hold(authority, owner, entry.session_id)
+        for authority, session_id in unknown_sessions:
+            await warn_unattended_unknown(authority, SessionRef(authority.profile_id, session_id))
         return scheduled
 
     def _held_resume_sessions(self, authorities, candidates, resumed_admissions=(), resumed_sessions=()) -> set:
@@ -847,6 +897,12 @@ class GatewayStartupMixin:
             task = self._retain_background_task(
                 asyncio.create_task(self._run_startup_resume_event(adapter, event, entry.session_key))
             )
+            resumes = self.__dict__.setdefault('_startup_resume_tasks_by_session', {})
+            resumes[entry.session_key] = task
+            def forget_resume(done, key=entry.session_key):
+                if resumes.get(key) is done:
+                    resumes.pop(key, None)
+            task.add_done_callback(forget_resume)
             if getattr(self, "_startup_restore_in_progress", False):
                 tasks = getattr(self, "_startup_restore_tasks", None)
                 if tasks is None:
@@ -1801,12 +1857,13 @@ class GatewayStartupMixin:
         # written first would get a lower row id than them for good.
         with _log_suppressed(logging.WARNING, "Pending-message recovery failed: %s"):
             recover_gateway_pending(self)
+        # Mount native routes before resume recovery can settle their admissions.
+        from gateway.run_runtime import recover_gateway_native_sessions
+        await recover_gateway_native_sessions(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
         await self._schedule_resume_pending_sessions_async()
         await self._finish_startup_restore()
-        from gateway.run_runtime import recover_gateway_native_sessions
-        await recover_gateway_native_sessions(self)
         # Surface state.db init failures to messaging platforms before the user loses data.
         # See #88235.
         await self._send_session_db_warning_notifications()

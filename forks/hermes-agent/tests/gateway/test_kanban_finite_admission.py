@@ -223,8 +223,8 @@ def _lose_across_restart(authority, sid):
     return row
 
 
-def test_kanban_card_fenced_unknown_across_owner_epochs_stays_paused(kanban_owner):
-    """A lost card admission requires explicit operator recovery."""
+def test_kanban_card_fenced_unknown_across_owner_epochs_is_interrupted(kanban_owner):
+    """A committed card attempt settles once interrupted after owner recovery."""
     from gateway.session_kanban import run_task
 
     owner = kanban_owner(_CONFIG)
@@ -233,16 +233,18 @@ def test_kanban_card_fenced_unknown_across_owner_epochs_stays_paused(kanban_owne
         try:
             sid = (await run_task(owner.connection, owner.params))['session_id']
             row = _lose_across_restart(owner.authority, sid)
-            assert (row['status'], row['outcome']) == ('unknown', None), row
+            assert (row['status'], row['outcome']) == ('terminal', 'interrupted'), row
         finally:
             await owner.close()
 
     asyncio.run(scenario())
 
 
+
+
 def test_card_admitted_before_the_marker_keeps_pausing_and_retries_cleanly(kanban_owner, monkeypatch):
     """Upgrade compat: an attempt main committed without the marker resubmits its exact payload on
-    retry (original receipt, no admission_conflict) and keeps today's pause when lost."""
+    retry (original receipt, no admission_conflict) and still pauses when lost."""
     from gateway.session_kanban import run_task
 
     owner = kanban_owner(_CONFIG)

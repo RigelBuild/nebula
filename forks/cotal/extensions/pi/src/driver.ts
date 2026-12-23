@@ -25,6 +25,23 @@ function isHistoryRefusal(errorText: string | undefined): boolean {
   return errorText?.includes(HISTORY_REFUSAL_MARKER) ?? false;
 }
 
+function safeHeldReason(reason: string): string {
+  if (reason.startsWith("steer queued")) return "steer_queued";
+  if (reason === HISTORY_REFUSAL_ACTIVITY) return "history_refusal";
+  if (reason.startsWith("Pi turn was aborted")) return "turn_aborted";
+  if (reason.startsWith("Pi turn ended with")) return "turn_incomplete";
+  if (reason.startsWith("Pi rejected Cotal dispatch")) return "dispatch_rejected";
+  if (reason === "Pi ended before confirming a queued Cotal steer") return "unconfirmed_steer";
+  return "other";
+}
+
+function safeStopReason(stopReason: string | undefined, aborted: boolean): string {
+  if (aborted || stopReason === "aborted") return "aborted";
+  if (stopReason === "stop" || stopReason === "toolUse" || stopReason === "length" || stopReason === "error")
+    return stopReason;
+  return "unknown";
+}
+
 export type DriverState = "idle" | "dispatching" | "streaming" | "held" | "shuttingDown";
 
 export interface CotalBatchDetails {
@@ -243,6 +260,7 @@ export class PiDriver {
     }
     this.enqueuePresence("working", this.activity("thinking"));
     if (this._state !== "held") this.pump(true);
+    this.logLifecycle("agent_start", { batchIds: this.batches.map((batch) => batch.id) });
   }
 
   onMessageStart(message: unknown): void {
@@ -251,7 +269,9 @@ export class PiDriver {
     if (!details) return;
     const batch = this.batches.find((candidate) => candidate.id === details.batchId);
     if (!batch || batch.ids.length !== details.ids.length || !batch.ids.every((id, i) => id === details.ids[i])) return;
+    const newlyStarted = !batch.started;
     batch.started = true;
+    if (newlyStarted) this.logLifecycle("batch_start", { batchId: batch.id });
     // The batch is in Pi's session now. Its acceptance comes with the provider's answer, which a once
     // task's handoff bound does not measure.
     if (batch.turnIds) this.mesh.noteTurnsDispatched(batch.turnIds);
@@ -288,6 +308,7 @@ export class PiDriver {
         if (batch) this.confirm(batch);
       }
     } else {
+      for (const id of this.requestBatchIds) this.logLifecycle("batch_provider_error", { batchId: id });
       for (const id of this.requestBatchIds) this.terminalEvidenceBatchIds.delete(id);
     }
     this.contextBatchIds.clear();
@@ -340,6 +361,10 @@ export class PiDriver {
       : lastAssistant?.stopReason === "error"
         ? (lastAssistant.errorStatus === undefined ? "error" : `error: provider ${lastAssistant.errorStatus}`)
         : undefined;
+    this.logLifecycle("agent_end", {
+      batchIds: this.batches.map((batch) => batch.id),
+      reason: safeStopReason(lastAssistant?.stopReason, aborted),
+    });
     this.activeSignal = undefined;
     this.contextBatchIds.clear();
     this.requestBatchIds.clear();
@@ -486,6 +511,7 @@ export class PiDriver {
    *  (new content) and `continueBatch` (re-dispatch of an already-batched, still-unconfirmed one). */
   private dispatch(batch: Batch): void {
     if (!this.host) return;
+    this.logLifecycle("batch_dispatch", { batchId: batch.id });
     try {
       this.host.sendMessage(
         {
@@ -518,6 +544,7 @@ export class PiDriver {
         batch.watchdog.unref?.();
       }
     } catch (error) {
+      this.logLifecycle("batch_dispatch_error", { batchId: batch.id });
       this.hold(`Pi rejected Cotal dispatch: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -622,6 +649,7 @@ export class PiDriver {
    *  turn is refused for a turn that is not surfaced yet. */
   private confirm(batch: Batch): void {
     batch.confirmed = true;
+    this.logLifecycle("batch_confirm", { batchId: batch.id });
     if (batch.turnIds) this.mesh.commitSurfacedTurns(batch.turnIds);
   }
 
@@ -632,6 +660,7 @@ export class PiDriver {
     const ids = confirmed.flatMap((batch) => batch.ids);
     this.inbox.commitConfirmed(ids);
     this.mesh.releaseInFlight(ids);
+    for (const batch of confirmed) this.logLifecycle("batch_settle", { batchId: batch.id });
     this.batches = this.batches.filter((batch) => !batch.confirmed);
 
     if (this.batches.length > 0) {
@@ -679,6 +708,9 @@ export class PiDriver {
     this.startHoldBatchId = undefined;
     this._state = "held";
     this.heldReason = reason;
+    for (const batch of this.batches) {
+      if (!batch.confirmed) this.logLifecycle("batch_hold", { batchId: batch.id, reason: safeHeldReason(reason) });
+    }
     this.clearWatchdogs();
     // A once task in a batch Pi has not confirmed may have run in part: it is sealed and reported,
     // never dispatched again.
@@ -770,6 +802,10 @@ export class PiDriver {
       this.enqueuePresence("idle", activity);
     };
     check();
+  }
+
+  private logLifecycle(event: string, details: Record<string, string | string[]>): void {
+    console.info("cotal-pi-lifecycle", { event, ...details });
   }
 
   private enqueuePresence(status: "idle" | "working" | "waiting", activity?: string): void {

@@ -382,7 +382,7 @@ def test_r4_l1_a_quote_in_a_script_path_keeps_the_body_out_of_the_log(home, sess
     """A ``"`` in the file name must not end the ``path`` attribute early and let the body through to the log."""
     script = home / 'a"b.py'
     script.write_text(f"print('{CRED}')\n", encoding="utf-8")
-    command = """python '%s'""" % script
+    command = f"python '{script}'"
     review = render_review_context(command=command, cwd=str(home))
     assert CRED in review, "the script must be read, or the log check below cannot fail"
     reply = _response("ESCALATE\nRuns a script.")

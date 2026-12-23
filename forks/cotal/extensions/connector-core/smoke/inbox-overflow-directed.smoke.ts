@@ -157,6 +157,76 @@ console.log("\n7. the in-flight ceiling refuses all-or-nothing, and a refused DM
   );
 }
 
+console.log("\n8. every acked ambient eviction is recorded per channel before it is acked");
+{
+  const h = harness();
+  const atAck: Array<number | undefined> = [];
+  // Grade the order through the real ack handle: when the valve acks, the record must already hold
+  // it. The private valve is reached the same way the harness does, with an observing ack handle.
+  const buffer = (h.agent as unknown as { buffer: (i: InboxItem, d: { ack: () => void }, p: boolean) => void }).buffer.bind(h.agent);
+  const channelItem = (id: string, channel: string, ts: number): InboxItem => ({
+    id, recvKey: id, ts, kind: "channel", channel, fromId: "flooder", fromName: "flooder", text: "x", mentionsMe: false, historical: false,
+  });
+  h.push({ id: "dm-kept", kind: "dm", channel: "", fromId: "peer", ts: 1 });
+  for (let i = 0; i < MAX_INBOX; i++) {
+    const ch = i % 2 === 0 ? "team.a" : "team.b";
+    buffer(channelItem(`ev-${i}`, ch, 1_000 + i), {
+      ack: () => atAck.push(h.agent.ambientEvictionReport()?.channels.reduce((n, c) => n + c.count, 0)),
+    }, false);
+  }
+  const r = h.agent.ambientEvictionReport();
+  const a = r?.channels.find((c) => c.channel === "team.a");
+  check("no eviction is recorded before the cap is crossed", atAck.length === 1, atAck);
+  check("the eviction was recorded before its ack ran", atAck[0] === 1, atAck);
+  check(
+    "the evicted channel reports its count and sender-time range",
+    a?.count === 1 && a.countCapped === false && a.oldestMessageAt === 1_000 && a.newestMessageAt === 1_000,
+    r,
+  );
+  check("a channel with no eviction is not reported", !r?.channels.some((c) => c.channel === "team.b"), r);
+  check("the waiting DM was neither evicted nor counted", h.ids().includes("dm-kept") && !h.acked.has("dm-kept") && r?.channels.length === 1, r);
+}
+
+console.log("\n9. directed-only overflow records no ambient loss");
+{
+  const h = harness();
+  for (let i = 0; i < MAX_INBOX + 30; i++) h.push({ id: `only-dm-${i}`, kind: "dm", channel: "", fromId: "peer", ts: i });
+  check("evicted DMs and anycast never appear as ambient loss", h.agent.ambientEvictionReport() === undefined, h.agent.ambientEvictionReport());
+}
+
+console.log("\n10. the record stays bounded and says when it saturates");
+{
+  const h = harness();
+  for (let i = 0; i < MAX_INBOX * 3 + 1; i++) h.push({ id: `sat-${i}`, channel: "team.hot", ts: 5_000 + i });
+  const hot = h.agent.ambientEvictionReport()?.channels.find((c) => c.channel === "team.hot");
+  check(
+    "a channel that lost more than MAX_INBOX reports MAX_INBOX with countCapped",
+    hot?.count === MAX_INBOX && hot.countCapped === true,
+    hot,
+  );
+  check(
+    "the saturated record still tracks the oldest and newest evicted sender times",
+    hot?.oldestMessageAt === 5_000 && hot.newestMessageAt === 5_000 + MAX_INBOX * 2,
+    hot,
+  );
+
+  const wide = harness();
+  // 280 single-message channels: the 80 evicted ones (fill.0 to fill.79) must all remain distinct.
+  for (let i = 0; i < MAX_INBOX; i++) wide.push({ id: `fill-${i}`, channel: `fill.${i}`, ts: 10_000 + i });
+  for (let i = 0; i < 80; i++) wide.push({ id: `wide-${i}`, channel: `wide.${i}`, ts: 20_000 + i });
+  const w = wide.agent.ambientEvictionReport();
+  const channels = w?.channels ?? [];
+  const allEvictionsReported = channels.length === 80 && Array.from({ length: 80 }, (_, i) => {
+    const row = channels.find((c) => c.channel === `fill.${i}`);
+    return row?.count === 1 && row.countCapped === false && row.oldestMessageAt === 10_000 + i && row.newestMessageAt === 10_000 + i;
+  }).every((reported) => reported);
+  check(
+    "all 80 evicted channels have separate count and timestamp records",
+    allEvictionsReported,
+    w,
+  );
+}
+
 console.log(`\ninbox overflow directed: ${pass} cells OK, ${failures.length} failed`);
 if (failures.length) {
   assert.fail(`inbox overflow directed: ${failures.length} cell(s) failed\n  - ${failures.join("\n  - ")}`);

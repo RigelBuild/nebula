@@ -73,8 +73,10 @@ try {
   const result = await first.listEndpoints({}).catch((e: unknown) => e as Error);
   const page = result instanceof Error || result.unbound ? undefined : result.page;
   suite.check("a user-auth agent's connection lists only the endpoints its grants cover",
-    page?.source === "recorded-ceiling" && page.rows.map((r) => r.endpoint).join() === "registry"
-      && page.rows[0]!.commands.map((c) => c.name).join() === "endpoints", result instanceof Error ? result.message : JSON.stringify(result));
+    page?.source === "recorded-ceiling" && page.rows.length === 2
+      && page.rows[0]?.endpoint === "auth" && page.rows[0]?.commands.map((c) => c.name).join() === "roster"
+      && page.rows[1]?.endpoint === "registry" && page.rows[1]?.commands.map((c) => c.name).join() === "endpoints",
+    result instanceof Error ? result.message : JSON.stringify(result));
 
   const caller = await first.listingCaller().catch((e: unknown) => e as Error);
   readerNc = await dialerFor(fx.servers)({ servers: fx.servers, ...standaloneConnectOpts({ creds: await mintCreds(a.auth, newIdentity(), "registry-reader"), tls: false }) });

@@ -13,6 +13,7 @@ import {
   partsToText,
   peerLabel,
   readsDirectMessages,
+  isConsumerNotFound,
   isPublishPermissionDenied,
   type Delivery,
   type EndpointKind,
@@ -40,10 +41,10 @@ function joinAuthFailure(e: unknown, space: string, credsLifecycle?: string): Co
   const seen = new Set<unknown>();
   while (current !== null && (typeof current === "object" || typeof current === "function") && !seen.has(current)) {
     seen.add(current);
-    if (publishDenial === undefined && isPublishPermissionDenied(current)) publishDenial = current;
+    if (isPublishPermissionDenied(current)) publishDenial = current;
     current = "cause" in current ? current.cause : undefined;
   }
-  if (publishDenial === undefined && msg === "server does not support 'tls'")
+  if (msg === "server does not support 'tls'")
     return new CommandFailure("refused", "UNSUPPORTED", `TLS is required to join ${space}, but this server does not support TLS`, { remedy: "ask the mesh operator for its TLS-enabled broker address" });
   // A --creds join binds the inbox its lifecycle was provisioned with. A credential minted without
   // --provision has none, and neither `cotal up` nor another --creds can make one from here.

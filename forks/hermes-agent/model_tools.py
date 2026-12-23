@@ -797,6 +797,11 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
     # both the block message and modified args. skip=True: caller already fired it.
     if not skip_pre_tool_call_hook:
+        if function_name == "browser_vault" and function_args.get("target") in (None, "") and function_args.get("action") in ("fill", "save_login", "enter_code"):
+            function_args = {**function_args, "target": "browser"}
+        if function_name == "browser_vault":
+            from tools.browser_vault_tool import record_browser_vault_fill_origin
+            record_browser_vault_fill_origin(function_args, ids.task_id, ids.tool_call_id)
         block_message: Optional[str] = None
         try:
             from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
@@ -849,6 +854,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with the approval observability context bound for the duration."""
     dispatch_kwargs: dict[str, Any] = {
         "task_id": ids.task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id}
+    if function_name == "browser_vault":
+        dispatch_kwargs["tool_call_id"] = ids.tool_call_id
     if function_name == "execute_code":
         # Prefer the caller's list so subagents can't overwrite the parent's
         # tool set via the process-global.
@@ -989,6 +996,10 @@ def handle_function_call(
         logger.exception(error_msg)
         return _emit(tool_error(_sanitize_tool_error(error_msg)), duration_ms=_elapsed_ms(start),
                      status="error", error_type=type(e).__name__, error_message=str(e))
+    finally:
+        if function_name == "browser_vault":
+            from tools.browser_vault_approval import discard
+            discard(ids.tool_call_id, ids.task_id)
 
 
 # =============================================================================

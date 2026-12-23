@@ -648,6 +648,9 @@ _PRUNED_TOOL_ARGUMENTS_MESSAGE = (
 def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
     """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
     JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
+    if ref.name == "browser_vault":
+        from tools.browser_vault_approval import discard
+        discard(ref.call_id, ref.task_id)
     if block_body is not None:
         result = json.dumps(block_body, ensure_ascii=False)
         error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
@@ -662,6 +665,12 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
     hook-modified args applied. Hook failures never block."""
+    if ref.name == "browser_vault":
+        from agent.inline_tool_executors import resolve_vault_target
+        from tools.browser_vault_tool import record_browser_vault_fill_origin
+        ref.args = resolve_vault_target(agent, ref.args, ref.task_id)
+        record_browser_vault_fill_origin(ref.args, ref.task_id, ref.call_id,
+                                         preview_callback=getattr(agent, "drive_preview_callback", None))
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
@@ -860,6 +869,9 @@ _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connecti
 def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, **outcome) -> _ManagedToolResult:
     """Emit the terminal post_tool_call for a worker the sequential runner gave up on
     (timeout / interrupt) and wrap ``message`` in its marker ``result_cls``."""
+    if ref.name == "browser_vault":
+        from tools.browser_vault_approval import discard
+        discard(ref.call_id, ref.task_id)
     ref.emit_post(agent, message, **outcome)
     return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=True)
 
@@ -1520,6 +1532,9 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
     """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
     that never returned), emit its terminal post_tool_call, and return
     ``(function_result, tool_duration, effect_disposition)``."""
+    if ref.name == "browser_vault":
+        from tools.browser_vault_approval import discard
+        discard(ref.call_id, ref.task_id)
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"

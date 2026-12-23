@@ -192,10 +192,8 @@ def page(monkeypatch):
 
 
 def _vault(args):
-    from tools.registry import registry
-    import tools.browser_vault_tool  # registers browser_vault
-
-    return registry.dispatch("browser_vault", args, task_id="isolation")
+    from tests.tools.conftest import dispatch_vault
+    return dispatch_vault(args, task_id="isolation")
 
 
 def _backend(name):
@@ -239,9 +237,9 @@ def test_plugin_backend_gets_only_its_handle_never_unlock_material(vault_home, p
     alpha.calls.clear()
     out = json.loads(_vault({"action": "fill", "handle": "alpha:1"}))
     assert out["success"] is True and out["backend"] == "alpha"
-    # metadata + origin guard, then the context, the in-context re-read, and only then the secret
-    assert [c[0] for c in alpha.calls] == ["get_meta", "fill_context", "get_meta", "resolve_password"]
-    assert alpha.calls[1] == ("fill_context", (), {})
+    # The pre-approval observation and the fill each read metadata before entering the context.
+    assert [c[0] for c in alpha.calls] == ["get_meta", "get_meta", "fill_context", "get_meta", "resolve_password"]
+    assert alpha.calls[2] == ("fill_context", (), {})
     assert all(c[1:] == ("alpha:1", (), {}) for c in alpha.calls if c[0] != "fill_context")
 
     # A plugin may not drive Hermes' master-password prompt: the user would be typing a password
@@ -325,7 +323,7 @@ def test_plugin_backend_is_off_until_enabled_refused_in_host_and_origin_checked(
     page.origin = "https://evil.example"
     out = json.loads(_vault({"action": "fill", "handle": "alpha:1"}))
     assert out["error_type"] == "origin_mismatch"
-    assert [c[0] for c in alpha.calls] == ["get_meta"]  # refused before fill_context, before any secret
+    assert [c[0] for c in alpha.calls] == ["get_meta", "get_meta"]  # refused before fill_context or secret resolution
     page.origin = ORIGIN
     assert json.loads(_vault({"action": "fill", "handle": "alpha:1"}))["success"] is True
     assert len(page.secret_evals) == 1 and json.dumps(ORIGIN) in page.secret_evals[0]

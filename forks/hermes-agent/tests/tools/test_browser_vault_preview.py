@@ -72,18 +72,18 @@ def _login(password, origin=ORIGIN):
 
 
 def test_preview_fill_writes_through_the_pinned_tab_and_redacts_echoes(home):
-    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    from tests.tools.conftest import dispatch_vault
     from tools.drive_preview_tool import drive_preview_tool
     from tools.read_preview_tool import read_preview_tool
 
     password = 'synthetic-quote"-slash\\-secret'
     meta = _login(password)
     window = PreviewWindow()
-    raw = INLINE_TOOL_EXECUTORS["browser_vault"](SimpleNamespace(drive_preview_callback=window), {
-        "action": "fill", "handle": meta.id, "target": "preview"}, InlineToolContext(effective_task_id="t"))
+    raw = dispatch_vault({"action": "fill", "handle": meta.id, "target": "preview"},
+                         task_id="t", preview_callback=window)
     result = json.loads(raw)
     assert result["success"] is True and result["filled_fields"] == 1 and result["origin"] == ORIGIN, result
-    assert window.ops() == ["open", "evaluate", "evaluate", "evaluate", "close"]
+    assert window.ops() == ["open", "evaluate", "close", "open", "evaluate", "evaluate", "evaluate", "close"]
     assert json.dumps(password) in window.calls[-2]["expression"]
     assert password not in raw
     # A page can echo its input into its text, an element label or an error.
@@ -100,13 +100,16 @@ def test_preview_refusals_never_resolve_the_secret_or_fall_back(home, monkeypatc
     meta = _login("synthetic-refusal-secret")
     monkeypatch.setattr(LocalLoginBackend, "resolve_password", _managed_browser_used)
     window = PreviewWindow(origin="https://wrong.example.test")
-    result = json.loads(registry.dispatch("browser_vault", {
-        "action": "fill", "handle": meta.id, "target": "elsewhere" if failure == "bad_target" else "preview",
-    }, preview_callback=None if failure == "no_window" else window))
+    from tests.tools.conftest import dispatch_vault
+    args = {"action": "fill", "handle": meta.id, "target": "elsewhere" if failure == "bad_target" else "preview"}
+    if failure == "bad_target":
+        result = json.loads(registry.dispatch("browser_vault", args, preview_callback=window))
+    else:
+        result = json.loads(dispatch_vault(args, preview_callback=None if failure == "no_window" else window))
     assert result["success"] is False
     assert result["error_type"] == {"wrong_origin": "origin_mismatch", "no_window": "preview_unavailable",
                                     "bad_target": "invalid_target"}[failure]
-    assert window.ops() == (["open", "evaluate", "close"] if failure == "wrong_origin" else [])
+    assert window.ops() == (["open", "evaluate", "close", "open", "evaluate", "close"] if failure == "wrong_origin" else [])
 
 
 def test_saved_code_is_origin_bound_on_the_preview(home, monkeypatch):
@@ -127,10 +130,16 @@ def test_omitted_target_picks_the_preview_only_without_a_managed_page(home, monk
     the in-app browser; a session that opened a page with browser_exec, OR whose live page is owned by a
     plugin backend (e.g. Camofox), keeps filling that page."""
     from agent import tool_executor
-    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext, resolve_vault_target
+    from tools.browser_vault_tool import record_browser_vault_fill_origin
     from tools import browser_session
 
     managed = []
+    monkeypatch.setattr(browser_vault_tool, "_focus_bound_origin", lambda *args: None)
+    original_origin = browser_vault_tool._current_page_origin
+    monkeypatch.setattr(browser_vault_tool, "_current_page_origin",
+                        lambda tid: original_origin(tid) if args.get("target") == "preview" else ORIGIN)
+    monkeypatch.setattr("tools.browser_session.run_fenced", lambda session, fn: fn())
     monkeypatch.setattr(browser_vault_tool, "_fenced_page_op", lambda tid, _op: managed.append(tid) or "{}")
     monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda _agent: frozenset({"drive_preview"}))
     monkeypatch.setattr(browser_session, "session_for_task",
@@ -148,7 +157,37 @@ def test_omitted_target_picks_the_preview_only_without_a_managed_page(home, monk
     args = {"action": "fill", "handle": _login("synthetic-default").id}
     if surface == "explicit":
         args["target"] = "browser"
-    INLINE_TOOL_EXECUTORS["browser_vault"](agent, args, InlineToolContext(effective_task_id="t"))
+    args = resolve_vault_target(agent, args, "t")
+    record_browser_vault_fill_origin(args, "t", "default-target", preview_callback=window)
+    if surface not in ("preview", "preview_deferred"):
+        managed.clear()
+    INLINE_TOOL_EXECUTORS["browser_vault"](agent, args, InlineToolContext(effective_task_id="t", tool_call_id="default-target"))
     to_preview = surface in ("preview", "preview_deferred")
     assert (window.ops()[:1] == ["open"]) is to_preview
     assert managed == ([] if to_preview else ["t"])
+
+
+@pytest.mark.parametrize("saved_origin,accepted", [(ORIGIN, True), ("https://managed.example", False)])
+def test_preview_payment_confirmation_uses_preview_origin(monkeypatch, saved_origin, accepted):
+    from unittest.mock import MagicMock
+    from tests.tools.conftest import dispatch_vault
+
+    window = PreviewWindow()
+    meta = SimpleNamespace(id="card", kind="payment", allowed_origins=[saved_origin],
+                           origin=saved_origin, label="Card")
+    backend = MagicMock(needs_unlock=False)
+    backend.get_meta.return_value = meta
+    confirmations, resolved = [], []
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", lambda handle: backend)
+    monkeypatch.setattr(browser_vault_tool, "_ensure_supervisor", lambda task: SimpleNamespace(
+        evaluate_runtime=lambda expression: {"ok": True, "result": "https://managed.example"}))
+    monkeypatch.setattr(browser_vault_tool, "_confirm_payment_fill",
+                        lambda label, origin: confirmations.append((label, origin)) or True)
+    monkeypatch.setattr(browser_vault_tool, "snapshot_refusal", lambda *args: None)
+    monkeypatch.setattr(browser_vault_tool, "_fill_bound_page",
+                        lambda *args: resolved.append(True) or '{"success": true}')
+    result = json.loads(dispatch_vault({"action": "fill", "handle": "card", "target": "preview"},
+                                       task_id="payment-preview", preview_callback=window))
+    assert result["success"] is accepted
+    assert confirmations == ([("Card", ORIGIN)] if accepted else [])
+    assert bool(resolved) is accepted

@@ -189,3 +189,14 @@ def disable_lazy_stt_install():
     """
     with patch("tools.transcription_tools._try_lazy_install_stt", return_value=False):
         yield
+
+
+def dispatch_vault(args, *, task_id="default", preview_callback=None):
+    from uuid import uuid4
+    from tools.browser_vault_tool import record_browser_vault_fill_origin
+    from tools.registry import registry
+
+    call_id = uuid4().hex
+    record_browser_vault_fill_origin(args, task_id, call_id, preview_callback=preview_callback)
+    return registry.dispatch("browser_vault", args, task_id=task_id, tool_call_id=call_id,
+                             preview_callback=preview_callback)

@@ -39,6 +39,36 @@ from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins,
 logger = logging.getLogger(__name__)
 
 
+def record_browser_vault_fill_origin(args, task_id, tool_call_id, *, preview_callback=None):
+    if args.get("action") != "fill":
+        return
+    from tools.browser_vault_approval import record
+
+    task = task_id or "default"
+    try:
+        if args.get("target") == "preview":
+            from tools.browser_vault_preview import run_preview_vault
+            origin = json.loads(run_preview_vault(preview_callback, lambda: json.dumps(_current_page_origin(task))))
+        else:
+            from tools.browser_session import run_fenced, session_for_task
+
+            def observe():
+                try:
+                    _, meta = _saved_login(str(args.get("handle") or ""))
+                    origin = _bound_page_origin(task, meta, meta.kind) if meta is not None else _current_page_origin(task)
+                except Exception:
+                    origin = _current_page_origin(task)
+                if isinstance(origin, dict):
+                    origin = _current_page_origin(task)
+                return {"origin": origin if isinstance(origin, str) else None}
+
+            origin = run_fenced(session_for_task(task), observe).get("origin")
+    except Exception:
+        origin = None
+    record(tool_call_id, task, origin if isinstance(origin, str) else None, args.get("target") or "browser",
+           str(args.get("handle") or ""))
+
+
 # ---------------------------------------------------------------------------
 def _check_vault_available() -> bool:
     """Schema-gate: the vault rides with the browser. An empty vault still needs save_login so the
@@ -477,7 +507,8 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
 
 
 @plugin_errors_as_refusal
-def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = False) -> str:
+def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = False,
+                       _approved_origin: Optional[str] = None, _preview_exact: bool = False) -> str:
     """Fill the current page's password field from a vault handle.
 
     Password-only: the identifier is agent-visible metadata (see
@@ -515,6 +546,16 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     page_origin = _bound_page_origin(effective_task_id, meta, meta.kind)
     if isinstance(page_origin, dict):
         return json.dumps(page_origin)
+    if _approved_origin is not None and page_origin != _approved_origin:
+        return json.dumps({"success": False, "error_type": "approval_origin_mismatch",
+                           "error": "The page origin changed after fill approval. Nothing was written."})
+    if _preview_exact:
+        from agent.vault_store import normalize_origin
+        if page_origin not in [normalize_origin(origin) for origin in saved_origins(meta)]:
+            return json.dumps({"success": False, "error_type": "approval_origin_mismatch",
+                               "error": "The Desktop preview browser only fills logins on the exact saved site. "
+                                        "This page is on a subdomain. Open it in the managed browser and fill it there. "
+                                        "Nothing was written."})
     if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page_origin):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
@@ -535,7 +576,8 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
         refusal = snapshot_refusal(backend, handle, meta, page_origin)
         if refusal is not None:
             return json.dumps(refusal)
-        return _fill_bound_page(backend, handle, meta, page_origin, effective_task_id, with_identifier)
+        return _fill_bound_page(backend, handle, meta, page_origin, effective_task_id, with_identifier,
+                                _approved_origin is not None or _preview_exact)
 
 
 def _identifier_fill(classified: list, password_fill: list[dict[str, Any]], identifier: str) -> list[dict[str, Any]]:
@@ -552,7 +594,7 @@ def _identifier_fill(classified: list, password_fill: list[dict[str, Any]], iden
 
 
 def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, effective_task_id: str,
-                     with_identifier: bool = False) -> str:
+                     with_identifier: bool = False, exact_origin: bool = False) -> str:
     """Inspect the page, resolve the item's secret and write it; runs inside the backend's fill_context
     after the origin guard passed. ``with_identifier`` also writes the login's (non-secret) identifier."""
     from agent.redact import register_vault_redaction_value
@@ -621,7 +663,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     try:
         fill_result = _eval_js_secret(
             effective_task_id, build_fill_js(fills, expected_origin=page_origin, nonce=nonce,
-                                             saved_origins=tuple(saved_origins(meta)), kind=meta.kind)
+                                             saved_origins=() if exact_origin else tuple(saved_origins(meta)), kind=meta.kind)
         )
     except Exception as exc:  # health: allow BLE001 -- any CDP failure becomes a typed result; its text is scrubbed of the secret
         return json.dumps(
@@ -726,6 +768,31 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     return res["raw"] if "raw" in res else json.dumps(res)
 
 
+@plugin_errors_as_refusal
+def _browser_vault_fill_from_tool(handle, task_id, tool_call_id, *, target="browser"):
+    from agent.vault_backends import backend_for_handle
+    from tools.browser_vault_approval import discard, take
+
+    backend = backend_for_handle(handle)
+    if backend is not None and backend.needs_unlock and not backend.is_unlocked():
+        discard(tool_call_id, task_id)
+        return json.dumps({"success": False, "error_type": "unlock_required",
+                           "error": f"Call browser_vault action=unlock with backend={backend.name}, then retry the fill."})
+
+    binding = take(tool_call_id, task_id)
+    if not binding:
+        return json.dumps({"success": False, "error_type": "approval_origin_missing",
+                           "error": "No page origin was recorded for this fill approval."})
+    origin, approved_target, approved_handle = binding
+    if approved_handle != handle:
+        return json.dumps({"success": False, "error_type": "approval_item_mismatch",
+                           "error": "The saved item for this fill changed after approval. Nothing was written."})
+    if approved_target != target:
+        return json.dumps({"success": False, "error_type": "approval_target_mismatch",
+                           "error": "The browser for this fill changed after approval. Nothing was written."})
+    return browser_vault_fill(handle, task_id=task_id, _approved_origin=origin, _preview_exact=target == "preview")
+
+
 def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     tid = kwargs.get("task_id")
     action = str(args.get("action") or "")
@@ -735,7 +802,8 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
     if action == "unlock":
         return browser_vault_unlock(str(args.get("backend") or ""))
     page_ops = {
-        "fill": lambda: browser_vault_fill(handle=handle, task_id=tid),
+        "fill": lambda: _browser_vault_fill_from_tool(handle, tid, kwargs.get("tool_call_id"),
+                                                      target=args.get("target") or "browser"),
         "save_login": lambda: browser_vault_save_login(label=label, task_id=tid),
         "enter_code": lambda: browser_vault_enter_code(handle=handle, task_id=tid),
     }

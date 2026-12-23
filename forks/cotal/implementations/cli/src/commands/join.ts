@@ -14,6 +14,7 @@ import {
   peerLabel,
   readsDirectMessages,
   isConsumerNotFound,
+  isPublishPermissionDenied,
   type Delivery,
   type EndpointKind,
   type PresenceStatus,
@@ -35,17 +36,25 @@ import { dmEndpointRefusal } from "../lib/dm-refusal.js";
 // Unexpected failures still propagate unchanged.
 function joinAuthFailure(e: unknown, space: string, credsLifecycle?: string): CommandFailure | undefined {
   const msg = (e as Error)?.message ?? String(e);
+  let current: unknown = e;
+  let publishDenial: unknown;
+  const seen = new Set<unknown>();
+  while (current !== null && (typeof current === "object" || typeof current === "function") && !seen.has(current)) {
+    seen.add(current);
+    if (isPublishPermissionDenied(current)) publishDenial = current;
+    current = "cause" in current ? current.cause : undefined;
+  }
   if (msg === "server does not support 'tls'")
     return new CommandFailure("refused", "UNSUPPORTED", `TLS is required to join ${space}, but this server does not support TLS`, { remedy: "ask the mesh operator for its TLS-enabled broker address" });
   // A --creds join binds the inbox its lifecycle was provisioned with. A credential minted without
   // --provision has none, and neither `cotal up` nor another --creds can make one from here.
-  if (credsLifecycle !== undefined && /consumer not found|no responders|not provisioned/i.test(msg))
+  if (publishDenial === undefined && credsLifecycle !== undefined && /consumer not found|no responders|not provisioned/i.test(msg))
     return new CommandFailure("refused", "TARGET_NOT_FOUND", `${space} has no inbox provisioned for this credential's lifecycle ${credsLifecycle}, so it cannot join with it`, {
       remedy: "ask the space's owner to mint the credential with `cotal auth mint <name> --provision`, then join with the lifecycle UID that mint reports",
     });
-  if (/consumer not found|no responders|not provisioned/i.test(msg))
+  if (publishDenial === undefined && /consumer not found|no responders|not provisioned/i.test(msg))
     return new CommandFailure("refused", "TARGET_NOT_FOUND", `${space} isn't provisioned for a console session yet`, { remedy: "run `cotal up` first, or join with --creds/--token" });
-  if (/authoriz|permission|not authorized/i.test(msg)) {
+  if (publishDenial !== undefined || /authoriz|permission|not authorized/i.test(msg)) {
     // #1576. THIS USED TO NAME CREDENTIALS AND NOTHING ELSE, and an operator holding valid,
     // unexpired creds spent days pursuing that hypothesis. A durable join is authorized by the
     // delivery daemon off the ACL row, so when its responder is not bound the broker denies the
@@ -55,7 +64,8 @@ function joinAuthFailure(e: unknown, space: string, credsLifecycle?: string): Co
     return new CommandFailure("refused", "PERMISSION_DENIED", `not authorized to join ${space}'s channels`, {
       remedy:
         "if your credentials are wrong or missing, pass --creds/--token, or ask the mesh operator for a join link. " +
-        "If they are valid, the space's DELIVERY DAEMON may not have its responder bound, which denies durable joins with this same message: ask the operator to check `cotal status --components` (delivery row), since a join needs it bound",
+        "If they are valid, the space's DELIVERY DAEMON may not have its responder bound, which denies durable joins with this same message: ask the operator to check `cotal status --components` (delivery row), since a join needs it bound" +
+        (publishDenial instanceof Error ? `. ${publishDenial.message}` : ""),
     });
   }
   return undefined;

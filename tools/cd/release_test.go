@@ -221,6 +221,12 @@ func TestReleasePublisherRecoversFromUploadBadGateway(t *testing.T) {
 			wantWaits:  []time.Duration{secondaryRateLimitWait},
 		},
 		{
+			name:       "delete starter asset before retry",
+			assetState: "starter",
+			wantCalls:  []string{"lookup", "upload", "refresh", "delete", "wait", "upload", "publish"},
+			wantWaits:  []time.Duration{secondaryRateLimitWait},
+		},
+		{
 			name:       "uploaded asset means ambiguous request succeeded",
 			assetState: "uploaded",
 			wantCalls:  []string{"lookup", "upload", "refresh", "publish"},
@@ -257,7 +263,7 @@ func TestReleasePublisherRecoversFromUploadBadGateway(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases/7":
 					calls = append(calls, "refresh")
 					assets := []map[string]any{}
-					if tt.assetState == "open" || tt.assetState == "uploaded" {
+					if tt.assetState == "open" || tt.assetState == "starter" || tt.assetState == "uploaded" {
 						assets = append(assets, map[string]any{
 							"id": 42, "name": "asset.bin", "state": tt.assetState,
 						})
@@ -312,7 +318,8 @@ func TestReleasePublisherRecoversFromUploadBadGateway(t *testing.T) {
 
 func TestReleasePublisherFailsClosedWhenRefreshingAssetsAfterBadGateway(t *testing.T) {
 	var uploads, refreshes, waits int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
 			writeReleaseJSON(t, w, http.StatusOK, []map[string]any{{

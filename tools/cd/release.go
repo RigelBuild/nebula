@@ -359,7 +359,7 @@ func (p releasePublisher) uploadAsset(ctx context.Context, repositoryURL string,
 		if found && asset.State == "uploaded" {
 			return nil
 		}
-		if found && asset.State != "open" {
+		if found && asset.State != "open" && asset.State != "starter" {
 			return fmt.Errorf("release asset %q has unknown state %q after HTTP 502", name, asset.State)
 		}
 		if found {

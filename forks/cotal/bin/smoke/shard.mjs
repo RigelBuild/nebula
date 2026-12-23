@@ -26,6 +26,7 @@
  * platform skip is listed as skipped and adds no cell to the total.
  */
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { parseCiSuites, readCiSuiteFragments, readShardCosts, suitesForShard, CI_SUITES_PATH } from "./ci-suites.mjs";
 import { readFileSync } from "node:fs";
@@ -230,7 +231,7 @@ async function main() {
     if (fallback) console.error(fallback);
     const invocation = suiteInvocation({
       delegated,
-      bin: delegated ? "tsx" : "pnpm",
+      bin: delegated ? join(REPO, "node_modules/.bin/tsx") : "pnpm",
       args: delegated ? ["bin/smoke/manager-stop-reaps-agents.smoke.ts"] : [suite],
       path: process.env.PATH ?? "",
       runMarker: RUN_MARKER,

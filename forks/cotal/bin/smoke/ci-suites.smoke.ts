@@ -220,14 +220,14 @@ check("a local delegated-suite fallback is explicitly visible", fallback?.includ
 check("ordinary suites do not emit delegated fallback visibility", delegationFallback({ suite: "smoke:other", delegated: false }) === undefined);
 check("non-Linux runs do not receive delegated execution", !isDelegatedShard({ ...managerStopRoute, platform: "darwin" }));
 
-const managerInvocation = suiteInvocation({ delegated: true, bin: "tsx", args: ["bin/smoke/manager-stop-reaps-agents.smoke.ts"], path: "/usr/bin", runMarker: "run-1", brokerScope: "scope-1" });
+const managerInvocation = suiteInvocation({ delegated: true, bin: "/cotal/root/node_modules/.bin/tsx", args: ["bin/smoke/manager-stop-reaps-agents.smoke.ts"], path: "/usr/bin", runMarker: "run-1", brokerScope: "scope-1" });
 check(
   "delegated invocation uses systemd-run with Delegate=yes and runs the manager smoke directly",
   managerInvocation.bin === "sudo" &&
     JSON.stringify(managerInvocation.args) === JSON.stringify([
       "systemd-run", "--scope", "-p", "Delegate=yes", "--quiet", "--", "env",
       "PATH=/usr/bin", "COTAL_RUN=run-1", "SMOKE_BROKER_SCOPE=scope-1", "DO_NOT_TRACK=1",
-      "COTAL_SEAT_CGROUP_DELEGATED=1", "tsx", "bin/smoke/manager-stop-reaps-agents.smoke.ts",
+      "COTAL_SEAT_CGROUP_DELEGATED=1", "/cotal/root/node_modules/.bin/tsx", "bin/smoke/manager-stop-reaps-agents.smoke.ts",
     ]),
 );
 check("delegated invocation retains the isolated broker scope and seat marker", managerInvocation.args.includes("SMOKE_BROKER_SCOPE=scope-1") && managerInvocation.args.includes("COTAL_RUN=run-1"));

@@ -203,16 +203,20 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
             and backend_for_task(task_id) is None)
 
 
+def resolve_vault_target(agent, args, task_id):
+    if args.get("target") in (None, "") and args.get("action") in ("fill", "save_login", "enter_code"):
+        target = "preview" if _preview_is_default_vault_target(agent, task_id or "default") else "browser"
+        return {**args, "target": target}
+    return args
+
+
 def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # The preview transport is the agent's GUI callback, which registry dispatch never forwards.
     import tools.browser_vault_tool  # registers the real handler
     from tools.registry import registry
 
-    task_id = ctx.effective_task_id or "default"
-    if "target" not in args and (args.get("action") in ("fill", "save_login", "enter_code")
-                                 and _preview_is_default_vault_target(agent, task_id)):
-        args = {**args, "target": "preview"}
     return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
+                             tool_call_id=ctx.tool_call_id,
                              preview_callback=getattr(agent, "drive_preview_callback", None))
 
 

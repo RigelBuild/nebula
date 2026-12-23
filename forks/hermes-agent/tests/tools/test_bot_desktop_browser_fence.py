@@ -116,6 +116,7 @@ def test_vault_page_operations_respect_the_human_lease(monkeypatch):
     write to the form the human is typing into."""
     from tools import browser_session
     from tools import browser_vault_tool as vault
+    from tests.tools.conftest import dispatch_vault
 
     monkeypatch.setitem(browser_session._active_sessions, "default",
                         {"session_name": "review", "cdp_url": None, "features": {"local": True}})
@@ -124,11 +125,12 @@ def test_vault_page_operations_respect_the_human_lease(monkeypatch):
         monkeypatch.setattr(vault, name, lambda *a, **k: touched.append(name) or json.dumps({"success": True}))
     lease.acquire("human")
     for action in ("fill", "enter_code", "save_login"):
-        res = json.loads(vault._handle_vault({"action": action, "handle": "vault_x"}, task_id="default"))
+        res = json.loads(dispatch_vault({"action": action, "handle": "vault_x"}))
         assert res["code"] == "human_has_control", action
     assert touched == [], "no vault page access while the human holds the screen"
     lease.release("human")
-    assert json.loads(vault._handle_vault({"action": "fill", "handle": "vault_x"}, task_id="default"))["success"] is True
+    monkeypatch.setattr(vault, "_current_page_origin", lambda task: "https://example.test")
+    assert json.loads(dispatch_vault({"action": "fill", "handle": "vault_x"}))["success"] is True
 
 
 def test_secret_write_re_admits_after_a_takeover_during_the_code_prompt(monkeypatch):

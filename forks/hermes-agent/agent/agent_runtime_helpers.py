@@ -2528,10 +2528,19 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
     if not pre_tool_block_checked:
+        if function_name == "browser_vault":
+            from agent.inline_tool_executors import resolve_vault_target
+            from tools.browser_vault_tool import record_browser_vault_fill_origin
+            function_args = resolve_vault_target(agent, function_args, effective_task_id)
+            record_browser_vault_fill_origin(function_args, effective_task_id, tool_call_id,
+                                             preview_callback=getattr(agent, "drive_preview_callback", None))
         block_message, function_args = _pre_tool_block_message(
             agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
         )
     if block_message is not None:
+        if function_name == "browser_vault":
+            from tools.browser_vault_approval import discard
+            discard(tool_call_id, effective_task_id)
         result = json.dumps({"error": block_message}, ensure_ascii=False)
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,

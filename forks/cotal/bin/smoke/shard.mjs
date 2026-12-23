@@ -230,8 +230,8 @@ async function main() {
     if (fallback) console.error(fallback);
     const invocation = suiteInvocation({
       delegated,
-      bin: "pnpm",
-      args: [suite],
+      bin: delegated ? "tsx" : "pnpm",
+      args: delegated ? ["bin/smoke/manager-stop-reaps-agents.smoke.ts"] : [suite],
       path: process.env.PATH ?? "",
       runMarker: RUN_MARKER,
       brokerScope: scope,

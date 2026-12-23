@@ -26,7 +26,7 @@ export function suiteInvocation(input) {
       `SMOKE_BROKER_SCOPE=${input.brokerScope}`,
       "DO_NOT_TRACK=1",
       "COTAL_SEAT_CGROUP_DELEGATED=1",
-      input.bin, "--silent", ...input.args,
+      input.bin, ...input.args,
     ],
   };
 }

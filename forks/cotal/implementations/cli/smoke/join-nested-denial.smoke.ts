@@ -26,9 +26,9 @@ try {
   }
   assert.ok(ready, "fixture broker started");
   const args = { values: { space: "nested-denial", server: `nats://127.0.0.1:${port}`, token: "join-test-token", name: "probe" }, positionals: [], raw: [] };
-  const denied = new PermissionViolationError("broker refused", "publish", "grant.subject");
-  const detail = "missing publish grant for grant.subject";
-  let injected: Error = new Error("outer failure", { cause: new Error(detail, { cause: denied }) });
+  const detail = "Permissions Violation for Publish to grant.subject";
+  const denied = new PermissionViolationError(detail, "publish", "grant.subject");
+  let injected: Error = new Error("outer failure", { cause: new Error("read refused", { cause: denied }) });
   CotalEndpoint.prototype.start = async function () { throw injected; };
   await assert.rejects(join(args), (error: unknown) => {
     assert.ok(error instanceof CommandFailure);

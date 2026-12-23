@@ -233,6 +233,7 @@ try {
         `$JS.API.CONSUMER.DELETE.${stream}.>`,
       ]),
       `$JS.API.STREAM.INFO.KV_${deliveryBucket(space)}`,
+      `$JS.API.STREAM.MSG.GET.KV_${deliveryBucket(space)}`,
       "$JS.FC.>",
     ] },
     sub: { allow: [`_INBOX_${observerId.id}.>`] },

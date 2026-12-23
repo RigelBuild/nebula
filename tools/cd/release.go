@@ -128,20 +128,11 @@ func (p releasePublisher) uploadMissingAssets(ctx context.Context, repositoryURL
 			continue
 		}
 		if ok {
-			if asset.ID <= 0 {
-				return fmt.Errorf("incomplete release asset %q has an invalid id", assetName)
-			}
-			endpoint := repositoryURL + "/releases/assets/" + strconv.FormatInt(asset.ID, 10)
-			response, err := p.request(ctx, http.MethodDelete, endpoint, nil, "")
-			if err != nil {
+			if err := p.deleteIncompleteReleaseAsset(ctx, repositoryURL, asset); err != nil {
 				return fmt.Errorf("delete incomplete release asset %q: %w", assetName, err)
 			}
-			if response.StatusCode < 200 || response.StatusCode >= 300 {
-				return fmt.Errorf("delete incomplete release asset %q: %w", assetName, responseError(response))
-			}
-			response.Body.Close()
 		}
-		if err := p.uploadAsset(ctx, release.UploadURL, assetName, path); err != nil {
+		if err := p.uploadAsset(ctx, repositoryURL, release, path); err != nil {
 			return fmt.Errorf("upload release asset %q: %w", assetName, err)
 		}
 		existing[assetName] = releaseAsset{Name: assetName, State: "uploaded"}
@@ -153,6 +144,23 @@ func (p releasePublisher) uploadMissingAssets(ctx context.Context, repositoryURL
 	}
 	return nil
 }
+
+func (p releasePublisher) deleteIncompleteReleaseAsset(ctx context.Context, repositoryURL string, asset releaseAsset) error {
+	if asset.ID <= 0 {
+		return fmt.Errorf("release asset %q has an invalid id", asset.Name)
+	}
+	endpoint := repositoryURL + "/releases/assets/" + strconv.FormatInt(asset.ID, 10)
+	response, err := p.request(ctx, http.MethodDelete, endpoint, nil, "")
+	if err != nil {
+		return fmt.Errorf("send delete request: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return responseError(response)
+	}
+	response.Body.Close()
+	return nil
+}
+
 
 func splitGitHubRepository(repository string) (string, string, error) {
 	parts := strings.Split(repository, "/")
@@ -275,8 +283,26 @@ func decodeReleases(body io.Reader) ([]githubRelease, error) {
 	return releases, nil
 }
 
-func (p releasePublisher) uploadAsset(ctx context.Context, template, name, path string) error {
-	endpoint, err := p.uploadEndpoint(template, name)
+func (p releasePublisher) refreshReleaseAssets(ctx context.Context, repositoryURL string, releaseID int64) ([]releaseAsset, error) {
+	endpoint := repositoryURL + "/releases/" + strconv.FormatInt(releaseID, 10)
+	response, err := p.request(ctx, http.MethodGet, endpoint, nil, "application/json")
+	if err != nil {
+		return nil, fmt.Errorf("send release refresh request: %w", err)
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("refresh GitHub release: %w", responseError(response))
+	}
+	release, err := decodeRelease(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("decode refreshed GitHub release: %w", err)
+	}
+	return release.Assets, nil
+}
+
+func (p releasePublisher) uploadAsset(ctx context.Context, repositoryURL string, release githubRelease, path string) error {
+	name := filepath.Base(path)
+	endpoint, err := p.uploadEndpoint(release.UploadURL, name)
 	if err != nil {
 		return err
 	}
@@ -310,19 +336,54 @@ func (p releasePublisher) uploadAsset(ctx context.Context, template, name, path 
 			response.Body.Close()
 			return nil
 		}
-		if !isSecondaryRateLimit(response) {
+		if isSecondaryRateLimit(response) {
+			if attempt == p.maxAttempts {
+				return fmt.Errorf("secondary rate limit after %d attempts: %w", p.maxAttempts, responseError(response))
+			}
+			delay := retryDelay(response.Header.Get("Retry-After"), p.now())
+			response.Body.Close()
+			if err := p.sleep(ctx, delay); err != nil {
+				return fmt.Errorf("wait before retrying release asset upload: %w", err)
+			}
+			continue
+		}
+		if response.StatusCode != http.StatusBadGateway {
 			return responseError(response)
 		}
-		if attempt == p.maxAttempts {
-			return fmt.Errorf("secondary rate limit after %d attempts: %w", p.maxAttempts, responseError(response))
-		}
-		delay := retryDelay(response.Header.Get("Retry-After"), p.now())
 		response.Body.Close()
-		if err := p.sleep(ctx, delay); err != nil {
-			return fmt.Errorf("wait before retrying release asset upload: %w", err)
+		assets, err := p.refreshReleaseAssets(ctx, repositoryURL, release.ID)
+		if err != nil {
+			return fmt.Errorf("recover release asset upload after HTTP 502: %w", err)
+		}
+		asset, found := findReleaseAsset(assets, name)
+		if found && asset.State == "uploaded" {
+			return nil
+		}
+		if found && asset.State != "open" && asset.State != "starter" {
+			return fmt.Errorf("release asset %q has unknown state %q after HTTP 502", name, asset.State)
+		}
+		if found {
+			if err := p.deleteIncompleteReleaseAsset(ctx, repositoryURL, asset); err != nil {
+				return fmt.Errorf("delete incomplete release asset %q after HTTP 502: %w", name, err)
+			}
+		}
+		if attempt == p.maxAttempts {
+			return fmt.Errorf("release asset upload failed after %d attempts: HTTP 502", p.maxAttempts)
+		}
+		if err := p.sleep(ctx, secondaryRateLimitWait); err != nil {
+			return fmt.Errorf("wait before retrying release asset upload after HTTP 502: %w", err)
 		}
 	}
-	return nil
+	return errors.New("release asset upload exhausted retries without a response")
+}
+
+func findReleaseAsset(assets []releaseAsset, name string) (releaseAsset, bool) {
+	for _, asset := range assets {
+		if asset.Name == name {
+			return asset, true
+		}
+	}
+	return releaseAsset{}, false
 }
 
 func (p releasePublisher) uploadEndpoint(template, name string) (string, error) {

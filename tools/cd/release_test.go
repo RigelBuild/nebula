@@ -205,6 +205,153 @@ func TestReleasePublisherUploadsAssetsSequentiallyAndSkipsExisting(t *testing.T)
 	}
 }
 
+func TestReleasePublisherRecoversFromUploadBadGateway(t *testing.T) {
+	tests := []struct {
+		name          string
+		assetState    string
+		maxAttempts   int
+		wantCalls     []string
+		wantWaits     []time.Duration
+		wantErrorText string
+	}{
+		{
+			name:       "delete incomplete asset before retry",
+			assetState: "open",
+			wantCalls:  []string{"lookup", "upload", "refresh", "delete", "wait", "upload", "publish"},
+			wantWaits:  []time.Duration{secondaryRateLimitWait},
+		},
+		{
+			name:       "delete starter asset before retry",
+			assetState: "starter",
+			wantCalls:  []string{"lookup", "upload", "refresh", "delete", "wait", "upload", "publish"},
+			wantWaits:  []time.Duration{secondaryRateLimitWait},
+		},
+		{
+			name:       "uploaded asset means ambiguous request succeeded",
+			assetState: "uploaded",
+			wantCalls:  []string{"lookup", "upload", "refresh", "publish"},
+		},
+		{
+			name:      "missing asset retries upload",
+			assetState: "missing",
+			wantCalls: []string{"lookup", "upload", "refresh", "wait", "upload", "publish"},
+			wantWaits: []time.Duration{secondaryRateLimitWait},
+		},
+		{
+			name:          "missing asset retries stop at configured bound",
+			assetState:    "missing",
+			maxAttempts:   2,
+			wantCalls:     []string{"lookup", "upload", "refresh", "wait", "upload", "refresh"},
+			wantWaits:     []time.Duration{secondaryRateLimitWait},
+			wantErrorText: "after 2 attempts",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			var uploads int
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
+					calls = append(calls, "lookup")
+					writeReleaseJSON(t, w, http.StatusOK, []map[string]any{{
+						"id": 7, "tag_name": "v1", "upload_url": server.URL + "/repos/acme/tools/releases/7/assets{?name,label}",
+						"draft": true, "assets": []map[string]string{},
+					}})
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases/7":
+					calls = append(calls, "refresh")
+					assets := []map[string]any{}
+					if tt.assetState == "open" || tt.assetState == "starter" || tt.assetState == "uploaded" {
+						assets = append(assets, map[string]any{
+							"id": 42, "name": "asset.bin", "state": tt.assetState,
+						})
+					}
+					writeReleaseJSON(t, w, http.StatusOK, map[string]any{
+						"id": 7, "tag_name": "v1", "upload_url": server.URL + "/repos/acme/tools/releases/7/assets{?name,label}",
+						"draft": true, "assets": assets,
+					})
+				case r.Method == http.MethodDelete && r.URL.Path == "/repos/acme/tools/releases/assets/42":
+					calls = append(calls, "delete")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/releases/7/assets"):
+					calls = append(calls, "upload")
+					uploads++
+					if uploads == 1 || tt.wantErrorText != "" {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					writeReleaseJSON(t, w, http.StatusCreated, map[string]string{"name": r.URL.Query().Get("name")})
+				case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/tools/releases/7":
+					calls = append(calls, "publish")
+					writeReleaseJSON(t, w, http.StatusOK, map[string]bool{"draft": false})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			var waits []time.Duration
+			publisher := newReleaseTestPublisher(t, server, tt.maxAttempts, func(ctx context.Context, delay time.Duration) error {
+				calls = append(calls, "wait")
+				waits = append(waits, delay)
+				return ctx.Err()
+			})
+			err := publisher.publish(t.Context(), "acme/tools", "v1", "commit", "v1", "notes", []string{writeReleaseAsset(t, "asset.bin")})
+			if tt.wantErrorText == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantErrorText) {
+				t.Fatalf("publish error = %v, want error containing %q", err, tt.wantErrorText)
+			}
+			if !reflect.DeepEqual(calls, tt.wantCalls) {
+				t.Fatalf("release operations = %v, want %v", calls, tt.wantCalls)
+			}
+			if !reflect.DeepEqual(waits, tt.wantWaits) {
+				t.Fatalf("retry waits = %v, want %v", waits, tt.wantWaits)
+			}
+		})
+	}
+}
+
+func TestReleasePublisherFailsClosedWhenRefreshingAssetsAfterBadGateway(t *testing.T) {
+	var uploads, refreshes, waits int
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases":
+			writeReleaseJSON(t, w, http.StatusOK, []map[string]any{{
+				"id": 7, "tag_name": "v1", "upload_url": server.URL + "/repos/acme/tools/releases/7/assets{?name,label}",
+				"draft": true, "assets": []map[string]string{},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/tools/releases/7":
+			refreshes++
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/releases/7/assets"):
+			uploads++
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	publisher := newReleaseTestPublisher(t, server, 5, func(context.Context, time.Duration) error {
+		waits++
+		return nil
+	})
+
+	err := publisher.publish(t.Context(), "acme/tools", "v1", "commit", "v1", "notes", []string{writeReleaseAsset(t, "asset.bin")})
+	if err == nil || !strings.Contains(err.Error(), "refresh GitHub release") {
+		t.Fatalf("publish error = %v, want refresh failure", err)
+	}
+	if uploads != 1 || refreshes != 1 || waits != 0 {
+		t.Fatalf("uploads = %d, refreshes = %d, waits = %d; want 1, 1, 0", uploads, refreshes, waits)
+	}
+}
+
+
 func TestReleasePublisherReplacesIncompleteAssetAndSkipsUploadedAsset(t *testing.T) {
 	var calls []string
 	var server *httptest.Server

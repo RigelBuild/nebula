@@ -37,7 +37,7 @@ const status = (eventPlane: boolean) => ({
   connectors: [{ agent: "probe", state: "available", binaries: {}, eventPlane }],
 });
 
-check("revision 51 retains connector event-plane facts", shipped.revision === 51 && shipped.names.includes("status"), shipped);
+check("revision 54 retains connector event-plane facts", shipped.revision === 54 && shipped.names.includes("status"), shipped);
 check("status accepts eventPlane true on a connector row", MANAGER_STATUS_CONTRACT.output.validate(status(true)) === true);
 check("status accepts eventPlane false on a connector row", MANAGER_STATUS_CONTRACT.output.validate(status(false)) === true);
 check("status requires an explicit eventPlane fact and never defaults it to true",

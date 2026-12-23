@@ -28,6 +28,13 @@ def fill(call_id):
     return json.loads(vault._handle_vault({"action": "fill", "handle": "login"}, task_id="task", tool_call_id=call_id))
 
 
+def _tool_result_json(result):
+    prefix = '<untrusted_tool_result source="browser_vault">'
+    if result.startswith(prefix):
+        result = result.split("\n\n", 1)[1].removesuffix("\n</untrusted_tool_result>")
+    return json.loads(result)
+
+
 def test_record_is_single_use(page):
     approval.record("one", "task", page.origin, handle="login")
     assert fill("one")["success"]
@@ -88,6 +95,7 @@ def test_bridge_dispatch_uses_underlying_fill(page, monkeypatch):
 
     page.origin = "https://accounts.rigel.build"
     agent = _make_agent("browser_vault", "tool_call")
+    monkeypatch.setattr("agent.tool_executor._tool_search_scoped_names", lambda _agent: frozenset({"browser_vault"}))
     seen = []
     monkeypatch.setattr(browser_session, "run_fenced", lambda session, fn: fn())
     monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks",
@@ -97,7 +105,7 @@ def test_bridge_dispatch_uses_underlying_fill(page, monkeypatch):
     messages = []
     agent._execute_tool_calls_sequential(SimpleNamespace(content="", tool_calls=[call]), messages, "task")
     assert seen == [("browser_vault", {"action": "fill", "handle": "login", "target": "browser"})]
-    assert json.loads(messages[-1]["content"])["success"]
+    assert _tool_result_json(messages[-1]["content"])["success"]
     assert len(page.resolved) == 1
 
 
@@ -203,7 +211,10 @@ def test_default_preview_target_is_seen_by_hook(monkeypatch, path, move):
         execute(message, messages, "preview-task")
         result = messages[-1]["content"]
     assert seen[0]["target"] == "preview"
-    assert json.loads(result)["success"] is not move
+    result = _tool_result_json(result)
+    assert result["success"] is not move
+    if move:
+        assert result["error_type"] == "origin_mismatch"
     assert bool(resolved) is not move
 
 

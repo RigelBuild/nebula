@@ -71,7 +71,7 @@ type UngatedExemption =
 // re-explained. It had been exempt as debt while silently grading nothing, the daemon it spawned
 // refused at startup, and the refusal satisfied its own "exits when the broker is gone" assertion.
 // 25 → 15: the whole remaining untriaged set went the same way on 2026-10-01, ten suites run and
-// then gated. What is left is standing decisions plus the usermode backup exemption below.
+// then gated. At that point, standing decisions plus the usermode backup exemption remained.
 // 15 → 16 on 2026-10-19: the Claude plugin refresh suite drives a real claude CLI, as the user-mode
 // manifest suite does.
 // 16 → 17 on 2026-11-01: the auth-oracle-order suite takes an installed npm prefix and an evidence
@@ -84,12 +84,10 @@ type UngatedExemption =
 // 26 → 29: three upstream suites are not gated on main@upstream; keep them out of the fork gate.
 // 29 → 31 on 2026-12-08: the two quarantined suites left the CI chain and moved here with no recheckBy.
 // 31 → 28 on 2026-12-22: restore, conservation and faults joined smoke:ci with passing evidence
-// from 0f727928; usermode stays exempt until a gate run passes on the current head.
-const EXPECTED_EXEMPTIONS = 28;
+// from 0f727928; usermode remained exempt at that point.
+// 28 → 27 on 2026-12-22: backup usermode joined smoke:ci with passing evidence from 40040d31.
+const EXPECTED_EXEMPTIONS = 27;
 const standing = (reason: string): UngatedExemption => ({ reason, recheckBy: "2026-11-30" });
-/** The BROKEN backup entry stays listed until a gate run passes on this head. */
-const brokenExemption = (reason: string): UngatedExemption => ({ reason, recheckBy: "2026-11-30" });
-
 const UNGATED: Record<string, UngatedExemption> = {
   // Need external tooling no CI runner has.
   "smoke:orca:live": { reason: "drives the public orca CLI", recheckBy: "2026-12-31" },
@@ -101,7 +99,6 @@ const UNGATED: Record<string, UngatedExemption> = {
   "smoke:down-manifest-usermode:live": { reason: "needs a claude CLI on PATH to boot a real connector child", recheckBy: "2026-12-31" },
   "smoke:claude-plugin-refresh:live": { reason: "drives the real claude CLI on PATH against a scratch Claude config", recheckBy: "2026-12-31" },
   "smoke:auth-oracle-order:live": { reason: "takes an installed npm prefix and a new evidence directory as arguments", recheckBy: "2026-12-31" },
-  "smoke:backup-usermode:live": brokenExemption("BROKEN: red; cause unconfirmed (measured on a host with a live stack); #1285; already-red so it cannot enter CI"),
   // These upstream-red suites remain disabled on the fork until upstream fixes them.
   "smoke:auth-login-name": { reason: "BROKEN: upstream: ungated on pristine main e1a7998e; quarantined on sync per Matt", recheckBy: "2026-12-31" },
   "smoke:chat-compose": { reason: "BROKEN: upstream: ungated on pristine main e1a7998e; quarantined on sync per Matt", recheckBy: "2026-12-31" },
@@ -474,11 +471,12 @@ const untriaged = ungated.filter((s) => UNGATED[s]?.reason === "UNTRIAGED");
 console.log(`\n  ${untriaged.length} of the ungated set are UNTRIAGED debt (not a failure; the number should go down).`);
 
 // This classification is pinned so a renamed reason cannot silently turn a broken suite into a
-// standing exemption. The suite remains excluded until its own assertions pass.
+// standing exemption. The remaining suites stay excluded until their own assertions pass.
 const broken = ungated.filter((s) => (UNGATED[s]?.reason ?? "").startsWith(BROKEN)).sort();
 // `smoke:lifecycle-files` left this set when upstream gated it (passed on 2026-10-01).
+// Six → five on 2026-12-22: backup usermode passed and left the BROKEN set.
 const expectedBroken = [
-  "smoke:auth-login-name", "smoke:backup-usermode:live", "smoke:chat-compose", "smoke:chat-name",
+  "smoke:auth-login-name", "smoke:chat-compose", "smoke:chat-name",
   "smoke:chat-open:live", "smoke:standing-authenticator",
 ];
 if (broken.join() !== expectedBroken.join()) {

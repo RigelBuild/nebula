@@ -1915,103 +1915,135 @@ async def test_auto_resume_sets_sentinel_before_task_execution():
 
 
 @pytest.mark.asyncio
-async def test_auto_resume_runs_agent_exactly_once_through_full_path():
-    """Full-path regression: the pre-claim must NOT make auto-resume a no-op.
+@pytest.mark.parametrize('shutdown', [False, True], ids=['completion', 'shutdown'])
+async def test_resume_owns_slot_until_real_turn_finishes(tmp_path, monkeypatch, shutdown):
+    from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
 
-    The two tests above mock ``adapter.handle_message`` outright, so they
-    only prove the sentinel is set/cleaned around a stub — they never
-    exercise the real dispatch chain.  This drives the production path
-    end to end:
-
-        _schedule_resume_pending_sessions
-          -> _guarded_handle_message
-            -> adapter.handle_message            (real)
-              -> _process_message_background      (real)
-                -> _handle_message                (real)
-
-    The risk the pre-claim introduces is a *self-bounce*: the resume
-    turn's own ``_handle_message`` sees the sentinel it pre-claimed at
-    the early running-agent guard, queues the event into
-    ``_pending_messages`` and returns ``None`` without running the
-    agent.  The adapter's late-arrival drain (in
-    ``_process_message_background``'s ``finally``) re-dispatches the
-    queued event, and because the guard wrapper's ``finally`` releases
-    the pre-claim before the spawned drain task starts, the agent runs
-    exactly once.  This test locks that invariant in: the resume agent
-    must run once — never zero (regression) and never twice (the bug
-    the fix targets).
-    """
+    db, authority = _restart_authority(tmp_path, monkeypatch)
     runner, adapter = make_restart_runner()
-    source = make_restart_source(chat_id="full-path-chat")
+    source = make_restart_source(chat_id='full-path-chat')
     session_key = runner._session_key_for_source(source)
-    pending_entry = SessionEntry(
-        session_key=session_key,
-        session_id="sid",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
-        origin=source,
-        platform=Platform.TELEGRAM,
-        chat_type="dm",
-        resume_pending=True,
-        resume_reason="restart_interrupted",
-        last_resume_marked_at=datetime.now(),
-    )
-    runner.session_store._entries = {session_key: pending_entry}
-
-    # Wire the REAL runner pipeline that _handle_message depends on.
-    from gateway.run import GatewayRunner
-
-    runner._handle_message = GatewayRunner._handle_message.__get__(
-        runner, GatewayRunner
-    )
-    runner._release_running_agent_state = (
-        GatewayRunner._release_running_agent_state.__get__(runner, GatewayRunner)
-    )
-    runner._check_slash_access = lambda *a, **k: None
-    runner._begin_session_run_generation = lambda session_key: 1
-    runner._is_session_run_current = lambda session_key, generation: True
-    runner._invalidate_session_run_generation = lambda *a, **k: 0
-    runner._claim_active_session_slot = lambda session_key, source: (object(), None)
-    runner._busy_ack_ts = {}
-    runner._post_turn_goal_continuation = AsyncMock()
-    runner.session_store.get_or_create_session.return_value = None
-
-    # Count how many times an actual agent run is started for this session.
-    agent_runs: list[str] = []
-
-    async def _fake_run(event, source, _quick_key, run_generation):
-        agent_runs.append(_quick_key)
-        return "RESUMED OK"
-
-    runner._handle_message_with_agent = _fake_run
-
-    # Route the adapter's real background pipeline at the real handler,
-    # and stub the leaf send/typing calls so delivery is a no-op.
+    entry = _auto_resume_entry(session_key, 'full-path-chat')
+    runner.session_authority = authority
+    runner.session_store._entries = {session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    lease = MagicMock()
+    acquire = MagicMock(return_value=(lease, None))
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session', acquire)
     adapter.set_message_handler(runner._handle_message)
-    adapter.send = AsyncMock()
-    adapter._keep_typing = AsyncMock()
-    adapter._stop_typing_refresh = AsyncMock()
-    adapter._send_with_retry = AsyncMock(
-        return_value=SendResult(success=True, message_id="1")
-    )
-    adapter._run_processing_hook = AsyncMock()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    follower_done = asyncio.Event()
+    calls = []
 
-    scheduled = runner._schedule_resume_pending_sessions()
-    assert scheduled == 1
-    # Pre-claim must be visible immediately.
-    assert runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL
+    async def turn(event, source, key, generation):
+        calls.append(event.text or 'resume')
+        entered.set()
+        await release.wait()
+        return None
 
-    # Let the guarded task, the background task, and the late-arrival
-    # drain task all settle.
-    for _ in range(20):
-        await asyncio.sleep(0.02)
+    async def drain(ref):
+        calls.append('follower')
+        follower_done.set()
 
-    # Exactly one agent run for the resumed session — not zero (the
-    # pre-claim did not swallow the resume) and not two (no duplicate).
-    assert agent_runs == [session_key]
-    # No leaked sentinel and no orphaned queued event.
-    assert session_key not in runner._running_agents
-    assert session_key not in getattr(adapter, "_pending_messages", {})
+    runner._handle_message_with_agent = turn
+    monkeypatch.setattr(authority, '_drain', drain)
+    with db:
+        await _submit(authority, 'follower')
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
+        assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+        resume_task = runner._startup_resume_tasks_by_session[session_key]
+        await entered.wait()
+        assert calls == ['resume']
+        acquire.assert_called_once()
+        assert acquire.call_args.kwargs['session_id'] == session_key
+        assert runner._session_state(session_key).turn.lease is lease
+        assert 's' in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+        assert not follower_done.is_set()
+        if shutdown:
+            runner._draining = True
+            resume_task.cancel()
+            adapter._session_tasks[session_key].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await resume_task
+            assert 's' in authority.restart_resume_holds
+            assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+            assert not follower_done.is_set()
+        else:
+            release.set()
+            await resume_task
+            await follower_done.wait()
+            assert calls == ['resume', 'follower']
+            assert 's' not in authority.restart_resume_holds
+            assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+
+
+@pytest.mark.asyncio
+async def test_resume_session_limit_releases_slot_and_hold(tmp_path, monkeypatch):
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id='limit-chat')
+    session_key = runner._session_key_for_source(source)
+    entry = _auto_resume_entry(session_key, 'limit-chat')
+    runner.session_authority = authority
+    runner.session_store._entries = {session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    acquire = MagicMock(return_value=(None, 'session limit reached'))
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session', acquire)
+    runner._handle_message_with_agent = AsyncMock()
+    adapter.set_message_handler(runner._handle_message)
+    with db:
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+        await runner._startup_resume_tasks_by_session[session_key]
+        acquire.assert_called_once()
+        assert acquire.call_args.kwargs['session_id'] == session_key
+        runner._handle_message_with_agent.assert_not_awaited()
+        assert not runner._is_session_running(session_key)
+        assert 's' not in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+
+
+@pytest.mark.asyncio
+async def test_user_message_waits_for_pending_resume(tmp_path, monkeypatch):
+    runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id='full-path-user')
+    session_key = runner._session_key_for_source(source)
+    entry = _auto_resume_entry(session_key, 'full-path-user')
+    runner.session_store._entries = {session_key: entry}
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session',
+                        lambda **kwargs: (MagicMock(), None))
+    runner._busy_input_mode = 'queue'
+    adapter.set_message_handler(runner._handle_message)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    user_done = asyncio.Event()
+    calls = []
+
+    async def turn(event, source, key, generation):
+        calls.append(event.text or 'resume')
+        if event.internal:
+            entered.set()
+            await release.wait()
+        else:
+            user_done.set()
+        return None
+
+    runner._handle_message_with_agent = turn
+    assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+    resume_task = runner._startup_resume_tasks_by_session[session_key]
+    await entered.wait()
+    await adapter.handle_message(MessageEvent(text='hello', source=source))
+    assert calls == ['resume']
+    release.set()
+    await resume_task
+    await user_done.wait()
+    assert calls == ['resume', 'hello']
 
 
 # ---------------------------------------------------------------------------

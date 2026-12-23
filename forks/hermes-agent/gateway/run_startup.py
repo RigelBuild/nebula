@@ -160,9 +160,6 @@ class GatewayStartupMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL
         try:
             if adapter.platform == Platform.LOCAL:
-                state = self._peek_session_state(session_key)
-                if state is not None and state.turn.agent is _AGENT_PENDING_SENTINEL:
-                    self._release_running_agent_state(session_key)
                 await self._primary_message_handler()(event)
             else:
                 await adapter.handle_message(event)
@@ -173,7 +170,8 @@ class GatewayStartupMixin:
         finally:
             # Release the pre-claimed slot if handle_message raised before _handle_message took ownership.
             _pre_state = self._peek_session_state(session_key)
-            if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
+            if (_pre_state is not None and _pre_state.turn.agent is _AGENT_PENDING_SENTINEL
+                    and _pre_state.turn.event is event):
                 self._release_running_agent_state(session_key)
             if not (self._draining or self._shutdown_event.is_set()):
                 from gateway.session_authorities import all_authorities, admission_owner
@@ -872,6 +870,8 @@ class GatewayStartupMixin:
             self._persist_active_agents()
             # Empty-text internal event: the _is_resume_pending branch prepends the reason-aware note.
             event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True)
+            event._startup_resume_slot = True
+            _resume_state.turn.event = event
             task = self._retain_background_task(
                 asyncio.create_task(self._run_startup_resume_event(adapter, event, entry.session_key))
             )

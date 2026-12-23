@@ -8,7 +8,7 @@
  * Run: pnpm smoke:shard-sentinel
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,9 +86,24 @@ function runDelegatedFixture(): { status: number | null; timedOut: boolean; out:
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true, packageManager, scripts: { "smoke:manager-stop-reap": "node delegated-leak.mjs" } }));
     const listPath = join(dir, "ci-suites.txt");
-    const leakPath = fileURLToPath(new URL("./fixtures/delegated-reaper-leak.mjs", import.meta.url));
+    writeFileSync(listPath, "smoke:manager-stop-reap\n");
     const body = readFileSync(leakPath, "utf8").replace("const fixtureReportPath = process.env.COTAL_FIXTURE_REPORT;", `const fixtureReportPath = ${JSON.stringify(fixtureReportPath)};`);
     writeFileSync(join(dir, "delegated-leak.mjs"), body);
+    const tsxShimPath = join(dir, "node_modules", ".bin", "tsx");
+    mkdirSync(dirname(tsxShimPath), { recursive: true });
+    writeFileSync(
+      tsxShimPath,
+      `#!/bin/sh
+if [ "$#" -ne 1 ]; then
+  exit 2
+fi
+if [ "$1" = "bin/smoke/manager-stop-reaps-agents.smoke.ts" ]; then
+  exec ${JSON.stringify(join(ROOT, "node_modules/.bin/tsx"))} "$1"
+fi
+exit 2
+`,
+      { mode: 0o755 },
+    );
     const sudoShim = join(dir, "sudo");
     writeFileSync(sudoShim, "#!/bin/sh\nif [ \"$1\" = \"systemd-run\" ]; then\n  printf '%s\\n' '[test-sudo] systemd-run --scope -p Delegate=yes'\n  shift\n  [ \"$1\" = \"--scope\" ] && shift\n  [ \"$1\" = \"-p\" ] && shift 2\n  [ \"$1\" = \"--quiet\" ] && shift\n  [ \"$1\" = \"--\" ] && shift\n  exec \"$@\"\nfi\nif [ \"$1\" = \"env\" ]; then\n  printf '%s\\n' '[test-sudo] env'\n  shift\n  exec env \"$@\"\nfi\nexit 2\n", { mode: 0o755 });
     const pnpmShim = join(dir, "pnpm");
@@ -387,7 +402,7 @@ check("shipped shard reaches the delegated runner with its run and scope markers
 check("shipped shard invokes systemd delegation and preserves the delegated cgroup marker", delegatedRun.out.includes("[test-sudo] systemd-run --scope -p Delegate=yes") && delegatedFixture?.delegated === "1", delegatedRun.out.slice(-1000));
 check("shipped shard detects and fails on leaked broker and custodian processes", delegatedRun.status !== 0 && /leaked privileged process pid \d+/.test(delegatedRun.out) && delegatedRun.out.includes("killed broker pid(s)") && delegatedRun.out.includes("custodian pid(s)"), delegatedRun.out.slice(-1200));
 check("the privileged sweep reaps both fixture pids", delegatedReap?.brokers.reaped.includes(delegatedFixture?.brokerPid ?? -1) === true && delegatedReap?.custodians.reaped.includes(delegatedFixture?.custodianPid ?? -1) === true, delegatedReap);
-check("the delegated shard leaves neither fixture process alive", !processAlive(delegatedFixture?.brokerPid) && !processAlive(delegatedFixture?.custodianPid), delegatedFixture);
+check("the delegated shard leaves neither fixture process alive", isFixtureProcesses(delegatedFixture) && !processAlive(delegatedFixture.brokerPid) && !processAlive(delegatedFixture.custodianPid), delegatedFixture);
 const EXPECTED = 77;
   check(
     `every cell ran - ${EXPECTED} before this sentinel cell, so a cell that stops existing is not mistaken for one that passed`,

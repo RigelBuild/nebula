@@ -240,8 +240,6 @@ def test_kanban_card_fenced_unknown_across_owner_epochs_is_interrupted(kanban_ow
     asyncio.run(scenario())
 
 
-
-
 def test_card_admitted_before_the_marker_keeps_pausing_and_retries_cleanly(kanban_owner, monkeypatch):
     """Upgrade compat: an attempt main committed without the marker resubmits its exact payload on
     retry (original receipt, no admission_conflict) and still pauses when lost."""

@@ -793,7 +793,7 @@ async def test_old_epoch_started_admission_is_settled_and_resumed(tmp_path, monk
     runner._send_home_channel_message.assert_not_awaited()
 
 @pytest.mark.asyncio
-async def test_cold_unmountable_resume_marker_remains_durable(tmp_path, monkeypatch):
+async def test_cold_unmountable_resume_releases_marker(tmp_path, monkeypatch):
     db, authority = _restart_authority(tmp_path, monkeypatch)
     entry = _auto_resume_entry('agent:main:telegram:dm:unmountable', 'unmountable')
     runner, adapter = make_restart_runner()
@@ -806,7 +806,8 @@ async def test_cold_unmountable_resume_marker_remains_durable(tmp_path, monkeypa
         db._execute_write(lambda conn: conn.execute(
             "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
         assert await runner._schedule_resume_pending_sessions_async() == 0
-        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'")['value'] == 's'
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        assert 's' not in authority.restart_resume_holds
     adapter.handle_message.assert_not_awaited()
 
 
@@ -919,7 +920,11 @@ async def test_resume_precedes_queued_follower(tmp_path, monkeypatch):
     assert events == ['resume', 'follower']
 
 @pytest.mark.asyncio
-async def test_cancelled_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stopping', [False, True], ids=['user-stop', 'shutdown'])
+async def test_cancelled_resume_releases_hold_unless_stopping(tmp_path, monkeypatch, stopping):
+    from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
     db, authority = _restart_authority(tmp_path, monkeypatch)
     entry = _auto_resume_entry('agent:main:telegram:dm:cancel', 'cancel')
     runner, adapter = make_restart_runner()
@@ -927,38 +932,66 @@ async def test_cancelled_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
     runner.session_store._entries = {entry.session_key: entry}
     authority.restart_resume_holds = {'s'}
     started = asyncio.Event()
-    async def resume(event):
+    follower_done = asyncio.Event()
+    async def resume():
         started.set()
         await asyncio.Event().wait()
-    adapter.handle_message = AsyncMock(side_effect=resume)
+    async def drain(ref):
+        follower_done.set()
+    async def dispatch(event):
+        adapter._session_tasks[entry.session_key] = asyncio.create_task(resume())
+    adapter.handle_message = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(authority, '_drain', drain)
     with db:
+        await _submit(authority, 'follower')
         db._execute_write(lambda conn: conn.execute(
             "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
         task = asyncio.create_task(runner._run_startup_resume_event(adapter, None, entry.session_key))
         await started.wait()
-        task.cancel()
+        if stopping:
+            runner._draining = True
+            task.cancel()
+            adapter._session_tasks[entry.session_key].cancel()
+        else:
+            await adapter.cancel_session_processing(entry.session_key)
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'")['value'] == 's'
-        assert 's' in authority.restart_resume_holds
+        marker = db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'")
+        assert (marker is not None) == stopping
+        assert ('s' in authority.restart_resume_holds) == stopping
+        if stopping:
+            assert not follower_done.is_set()
+        else:
+            await follower_done.wait()
 
 
 @pytest.mark.asyncio
-async def test_failed_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
+async def test_failed_resume_releases_marker_and_follower(tmp_path, monkeypatch):
+    from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
     db, authority = _restart_authority(tmp_path, monkeypatch)
     entry = _auto_resume_entry('agent:main:telegram:dm:failed', 'failed')
     runner, adapter = make_restart_runner()
     runner.session_authority = authority
     runner.session_store._entries = {entry.session_key: entry}
     authority.restart_resume_holds = {'s'}
+    follower_done = asyncio.Event()
+    async def drain(ref):
+        follower_done.set()
+    monkeypatch.setattr(authority, '_drain', drain)
     adapter.handle_message = AsyncMock(side_effect=RuntimeError('resume failed'))
     with db:
+        await _submit(authority, 'follower')
         db._execute_write(lambda conn: conn.execute(
             "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
         with pytest.raises(RuntimeError, match='resume failed'):
             await runner._run_startup_resume_event(adapter, None, entry.session_key)
-        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
-        assert 's' in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        assert 's' not in authority.restart_resume_holds
+        await follower_done.wait()
 
 
 @pytest.mark.asyncio
@@ -1040,6 +1073,8 @@ async def test_marker_delete_retry_loop_releases_hold(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_second_restart_after_resolution_still_resumes(tmp_path, monkeypatch):
+    import gateway.run_runtime as runtime
+    import gateway.shutdown_flush as flush
     from hermes_state_runtime import begin_runtime_epoch, claim_session_input, recover_session_inputs
     from tests.gateway.test_session_authority_cancel_settlement import _submit
 
@@ -1076,14 +1111,21 @@ async def test_second_restart_after_resolution_still_resumes(tmp_path, monkeypat
         authority.restart_fenced_admissions = set()
         authority.restart_resume_holds = set()
         monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
-        assert await runner._schedule_resume_pending_sessions_async() == 1
-        await resume_started.wait()
-        authority._schedule(SessionRef(authority.profile_id, 's'))
-        if authority.sessions['s'].task is not None:
-            await authority.sessions['s'].task
-        assert events == ['resume']
-        gate.set()
-        await follower_done.wait()
+        runner._start_post_connect_services = AsyncMock()
+        runner._await_startup_boot_sends = AsyncMock()
+        async def finish_restore():
+            await resume_started.wait()
+            assert events == ['resume']
+            gate.set()
+            await follower_done.wait()
+        async def recover_native(_runner):
+            authority._schedule(SessionRef(authority.profile_id, 's'))
+            raise StopAsyncIteration
+        runner._finish_startup_restore = finish_restore
+        monkeypatch.setattr(flush, 'recover_gateway_pending', lambda runner: None)
+        monkeypatch.setattr(runtime, 'recover_gateway_native_sessions', recover_native)
+        with pytest.raises(StopAsyncIteration):
+            await runner._start_finish_wiring(0)
         assert events == ['resume', 'follower']
 
 
@@ -1508,32 +1550,6 @@ async def test_served_profile_reconnect_resumes_what_boot_deferred():
     primary.handle_message.assert_not_called()
     coder.handle_message.assert_awaited_once()
     assert coder.handle_message.await_args.args[0].source.profile == "coder"
-
-
-@pytest.mark.asyncio
-async def test_cold_boot_registers_native_routes_before_resume_settlement(monkeypatch):
-    from gateway.run_startup import GatewayStartupMixin
-    import gateway.run_runtime as runtime
-    import gateway.shutdown_flush as flush
-
-    runner = MagicMock()
-    runner._start_post_connect_services = AsyncMock()
-    runner._await_startup_boot_sends = AsyncMock()
-    native_recovered = False
-
-    async def recover_native(_runner):
-        nonlocal native_recovered
-        native_recovered = True
-
-    async def schedule_resume():
-        assert native_recovered, 'native routes must be registered before resume settlement'
-        raise StopAsyncIteration
-
-    runner._schedule_resume_pending_sessions_async = schedule_resume
-    monkeypatch.setattr(runtime, 'recover_gateway_native_sessions', recover_native)
-    monkeypatch.setattr(flush, 'recover_gateway_pending', lambda runner: None)
-    with pytest.raises(StopAsyncIteration):
-        await GatewayStartupMixin._start_finish_wiring(runner, 0)
 
 
 @pytest.mark.asyncio
@@ -2148,6 +2164,8 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
+
+
 @pytest.mark.asyncio
 async def test_startup_scan_warns_only_remaining_unknown_after_recovery(tmp_path, monkeypatch):
     from hermes_state_runtime import (admit_session_input, begin_runtime_epoch, claim_session_input,

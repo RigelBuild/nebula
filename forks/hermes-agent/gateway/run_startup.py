@@ -158,7 +158,6 @@ class GatewayStartupMixin:
         """Dispatch one synthetic startup resume and wait for its agent turn (inbound stays queued
         until it finishes, else a user message can race it)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
-        completed = False
         try:
             if adapter.platform == Platform.LOCAL:
                 state = self._peek_session_state(session_key)
@@ -171,13 +170,12 @@ class GatewayStartupMixin:
             task = session_tasks.get(session_key) if isinstance(session_tasks, dict) else None
             if task is not None:
                 await asyncio.shield(task)
-            completed = True
         finally:
             # Release the pre-claimed slot if handle_message raised before _handle_message took ownership.
             _pre_state = self._peek_session_state(session_key)
             if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
                 self._release_running_agent_state(session_key)
-            if completed:
+            if not (self._draining or self._shutdown_event.is_set()):
                 from gateway.session_authorities import all_authorities, admission_owner
                 entry = self.session_store._entries.get(session_key)
                 if entry is not None:
@@ -741,6 +739,7 @@ class GatewayStartupMixin:
             return 0
         resolved_admissions = set()
         resolved_sessions = set()
+        unavailable = set()
         eligible = []
         window = _auto_continue_freshness_window()
         for entry in candidates:
@@ -752,18 +751,14 @@ class GatewayStartupMixin:
                 source = self._restored_source(entry)
                 if self._delivery_adapter_for(source) is None or not self._resume_owner_authorized(entry.session_key, source):
                     continue
-                # A durable marker must not be consumed without a live FIFO to hold followers.
                 from gateway.session_route_recovery import restore_routed_session
-                unavailable = False
                 for authority in authorities:
                     owner = owners.get((id(authority), entry.session_id))
                     if any(a is authority for a, _ in markers.get(owner, ())):
                         if owner not in authority.sessions:
                             restore_routed_session(authority, owner)
                         if owner not in authority.sessions:
-                            unavailable = True
-                if unavailable:
-                    continue
+                            unavailable.add(entry.session_id)
                 eligible.append(entry)
                 for authority in authorities:
                     owner = owners.get((id(authority), entry.session_id))
@@ -788,31 +783,14 @@ class GatewayStartupMixin:
             except Exception:
                 logger.warning('Could not recover restart session %s', entry.session_id, exc_info=True)
         held = await asyncio.to_thread(self._held_resume_sessions, authorities, eligible, resolved_admissions, resolved_sessions)
+        held |= unavailable
         scheduled = self._schedule_resume_pending_sessions(platform=platform, candidates=eligible, held=held)
         for entry in eligible:
-            if entry.session_key in self.__dict__.get('_startup_resume_tasks_by_session', {}):
+            if self._is_session_running(entry.session_key):
                 continue
             for authority in authorities:
                 owner = owners.get((id(authority), entry.session_id))
-                if owner not in getattr(authority, 'restart_resume_holds', ()):
-                    continue
-                if not self._still_resume_pending(entry.session_key):
-                    await self._release_restart_resume_hold(authority, owner, entry.session_id)
-                    continue
-                if entry.session_id not in held:
-                    continue
-                # Pending canonical work still owns the FIFO. A final newest admission
-                # declines this resume, so the restart hold no longer applies.
-                def final_admission():
-                    if authority.db._read_one(
-                            "SELECT 1 FROM session_admissions WHERE target_session_id=? "
-                            "AND status IN ('started','unknown') LIMIT 1", (owner,)):
-                        return False
-                    row = authority.db._read_one(
-                        "SELECT status FROM session_admissions WHERE target_session_id=? ORDER BY seq DESC LIMIT 1",
-                        (owner,))
-                    return row is not None and row['status'] == 'terminal'
-                if await asyncio.to_thread(final_admission):
+                if owner in getattr(authority, 'restart_resume_holds', ()):
                     await self._release_restart_resume_hold(authority, owner, entry.session_id)
         for authority, session_id in unknown_sessions:
             await warn_unattended_unknown(authority, SessionRef(authority.profile_id, session_id))
@@ -1857,13 +1835,12 @@ class GatewayStartupMixin:
         # written first would get a lower row id than them for good.
         with _log_suppressed(logging.WARNING, "Pending-message recovery failed: %s"):
             recover_gateway_pending(self)
-        # Mount native routes before resume recovery can settle their admissions.
-        from gateway.run_runtime import recover_gateway_native_sessions
-        await recover_gateway_native_sessions(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
         await self._schedule_resume_pending_sessions_async()
         await self._finish_startup_restore()
+        from gateway.run_runtime import recover_gateway_native_sessions
+        await recover_gateway_native_sessions(self)
         # Surface state.db init failures to messaging platforms before the user loses data.
         # See #88235.
         await self._send_session_db_warning_notifications()

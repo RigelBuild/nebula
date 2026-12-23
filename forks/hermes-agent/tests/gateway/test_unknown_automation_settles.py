@@ -82,13 +82,12 @@ async def _webhook_head(authority, _actor, _ref):
                                   'webhook_route': 'digest'}})
     return row['admission_id']
 
+
 async def _heartbeat_head(authority, _actor, _ref):
     row = admit_session_input(authority.db, epoch=authority.epoch, principal_id='automation:agent:main:telegram:dm:gw10',
                               session_id='s', request_id='heartbeat-1',
                               payload={'text': 'HEARTBEAT', 'local_automation_v1': {'heartbeat': 'tip'}})
     return row['admission_id']
-
-
 
 
 async def _person_head(authority, actor, ref):
@@ -133,10 +132,6 @@ async def test_heartbeat_unknown_stays_paused_after_restart(tmp_path, monkeypatc
         assert _statuses(authority.db)[head_id] == ('unknown', None)
     finally:
         store.close_all_db_handles()
-
-
-
-
 
 
 @pytest.mark.asyncio
@@ -236,6 +231,7 @@ async def test_captured_completed_automation_result_gets_no_restart_notice(tmp_p
     finally:
         store.close_all_db_handles()
 
+
 @pytest.mark.asyncio
 async def test_unknown_person_turn_logs_exact_discard_command(monkeypatch, caplog):
     from gateway.session_unattended_unknown import warn_unattended_unknown
@@ -283,15 +279,13 @@ async def test_unknown_warning_retries_without_transport_and_after_failure(monke
     assert len(attempts) == 2
     assert 'hermes sessions discard s --admission lost' in attempts[0]
 
+
 def test_heartbeat_unknown_reserved_for_route_recovery():
     from gateway.session_unattended_unknown import _unattended_unknown
     heartbeat = {'status': 'unknown', 'principal_id': 'automation:route',
                  'payload': {'local_automation_v1': {'heartbeat': 'tip'}}}
     cron = {'status': 'unknown', 'principal_id': CRON_PRINCIPAL_ID, 'payload': {}}
     assert _unattended_unknown([heartbeat, cron]) == [cron]
-
-
-
 
 
 @pytest.mark.asyncio

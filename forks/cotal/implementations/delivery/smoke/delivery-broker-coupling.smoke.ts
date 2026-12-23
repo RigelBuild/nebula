@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CotalEndpoint, isReachable, createSpaceAuth, mintCreds, mintMembershipObserverCreds, serverConfig, newIdentity, setupSpaceStreams, idFromCreds, controlServiceSubject, CONTROL_DELIVERY, DEV_OWNER, provisionAgent, mintLifecycleUid, deliveryBucket, leaseKey } from "@cotal-ai/core";
+import { CotalEndpoint, isReachable, createSpaceAuth, mintCreds, mintMembershipObserverCreds, serverConfig, newIdentity, setupSpaceStreams, idFromCreds, controlServiceSubject, CONTROL_DELIVERY, DEV_OWNER, provisionAgent, mintLifecycleUid, deliveryBucket, leaseKey, presenceBucket, channelBucket, jwtFromCreds, decodeNatsJwt, nativeNkeySigner } from "@cotal-ai/core";
 import { connect, credsAuthenticator } from "@nats-io/transport-node";
 import { Kvm } from "@nats-io/kv";
 import { spaceMaterialDir, recordMesh, spaceSegment } from "@cotal-ai/workspace";
@@ -213,21 +213,51 @@ try {
   if (r5.proc.exitCode === null) { try { r5.proc.kill("SIGKILL"); } catch { /* gone */ } }
   clearRecord();
 
-  // R6: a credential that can connect and start the endpoint but holds no publish on the lease
-  // key (#374's own repro shape: an agent-profile credential). The lease row is still virgin here
-  // (no daemon before this point has ever acquired it), so a denial line naming a live conflict
-  // would be provably false, not merely misleading. (The `observer` profile is refused earlier,
-  // at the daemon's own standing-renewal creds-source admission — it carries no exp — so this
-  // uses `provisionAgent` the way packages/core/smoke/delivery-lease.smoke.ts does, with a bounded
-  // lifetime and no publish grant at all.)
+  // R6: use a bounded, fixture-only user with the daemon's endpoint watch permissions but no
+  // lease-write permission. Keep its signed identity and expiry while replacing the grants.
   writeRecord({ server: SERVERS, root: wsRoot });
   const observerId = newIdentity();
-  const observerNoop = { commitAcl: async () => {}, reissueAcl: async () => {}, provisionDmInbox: async () => {}, provisionDlvInbox: async () => {}, provisionTaskQueue: async () => {} };
-  const observerCreds = await provisionAgent(observerNoop, auth, observerId, {
-    subscribe: [], allowSubscribe: [], lifecycleUid: mintLifecycleUid(), expiresInSeconds: 300,
-  });
+  const baseCreds = await mintCreds(auth, observerId, "observer", { expiresInSeconds: 300 });
+  const baseJwt = jwtFromCreds(baseCreds);
+  if (!baseJwt) throw new Error("R6 fixture credential has no JWT");
+  const claims = decodeNatsJwt<{ nats: Record<string, unknown>; [key: string]: unknown }>(baseJwt);
+  const registryStreams = [presenceBucket(space), channelBucket(space)].map((bucket) => `KV_${bucket}`);
+  claims.nats = {
+    ...claims.nats,
+    pub: { allow: [
+      ...registryStreams.flatMap((stream) => [
+        `$JS.API.STREAM.INFO.${stream}`,
+        `$JS.API.STREAM.MSG.GET.${stream}`,
+        `$JS.API.CONSUMER.CREATE.${stream}.>`,
+        `$JS.API.CONSUMER.INFO.${stream}.>`,
+        `$JS.API.CONSUMER.DELETE.${stream}.>`,
+      ]),
+      `$JS.API.STREAM.INFO.KV_${deliveryBucket(space)}`,
+      "$JS.FC.>",
+    ] },
+    sub: { allow: [`_INBOX_${observerId.id}.>`] },
+  };
+  const header = baseJwt.split(".")[0];
+  const signed = `${header}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}`;
+  const signer = nativeNkeySigner(new TextEncoder().encode(auth.account.signingSeed));
+  const fixtureJwt = `${signed}.${Buffer.from(signer.sign(new TextEncoder().encode(signed))).toString("base64url")}`;
+  signer.clear();
+  const observerCreds = baseCreds.replace(baseJwt, fixtureJwt);
   const observerPath = join(dir, "observer.creds");
   writeFileSync(observerPath, observerCreds, { mode: 0o600 });
+  const r6Control = new CotalEndpoint({
+    space, servers: SERVERS, creds: observerCreds, channels: [], consume: false,
+    watchPresence: true, registerPresence: false,
+    card: { id: observerId.id, name: "delivery", role: "delivery", kind: "endpoint" },
+  });
+  r6Control.on("error", () => {});
+  try {
+    await r6Control.start();
+    // A start failure aborts the smoke; stop is still attempted below.
+  } finally {
+    await r6Control.stop();
+  }
+  check("R6 CONTROL: fixture credential starts and stops the endpoint with daemon watch defaults", true);
   let r6 = spawnDaemon(["--space", space, "--server", SERVERS, "--creds", observerPath], wsRoot);
   let r6Log = await r6.done();
   const leaseSubject = `$KV.${deliveryBucket(space)}.${leaseKey(0)}`;

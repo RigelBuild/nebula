@@ -82,6 +82,7 @@ tasks:
       - 'website/package.json'
       - 'website/package-lock.json'
     options:
+      cache: false
       runInCI: true
   check-docsbundle:
     command: 'pnpm'

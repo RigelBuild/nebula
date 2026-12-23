@@ -99,6 +99,68 @@ def test_shutdown_unknown_recurring_slot_is_skipped_without_replay(
         assert not journal.exists()
 
 
+@pytest.mark.parametrize('firer_finished', [False, True], ids=['unknown', 'failed'])
+def test_shutdown_restart_settled_admission_skips_before_replay(tmp_path, monkeypatch, firer_finished):
+    from gateway.session_unattended_unknown import settle_recovered_unattended
+    from hermes_state import SessionDB
+    from hermes_state_keys import CRON_PRINCIPAL_ID
+    from hermes_state_runtime import (admit_session_input, begin_runtime_epoch, claim_session_input,
+                                      get_session_admission, recover_session_inputs)
+
+    now = [datetime(2026, 11, 9, 8, 0, tzinfo=UTC)]
+    monkeypatch.setattr(jobs, '_hermes_now', lambda: now[0])
+    monkeypatch.setattr(executions, '_hermes_now', lambda: now[0])
+    with jobs.use_cron_store(tmp_path / 'cron'), SessionDB(db_path=tmp_path / 'state.db') as db:
+        job = jobs.create_job('report', 'every 1h', deliver='local')
+        slot = job['next_run_at']
+        now[0] = datetime.fromisoformat(slot)
+        execution = executions.create_execution(job['id'], source='builtin', scheduled_instant=slot)
+        claim = jobs.claim_job_for_fire(job['id'], return_job=True, scheduled_at=slot, execution_id=execution['id'])
+        assert executions.mark_execution_running(execution['id'])
+        error = _SHUTDOWN_ERROR.format(phase='post-interrupt')
+        assert jobs.mark_job_run(job['id'], False, error, expected_fire_owner=claim['fire_claim']['by'],
+                                 execution_id=execution['id'], shutdown_interrupted=True)
+        if firer_finished:
+            assert executions.finish_execution(execution['id'], success=False, error=error)
+        else:
+            _make_unknown(execution['id'], error)
+        journal = _journal(job, execution['id'])
+        scheduler_authority.pause_for_unknown(job['id'], execution['id'], 'unknown outcome')
+        db.create_session('cron-session', source='test')
+        epoch = begin_runtime_epoch(db, instance_id='before')
+        admission = admit_session_input(db, epoch=epoch, principal_id=CRON_PRINCIPAL_ID,
+                                        session_id='cron-session', request_id=execution['id'],
+                                        payload={'text': 'original cron input'})
+        claim_session_input(db, epoch=epoch, session_id='cron-session')
+        epoch = begin_runtime_epoch(db, instance_id='after')
+        recover_session_inputs(db, epoch=epoch)
+        assert settle_recovered_unattended(db, epoch) == 1
+
+        class Peer:
+            async def rpc(self, method, **params):
+                assert method == 'cron.recover'
+                assert params['request_id'] == execution['id']
+                row = get_session_admission(db, admission_id=admission['admission_id'])
+                assert (row['status'], row['outcome']) == ('terminal', 'interrupted')
+                return {'status': row['status'], 'result': [False, '', '', row['outcome']]}
+
+        @asynccontextmanager
+        async def connected():
+            yield Peer()
+
+        monkeypatch.setattr(gateway_client, 'connect_gateway', connected)
+        monkeypatch.setattr(scheduler, '_save_compose_deliver',
+                            lambda *args, **kwargs: pytest.fail('interrupted receipt was delivered'))
+        scheduler_authority.reconcile_pending()
+        scheduler_authority.reconcile_pending()
+        saved = jobs.get_job(job['id'])
+        assert saved['last_status'] == 'skipped'
+        assert saved.get('pending_slot') is None
+        assert execution['id'] in saved['canonical_completions']
+        assert jobs.get_due_jobs() == []
+        assert not journal.exists()
+
+
 def test_replay_completion_before_unknown_receipt_recovery_is_not_skipped(
         tmp_path, monkeypatch):
     now = [datetime(2026, 11, 9, 8, 0, tzinfo=UTC)]

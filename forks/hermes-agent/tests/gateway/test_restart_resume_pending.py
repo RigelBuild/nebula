@@ -746,16 +746,17 @@ async def test_worker_after_prior_boundary_auto_resumes_after_crash(tmp_path, mo
             authority.restart_fenced_admissions = _restart_fenced_admissions(db, authority.epoch)
             assert admitted['admission_id'] in authority.restart_fenced_admissions
             recover_session_inputs(db, epoch=authority.epoch)
-            assert await runner._schedule_resume_pending_sessions_async() == 0
-            assert get_session_admission(db, admission_id=lost['admission_id'])['status'] == 'unknown'
-            adapter.handle_message.assert_not_called()
+            assert await runner._schedule_resume_pending_sessions_async() == 1
+            await asyncio.gather(*list(runner._background_tasks))
+            assert get_session_admission(db, admission_id=lost['admission_id'])['outcome'] == 'interrupted'
+            adapter.handle_message.assert_awaited_once()
     finally:
         process.stdin.close()
         process.wait(timeout=5)
 
 
 @pytest.mark.asyncio
-async def test_old_epoch_started_admission_does_not_block_resume(tmp_path, monkeypatch):
+async def test_old_epoch_started_admission_is_settled_and_resumed(tmp_path, monkeypatch):
     from hermes_state_runtime import begin_runtime_epoch, claim_session_input, get_session_admission, recover_session_inputs
     from tests.gateway.test_session_authority_cancel_settlement import _submit
 
@@ -764,19 +765,79 @@ async def test_old_epoch_started_admission_does_not_block_resume(tmp_path, monke
     runner, adapter = make_restart_runner()
     runner.session_authority = authority
     runner.session_store._entries = {entry.session_key: entry}
+    runner.session_store._named_profile_for_key.return_value = None
+    runner.session_store._entry_locked.return_value = entry
+    authority.runner = runner
+    db._execute_write(lambda conn: conn.execute(
+        "UPDATE sessions SET source='telegram', session_key=?, chat_id=? WHERE id='s'",
+        (entry.session_key, 'restart')))
     resumed = asyncio.Event()
     adapter.handle_message = AsyncMock(side_effect=lambda event: resumed.set())
+    runner._served_home_channel_transports = lambda: [('p', 'platform', None, 'home', 'transport')]
+    runner._send_home_channel_message = AsyncMock(return_value=True)
     with db:
         await _submit(authority, 'lost-original')
         lost = claim_session_input(db, epoch=authority.epoch, session_id='s')
         authority.restart_fenced_admissions = {lost['admission_id']}
         authority.epoch = begin_runtime_epoch(db, instance_id='restarted')
         recover_session_inputs(db, epoch=authority.epoch)
+        authority.sessions.clear()  # cold boot: the persisted route has not mounted yet
         scheduled = await runner._schedule_resume_pending_sessions_async()
         row = get_session_admission(db, admission_id=lost['admission_id'])
-    assert (row['status'], row['outcome']) == ('unknown', None)
+    assert (row['status'], row['outcome']) == ('terminal', 'interrupted')
+    assert scheduled == 1
+    await asyncio.wait_for(resumed.wait(), 5)
+    adapter.handle_message.assert_awaited_once()
+    assert adapter.handle_message.await_args.args[0].text == ''
+    assert adapter.handle_message.await_args.args[0].internal
+    runner._send_home_channel_message.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_cold_unmountable_resume_releases_marker(tmp_path, monkeypatch):
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry('agent:main:telegram:dm:unmountable', 'unmountable')
+    runner, adapter = make_restart_runner()
+    runner.session_authority = authority
+    runner.session_store._entries = {entry.session_key: entry}
+    authority.runner = runner
+    authority.sessions.clear()
+    adapter.handle_message = AsyncMock()
+    with db:
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        assert await runner._schedule_resume_pending_sessions_async() == 0
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        assert 's' not in authority.restart_resume_holds
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settled_by", ["boot-recovery", "restart-cause"])
+async def test_unattended_interrupted_turn_holds_its_session(tmp_path, monkeypatch, settled_by):
+    """An unknown automation is interrupted and must not trigger a human session resume."""
+    from gateway.session_unattended_unknown import settle_recovered_unattended
+    from hermes_state_keys import CRON_PRINCIPAL_ID
+    from hermes_state_runtime import (admit_session_input, begin_runtime_epoch, claim_session_input,
+                                      get_session_admission, recover_session_inputs)
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry("agent:main:telegram:dm:automation-chat", "automation-chat")
+    with db:
+        row = admit_session_input(db, epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID, session_id='s',
+                                  request_id='cron:job:1', payload={'text': 'nightly'})
+        if settled_by == 'boot-recovery':
+            claim_session_input(db, epoch=authority.epoch, session_id='s')
+            boot = begin_runtime_epoch(db, instance_id='restart')
+            recover_session_inputs(db, epoch=boot)
+            assert settle_recovered_unattended(db, boot) == 1
+        else:
+            _settle_queued_head(db, authority, 'interrupted', _interrupted_result(GATEWAY_RESTART_CAUSE))
+        scheduled, adapter = await _startup_auto_resume(authority, entry)
+        settled = get_session_admission(db, admission_id=row['admission_id'])
+
+    assert (settled['status'], settled['outcome']) == ('terminal', 'interrupted')
     assert scheduled == 0
     adapter.handle_message.assert_not_called()
+
 
 @pytest.mark.asyncio
 async def test_unmarked_crash_resumes_only_its_fenced_admission(tmp_path, monkeypatch):
@@ -808,13 +869,15 @@ async def test_unmarked_crash_resumes_only_its_fenced_admission(tmp_path, monkey
         authority.epoch = begin_runtime_epoch(db, instance_id='restarted')
         recover_session_inputs(db, epoch=authority.epoch)
         scheduled = await runner._schedule_resume_pending_sessions_async()
+        await resumed.wait()
         row = get_session_admission(db, admission_id=lost['admission_id'])
         untouched = get_session_admission(db, admission_id=other['admission_id'])
-    assert (row['status'], row['outcome']) == ('unknown', None)
+    assert (row['status'], row['outcome']) == ('terminal', 'interrupted')
     assert untouched['status'] == 'unknown'
-    assert scheduled == 0
+    assert scheduled == 1
+    assert entry.resume_reason == 'restart_interrupted'
     assert adapter.sent == []
-    adapter.handle_message.assert_not_called()
+    assert adapter.handle_message.await_args.args[0].text == ''
 
 @pytest.mark.asyncio
 async def test_resume_precedes_queued_follower(tmp_path, monkeypatch):
@@ -849,13 +912,19 @@ async def test_resume_precedes_queued_follower(tmp_path, monkeypatch):
         monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
         authority.epoch = begin_runtime_epoch(db, instance_id='restart')
         recover_session_inputs(db, epoch=authority.epoch)
-        assert await runner._schedule_resume_pending_sessions_async() == 0
-        assert events == []
-        from hermes_state_runtime import get_session_admission
-        assert get_session_admission(db, admission_id=lost['admission_id'])['status'] == 'unknown'
+        assert await runner._schedule_resume_pending_sessions_async() == 1
+        await resume_started.wait()
+        assert events == ['resume']
+        gate.set()
+        await follower_done.wait()
+    assert events == ['resume', 'follower']
 
 @pytest.mark.asyncio
-async def test_cancelled_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
+@pytest.mark.parametrize('stopping', [False, True], ids=['user-stop', 'shutdown'])
+async def test_cancelled_resume_releases_hold_unless_stopping(tmp_path, monkeypatch, stopping):
+    from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
     db, authority = _restart_authority(tmp_path, monkeypatch)
     entry = _auto_resume_entry('agent:main:telegram:dm:cancel', 'cancel')
     runner, adapter = make_restart_runner()
@@ -863,25 +932,45 @@ async def test_cancelled_resume_keeps_marker_and_hold(tmp_path, monkeypatch):
     runner.session_store._entries = {entry.session_key: entry}
     authority.restart_resume_holds = {'s'}
     started = asyncio.Event()
-    async def resume(event):
+    follower_done = asyncio.Event()
+    async def resume():
         started.set()
         await asyncio.Event().wait()
-    adapter.handle_message = AsyncMock(side_effect=resume)
+    async def drain(ref):
+        follower_done.set()
+    async def dispatch(event):
+        adapter._session_tasks[entry.session_key] = asyncio.create_task(resume())
+    adapter.handle_message = AsyncMock(side_effect=dispatch)
+    monkeypatch.setattr(authority, '_drain', drain)
     with db:
+        await _submit(authority, 'follower')
         db._execute_write(lambda conn: conn.execute(
             "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
         task = asyncio.create_task(runner._run_startup_resume_event(adapter, None, entry.session_key))
         await started.wait()
-        task.cancel()
+        if stopping:
+            runner._draining = True
+            task.cancel()
+            adapter._session_tasks[entry.session_key].cancel()
+        else:
+            await adapter.cancel_session_processing(entry.session_key)
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'")['value'] == 's'
-        assert 's' in authority.restart_resume_holds
+        marker = db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'")
+        assert (marker is not None) == stopping
+        assert ('s' in authority.restart_resume_holds) == stopping
+        if stopping:
+            assert not follower_done.is_set()
+        else:
+            await follower_done.wait()
 
 
 @pytest.mark.asyncio
 async def test_failed_resume_releases_marker_and_follower(tmp_path, monkeypatch):
     from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
     db, authority = _restart_authority(tmp_path, monkeypatch)
     entry = _auto_resume_entry('agent:main:telegram:dm:failed', 'failed')
     runner, adapter = make_restart_runner()
@@ -892,20 +981,100 @@ async def test_failed_resume_releases_marker_and_follower(tmp_path, monkeypatch)
     async def drain(ref):
         follower_done.set()
     monkeypatch.setattr(authority, '_drain', drain)
-    monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
     adapter.handle_message = AsyncMock(side_effect=RuntimeError('resume failed'))
+    with db:
+        await _submit(authority, 'follower')
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
+        with pytest.raises(RuntimeError, match='resume failed'):
+            await runner._run_startup_resume_event(adapter, None, entry.session_key)
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        assert 's' not in authority.restart_resume_holds
+        await follower_done.wait()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_newest_admission_releases_restart_hold(tmp_path, monkeypatch):
+    from hermes_state_runtime import cancel_session_input, claim_session_input
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry('agent:main:telegram:dm:cancelled-newest', 'cancelled-newest')
+    runner, adapter = make_restart_runner()
+    runner.session_authority = authority
+    runner.session_store._entries = {entry.session_key: entry}
+    adapter.handle_message = AsyncMock()
+    with db:
+        await _submit(authority, 'follower')
+        follower = claim_session_input(db, epoch=authority.epoch, session_id='s')
+        from hermes_state_runtime import settle_session_input
+        settle_session_input(db, epoch=authority.epoch, admission_id=follower['admission_id'],
+                             generation=follower['generation'], outcome='completed', result={})
+        await _submit(authority, 'newest')
+        newest = db._read_one("SELECT admission_id FROM session_admissions ORDER BY seq DESC LIMIT 1")
+        cancel_session_input(db, epoch=authority.epoch, admission_id=newest['admission_id'])
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        authority.restart_resume_holds = {'s'}
+        assert await runner._schedule_resume_pending_sessions_async() == 0
+        assert 's' not in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('skip', ['adapter', 'running'])
+async def test_temporary_skip_keeps_restart_hold(tmp_path, monkeypatch, skip):
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry('agent:main:telegram:dm:temporary', 'temporary')
+    runner, adapter = make_restart_runner()
+    runner.session_authority = authority
+    runner.session_store._entries = {entry.session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    adapter.handle_message = AsyncMock()
+    if skip == 'adapter':
+        monkeypatch.setattr(runner, '_delivery_adapter_for', lambda source: None)
+    else:
+        runner._session_state(entry.session_key).turn.agent = object()
     with db:
         db._execute_write(lambda conn: conn.execute(
             "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
-        with pytest.raises(RuntimeError, match='resume failed'):
-            await runner._run_startup_resume_event(adapter, None, entry.session_key)
-        await asyncio.wait_for(follower_done.wait(), 5)
-        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+        assert await runner._schedule_resume_pending_sessions_async() == 0
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+        assert 's' in authority.restart_resume_holds
+        adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_marker_delete_retry_loop_releases_hold(tmp_path, monkeypatch):
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry('agent:main:telegram:dm:delete-failure', 'delete-failure')
+    runner, adapter = make_restart_runner()
+    runner.session_authority = authority
+    runner.session_store._entries = {entry.session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    adapter.handle_message = AsyncMock()
+    with db:
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        write = db._execute_write
+        def fail_delete(operation):
+            raise OSError('marker delete failed')
+        monkeypatch.setattr(db, '_execute_write', fail_delete)
+        await runner._run_startup_resume_event(adapter, None, entry.session_key)
+        assert 's' in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+        monkeypatch.setattr(db, '_execute_write', write)
+        await asyncio.wait_for(runner._restart_hold_retry_task, 10)
         assert 's' not in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
 
 
 @pytest.mark.asyncio
 async def test_second_restart_after_resolution_still_resumes(tmp_path, monkeypatch):
+    import gateway.run_runtime as runtime
+    import gateway.shutdown_flush as flush
     from hermes_state_runtime import begin_runtime_epoch, claim_session_input, recover_session_inputs
     from tests.gateway.test_session_authority_cancel_settlement import _submit
 
@@ -942,14 +1111,21 @@ async def test_second_restart_after_resolution_still_resumes(tmp_path, monkeypat
         authority.restart_fenced_admissions = set()
         authority.restart_resume_holds = set()
         monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
-        assert await runner._schedule_resume_pending_sessions_async() == 1
-        await resume_started.wait()
-        authority._schedule(SessionRef(authority.profile_id, 's'))
-        if authority.sessions['s'].task is not None:
-            await authority.sessions['s'].task
-        assert events == ['resume']
-        gate.set()
-        await follower_done.wait()
+        runner._start_post_connect_services = AsyncMock()
+        runner._await_startup_boot_sends = AsyncMock()
+        async def finish_restore():
+            await resume_started.wait()
+            assert events == ['resume']
+            gate.set()
+            await follower_done.wait()
+        async def recover_native(_runner):
+            authority._schedule(SessionRef(authority.profile_id, 's'))
+            raise StopAsyncIteration
+        runner._finish_startup_restore = finish_restore
+        monkeypatch.setattr(flush, 'recover_gateway_pending', lambda runner: None)
+        monkeypatch.setattr(runtime, 'recover_gateway_native_sessions', recover_native)
+        with pytest.raises(StopAsyncIteration):
+            await runner._start_finish_wiring(0)
         assert events == ['resume', 'follower']
 
 
@@ -993,29 +1169,55 @@ async def test_settled_turn_that_did_not_restart_holds_its_session(tmp_path, mon
     adapter.handle_message.assert_not_called()
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("settled_by", ["boot-recovery", "restart-cause"])
-async def test_unattended_interrupted_turn_holds_its_session(tmp_path, monkeypatch, settled_by):
-    """An unknown automation or an interrupted automation holds its session."""
-    from gateway.session_unattended_unknown import settle_recovered_unattended
-    from hermes_state_keys import CRON_PRINCIPAL_ID
-    from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, recover_session_inputs
-    db, authority = _restart_authority(tmp_path, monkeypatch)
-    entry = _auto_resume_entry("agent:main:telegram:dm:automation-chat", "automation-chat")
-    with db:
-        admit_session_input(db, epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID, session_id='s',
-                            request_id='cron:job:1', payload={'text': 'nightly'})
-        if settled_by == 'boot-recovery':
-            claim_session_input(db, epoch=authority.epoch, session_id='s')
-            boot = begin_runtime_epoch(db, instance_id='restart')
-            recover_session_inputs(db, epoch=boot)
-            settle_recovered_unattended(db, boot)
-        else:
-            _settle_queued_head(db, authority, 'interrupted', _interrupted_result(GATEWAY_RESTART_CAUSE))
-        scheduled, adapter = await _startup_auto_resume(authority, entry)
 
-    assert scheduled == 0
-    adapter.handle_message.assert_not_called()
+@pytest.mark.asyncio
+async def test_settled_session_releases_restart_hold_when_resume_is_not_started(tmp_path, monkeypatch):
+    """A session that stops awaiting resume during the held-set read is not resumed, and its restart
+    marker and hold are still released so queued followers can run (RIG-21301)."""
+    from gateway.session_contract import SessionRef
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
+
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    entry = _auto_resume_entry("agent:main:telegram:dm:settled-resume", "settled-resume")
+    runner, adapter = make_restart_runner()
+    runner.session_authority = authority
+    runner.session_store._entries = {entry.session_key: entry}
+    authority.runner = runner
+    adapter.handle_message = AsyncMock()
+    real_held = runner._held_resume_sessions
+    reads = []
+
+    def held_then_clear_pending(*args, **kwargs):
+        held = real_held(*args, **kwargs)
+        reads.append((held, set(authority.restart_resume_holds)))
+        with runner.session_store._lock:
+            entry.resume_pending = False
+            entry.resume_reason = None
+            entry.last_resume_marked_at = None
+        return held
+
+    monkeypatch.setattr(runner, '_held_resume_sessions', held_then_clear_pending)
+    with db:
+        receipt = await _submit(authority, 'interrupted-turn')
+        _settle_queued_head(db, authority, 'interrupted', _interrupted_result(GATEWAY_RESTART_CAUSE))
+        marker_key = 'restart_resume:' + receipt.admission_id
+        db._execute_write(lambda conn: conn.execute(
+            'INSERT INTO state_meta(key,value) VALUES(?,?)', (marker_key, 's')))
+        # Installed after the submission, which schedules the session itself.
+        schedule = MagicMock()
+        monkeypatch.setattr(authority, '_schedule', schedule)
+
+        assert await runner._schedule_resume_pending_sessions_async() == 0
+        marker = db._read_one('SELECT value FROM state_meta WHERE key=?', (marker_key,))
+
+    # The session was eligible, on restart hold, and not held by its admission: only the live flag stopped it.
+    assert reads == [(set(), {'s'})]
+    assert marker is None
+    assert 's' not in authority.restart_resume_holds
+    schedule.assert_called_once_with(SessionRef(authority.profile_id, 's'))
+    adapter.handle_message.assert_not_awaited()
+
+
 
 
 @pytest.mark.asyncio
@@ -1186,11 +1388,17 @@ async def test_startup_auto_resume_resolves_fenced_unknown_without_replaying_inp
         authority.resolve_unknown = AsyncMock(side_effect=AssertionError("manual discard used"))
 
         scheduled = await runner._schedule_resume_pending_sessions_async()
-        admission = get_session_admission(db, admission_id=receipt.admission_id)
-        assert (admission['status'], admission['outcome']) == ('unknown', None)
+        await resumed.wait()
 
-    assert scheduled == 0
-    adapter.handle_message.assert_not_called()
+        admission = get_session_admission(db, admission_id=receipt.admission_id)
+        assert (admission['status'], admission['outcome']) == ('terminal', 'interrupted')
+
+    assert scheduled == 1
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert event.text == ''
+    assert event.internal
+    assert event.text != 'original payload'
     authority.resolve_unknown.assert_not_called()
 
 
@@ -1707,103 +1915,135 @@ async def test_auto_resume_sets_sentinel_before_task_execution():
 
 
 @pytest.mark.asyncio
-async def test_auto_resume_runs_agent_exactly_once_through_full_path():
-    """Full-path regression: the pre-claim must NOT make auto-resume a no-op.
+@pytest.mark.parametrize('shutdown', [False, True], ids=['completion', 'shutdown'])
+async def test_resume_owns_slot_until_real_turn_finishes(tmp_path, monkeypatch, shutdown):
+    from gateway.session_authority import SessionAuthority
+    from tests.gateway.test_session_authority_cancel_settlement import _submit
 
-    The two tests above mock ``adapter.handle_message`` outright, so they
-    only prove the sentinel is set/cleaned around a stub — they never
-    exercise the real dispatch chain.  This drives the production path
-    end to end:
-
-        _schedule_resume_pending_sessions
-          -> _guarded_handle_message
-            -> adapter.handle_message            (real)
-              -> _process_message_background      (real)
-                -> _handle_message                (real)
-
-    The risk the pre-claim introduces is a *self-bounce*: the resume
-    turn's own ``_handle_message`` sees the sentinel it pre-claimed at
-    the early running-agent guard, queues the event into
-    ``_pending_messages`` and returns ``None`` without running the
-    agent.  The adapter's late-arrival drain (in
-    ``_process_message_background``'s ``finally``) re-dispatches the
-    queued event, and because the guard wrapper's ``finally`` releases
-    the pre-claim before the spawned drain task starts, the agent runs
-    exactly once.  This test locks that invariant in: the resume agent
-    must run once — never zero (regression) and never twice (the bug
-    the fix targets).
-    """
+    db, authority = _restart_authority(tmp_path, monkeypatch)
     runner, adapter = make_restart_runner()
-    source = make_restart_source(chat_id="full-path-chat")
+    source = make_restart_source(chat_id='full-path-chat')
     session_key = runner._session_key_for_source(source)
-    pending_entry = SessionEntry(
-        session_key=session_key,
-        session_id="sid",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
-        origin=source,
-        platform=Platform.TELEGRAM,
-        chat_type="dm",
-        resume_pending=True,
-        resume_reason="restart_interrupted",
-        last_resume_marked_at=datetime.now(),
-    )
-    runner.session_store._entries = {session_key: pending_entry}
-
-    # Wire the REAL runner pipeline that _handle_message depends on.
-    from gateway.run import GatewayRunner
-
-    runner._handle_message = GatewayRunner._handle_message.__get__(
-        runner, GatewayRunner
-    )
-    runner._release_running_agent_state = (
-        GatewayRunner._release_running_agent_state.__get__(runner, GatewayRunner)
-    )
-    runner._check_slash_access = lambda *a, **k: None
-    runner._begin_session_run_generation = lambda session_key: 1
-    runner._is_session_run_current = lambda session_key, generation: True
-    runner._invalidate_session_run_generation = lambda *a, **k: 0
-    runner._claim_active_session_slot = lambda session_key, source: (object(), None)
-    runner._busy_ack_ts = {}
-    runner._post_turn_goal_continuation = AsyncMock()
-    runner.session_store.get_or_create_session.return_value = None
-
-    # Count how many times an actual agent run is started for this session.
-    agent_runs: list[str] = []
-
-    async def _fake_run(event, source, _quick_key, run_generation):
-        agent_runs.append(_quick_key)
-        return "RESUMED OK"
-
-    runner._handle_message_with_agent = _fake_run
-
-    # Route the adapter's real background pipeline at the real handler,
-    # and stub the leaf send/typing calls so delivery is a no-op.
+    entry = _auto_resume_entry(session_key, 'full-path-chat')
+    runner.session_authority = authority
+    runner.session_store._entries = {session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    lease = MagicMock()
+    acquire = MagicMock(return_value=(lease, None))
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session', acquire)
     adapter.set_message_handler(runner._handle_message)
-    adapter.send = AsyncMock()
-    adapter._keep_typing = AsyncMock()
-    adapter._stop_typing_refresh = AsyncMock()
-    adapter._send_with_retry = AsyncMock(
-        return_value=SendResult(success=True, message_id="1")
-    )
-    adapter._run_processing_hook = AsyncMock()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    follower_done = asyncio.Event()
+    calls = []
 
-    scheduled = runner._schedule_resume_pending_sessions()
-    assert scheduled == 1
-    # Pre-claim must be visible immediately.
-    assert runner._running_agents.get(session_key) is _AGENT_PENDING_SENTINEL
+    async def turn(event, source, key, generation):
+        calls.append(event.text or 'resume')
+        entered.set()
+        await release.wait()
+        return None
 
-    # Let the guarded task, the background task, and the late-arrival
-    # drain task all settle.
-    for _ in range(20):
-        await asyncio.sleep(0.02)
+    async def drain(ref):
+        calls.append('follower')
+        follower_done.set()
 
-    # Exactly one agent run for the resumed session — not zero (the
-    # pre-claim did not swallow the resume) and not two (no duplicate).
-    assert agent_runs == [session_key]
-    # No leaked sentinel and no orphaned queued event.
-    assert session_key not in runner._running_agents
-    assert session_key not in getattr(adapter, "_pending_messages", {})
+    runner._handle_message_with_agent = turn
+    monkeypatch.setattr(authority, '_drain', drain)
+    with db:
+        await _submit(authority, 'follower')
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        monkeypatch.setattr(authority, '_schedule', SessionAuthority._schedule.__get__(authority))
+        assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+        resume_task = runner._startup_resume_tasks_by_session[session_key]
+        await entered.wait()
+        assert calls == ['resume']
+        acquire.assert_called_once()
+        assert acquire.call_args.kwargs['session_id'] == session_key
+        assert runner._session_state(session_key).turn.lease is lease
+        assert 's' in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+        assert not follower_done.is_set()
+        if shutdown:
+            runner._draining = True
+            resume_task.cancel()
+            adapter._session_tasks[session_key].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await resume_task
+            assert 's' in authority.restart_resume_holds
+            assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is not None
+            assert not follower_done.is_set()
+        else:
+            release.set()
+            await resume_task
+            await follower_done.wait()
+            assert calls == ['resume', 'follower']
+            assert 's' not in authority.restart_resume_holds
+            assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+
+
+@pytest.mark.asyncio
+async def test_resume_session_limit_releases_slot_and_hold(tmp_path, monkeypatch):
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id='limit-chat')
+    session_key = runner._session_key_for_source(source)
+    entry = _auto_resume_entry(session_key, 'limit-chat')
+    runner.session_authority = authority
+    runner.session_store._entries = {session_key: entry}
+    authority.restart_resume_holds = {'s'}
+    acquire = MagicMock(return_value=(None, 'session limit reached'))
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session', acquire)
+    runner._handle_message_with_agent = AsyncMock()
+    adapter.set_message_handler(runner._handle_message)
+    with db:
+        db._execute_write(lambda conn: conn.execute(
+            "INSERT INTO state_meta(key,value) VALUES('restart_resume:lost','s')"))
+        assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+        await runner._startup_resume_tasks_by_session[session_key]
+        acquire.assert_called_once()
+        assert acquire.call_args.kwargs['session_id'] == session_key
+        runner._handle_message_with_agent.assert_not_awaited()
+        assert not runner._is_session_running(session_key)
+        assert 's' not in authority.restart_resume_holds
+        assert db._read_one("SELECT value FROM state_meta WHERE key='restart_resume:lost'") is None
+
+
+@pytest.mark.asyncio
+async def test_user_message_waits_for_pending_resume(tmp_path, monkeypatch):
+    runner, adapter = make_restart_runner()
+    source = make_restart_source(chat_id='full-path-user')
+    session_key = runner._session_key_for_source(source)
+    entry = _auto_resume_entry(session_key, 'full-path-user')
+    runner.session_store._entries = {session_key: entry}
+    monkeypatch.setattr('hermes_cli.active_sessions.try_acquire_active_session',
+                        lambda **kwargs: (MagicMock(), None))
+    runner._busy_input_mode = 'queue'
+    adapter.set_message_handler(runner._handle_message)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    user_done = asyncio.Event()
+    calls = []
+
+    async def turn(event, source, key, generation):
+        calls.append(event.text or 'resume')
+        if event.internal:
+            entered.set()
+            await release.wait()
+        else:
+            user_done.set()
+        return None
+
+    runner._handle_message_with_agent = turn
+    assert runner._schedule_resume_pending_sessions(candidates=[entry], held=set()) == 1
+    resume_task = runner._startup_resume_tasks_by_session[session_key]
+    await entered.wait()
+    await adapter.handle_message(MessageEvent(text='hello', source=source))
+    assert calls == ['resume']
+    release.set()
+    await resume_task
+    await user_done.wait()
+    assert calls == ['resume', 'hello']
 
 
 # ---------------------------------------------------------------------------
@@ -1957,9 +2197,11 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
 
+
 @pytest.mark.asyncio
-async def test_startup_scan_warns_unknown_without_resume_candidate_and_retries(tmp_path, monkeypatch):
-    from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, recover_session_inputs, get_session_admission
+async def test_startup_scan_warns_only_remaining_unknown_after_recovery(tmp_path, monkeypatch):
+    from hermes_state_runtime import (admit_session_input, begin_runtime_epoch, claim_session_input,
+                                      recover_session_inputs, get_session_admission)
     from hermes_state_keys import CRON_PRINCIPAL_ID
 
     db, authority = _restart_authority(tmp_path, monkeypatch)
@@ -1970,9 +2212,45 @@ async def test_startup_scan_warns_unknown_without_resume_candidate_and_retries(t
     transports = []
     runner._served_home_channel_transports = lambda: transports
     runner._send_home_channel_message = AsyncMock(side_effect=[False, True])
+    authority._unknown_alerted = set()
     with db:
         row = admit_session_input(db, epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID,
                                   session_id='s', request_id='cron:lost', payload={'text': 'nightly'})
+        claim_session_input(db, epoch=authority.epoch, session_id='s')
+        authority.epoch = begin_runtime_epoch(db, instance_id='restart')
+        recover_session_inputs(db, epoch=authority.epoch)
+        from gateway.session_unattended_unknown import settle_recovered_unattended
+        assert settle_recovered_unattended(db, authority.epoch) == 1
+        await runner._schedule_resume_pending_sessions_async()
+        assert runner._send_home_channel_message.await_count == 0
+        person = admit_session_input(db, epoch=authority.epoch, principal_id='human', session_id='s',
+                                     request_id='human:lost', payload={'text': 'hello'})
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (person['admission_id'],)))
+        transports.append(('p', 'platform', None, 'home', 'transport'))
+        await runner._schedule_resume_pending_sessions_async()
+        await runner._schedule_resume_pending_sessions_async()
+        assert runner._send_home_channel_message.await_count == 2
+        assert f"hermes sessions discard s --admission {person['admission_id']}" in (
+            runner._send_home_channel_message.await_args.args[3])
+        assert get_session_admission(db, admission_id=person['admission_id'])['status'] == 'unknown'
+
+
+@pytest.mark.asyncio
+async def test_startup_scan_warns_unknown_without_resume_candidate_and_retries(tmp_path, monkeypatch):
+    from hermes_state_runtime import admit_session_input, begin_runtime_epoch, claim_session_input, recover_session_inputs, get_session_admission
+
+    db, authority = _restart_authority(tmp_path, monkeypatch)
+    runner, _adapter = make_restart_runner()
+    runner.session_authority = authority
+    authority.runner = runner
+    runner.session_store._entries = {}
+    transports = []
+    runner._served_home_channel_transports = lambda: transports
+    runner._send_home_channel_message = AsyncMock(side_effect=[False, True])
+    with db:
+        row = admit_session_input(db, epoch=authority.epoch, principal_id='human',
+                                  session_id='s', request_id='human:lost', payload={'text': 'hello'})
         claim_session_input(db, epoch=authority.epoch, session_id='s')
         authority.epoch = begin_runtime_epoch(db, instance_id='restart')
         recover_session_inputs(db, epoch=authority.epoch)

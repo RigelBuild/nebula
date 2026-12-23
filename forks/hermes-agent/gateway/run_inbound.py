@@ -1376,12 +1376,19 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
         self._hm_evict_idle_stale_agent(_quick_key)
         if self._is_session_running(_quick_key):
             self._hm_evict_reaped_agent(_quick_key)
-        if self._is_session_running(_quick_key):
+        _resume_slot = getattr(event, '_startup_resume_slot', False) is True
+        _state = self._peek_session_state(_quick_key)
+        _owns_slot = (_resume_slot and _state is not None
+                      and _state.turn.agent is _AGENT_PENDING_SENTINEL and _state.turn.event is event)
+        if _resume_slot and not _owns_slot:
+            return None
+        if self._is_session_running(_quick_key) and not _owns_slot:
             return await self._hm_handle_running_session_message(event, source, _quick_key)
 
-        _handled, _result = await self._hm_dispatch_idle_commands(event, source, _quick_key)
-        if _handled:
-            return _result
+        if not _owns_slot:
+            _handled, _result = await self._hm_dispatch_idle_commands(event, source, _quick_key)
+            if _handled:
+                return _result
 
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.
@@ -1401,6 +1408,8 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
         # passes the "already running" guard and spins up a duplicate agent for the same session.
+        if _owns_slot:
+            _state.turn.agent = None
         _active_session_lease, _limit_message = self._claim_active_session_slot(_quick_key, source)
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)

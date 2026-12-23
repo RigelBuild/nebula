@@ -175,9 +175,14 @@ def reconcile_pending(*, allow_connect=True):
                 # output or re-marking the job on every tick would duplicate its side effects.
                 continue
             row = get_execution(params['request_id'])
-            if row is not None and row['job_id'] == params['job_id'] and row['status'] in FIRER_FINISHED_STATES:
-                # The firer booked this attempt's terminal outcome itself (ownership lost, shutdown
-                # interrupt, a crashed tail): the receipt is not a result to save or deliver again.
+            current = get_job(params['job_id'])
+            finished = (row is not None and row['job_id'] == params['job_id']
+                        and row['status'] in FIRER_FINISHED_STATES)
+            shutdown_receipt = (current is not None
+                                and current.get('schedule', {}).get('kind') in {'cron', 'interval'}
+                                and current.get('shutdown_interrupted_execution') == params['request_id'])
+            if finished and not shutdown_receipt:
+                # The firer already booked this outcome; do not deliver it again.
                 journal.unlink(missing_ok=True)
                 continue
             if 'refusal' in record:
@@ -195,6 +200,29 @@ def reconcile_pending(*, allow_connect=True):
                     state = asyncio.run_coroutine_threadsafe(observe(), owner[1]).result(timeout=20)
                 else:
                     state = asyncio.run(observe())
+            interrupted = (state['status'] == 'terminal' and state.get('result') == [False, '', '', 'interrupted'])
+            if finished and state['status'] not in {'unknown'} and not interrupted:
+                if state['status'] in {'terminal', 'missing'}:
+                    journal.unlink(missing_ok=True)
+                continue
+            current = get_job(params['job_id'])
+            if (state['status'] == 'unknown' or interrupted) and (
+                    current is not None and current.get('schedule', {}).get('kind') in {'cron', 'interval'}
+                    and current.get('shutdown_interrupted_execution') == params['request_id']):
+                from cron.occurrences import completed_occurrence
+                scheduled_instant = (row or {}).get('scheduled_instant')
+                if (params['request_id'] in (current.get('canonical_completions') or [])
+                        or (scheduled_instant and completed_occurrence(current, scheduled_instant))):
+                    _lift_pause(params['job_id'], record.get('pause_recorded'))
+                else:
+                    shutdown_error = current.get('last_error') or str((row or {}).get('error') or '')
+                    from cron.executions import mark_unknown_skipped
+                    mark_unknown_skipped(params['request_id'], f'Skipped unknown shutdown occurrence: {shutdown_error}')
+                    if not skip_unknown_occurrence(params['job_id'], params['request_id'], shutdown_error,
+                                                   pause_recorded=record.get('pause_recorded')):
+                        raise RuntimeError('Could not book skipped unknown cron occurrence')
+                journal.unlink(missing_ok=True)
+                continue
             if state['status'] == 'missing':
                 # The owner holds no admission for this fire: a definite non-admission, booked as
                 # the same failed run the in-submit refusal books. Only ``unknown`` pauses.
@@ -223,18 +251,6 @@ def reconcile_pending(*, allow_connect=True):
                         scheduled_instant = (row or {}).get('scheduled_instant')
                         if scheduled_instant and completed_occurrence(current, scheduled_instant):
                             _lift_pause(params['job_id'], record.get('pause_recorded'))
-                            journal.unlink(missing_ok=True)
-                            continue
-                        shutdown_error = current.get('last_error') or error
-                        if current.get('shutdown_interrupted_execution') == params['request_id']:
-                            detail = f'Skipped unknown shutdown occurrence: {shutdown_error}'
-                            from cron.executions import mark_unknown_skipped
-                            # False means the unknown row was already settled or pruned.
-                            mark_unknown_skipped(params['request_id'], detail)
-                            if not skip_unknown_occurrence(
-                                    params['job_id'], params['request_id'], shutdown_error,
-                                    pause_recorded=record.get('pause_recorded')):
-                                raise RuntimeError('Could not book skipped unknown cron occurrence')
                             journal.unlink(missing_ok=True)
                             continue
                     if not record.get('pause_recorded'):

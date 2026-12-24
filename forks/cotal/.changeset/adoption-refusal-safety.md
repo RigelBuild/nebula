@@ -1,6 +1,7 @@
 ---
 "@cotal-ai/core": patch
 "@cotal-ai/manager": patch
+"@cotal-ai/seat": patch
 "@cotal-ai/tmux": patch
 "@cotal-ai/zellij": patch
 ---

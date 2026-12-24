@@ -33,8 +33,10 @@ try {
   await assert.rejects(join(args), (error: unknown) => {
     assert.ok(error instanceof CommandFailure);
     assert.equal(error.code, "PERMISSION_DENIED");
-    assert.ok(error.remedy?.includes(detail));
-    assert.ok(error.remedy.indexOf("credentials are wrong or missing") < error.remedy.indexOf("DELIVERY DAEMON"));
+    const remedy = error.remedy;
+    assert.ok(remedy);
+    assert.ok(remedy.includes(detail));
+    assert.ok(remedy.indexOf("credentials are wrong or missing") < remedy.indexOf("DELIVERY DAEMON"));
     return true;
   });
   injected = new Error("outer failure", { cause: denied });

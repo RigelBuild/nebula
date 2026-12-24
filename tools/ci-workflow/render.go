@@ -158,8 +158,14 @@ func (w *writer) mapBody(n *node, indent int, dashFirst bool) error {
 	}
 	for i, key := range n.keys {
 		prefix := spaces(indent)
+		column := indent
 		if dashFirst && i == 0 {
-			prefix = spaces(indent-indentStep) + "- "
+			column = indent - indentStep
+			prefix = spaces(column) + "- "
+		}
+		// Maps write their own comment inside their body; a scalar has no body.
+		if v := n.vals[i]; v.kind == kindScalar && v.comment != "" {
+			w.comment(column, v.comment)
 		}
 		if err := w.entry(prefix, indent, key, n.vals[i]); err != nil {
 			return err

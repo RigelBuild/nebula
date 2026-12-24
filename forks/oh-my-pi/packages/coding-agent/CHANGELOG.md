@@ -13,6 +13,8 @@
 
 - Disassembler hosts on Linux now run in a memory-limited systemd scope inherited from the caller's slice; `disassembler.memoryMax` sets each host's limit (default `6G`, empty disables it). If the host exits before readiness and a scope probe fails, that process retries once without the scope and disables it for later hosts.
 
+- Empty `write` calls now refuse to truncate a non-empty file unless `overwrite: true` is set; non-empty writes are unchanged.
+
 ### Fixed
 - Fixed settings files without `disassembler.memoryMax` failing to load; the setting now uses its `6G` default when unset.
 - Classifier refusals wrapped in HTTP 5xx errors now walk the fallback chain without retrying the same request.

@@ -57,6 +57,120 @@ describe("write tool read projection guard", () => {
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	});
 
+	describe("empty writes to non-empty files", () => {
+		it("refuses an empty local write without changing the file", async () => {
+			const filePath = path.join(tmpDir, "non-empty.txt");
+			const original = "existing contents\n";
+			await Bun.write(filePath, original);
+
+			await expect(
+				new WriteTool(createSession(tmpDir)).execute("empty-local", { path: filePath, content: "" }),
+			).rejects.toThrow(
+				`Cannot write '${filePath}': the file is not empty. Use the read tool to inspect it, or set overwrite to true.`,
+			);
+			expect(await Bun.file(filePath).text()).toBe(original);
+			await new WriteTool(createSession(tmpDir)).execute("overwrite-local", {
+				path: filePath,
+				content: "",
+				overwrite: true,
+			});
+			expect(await Bun.file(filePath).text()).toBe("");
+		});
+
+		it("allows empty writes to missing and empty files and replaces content without overwrite", async () => {
+			const missingPath = path.join(tmpDir, "missing.txt");
+			const emptyPath = path.join(tmpDir, "empty.txt");
+			const contentPath = path.join(tmpDir, "content.txt");
+			await Bun.write(emptyPath, "");
+			await Bun.write(contentPath, "old content\n");
+			const tool = new WriteTool(createSession(tmpDir));
+
+			await tool.execute("empty-missing", { path: missingPath, content: "" });
+			await tool.execute("empty-empty", { path: emptyPath, content: "" });
+			await tool.execute("replace-content", { path: contentPath, content: "new content\n" });
+
+			expect(await Bun.file(missingPath).text()).toBe("");
+			expect(await Bun.file(emptyPath).text()).toBe("");
+			expect(await Bun.file(contentPath).text()).toBe("new content\n");
+		});
+
+		it.skipIf(process.platform === "win32")(
+			"refuses empty ssh:// writes unchanged and allows explicit overwrite",
+			async () => {
+				vi.spyOn(capability, "loadCapability").mockResolvedValue({
+					items: [],
+					all: [],
+					warnings: [],
+					providers: [],
+				});
+				fakeSshTransport(() => tmpDir);
+				const filePath = path.join(tmpDir, "remote-empty-write.txt");
+				const original = "existing remote contents\n";
+				await Bun.write(filePath, original);
+				const url = `ssh://fixture${filePath}`;
+				const tool = new WriteTool(createSession(tmpDir));
+
+				await expect(tool.execute("empty-remote", { path: url, content: "" })).rejects.toThrow(
+					`Cannot write '${url}': the file is not empty. Use the read tool to inspect it, or set overwrite to true.`,
+				);
+				expect(await Bun.file(filePath).text()).toBe(original);
+				await tool.execute("overwrite-remote", { path: url, content: "", overwrite: true });
+				expect(await Bun.file(filePath).text()).toBe("");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"refuses bannered SSH empty overwrite without changing the remote file",
+			async () => {
+				vi.spyOn(capability, "loadCapability").mockResolvedValue({
+					items: [],
+					all: [],
+					warnings: [],
+					providers: [],
+				});
+				fakeSshTransport(() => tmpDir, undefined, "remote login banner");
+				const filePath = path.join(tmpDir, "remote-banner-write.txt");
+				const original = "existing remote contents\n";
+				await Bun.write(filePath, original);
+				const url = `ssh://fixture${filePath}`;
+				const tool = new WriteTool(createSession(tmpDir));
+
+				const result = await tool.execute("empty-remote-banner", { path: url, content: "" }).then(
+					() => ({ error: undefined }),
+					(error: unknown) => ({ error }),
+				);
+				expect(await Bun.file(filePath).text()).toBe(original);
+				const expectedMessage =
+					`Cannot write '${url}': the file is not empty. Use the read tool to inspect it, or ` +
+					"set overwrite to true.";
+				expect(result.error).toMatchObject({ message: expectedMessage });
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"allows bannered SSH empty writes to empty and missing files",
+			async () => {
+				vi.spyOn(capability, "loadCapability").mockResolvedValue({
+					items: [],
+					all: [],
+					warnings: [],
+					providers: [],
+				});
+				fakeSshTransport(() => tmpDir, undefined, "remote login banner");
+				const emptyPath = path.join(tmpDir, "remote-empty-file.txt");
+				const missingPath = path.join(tmpDir, "remote-missing-file.txt");
+				await Bun.write(emptyPath, "");
+				const tool = new WriteTool(createSession(tmpDir));
+
+				await tool.execute("empty-remote-empty", { path: `ssh://fixture${emptyPath}`, content: "" });
+				await tool.execute("empty-remote-missing", { path: `ssh://fixture${missingPath}`, content: "" });
+
+				expect(await Bun.file(emptyPath).text()).toBe("");
+				expect(await Bun.file(missingPath).text()).toBe("");
+			},
+		);
+	});
+
 	it.each([
 		{
 			name: "Showing lines notice",

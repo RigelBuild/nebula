@@ -60,7 +60,7 @@ describe("write refuses read-selector misfires", () => {
 		const dir = await makeWorkspace();
 		await Bun.write(path.join(dir, "log:1-5"), "old");
 		const write = new WriteTool(session(dir));
-		const res = await write.execute("c", { path: "log:1-5", content: "" });
+		const res = await write.execute("c", { path: "log:1-5", content: "", overwrite: true });
 		expect(res.isError).toBeUndefined();
 		expect(await Bun.file(path.join(dir, "log:1-5")).text()).toBe("");
 		await fs.rm(dir, { recursive: true, force: true });

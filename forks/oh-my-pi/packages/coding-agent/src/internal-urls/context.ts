@@ -61,7 +61,12 @@ export function sessionResolveContext(
 /** The single WriteContext builder for a tool session; replaces per-tool literal assembly. */
 export function sessionWriteContext(
 	session: ToolSession,
-	options: { signal?: AbortSignal; toolCall?: WriteContext["toolCall"]; advisory?: WriteContext["advisory"] } = {},
+	options: {
+		signal?: AbortSignal;
+		toolCall?: WriteContext["toolCall"];
+		advisory?: WriteContext["advisory"];
+		refuseEmptyOverwrite?: boolean;
+	} = {},
 ): WriteContext {
 	return {
 		cwd: session.cwd,
@@ -70,5 +75,6 @@ export function sessionWriteContext(
 		session,
 		toolCall: options.toolCall,
 		advisory: options.advisory,
+		refuseEmptyOverwrite: options.refuseEmptyOverwrite,
 	};
 }

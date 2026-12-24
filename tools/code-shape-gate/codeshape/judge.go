@@ -133,7 +133,7 @@ func judgeFunctions(cfg Config, values, entries map[Metric]map[string][]Entry) [
 // A raise or add passes only when its reason cites a ruling key (RIG-<n>) that the base reason does not carry.
 // A head that adds the reseed marker, while the base lacks it, may add and raise entries.
 // A head that carries the marker while the base also carries it fails.
-func JudgeBaseEntries(allow, base Allowlist) []Finding {
+func JudgeBaseEntries(allow, base Allowlist, moves ...Move) []Finding {
 	if !base.Present {
 		return nil
 	}
@@ -165,8 +165,12 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 	}
 	for metric, paths := range allow.Functions {
 		for path, entries := range paths {
-			for _, entry := range entries {
-				previous, exists := functionEntry(base.Functions[metric][path], entry.ID)
+			used := make([]bool, len(base.Functions[metric][path]))
+			for index, entry := range entries {
+				previous, exists := consumeFunctionEntry(base.Functions[metric][path], entry.ID, used)
+				if !exists && isMove(moves, metric, path, index) {
+					continue
+				}
 				if (!exists || entry.Value > previous.Value) && !RuledRaise(entry, previous, exists) {
 					findings = append(findings, Finding{
 						Path: path + "#" + entry.ID, Metric: metric,
@@ -178,6 +182,25 @@ func JudgeBaseEntries(allow, base Allowlist) []Finding {
 		}
 	}
 	return findings
+}
+
+func consumeFunctionEntry(entries []Entry, id string, used []bool) (Entry, bool) {
+	for index, entry := range entries {
+		if entry.ID == id && !used[index] {
+			used[index] = true
+			return entry, true
+		}
+	}
+	return Entry{}, false
+}
+
+func isMove(moves []Move, metric Metric, path string, index int) bool {
+	for _, move := range moves {
+		if move.Metric == metric && move.Path == path && move.Index == index {
+			return true
+		}
+	}
+	return false
 }
 
 // ruledKey matches a ruling issue key such as RIG-17187.

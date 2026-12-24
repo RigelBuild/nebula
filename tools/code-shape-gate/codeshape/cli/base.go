@@ -80,10 +80,10 @@ func measureBaseFindings(
 	ctx context.Context,
 	root, commit string,
 	config codeshape.Config,
-) ([]codeshape.Finding, error) {
+) ([]codeshape.Finding, codeshape.Snapshot, error) {
 	parent, err := os.MkdirTemp("", "code-shape-gate-base-")
 	if err != nil {
-		return nil, fmt.Errorf("create base worktree directory: %w", err)
+		return nil, codeshape.Snapshot{}, fmt.Errorf("create base worktree directory: %w", err)
 	}
 	baseRoot := filepath.Join(parent, "repo")
 	output, err := gitOutput(ctx, root, "worktree", "add", "--detach", baseRoot, commit)
@@ -124,9 +124,9 @@ func measureBaseFindings(
 		err = errors.Join(err, fmt.Errorf("remove base worktree directory: %w", removeErr))
 	}
 	if err != nil {
-		return nil, err
+		return nil, codeshape.Snapshot{}, err
 	}
-	return findings, nil
+	return findings, snapshot, nil
 }
 
 func gitOutput(ctx context.Context, root string, args ...string) ([]byte, error) {
@@ -139,7 +139,7 @@ func gitOutput(ctx context.Context, root string, args ...string) ([]byte, error)
 
 // onlyNewOrWorsened keeps head findings that are new or worse than the base.
 // A worsened finding is dropped when its head row is a ruled raise that covers the measured value.
-func onlyNewOrWorsened(findings, base []codeshape.Finding, allow, baseAllow codeshape.Allowlist) []codeshape.Finding {
+func onlyNewOrWorsened(findings, base []codeshape.Finding, allow, baseAllow codeshape.Allowlist, moves ...codeshape.Move) []codeshape.Finding {
 	baseValues := make(map[findingIdentity]int, len(base))
 	for _, finding := range base {
 		identity := findingIdentity{path: finding.Path, metric: finding.Metric}
@@ -149,9 +149,14 @@ func onlyNewOrWorsened(findings, base []codeshape.Finding, allow, baseAllow code
 	}
 	current := findings[:0]
 	raised := ruledRaisedValues(allow, baseAllow)
+	moveValues := movedFindingValues(moves)
 	for _, finding := range findings {
 		identity := findingIdentity{path: finding.Path, metric: finding.Metric}
 		previous, exists := baseValues[identity]
+		if values := moveValues[identity]; len(values) > 0 && finding.Value <= values[0] {
+			moveValues[identity] = values[1:]
+			continue
+		}
 		if exists && finding.Value <= previous {
 			continue
 		}
@@ -161,6 +166,15 @@ func onlyNewOrWorsened(findings, base []codeshape.Finding, allow, baseAllow code
 		current = append(current, finding)
 	}
 	return current
+}
+
+func movedFindingValues(moves []codeshape.Move) map[findingIdentity][]int {
+	values := map[findingIdentity][]int{}
+	for _, move := range moves {
+		identity := findingIdentity{path: move.Path + "#" + move.ID, metric: move.Metric}
+		values[identity] = append(values[identity], move.Value)
+	}
+	return values
 }
 
 // ruledRaisedValues maps each head allowlist row that is a ruled raise to its

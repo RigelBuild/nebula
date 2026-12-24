@@ -23,7 +23,8 @@ const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
 const cells = counted.cells;
 
-const root = mkdtempSync(join(tmpdir(), "cotal-backup-cli-"));
+// Staging refuses a path through a symlink, and macOS's /tmp is one.
+const root = realpathSync(mkdtempSync(join(tmpdir(), "cotal-backup-cli-")));
 try {
   const destination = join(root, "artifact");
   const writer = createArtifactWriter(destination);

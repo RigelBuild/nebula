@@ -1789,10 +1789,10 @@ class GatewayStartupMixin:
         self._spawn_supervised(self._hosted_room_worker_watcher, "hosted_room_worker")
         self._start_loop_heartbeat_task()
         from gateway.run_heartbeat_restore import restore_heartbeat_watches
+        self._spawn_supervised(self._heartbeat_watchdog, "heartbeat_watchdog")
         self._start_heartbeat_poller()  # Keep retrying even when the first scan is empty.
         await restore_heartbeat_watches(self)
-        hook_count = len(self.hooks.loaded_hooks)
-        if hook_count:
+        if hook_count := len(self.hooks.loaded_hooks):
             logger.info("%s hook(s) loaded", hook_count)
         await self.hooks.emit("gateway:startup", {"platforms": [p.value for p in self.adapters]})
         if connected_count > 0:

@@ -131,6 +131,12 @@ class GatewayGoalsMixin:
     def _unregister_heartbeat_watch(self, quick_key: str) -> None:
         (getattr(self, "_heartbeat_watch", None) or {}).pop(quick_key, None)
 
+    async def _heartbeat_watchdog(self) -> None:
+        """Report heartbeats that stopped firing. Its own task, spawned before the first restore scan,
+        so a hung poller or restore cannot silence it."""
+        from gateway.run_heartbeat_watchdog import heartbeat_watchdog
+        await heartbeat_watchdog(self)
+
     async def _heartbeat_poll_once(self, watch: dict) -> None:
         """Poll watched routes and deliver due heartbeats to their current sessions."""
         for quick_key, (source, session_id) in list(watch.items()):

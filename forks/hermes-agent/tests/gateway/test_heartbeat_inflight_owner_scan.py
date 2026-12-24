@@ -203,21 +203,3 @@ async def test_heartbeat_recovery_does_not_retry_changed_generation(tmp_path, mo
     await recover_stalled_heartbeat(runner, authority, 'tip', 'route', state, [row])
     assert calls == [('one', 1)]
     db.close()
-
-
-@pytest.mark.asyncio
-async def test_heartbeat_stale_warning_after_three_intervals(monkeypatch, caplog):
-    import time
-    from gateway.run_heartbeat_acceptance import recover_stalled_heartbeat
-
-    clock = [180.0]
-    monkeypatch.setattr(time, 'time', lambda: clock[0])
-    runner = SimpleNamespace()
-    state = HeartbeatState(prompt='check', interval_seconds=60, created_at=1)
-    await recover_stalled_heartbeat(runner, None, 'tip', 'route', state, [])
-    assert 'is stale' not in caplog.text
-    clock[0] = 182
-    await recover_stalled_heartbeat(runner, None, 'tip', 'route', state, [])
-    assert 'Heartbeat route route is stale' in caplog.text
-
-

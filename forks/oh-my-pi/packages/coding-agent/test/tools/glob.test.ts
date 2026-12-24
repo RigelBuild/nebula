@@ -205,6 +205,27 @@ describe("GlobTool.execute", () => {
 		releaseResult.resolve();
 		await expect(execution).rejects.toBeInstanceOf(ToolAbortError);
 	});
+	test.each(["/home/missing.ts", "C:\\home\\missing.ts"])("suffix recovery skips absolute paths %s", async rawPath => {
+		let globCalls = 0;
+		const result = await findUniqueWorkspaceSuffixWithGlobForTest(rawPath, "/workspace", undefined, async () => {
+			globCalls++;
+			return { matches: [], totalMatches: 0 };
+		});
+
+		expect(result).toBeNull();
+		expect(globCalls).toBe(0);
+	});
+
+	test("suffix recovery still searches relative paths", async () => {
+		let globCalls = 0;
+		const result = await findUniqueWorkspaceSuffixWithGlobForTest("missing.ts", "/workspace", undefined, async () => {
+			globCalls++;
+			return { matches: [{ path: "nested/missing.ts", fileType: FileType.File }], totalMatches: 1 };
+		});
+
+		expect(result).toEqual({ absolutePath: "/workspace/nested/missing.ts", displayPath: "nested/missing.ts" });
+		expect(globCalls).toBe(1);
+	});
 });
 
 describe("GlobTool hard-cap limit notice", () => {

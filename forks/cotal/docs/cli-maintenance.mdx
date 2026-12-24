@@ -141,7 +141,8 @@ removals in the result. Raw native diagnostic bodies are omitted.
 
 `manager export-records` writes missing local seat records from the running manager's preservation
 inventory, replacing records for a different lifecycle. It briefly fences new lifecycle work and
-stops no seats. An abort failure means the manager may still be fenced; the error names the attempt.
+stops no seats. An abort failure means the manager may still be fenced. A fenced manager stops
+renewing seat credentials. The error gives the recovery command with the instance, space and attempt.
 If one seat fails the manager's preservation checks, the whole export writes nothing. Common
 causes include a persona file edited since launch, unresolved launch options, a once or delegated
 seat, or credentials readable by group. Do not stop or restart a manager that may still be fenced.

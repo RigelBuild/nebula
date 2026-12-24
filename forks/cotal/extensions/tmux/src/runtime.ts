@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import {
   registry,
   SpawnRefused,
+  SeatExitedError,
   confirmWatch,
   type AgentHandle,
   type ConfirmPane,
@@ -145,14 +146,25 @@ export class TmuxRuntime implements Runtime {
   adopt(reference: RuntimeReference): AgentHandle {
     const { serverPid, windowId, paneId } = parseReference(reference);
     const running = tmux.serverPid();
-    if (running !== serverPid)
+    if (running !== serverPid) {
+      try {
+        process.kill(Number(serverPid), 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH")
+          throw new SeatExitedError(`tmux runtime: pane ${paneId} exited with its tmux server ${serverPid}`);
+        throw error;
+      }
       throw new Error(`tmux runtime: pane ${paneId} ran on tmux server ${serverPid}, and ${running === undefined ? "no server" : `server ${running}`} runs now`);
+    }
     const paneAt = tmux.paneWindow(paneId);
-    if (paneAt !== windowId)
+    if (paneAt !== windowId) {
+      if (paneAt === undefined && tmux.paneState(paneId, serverPid) === "exited")
+        throw new SeatExitedError(`tmux runtime: pane ${paneId} is gone`);
       throw new Error(`tmux runtime: pane ${paneId} is ${paneAt === undefined ? "gone" : `in window ${paneAt}`}, not in window ${windowId}`);
+    }
     if (!tmux.windowSessions(windowId).includes(this.session))
       throw new Error(`tmux runtime: window ${windowId} is not in session "${this.session}"`);
-    if (tmux.paneState(paneId, serverPid) !== "running") throw new Error(`tmux runtime: pane ${paneId} has exited`);
+    if (tmux.paneState(paneId, serverPid) !== "running") throw new SeatExitedError(`tmux runtime: pane ${paneId} has exited`);
     return this.handle(windowId, windowId, paneId, serverPid);
   }
 

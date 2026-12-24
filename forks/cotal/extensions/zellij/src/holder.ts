@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from "node:fs";
 import {
   registry,
   SpawnRefused,
+  SeatExitedError,
   type AgentHandle,
   type LaunchSpec,
   type Runtime,
@@ -215,8 +216,13 @@ export class HolderRuntime implements Runtime {
     const parsed = parseReference(reference);
     if (parsed === undefined) throw new Error("holder runtime: invalid reference");
     const identities = { holder: parsed.holder, agent: parsed.agent };
-    if (this.processState(identities.holder) !== "alive" || this.processState(identities.agent) !== "alive")
+    const holderState = this.processState(identities.holder);
+    const agentState = this.processState(identities.agent);
+    if (holderState !== "alive" || agentState !== "alive") {
+      if (agentState === "gone")
+        throw new SeatExitedError(`holder runtime: seat ${parsed.name} has an exited process identity`);
       throw new Error(`holder runtime: could not verify live process identities for seat ${parsed.name}`);
+    }
     const holder = this.command();
     if (holder === undefined) throw new Error("holder runtime: COTAL_HOLDER_COMMAND is not set");
     const agentScope = this.platform === "darwin" ? undefined : this.agentRunScope(identities.agent.pid);

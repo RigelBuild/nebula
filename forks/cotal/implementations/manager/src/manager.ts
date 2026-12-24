@@ -37,6 +37,7 @@ import {
   deprovisionAgent,
   fenceLifecycleAcl,
   DeprovisionError,
+  SeatExitedError,
   addDeprovisionAccounting,
   type DeprovisionResourceAccounting,
   isConcreteChannel,
@@ -12180,30 +12181,30 @@ export class Manager {
     return record;
   }
 
-  private async adoptSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<string | undefined> {
+  private async adoptSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<{ reason: string; exited: boolean } | undefined> {
     const entry = record.agent;
-    if (entry.identity.mode !== "static") return "its record is not a static identity";
-    if (row.runtime === undefined) return "its slot names no seat";
+    if (entry.identity.mode !== "static") return { reason: "its record is not a static identity", exited: false };
+    if (row.runtime === undefined) return { reason: "its slot names no seat", exited: false };
     const runtime = this.runtimeFor(row.runtime.kind);
-    if (typeof runtime.adopt !== "function") return `runtime "${runtime.kind}" cannot adopt a seat`;
+    if (typeof runtime.adopt !== "function") return { reason: `runtime "${runtime.kind}" cannot adopt a seat`, exited: false };
     const credsPath = resolve(entry.identity.credential.path);
     if (credsPath !== resolve(agentLifecycleSecretFilePaths(this.workspaceRoot, this.space, entry.name, entry.identity.lifecycleUid).creds))
-      return `its credential reference ${credsPath} is not this lifecycle's manager-owned path`;
+      return { reason: `its credential reference ${credsPath} is not this lifecycle's manager-owned path`, exited: false };
     const stored = await this.secrets.get(agentSecretKeyForFile(credsPath, this.space));
-    if (stored === undefined) return "its credential is not in the secret store";
+    if (stored === undefined) return { reason: "its credential is not in the secret store", exited: false };
     let seed: string;
     try {
       const identity = identityFromCreds(stored);
-      if (identity.id !== entry.identity.id) return `its credential is identity ${identity.id}, not ${entry.identity.id}`;
+      if (identity.id !== entry.identity.id) return { reason: `its credential is identity ${identity.id}, not ${entry.identity.id}`, exited: false };
       seed = identity.seed;
     } catch (error) {
-      return `its credential is unreadable: ${rejectionText(error)}`;
+      return { reason: `its credential is unreadable: ${rejectionText(error)}`, exited: false };
     }
     let adopted: AgentHandle;
     try {
       adopted = runtime.adopt(row.runtime);
     } catch (error) {
-      return `the seat ${row.runtime.kind}:${row.runtime.id} could not be adopted: ${rejectionText(error)}`;
+      return { reason: `the seat ${row.runtime.kind}:${row.runtime.id} could not be adopted: ${rejectionText(error)}`, exited: error instanceof SeatExitedError };
     }
     const managed: ManagedAgent = {
       name: entry.name, role: entry.role, agent: entry.launch.connector, id: entry.identity.id, seed,
@@ -13238,9 +13239,31 @@ export class Manager {
         for (const { row, record } of restartRows) {
           if (this.staticReconcileStopping) break;
           // A supervised seat is restarted; any other seat is adopted while it still runs.
-          const refusal = record.supervise ? await this.restartSupervisedSeat(row, record) : await this.adoptSeat(row, record);
+          let refusal: string | undefined;
+          let seatExited = false;
+          try {
+            if (record.supervise) {
+              refusal = await this.restartSupervisedSeat(row, record);
+            } else {
+              const adoption = await this.adoptSeat(row, record);
+              refusal = adoption?.reason;
+              seatExited = adoption?.exited ?? false;
+            }
+          } catch (error) {
+            const adopted = this.agents.get(row.alias)?.lifecycleUid === row.lifecycleUid;
+            console.error(`! ${row.alias}: ${adopted ? "seat was adopted but reconciliation failed" : "seat reconciliation failed"} (${rejectionText(error)})${adopted ? "" : "; leaving the seat running"}`);
+            this.reconcilingAliases.delete(row.alias);
+            if (!adopted) deferredSlots++;
+            continue;
+          }
           if (refusal === undefined) {
             this.reconcilingAliases.delete(row.alias);
+            continue;
+          }
+          if (!record.supervise && !seatExited) {
+            console.error(`! ${row.alias}: the seat its previous manager left was not adopted (${refusal}); leaving the seat running`);
+            this.reconcilingAliases.delete(row.alias);
+            deferredSlots++;
             continue;
           }
           console.error(record.supervise

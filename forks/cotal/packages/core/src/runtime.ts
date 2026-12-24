@@ -18,6 +18,14 @@ export interface RuntimeReference {
   readonly id: string;
 }
 
+/** Adoption refused because this runtime proved the referenced seat has exited. */
+export class SeatExitedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SeatExitedError";
+  }
+}
+
 /** A live attach onto a running agent's terminal — the stream `cotal attach`
  *  (and, later, the browser console) consumes. PTY frames flow here directly,
  *  never over the mesh. */
@@ -164,7 +172,7 @@ export interface Runtime {
    * Reattach this runtime to a handle it created previously. This is a local runtime operation,
    * not a mesh operation. OPTIONAL, and absent means REFUSE, never spawn a replacement: a runtime
    * without durable custody omits it, and the caller must throw naming that runtime. A silent skip
-   * here would drop custody on the floor.
+   * here would drop custody on the floor. Throw {@link SeatExitedError} only when exit is proved.
    */
   adopt?(reference: RuntimeReference): AgentHandle;
   /**

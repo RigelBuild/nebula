@@ -93,11 +93,12 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 		writeOutput(stderr, "code-shape-gate: %v\n", err)
 		return 2
 	}
-	measuredBaseFindings, err := measureBaseFindings(ctx, root, mergeBase, config)
+	measuredBaseFindings, baseSnapshot, err := measureBaseFindings(ctx, root, mergeBase, config)
 	if err != nil {
 		writeOutput(stderr, "code-shape-gate: measure base: %v\n", err)
 		return 2
 	}
+	moves := codeshape.FunctionMoves(allow, base, snapshot, baseSnapshot)
 	headFindings := codeshape.Judge(config, codeshape.EmptyAllowlist(), codeshape.EmptyAllowlist(), snapshot)
 	headFindings = append(headFindings, suppressions...)
 	bodyPath := env(gatePRBodyFileEnv)
@@ -115,9 +116,9 @@ func Main(ctx context.Context, args []string, env func(string) string, stdout, s
 			return 2
 		}
 	}
-	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, exempt, base)
+	findings := onlyNewOrWorsened(headFindings, measuredBaseFindings, exempt, base, moves...)
 	findings = append(findings, staleAllowlistFindings(config, allow, snapshot)...)
-	findings = append(findings, codeshape.JudgeBaseEntries(allow, base)...)
+	findings = append(findings, codeshape.JudgeBaseEntries(allow, base, moves...)...)
 	findings = append(findings, basePolicyFindings...)
 	return printGateFindings(stdout, stderr, findings)
 }

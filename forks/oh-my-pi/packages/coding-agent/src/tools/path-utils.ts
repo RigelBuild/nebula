@@ -1403,6 +1403,8 @@ async function findUniqueWorkspaceSuffixWithGlob(
 ): Promise<{ absolutePath: string; displayPath: string } | null> {
 	const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
 	if (!normalized) return null;
+	// Workspace walks are relative, so absolute authored paths cannot match and only waste scan time and memory.
+	if (path.posix.isAbsolute(normalized) || path.win32.isAbsolute(normalized)) return null;
 
 	const timeoutSignal = AbortSignal.timeout(WORKSPACE_SUFFIX_TIMEOUT_MS);
 	const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;

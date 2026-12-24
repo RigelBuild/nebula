@@ -355,6 +355,8 @@ export interface WriteContext {
 	 * `proc://` stdin/stop/mode, `xd://` devices) require it and throw when it is absent.
 	 */
 	session?: ToolSession;
+	/** Enables empty-write protection for the write tool, not direct shell redirects. */
+	refuseEmptyOverwrite?: boolean;
 	/** Advisory identity supplied by a peer-message write. */
 	advisory?: { assignmentId?: string; checkId?: string };
 	/** The tool call dispatching this write (`write`, or a bash command redirecting into the URL); device dispatch (`xd://`) forwards it to the wrapped tool. */

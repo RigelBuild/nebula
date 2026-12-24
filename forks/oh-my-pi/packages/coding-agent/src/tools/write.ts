@@ -217,6 +217,7 @@ async function assertNotReadSelectorMisfire(target: string, content: string, cwd
 const writeSchema = type({
 	path: "string",
 	content: "string",
+	"overwrite?": "boolean | null",
 	"assignmentId?": "string",
 	"checkId?": "string",
 });
@@ -224,6 +225,7 @@ const writeSchema = type({
 /**
  * Write arguments. `content` is required even where it is ignored (`proc://<id>/kill`): strict-mode
  * providers turn an optional property into a nullable one, and models then send `content: null`.
+ * `overwrite` accepts null because strict-mode providers can send it; only true opts in.
  */
 export type WriteToolInput = typeof writeSchema.infer;
 
@@ -943,7 +945,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 
 	async execute(
 		_toolCallId: string,
-		{ path: rawPath, content, assignmentId, checkId }: WriteParams,
+		{ path: rawPath, content, overwrite, assignmentId, checkId }: WriteParams,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<WriteToolDetails>,
 		context?: AgentToolContext,
@@ -1037,6 +1039,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 							signal,
 							toolCall: { id: _toolCallId, onUpdate, context },
 							advisory: { assignmentId, checkId },
+							refuseEmptyOverwrite: overwrite !== true,
 						}),
 					);
 					// The flag tells the prewalk gate this write was not implementation work.
@@ -1129,6 +1132,11 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			const kind = existing && specialFileKind(existing);
 			if (kind) {
 				throw new ToolError(`Cannot write '${path}': it is a ${kind}, not a regular file or directory.`);
+			}
+			if (cleanContent === "" && overwrite !== true && existing?.isFile() && existing.size > 0) {
+				throw new ToolError(
+					`Cannot write '${path}': the file is not empty. Use the read tool to inspect it, or set overwrite to true.`,
+				);
 			}
 			// Overwriting a live SQLite database or `-shm` destroys it (issue #15586).
 			if (existing) {

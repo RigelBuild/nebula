@@ -72,3 +72,32 @@ func TestMoveRejectsSecondCopy(t *testing.T) {
 		t.Fatalf("findings = %#v, want one addition", findings)
 	}
 }
+
+func TestMoveMeasuredSlack(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		headValue int
+		wantMoves int
+	}{
+		{name: "unchanged", headValue: 62, wantMoves: 1},
+		{name: "growth within allowance", headValue: 70, wantMoves: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMoveFixture()
+			f.baseMeasured.Functions[MetricGoLines]["old.go"][0].Value = 62
+			f.measured.Functions[MetricGoLines]["new.go"][0].Value = tc.headValue
+			moves := FunctionMoves(f.head, f.base, f.measured, f.baseMeasured)
+			if len(moves) != tc.wantMoves {
+				t.Fatalf("moves = %#v", moves)
+			}
+			if tc.wantMoves == 1 {
+				if moves[0].Value != 62 {
+					t.Fatalf("base value = %d", moves[0].Value)
+				}
+				if findings := JudgeBaseEntries(f.head, f.base, moves...); len(findings) != 0 {
+					t.Fatalf("slack row rejected: %#v", findings)
+				}
+			}
+		})
+	}
+}

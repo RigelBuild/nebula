@@ -129,10 +129,8 @@ func judgeFunctions(cfg Config, values, entries map[Metric]map[string][]Entry) [
 	return findings
 }
 
-// JudgeBaseEntries rejects new or raised allowlist entries against the base.
-// A raise or add passes only when its reason cites a ruling key (RIG-<n>) that the base reason does not carry.
-// A head that adds the reseed marker, while the base lacks it, may add and raise entries.
-// A head that carries the marker while the base also carries it fails.
+// JudgeBaseEntries rejects new or raised entries, except matched moves and ruled raises.
+// A one-time reseed permits additions and raises, but cannot recur.
 func JudgeBaseEntries(allow, base Allowlist, moves ...Move) []Finding {
 	if !base.Present {
 		return nil

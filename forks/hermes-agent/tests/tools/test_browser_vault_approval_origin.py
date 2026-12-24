@@ -1,3 +1,4 @@
+import contextlib
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -33,6 +34,43 @@ def _tool_result_json(result):
     if result.startswith(prefix):
         result = result.split("\n\n", 1)[1].removesuffix("\n</untrusted_tool_result>")
     return json.loads(result)
+
+
+APPROVAL_PATHS = ["sequential", "concurrent", "invoke", "direct"]
+
+
+def _run_path(path, args, call_id):
+    if path == "direct":
+        import model_tools
+        return model_tools.handle_function_call("browser_vault", args, "task", tool_call_id=call_id)
+    from agent import agent_runtime_helpers
+    from tests.agent.test_tool_call_guardrail_runtime import _make_agent, _mock_tool_call
+
+    agent = _make_agent("browser_vault")
+    if path == "invoke":
+        return agent_runtime_helpers.invoke_tool(agent, "browser_vault", args, "task", tool_call_id=call_id,
+                                                 skip_tool_execution_middleware=True)
+    call = _mock_tool_call("browser_vault", json.dumps(args), call_id)
+    messages = []
+    getattr(agent, "_execute_tool_calls_" + path)(SimpleNamespace(content="", tool_calls=[call]), messages, "task")
+    return messages[-1]["content"]
+
+
+@pytest.fixture
+def approval_hook(monkeypatch):
+    """Records each hook call and whether its approval record existed at that moment."""
+    from tools import browser_session
+
+    state = SimpleNamespace(block=None, args=[], recorded=[])
+
+    def hook(name, args, **kwargs):
+        state.args.append(dict(args))
+        state.recorded.append((kwargs["tool_call_id"], kwargs["task_id"]) in approval._records)
+        return state.block, None
+
+    monkeypatch.setattr(browser_session, "run_fenced", lambda session, fn: fn())
+    monkeypatch.setattr("hermes_cli.plugins._dispatch_pre_tool_call_hooks", hook)
+    return state
 
 
 def test_record_is_single_use(page):
@@ -454,6 +492,132 @@ def test_blank_target_reaches_direct_hook_as_browser(page, monkeypatch, target):
         "action": "fill", "handle": "login", "target": target}, "task", tool_call_id="blank-target"))
     assert seen[0]["target"] == "browser"
     assert result["success"]
+
+
+@pytest.mark.parametrize("path", ["sequential", "concurrent", "invoke"])
+@pytest.mark.parametrize("target", [None, ""])
+def test_blank_target_reaches_agent_hook_as_browser(page, approval_hook, path, target):
+    result = _tool_result_json(_run_path(path, {"action": "fill", "handle": "login", "target": target},
+                                         f"blank-{path}"))
+    assert [args["target"] for args in approval_hook.args] == ["browser"]
+    assert result["success"]
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+def test_locked_vault_refuses_before_hook(page, monkeypatch, approval_hook, path):
+    backend = MagicMock(needs_unlock=True)
+    backend.name = "bitwarden"
+    backend.is_unlocked.return_value = False
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", lambda handle: backend)
+    prompt = MagicMock()
+    monkeypatch.setattr(vault, "browser_vault_unlock", prompt)
+    call_id = f"locked-{path}"
+    result = _tool_result_json(_run_path(path, {"action": "fill", "handle": "login"}, call_id))
+    assert result["error_type"] == "unlock_required"
+    assert "backend=bitwarden" in result["error"]
+    assert approval_hook.args == []
+    assert (call_id, "task") not in approval._records
+    prompt.assert_not_called()
+    backend.get_meta.assert_not_called()
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+@pytest.mark.parametrize("action,unlocked", [("fill", True), ("unlock", False)])
+def test_unlocked_fill_and_other_actions_still_reach_hook(page, monkeypatch, approval_hook, path, action, unlocked):
+    backend = MagicMock(needs_unlock=True)
+    backend.is_unlocked.return_value = unlocked
+    monkeypatch.setattr("agent.vault_backends.backend_for_handle", lambda handle: backend)
+    approval_hook.block = "denied"
+    result = _tool_result_json(_run_path(path, {"action": action, "handle": "login"}, f"{action}-{path}"))
+    assert result["error"] == "denied"
+    assert len(approval_hook.args) == 1
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+@pytest.mark.parametrize("refusal", ["hook", "target"])
+def test_refusal_leaves_no_record(page, approval_hook, path, refusal):
+    approval_hook.block = "denied" if refusal == "hook" else None
+    args = {"action": "fill", "handle": "login", "target": "browser" if refusal == "hook" else "unknown"}
+    call_id = f"refused-{refusal}-{path}"
+    result = _tool_result_json(_run_path(path, args, call_id))
+    assert result["error"]
+    assert approval_hook.recorded == [True]
+    assert (call_id, "task") not in approval._records
+    assert not page.resolved
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+def test_exception_leaves_no_record(page, monkeypatch, approval_hook, path):
+    failing = MagicMock(side_effect=RuntimeError("fill crashed"))
+    monkeypatch.setattr(vault, "_browser_vault_fill_from_tool", failing)
+    call_id = f"raised-{path}"
+    with contextlib.suppress(RuntimeError):
+        _run_path(path, {"action": "fill", "handle": "login"}, call_id)
+    failing.assert_called_once()
+    assert approval_hook.recorded == [True]
+    assert (call_id, "task") not in approval._records
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+def test_successful_fill_consumes_record_once(page, monkeypatch, approval_hook, path):
+    take, taken = approval.take, []
+    monkeypatch.setattr(approval, "take", lambda *key: taken.append(take(*key)) or taken[-1])
+    call_id = f"consumed-{path}"
+    assert _tool_result_json(_run_path(path, {"action": "fill", "handle": "login"}, call_id))["success"]
+    assert taken == [(page.origin, "browser", "login")]
+    assert (call_id, "task") not in approval._records
+    assert len(page.resolved) == 1
+
+
+def test_abandoned_sequential_call_discards_record(page, monkeypatch):
+    from agent import tool_executor as executor
+
+    monkeypatch.setattr(executor, "_emit_terminal_post_tool_call", lambda *args, **kwargs: None)
+    ref = executor._ToolCallRef("browser_vault", {"action": "fill"}, "task", "abandoned", [])
+    approval.record("abandoned", "task", page.origin)
+    executor._abandoned_sequential_result(SimpleNamespace(), ref, "timed out", executor._ToolTimeoutResult,
+                                          status="timeout", error_type="tool_timeout", error_message="timed out")
+    assert ("abandoned", "task") not in approval._records
+
+
+def test_peek_leaves_record_for_take():
+    approval.record("peeked", "task", "https://example.test", "preview", "login")
+    expected = ("https://example.test", "preview", "login")
+    assert approval.peek("peeked", "task") == expected
+    assert approval.peek("peeked", "task") == expected
+    assert approval.take("peeked", "task") == expected
+    assert approval.peek("peeked", "task") is None
+
+
+@pytest.mark.parametrize("call_id", [None, "never-recorded", "peek-no-tab"])
+def test_peek_without_recorded_origin_returns_none(call_id):
+    if call_id == "peek-no-tab":
+        approval.record(call_id, "task", None)
+    assert approval.peek(call_id, "task") is None
+    approval.discard(call_id, "task")
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+def test_pre_tool_call_hook_can_peek_recorded_origin(page, monkeypatch, path):
+    from hermes_cli import plugins
+    from tools import browser_session
+
+    seen = []
+
+    def guard(*, tool_name, tool_call_id, task_id, **kwargs):
+        seen.append((tool_name, tool_call_id, approval.peek(tool_call_id, task_id)))
+
+    # The real dispatcher runs, so this covers the IDs a plugin callback actually receives.
+    manager = plugins.PluginManager()
+    manager._discovered = True
+    manager._hooks["pre_tool_call"] = [guard]
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(browser_session, "run_fenced", lambda session, fn: fn())
+    call_id = f"peek-{path}"
+    result = _tool_result_json(_run_path(path, {"action": "fill", "handle": "login"}, call_id))
+    assert seen == [("browser_vault", call_id, (page.origin, "browser", "login"))]
+    assert result["success"]
+    assert len(page.resolved) == 1
 
 
 def test_approved_fill_refuses_subdomain_navigation_before_inspection(monkeypatch):

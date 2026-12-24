@@ -47,7 +47,8 @@ Keep the chat and its preview page selected while filling. Hermes binds each
 operation to that window and page, and refuses if the target changes or navigates.
 Vault requests are live-only and are not replayed after a reconnect. A failed
 preview fill never switches to a different browser. Filling does not submit
-the login form.
+the login form. The Desktop preview browser refuses to fill a login on a
+subdomain of its saved site; use the managed browser for that page.
 
 ## Two-factor codes
 

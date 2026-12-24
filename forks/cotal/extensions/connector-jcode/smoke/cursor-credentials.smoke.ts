@@ -34,8 +34,20 @@ try {
   for (const dir of [home, ...Object.values(sources)]) mkdirSync(dir, { mode: 0o700 });
   const entries = jcodeCredentialMirrorInventory(home, sources).filter(entry => entry.destinationRelative.endsWith("state.vscdb"));
   check("all six Cursor path variants are exercised", entries.length, 6);
+  // Probe this temp root because a macOS volume can still be case-sensitive.
+  const caseProbe = join(root, "CaseProbe");
+  writeFileSync(caseProbe, "", { flag: "wx", mode: 0o600 });
+  const caseInsensitive = existsSync(join(root, "caseprobe"));
+  rmSync(caseProbe);
+  const seenSources = new Set<string>();
+  const distinctEntries = entries.filter(entry => {
+    const sourceKey = caseInsensitive ? entry.source.toLowerCase() : entry.source;
+    if (seenSources.has(sourceKey)) return false;
+    seenSources.add(sourceKey);
+    return true;
+  });
   const before = new Map<string, ReturnType<typeof snapshot>>();
-  for (const entry of entries) {
+  for (const entry of distinctEntries) {
     mkdirSync(dirname(entry.source), { recursive: true, mode: 0o700 });
     writeFileSync(entry.source, "", { flag: "wx", mode: 0o600 });
     const db = new DatabaseSync(entry.source);
@@ -48,10 +60,10 @@ try {
     before.set(entry.source, snapshot(entry.source));
   }
   mirrorJcodeCredentials(home, sources);
-  console.log(`CURSOR MIRROR BYTES: ${JSON.stringify({ files: entries.length,
-    source: entries.map(entry => statSync(entry.source).size),
-    mirrored: entries.map(entry => statSync(join(home, entry.destinationRelative)).size) })}`);
-  for (const [index, entry] of entries.entries()) {
+  console.log(`CURSOR MIRROR BYTES: ${JSON.stringify({ files: distinctEntries.length,
+    source: distinctEntries.map(entry => statSync(entry.source).size),
+    mirrored: distinctEntries.map(entry => statSync(join(home, entry.destinationRelative)).size) })}`);
+  for (const [index, entry] of distinctEntries.entries()) {
     const destination = join(home, entry.destinationRelative);
     const copied = rows(destination);
     check(`path ${index}: native auth values preserved`, copied.filter(row => expected.some(auth => auth.key === row.key)), expected);
@@ -60,7 +72,7 @@ try {
     check(`path ${index}: source conserved`, snapshot(entry.source), before.get(entry.source));
     check(`path ${index}: private independent file`, (statSync(destination).mode & 0o777) === 0o600 && statSync(destination).ino !== statSync(entry.source).ino, true);
   }
-  const entry = entries[0]!;
+  const entry = distinctEntries[0]!;
   const destination = join(home, entry.destinationRelative);
   const writer = new DatabaseSync(entry.source);
   try {
@@ -78,8 +90,8 @@ try {
   rmSync(entry.source);
   mirrorJcodeCredentials(home, sources);
   check("removed source removes its exact old mirror", existsSync(destination), false);
-  check("removal preserves other Cursor mirrors", entries.slice(1).every(other => existsSync(join(home, other.destinationRelative))), true);
+  check("removal preserves other Cursor mirrors", distinctEntries.slice(1).every(other => existsSync(join(home, other.destinationRelative))), true);
+  assert.equal(checked, 6 + distinctEntries.length * 5);
 } finally { rmSync(root, { recursive: true, force: true }); }
-assert.equal(checked, 36);
 console.log(`CURSOR CREDENTIALS: ${checked - failed}/${checked} passed`);
 process.exitCode = failed ? 1 : 0;

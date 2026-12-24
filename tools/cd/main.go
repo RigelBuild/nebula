@@ -14,9 +14,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
-var errUsage = errors.New("usage: cd <plan|manifest|guard|publish|publish-release|release-files|check-asset> [flags]")
+var errUsage = errors.New("usage: cd <plan|manifest|guard|publish|publish-release|release-files|check-asset|wait-releases> [flags]")
 
 func main() {
 	// The process root context: main is the one place a root context is created.
@@ -114,6 +115,19 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			maxAttempts: *attempts,
 		}
 		return publisher.publish(ctx, *repository, *tag, *commit, *title, string(notes), assets)
+	case "wait-releases":
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errUsage
+		}
+		refs, err := manifestReleases(*repo)
+		if err != nil {
+			return err
+		}
+		waiter := releaseWaiter{client: http.DefaultClient, apiURL: githubAPIURL, token: os.Getenv("GH_TOKEN"), now: time.Now, sleep: sleepWithContext, log: stderr}
+		return waiter.wait(ctx, refs)
 	case "release-files":
 		manifest := flags.String("manifest", manifestFile, "release manifest")
 		assets := flags.String("assets", "", "directory holding the assets")

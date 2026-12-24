@@ -127,8 +127,8 @@ the slot needs no separate step.
 
 ## Manager maintenance [#manager-maintenance]
 
-`cotal manager`, also `cotal mgr`, shows its two scoped operations. The group and its operations
-support `--json` and `--plain` through the shared reports. Neither operation installs connectors
+`cotal manager`, also `cotal mgr`, shows its three scoped operations. The group and its operations
+support `--json` and `--plain` through the shared reports. None of these operations installs connectors
 or starts a manager.
 
 `manager seats` lists retained local PTY custody records. `--drain --dry-run` reads the census
@@ -138,6 +138,13 @@ the native pass runs, not a frozen list from the review. Each native reap rechec
 creation identity. Live children stay. An unresolved preflight blocks draining; a partial read
 returns exit 4. An unconfirmed effect during a submitted drain returns exit 3 and keeps confirmed
 removals in the result. Raw native diagnostic bodies are omitted.
+
+`manager export-records` writes missing local seat records from the running manager's preservation
+inventory, replacing records for a different lifecycle. It briefly fences new lifecycle work and
+stops no seats. An abort failure means the manager may still be fenced; the error names the attempt.
+If one seat fails the manager's preservation checks, the whole export writes nothing. Common
+causes include a persona file edited since launch, unresolved launch options, a once or delegated
+seat, or credentials readable by group. Do not stop or restart a manager that may still be fenced.
 
 `manager reconcile` uses the existing guarded issuance-gate repair from the owning local mesh
 root. It resolves the registered broker without an alternate-target fallback and preserves its
@@ -263,6 +270,7 @@ cotal manager install [--dry-run] [--space <s>]
 cotal manager uninstall [--yes|--dry-run] [--space <s>]
 cotal manager reconcile ...
 cotal manager seats [--drain]
+cotal manager export-records [--space <s>] [--server <url>] [--instance <id>] [--json|--plain]
 ```
 
 The manager starts and keeps your agents running. `cotal up` starts one with the rest of the stack;

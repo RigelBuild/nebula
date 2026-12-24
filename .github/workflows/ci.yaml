@@ -15,7 +15,6 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     environment: ci
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -181,7 +180,6 @@ jobs:
       github.event.pull_request.head.repo.full_name != github.repository
     environment: external
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -250,7 +248,6 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: main
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:

@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"go.woodpecker-ci.org/autoscaler/engine/types"
+	"go.woodpecker-ci.org/woodpecker/v3/pipeline"
 	"go.woodpecker-ci.org/woodpecker/v3/woodpecker-go/woodpecker"
 )
 
@@ -130,6 +131,51 @@ func Test_routeTaskToBucket_extraLabels(t *testing.T) {
 	assert.Equal(t, 0, routeTaskToBucket(woodpecker.Task{
 		Labels: map[string]string{"platform": "linux/amd64", "region": "eu-west"},
 	}, buckets))
+}
+
+func Test_routeTaskToBucket_orgAgentsOnly(t *testing.T) {
+	orgBuckets := func(orgID string) []agentBucket {
+		return []agentBucket{{
+			Capability: dockerAmd64Cap,
+			Labels: poolScope{
+				enforcedLabels: map[string]string{pipeline.LabelFilterOrg: orgID},
+			}.agentLabelsFor(dockerAmd64Cap, nil),
+		}}
+	}
+	orgOnly := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: "linux/amd64",
+		pipeline.LabelOrgAgentsOnly:  "true",
+	})}
+	emptyOrg := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: "linux/amd64",
+		pipeline.LabelOrgAgentsOnly:  "true",
+		pipeline.LabelFilterOrg:      "",
+	})}
+	regular := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: "linux/amd64",
+	})}
+
+	assert.Equal(t, -1, routeTaskToBucket(orgOnly, instanceAdminBuckets(dockerAmd64Cap)), "global wildcard")
+	assert.Equal(t, 0, routeTaskToBucket(orgOnly, orgBuckets("123")), "exact org")
+	assert.Equal(t, -1, routeTaskToBucket(orgOnly, orgBuckets("456")), "different org")
+	assert.Equal(t, -1, routeTaskToBucket(emptyOrg, orgBuckets("")), "empty org never matches")
+	assert.Equal(t, 0, routeTaskToBucket(regular, instanceAdminBuckets(dockerAmd64Cap)), "regular task")
+}
+
+// With PoolPlatform empty the pool-eligibility filter is skipped, so bucket
+// routing alone must keep a global pool from scaling for org-only tasks.
+func Test_planScaling_orgAgentsOnlyWithEmptyPoolPlatform(t *testing.T) {
+	a := netTestAutoscaler(nil, "", nil)
+	regular := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: "linux/amd64",
+	})}
+	orgOnly := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: "linux/amd64",
+		pipeline.LabelOrgAgentsOnly:  "true",
+	})}
+
+	assert.Equal(t, 1, pendingDelta(t, a, []woodpecker.Task{regular}, nil), "regular task scales")
+	assert.Zero(t, pendingDelta(t, a, []woodpecker.Task{orgOnly}, nil), "org-only task does not scale")
 }
 
 func Test_computeBucketStates_runningAttributedByAgentID(t *testing.T) {

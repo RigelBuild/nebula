@@ -29,13 +29,15 @@ import {
   rejectionText,
 } from "@cotal-ai/core";
 import {
-  assertManagerName, authDir, canonicalLocalProcessPath, canonicalRoot, claimServicePid, consumeManagerShutdownIntent, findCotalRoot, getSpaceAuth, hasUserAuthState, isWorkspaceTargetError, listenForLocalStop, loadManagerInstanceIdentity, loadSpaceAccountAuth, parsePositiveIntegerFlag, parseSeatCapFlag, publishManagerSpareCapability, readManagerName, readManagerSeatCap, reclaimDeadPreUpgradeRecord, recordManagerName, recordManagerSeatCap, removePidPair, resolveMeshTarget, soleSpaceOf, userAuthStateDir, workspaceSecretStore, writePidPair,
+  assertManagerName, authDir, canonicalLocalProcessPath, canonicalRoot, claimServicePid, consumeManagerShutdownIntent, findCotalRoot, getSpaceAuth, hasUserAuthState, isWorkspaceTargetError, listenForLocalStop, loadManagerInstanceIdentity, loadSpaceAccountAuth, parsePositiveIntegerFlag, parseSeatCapFlag, publishManagerSpareCapability, readManagerName, readManagerSeatCap, reclaimDeadPreUpgradeRecord, recordManagerName, recordManagerSeatCap, removePidPair, resolveControlTarget, resolveMeshTarget, soleSpaceOf, userAuthStateDir, workspaceSecretStore, writePidPair,
   c, MANAGER_DELIVERY_AWARE_MARKER, MANAGER_PIDFILE, stderrLines, UNTRUSTED_CERTIFICATE, untilInputEnds,
   brokerAddressForDisplay, brokerUrlCredentialRefusal, brokerUrlHasUserinfo, CommandFailure, exitCode, inputDisabledByFlag, isCommandFailure, jsonFlag, plainFlag, presentationOf, renderReport, resolveNativeServiceTarget, writeResult, type Report,
   refreshRegistrationPolicy, publishServiceStartup, serviceStartupPath, publishServiceStopReceipt, publishServedContract, protectedCredentialReference, readLocalRecordSource, type NativeServiceStopRequest,
   ConfirmationRequired, findMesh, folderSpace, folderSpaceHeld, getCurrent, targetErrorCode, targetErrorSpace, workspaceErrorParts, type MeshEntry, type MeshTargetError, type SeatCap,
   deprecatedDaemonEntry, DEPRECATED_MANAGER_ENTRY,
 } from "@cotal-ai/workspace";
+import { askManager } from "@cotal-ai/workspace/control";
+import type { SeatRecord } from "./resume.js";
 import { Manager } from "./manager.js";
 import { acceptManagerServiceStop, armManagerServiceObserver, bindManagerServiceIdentity, managerServiceChild, managerServiceStopRequested, type ManagerServiceChild } from "./service-child.js";
 import { MANAGER_ENDPOINT } from "./manager-service-contract.js";
@@ -45,6 +47,7 @@ import { GateReconcileRefused, reconcileEndpointGate } from "./reconcile-gate.js
 import { endpointDeregisterAction } from "./operator-deregister.js";
 import { loadRoster } from "./roster.js";
 import { loadLaunchSpec, materializePersona, launchAgentToStartOpts } from "./launch.js";
+import { exportSeatRecords, type SeatRecordExportResult } from "./seat-record-export.js";
 import { type RuntimeMode } from "./runtime/index.js";
 import { custodyRoot } from "./runtime/custodial-pty.js";
 import { drainSeats } from "@cotal-ai/seat";
@@ -872,11 +875,11 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   await new Promise<void>(() => {});
 }
 
-function validateMaintenanceArguments(args: ParsedArgs, mode: "reconcile" | "seats"): void {
+function validateMaintenanceArguments(args: ParsedArgs, mode: "reconcile" | "seats" | "export-records"): void {
   presentationOf(args.values);
   if (args.positionals.length) throw new CommandFailure("refused", "USAGE_INVALID", `manager ${mode} takes named options, not additional positional targets`);
   if (mode === "seats" && !args.values.drain && (args.values.yes !== undefined || args.values["dry-run"] !== undefined)) throw new CommandFailure("refused", "USAGE_INVALID", "manager seats --yes and --dry-run require --drain");
-  for (const key of mode === "reconcile" ? ["endpoint", "instance"] : []) {
+  for (const key of mode === "reconcile" || mode === "export-records" ? ["endpoint", "instance"] : []) {
     const value = args.values[key];
     if (value !== undefined && (typeof value !== "string" || !value || value.length > 200 || token(value) !== value)) throw new CommandFailure("refused", "USAGE_INVALID", `--${key} needs one full native token; prefixes and normalized replacements are not used`);
   }
@@ -981,6 +984,62 @@ async function runSeats(args: ParsedArgs): Promise<void> {
   catch { throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the native seat drain did not return its complete census; effects were not retried", { target, remedy: "re-read the local seat census before another drain" }); }
   const incomplete = entries.some((entry) => entry.state === "refused"), changed = entries.filter((entry) => entry.state === "drained").map((entry) => ({ kind: "seat-record-drained", id: entry.id }));
   writeResult(presentation, { command: "manager", target, result: { kind: "manager-seat-drain", entries, preview: false, drainSubmitted: true }, ...(incomplete ? { completeness: "partial" as const, failure: new CommandFailure("unknown", "OPERATION_UNKNOWN", "some native drains did not confirm completion; confirmed removals are retained, but an unresolved custodian effect was not treated as unchanged", { target, changed, remedy: "re-read the full seat IDs; no drain was retried" }) } : { noOp: changed.length === 0 }) }, view);
+}
+
+async function runSeatRecordExport(args: ParsedArgs): Promise<void> {
+  validateMaintenanceArguments(args, "export-records");
+  const v = args.values as Values;
+  const root = findCotalRoot(), space = spaceFor(v, root);
+  const selected = resolveNativeServiceTarget(root, space, v.server);
+  const instanceId = loadManagerInstanceIdentity(selected.root, selected.space)?.instanceId;
+  if (!instanceId || instanceId.length > 200 || token(instanceId) !== instanceId)
+    throw new CommandFailure("refused", "TARGET_NOT_FOUND", "no full persisted manager instance resolves this record-export target", { target: { root, space } });
+  if (v.instance !== undefined && v.instance !== instanceId)
+    throw new CommandFailure("refused", "CONFLICT", "--instance must match this root's persisted manager instance", { target: { root, space, instanceId } });
+  const target = { root: selected.root, space: selected.space, instanceId };
+  const attemptId = newIdentity().id;
+  const control = await resolveControlTarget({ space: selected.space, server: selected.server }, "control-caller-admin", instanceId, { onRefusal: "throw" });
+  if (control.mode !== "auth") throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "seat record export requires an auth-mode mesh", { target });
+  const client = { versionSkew: (detail: string) => detail, roster: async () => [] };
+  console.error(`seat record export attempt ${attemptId}`);
+  let signalled = false;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    signalled = true;
+    console.error(`${signal} received; releasing the manager fence for attempt ${attemptId} first`);
+  };
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  for (const signal of signals) process.on(signal, onSignal);
+  let result: SeatRecordExportResult;
+  try {
+    result = await exportSeatRecords({
+    root: selected.root,
+    space: selected.space,
+    instanceId,
+    attemptId,
+    prepare: async (id) => {
+      const reply = await askManager(client, control.space, control.server, "preparePreservation", { attemptId: id }, control.auth, "any", 60_000, { instanceId });
+      const data = reply.data as { inventory?: { space: string; agents: SeatRecord["agent"][] } } | undefined;
+      return { ok: reply.ok, ...(data?.inventory ? { inventory: data.inventory } : {}), ...(reply.error ? { error: reply.error } : {}) };
+    },
+    abort: async (id) => {
+      const renewed = await resolveControlTarget({ space: selected.space, server: selected.server }, "control-caller-admin", instanceId, { onRefusal: "throw" });
+      const reply = await askManager(client, renewed.space, renewed.server, "abortPreservation", { attemptId: id }, renewed.auth, "any", 30_000, { instanceId });
+      if (!reply.ok && !reply.answered) throw new Error(reply.error ?? "the manager did not answer the preservation abort");
+      return { ok: reply.ok, ...(reply.error ? { error: reply.error } : {}) };
+    },
+    log: (message) => console.error(message),
+    });
+  } finally {
+    for (const signal of signals) process.off(signal, onSignal);
+  }
+  const errors = [result.prepareError, result.abortError ? `preservation abort failed for attempt ${attemptId}; the manager may still be fenced; do not stop or restart the manager while it is fenced: ${result.abortError}` : undefined, signalled ? `export interrupted; attempt ${attemptId} has settled` : undefined, ...(result.failed.length ? [`record writes failed for ${result.failed.join(", ")}`] : [])].filter((error): error is string => error !== undefined);
+  const output = { kind: "manager-seat-record-export", attemptId, written: result.written, skipped: result.skipped, failed: result.failed, prepareError: result.prepareError ?? null, abortError: result.abortError ?? null };
+  if (errors.length) {
+    for (const error of errors) console.error(error);
+    writeResult(presentationOf(args.values), { command: "manager", target, result: output, failure: new CommandFailure("failed", "OPERATION_FAILED", errors.join("; "), { target }) }, (): Report => ({ sections: [{ title: "Seat record export failed", blocks: [{ kind: "fields", rows: [["Attempt", attemptId], ["Written", result.written.join(", ") || "none"], ["Skipped", result.skipped.join(", ") || "none"], ["Failed", result.failed.join(", ") || "none"], ["Error", errors.join("; ")]] }] }] }));
+    process.exit(exitCode("failed", "OPERATION_FAILED"));
+  }
+  writeResult(presentationOf(args.values), { command: "manager", target, result: output, noOp: result.written.length === 0 }, (): Report => ({ sections: [{ title: "Seat records exported", blocks: [{ kind: "fields", rows: [["Attempt", attemptId], ["Written", result.written.join(", ") || "none"], ["Skipped", result.skipped.join(", ") || "none"]] }] }] }));
 }
 
 /** A failure on one line: its code, message, the error it wraps and its remedy; another error's native
@@ -1130,11 +1189,26 @@ const managerCommands: Command[] = [
     validate: (args) => validateMaintenanceArguments(args, "seats"),
     run: runSeats,
   },
+  {
+    kind: "command",
+    name: "export-records",
+    group: "Manager",
+    outputs: ["json", "plain"],
+    prepareMeshTarget: false,
+    summary: "backfill missing local seat records from the pinned manager's preservation inventory without stopping seats",
+    flags: [jsonFlag, plainFlag,
+      { name: "space", type: "string", value: "<s>", description: "space served by the manager (default: this folder's auth space)" },
+      { name: "server", type: "string", value: "<url>", description: "registered broker URL (default: the local mesh)" },
+      { name: "instance", type: "string", value: "<id>", description: "full manager instance ID (default: this root's persisted manager instance)" },
+    ],
+    run: runSeatRecordExport,
+  },
 ];
 
 const maintenance = [
   { name: "reconcile", source: "reconcile-gate", summary: "repair an owned manager issuance gate from its mesh root", examples: [{ command: "cotal manager reconcile --dry-run", note: "show whether its issuance gate needs repair" }, { command: "cotal manager reconcile --yes", note: "repair it" }] },
   { name: "seats", source: "seats", summary: "inspect retained local seats; --drain removes only childless records", examples: [{ command: "cotal manager seats", note: "list the seats an earlier manager left" }, { command: "cotal manager seats --drain --dry-run", note: "preview draining the finished seats" }] },
+  { name: "export-records", source: "export-records", summary: "backfill missing local seat records from the manager's preservation inventory", examples: [{ command: "cotal manager export-records", note: "write missing records without stopping seats" }] },
 ].map((mode) => {
   const source = managerCommands.find((command) => command.name === mode.source);
   if (!source) throw new Error(`manager command ${mode.source} is not registered`);
@@ -1180,14 +1254,14 @@ const managerGroup: Command = {
   aliases: ["mgr"],
   group: "Services",
   summary: "start, stop and check the manager that runs your agents",
-  usage: "cotal manager [start | stop | restart | status | logs | install | uninstall | reconcile | seats] [options]",
+  usage: "cotal manager [start | stop | restart | status | logs | install | uninstall | reconcile | seats | export-records] [options]",
   examples: [{ command: "cotal manager start", note: "start the manager that runs your agents" }, { command: "cotal manager status", note: "check whether it runs" }, { command: "cotal manager logs --follow", note: "follow what it logs" }],
-  positionals: "[start | stop | restart | status | logs | install | uninstall | reconcile | seats]",
+  positionals: "[start | stop | restart | status | logs | install | uninstall | reconcile | seats | export-records]",
   outputs: ["json", "plain"],
   flags: [...maintenanceFlags.values()],
   subcommands: [
     ...lifecycle.map((mode) => ({ name: mode.name, summary: mode.summary, usage: mode.usage, examples: mode.examples, flagNames: ["json", "plain"], outputs: mode.name === "logs" ? ["json", "ndjson", "plain"] as const : ["json", "plain"] as const })),
-    ...maintenance.map((mode) => ({ name: mode.name, summary: mode.summary, examples: mode.examples, flagNames: mode.command.flags?.map((flag) => flag.name), outputs: mode.command.outputs, usage: mode.name === "seats" ? "cotal manager seats [--drain [--yes|--dry-run]] [--json|--plain]" : "cotal manager reconcile [--space <space>] [--server <url>] [--instance <id>] [--yes|--dry-run] [--json|--plain]" })),
+    ...maintenance.map((mode) => ({ name: mode.name, summary: mode.summary, examples: mode.examples, flagNames: mode.command.flags?.map((flag) => flag.name), outputs: mode.command.outputs, usage: mode.name === "seats" ? "cotal manager seats [--drain [--yes|--dry-run]] [--json|--plain]" : mode.name === "export-records" ? "cotal manager export-records [--space <space>] [--server <url>] [--instance <id>] [--json|--plain]" : "cotal manager reconcile [--space <space>] [--server <url>] [--instance <id>] [--yes|--dry-run] [--json|--plain]" })),
   ],
   reads: true,
   prepareMeshTarget: false,
@@ -1207,4 +1281,4 @@ const daemonManager = managerCommands.find((command) => command.name === "__daem
 /** The manager's daemon entry, kept for the units, scripts and containers that run it: hidden, with
  *  its parser and foreground run unchanged, and a warning naming `cotal manager start` each run. */
 const supervise: Command = { ...deprecatedDaemonEntry(DEPRECATED_MANAGER_ENTRY, daemonManager), hidden: true };
-registry.register(...managerCommands.map((command) => command.name === "seats" || command.name === "reconcile-gate" ? { ...command, hidden: true } : command), supervise, managerGroup, endpointDeregisterAction);
+registry.register(...managerCommands.map((command) => command.name === "seats" || command.name === "reconcile-gate" || command.name === "export-records" ? { ...command, hidden: true } : command), supervise, managerGroup, endpointDeregisterAction);

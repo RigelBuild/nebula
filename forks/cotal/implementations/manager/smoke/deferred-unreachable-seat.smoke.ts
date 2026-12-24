@@ -51,7 +51,7 @@ import { requestDeliveryAdminZeroMemberships } from "./_fake-delivery-admin.js";
 let passed = 0;
 let failed = 0;
 /** Intent, not a measurement: one per check below. A shortfall means a cell stopped running. */
-const EXPECTED_CHECKS = 23;
+const EXPECTED_CHECKS = 24;
 function check(label: string, cond: boolean, extra?: unknown): void {
   console.log(`${cond ? "✓" : "✗"} ${label}${cond ? "" : ` — ${JSON.stringify(extra) ?? ""}`}`);
   if (cond) passed++;
@@ -316,6 +316,10 @@ try {
   type Retire = (a: { name: string }, ...rest: unknown[]) => Promise<void>;
   const R = mgr as unknown as { driveStaticRetirement: Retire };
   const retire = R.driveStaticRetirement.bind(mgr);
+  R.driveStaticRetirement = async () => { throw new Error("smoke terminal failure"); };
+  const failedAttestation = await attestGone({ name: "plain", attestGone: "confirmed gone" });
+  R.driveStaticRetirement = retire;
+  check("attest-gone: a failed terminal reports failure rather than retirement", !failedAttestation.ok && failedAttestation.message.includes("did not complete") && (await readSlot("plain"))?.phase === "active", failedAttestation);
   let release: () => void = () => {};
   const held = new Promise<void>((r) => { release = r; });
   let entered: () => void = () => {};

@@ -545,6 +545,7 @@ valid, the manager cannot prove the seat is gone and does not terminalize the sl
 the next boot. `status` reports the count as `staticReconciliation.deferredSeats`; each item has
 `deferUntil`. If expiry cannot be read, `deferUntil` is absent and `lastError` reports the failure.
 The seat does not terminalize automatically in that case.
+An unadopted seat whose exit is unproved also has no `deferUntil` and never terminalizes on its own; its credential renewal has stopped. If it is still running, fix the adoption error and restart the manager before its credential expires; otherwise confirm its processes are gone before attesting them gone.
 
 A plain stop of a deferred seat changes nothing. If you have confirmed that its processes are
 gone, use `cotal stop <name> --attest-gone <reason>` to terminalize it now. The one-line reason is

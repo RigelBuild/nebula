@@ -133,7 +133,7 @@ try {
   runnerNc = await connect({ servers, ...standaloneConnectOpts({ creds: runnerCreds, tls: false }), maxReconnectAttempts: 0 });
   // The successor registers the same manager instance at the next epoch.
   let epoch = 0;
-  const call = (command: string, args: Record<string, unknown>, opts: { id?: string; target?: { actor: string; lifecycleUid: string } }) =>
+  const call = (command: string, args: Record<string, unknown> | undefined, opts: { id?: string; target?: { actor: string; lifecycleUid: string } }) =>
     epCall(runnerNc!, space, { mode: "one" }, {
       endpoint: MANAGER_ENDPOINT, command, contract: MANAGER_CONTRACTS[command], caller: runner, args,
       ...(opts.id !== undefined ? { id: opts.id } : {}),
@@ -204,7 +204,7 @@ try {
   const slotSurvives = (name: string, uid: string) => slotsAfter.some(({ row }) => row.alias === name && row.lifecycleUid === uid && row.phase === "active");
   const samePane = (pane: string | undefined, pid: number) => { const current = panes().get(pane ?? ""); return current !== undefined && current.pid === pid && !current.dead && alive(pid); };
   check("the refused seat stays live with its slot, record and credentials", failuresHandled && samePane(refusedPane, refusedPid) && slotSurvives("refused", refused.uid) && readSeatRecord(root, space, "refused")?.agent.identity.lifecycleUid === refused.uid && existsSync(refusedCreds), successor.stderr().slice(-3000));
-  const status = await call("status", {}, {});
+  const status = await call("status", undefined, {});
   const statusText = JSON.stringify(status);
   check("refused seats appear as deferred in status", ["refused", "a-read-failure"].every((alias) => new RegExp(`"alias":"${alias}"[^}]*"disposition":"deferred"`).test(statusText)), status);
   const plainStop = await call("inspect", { name: "refused" }, {});

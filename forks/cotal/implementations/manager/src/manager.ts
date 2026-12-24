@@ -401,7 +401,7 @@ const DEFERRED_SEAT_REMEDY =
 /** The remedy when the expiry cannot be read: the seat never terminalizes on its own. */
 const UNREADABLE_EXPIRY_REMEDY =
   "the seat is unreachable and its credential expiry is unreadable (see lastError); it will not terminalize on its own, so confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
-const UNADOPTED_SEAT_REMEDY = "the seat was not adopted and its exit is not proved; confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
+const UNADOPTED_SEAT_REMEDY = "the seat was not adopted and its exit is not proved; credential renewal has stopped. If the seat is still running, fix the adoption error and restart the manager before its credential expires; otherwise confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
 
 type StaticReconcileItem = ManagerStaticReconciliationFailure & {
   owner: string;
@@ -9435,7 +9435,7 @@ export class Manager {
     item.unadoptedSeat = undefined;
     item.attestedGone = reason;
     console.error(`static reconcile attested-gone alias=${name} uid=${item.lifecycleUid} by=${caller}: ${reason}`);
-    if (!(await attempt)) return { ok: false, error: `the terminal for "${name}" at uid ${item.lifecycleUid} did not complete: ${item.lastError ?? item.disposition}` };
+    if (!(await attempt).succeeded) return { ok: false, error: `the terminal for "${name}" at uid ${item.lifecycleUid} did not complete: ${item.lastError ?? item.disposition}` };
     return { ok: true, data: { name, lifecycleUid: item.lifecycleUid, phase: "retired", attestedGone: reason } };
   }
 
@@ -11220,6 +11220,8 @@ export class Manager {
     if (key === undefined) throw new EpEnvelopeError("not-found", `no pending turn "${goalId}" on this manager`);
     const p = this.pendingTurns.get(key);
     if (!p) return this.settledTurnAnswer(key, goalId);
+    if (this.turnExecutorEpoch(p.seat.name, p.seat.owner, p.seat.actor, p.seat.uid) === null)
+      throw new EpEnvelopeError("unavailable", `the seat for turn "${goalId}" is not currently managed; retry after adoption`);
     await this.claimTurnHold(p);
     const epoch = this.serviceServe?.grant.epoch ?? 0;
     await this.assertGoalWriterEpochCurrent(epoch);
@@ -11310,6 +11312,8 @@ export class Manager {
     if (!p) return this.settledTurnAnswer(key, goalId);
     if (!p.once)
       throw new EpEnvelopeError("failed-precondition", `turn "${goalId}" is a run's turn; turn-unconfirmed reports only a once task, and a run's turn is offered again`);
+    if (this.turnExecutorEpoch(p.seat.name, p.seat.owner, p.seat.actor, p.seat.uid) === null)
+      throw new EpEnvelopeError("unavailable", `the seat for turn "${goalId}" is not currently managed; retry after adoption`);
     await this.claimTurnHold(p);
     const epoch = this.serviceServe?.grant.epoch ?? 0;
     await this.assertGoalWriterEpochCurrent(epoch);

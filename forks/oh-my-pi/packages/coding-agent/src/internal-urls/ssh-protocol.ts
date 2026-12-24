@@ -398,17 +398,19 @@ export class SshProtocolHandler implements ProtocolHandler {
 	async write(url: InternalUrl, content: string, context?: WriteContext): Promise<void> {
 		const target = await resolveTarget(url, context?.cwd);
 		const remotePath = await remotePathFromUrl(url, target, context?.signal);
-		if (context?.refuseEmptyOverwrite === true && content === "") {
-			const kind = await statRemotePath(target, remotePath, { signal: context.signal });
-			if (kind === "file") {
-				const existing = await readRemoteFile(target, remotePath, { maxBytes: 1, signal: context.signal });
-				if (existing.bytes.length > 0) {
-					throw new Error(
-						`Cannot write '${url.href}': the file is not empty. Use the read tool to inspect it, or set overwrite to true.`,
-					);
-				}
+		try {
+			await writeRemoteFile(target, remotePath, new TextEncoder().encode(content), {
+				signal: context?.signal,
+				...(context?.refuseEmptyOverwrite === true && content === "" ? { refuseNonEmpty: true } : {}),
+			});
+		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "ENOTEMPTY") {
+				throw new Error(
+					`Cannot write '${url.href}': the file is not empty. Use the read tool to inspect it, or set overwrite to true.`,
+					{ cause: error },
+				);
 			}
+			throw error;
 		}
-		await writeRemoteFile(target, remotePath, new TextEncoder().encode(content), { signal: context?.signal });
 	}
 }

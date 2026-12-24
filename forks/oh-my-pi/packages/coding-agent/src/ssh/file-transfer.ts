@@ -67,6 +67,8 @@ export interface RemoteFileReadResult {
 export interface RemoteFileWriteOptions {
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	/** Refuse existing non-empty regular files before reading stdin. */
+	refuseNonEmpty?: boolean;
 }
 
 /** Resolve the remote account's HOME without shell-expanding any caller-supplied path. */
@@ -94,6 +96,8 @@ export async function remoteHomeDirectory(
 
 /** Remote exit status `readRemoteFile` reserves for "nothing at the path" (sysexits `EX_NOINPUT`). */
 const REMOTE_MISSING_EXIT = 66;
+/** Remote exit status `writeRemoteFile` reserves for a non-empty destination. */
+const REMOTE_NONEMPTY_EXIT = 73;
 
 /**
  * Read a remote file's raw bytes. Fetches `maxBytes + 1` so the caller can
@@ -154,8 +158,8 @@ export async function readRemoteFile(
  *    is committed with an atomic rename, which REPLACES a symlink with a regular
  *    file rather than writing through it (resolving the link target is not
  *    portable across the macOS/Linux hosts this stack supports).
- * Throws `ptree.NonZeroExitError` when the remote path is unwritable or the host
- * is unreachable.
+ * Throws `ENOTEMPTY` when `refuseNonEmpty` finds a non-empty regular file, or
+ * `ptree.NonZeroExitError` when the remote path is unwritable or unreachable.
  */
 export async function writeRemoteFile(
 	target: SSHConnectionTarget,
@@ -179,7 +183,9 @@ export async function writeRemoteFile(
 	// may clear); an existing special file (FIFO/socket/device) is refused;
 	// anything else (a new path or a symlink to a non-directory) uses temp+rename,
 	// replacing such a symlink rather than writing through it.
+	const refuseNonEmpty = opts.refuseNonEmpty === true;
 	const command =
+		(refuseNonEmpty ? `if [ -f ${dest} ] && [ -s ${dest} ]; then exit ${REMOTE_NONEMPTY_EXIT}; fi; ` : "") +
 		`t=${tmp}; trap 'rm -f -- "$t"' 0; ` +
 		`mkdir -p -- "$(dirname "$t")" && ` +
 		`cat > "$t" && { ` +
@@ -193,7 +199,14 @@ export async function writeRemoteFile(
 		stdin: content,
 		signal: ptree.combineSignals(opts.signal, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
 	});
-	await child.exitedCleanly;
+	try {
+		await child.exitedCleanly;
+	} catch (error) {
+		if (refuseNonEmpty && error instanceof ptree.NonZeroExitError && error.exitCode === REMOTE_NONEMPTY_EXIT) {
+			throw Object.assign(new Error(error.message, { cause: error }), { code: "ENOTEMPTY" });
+		}
+		throw error;
+	}
 }
 
 /** Classification of a remote path, used by the read handler's directory dispatch. */

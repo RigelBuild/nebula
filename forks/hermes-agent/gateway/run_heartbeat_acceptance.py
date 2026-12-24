@@ -142,17 +142,6 @@ async def recover_stalled_heartbeat(runner, authority, session_id, route, state,
     from hermes_state_terminal import RESULT_PREFIX
 
     now = time.time()
-    if state and state.status == 'active' and not state.schedule and state.interval_seconds > 0:
-        age = now - (state.last_fired_at or state.created_at)
-        warned = getattr(runner, '_heartbeat_stale_warned', None)
-        if warned is None:
-            warned = runner._heartbeat_stale_warned = set()
-        if age > 3 * state.interval_seconds:
-            if route not in warned:
-                logger.warning('Heartbeat route %s is stale by %.0fs', route, age)
-                warned.add(route)
-        else:
-            warned.discard(route)
     if authority is None:
         return
     key = 'heartbeat:recovery:' + route

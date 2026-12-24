@@ -5,7 +5,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
+	"go.woodpecker-ci.org/autoscaler/engine/labelfilter"
 	"go.woodpecker-ci.org/autoscaler/engine/types"
+	"go.woodpecker-ci.org/woodpecker/v3/pipeline"
+	"go.woodpecker-ci.org/woodpecker/v3/woodpecker-go/woodpecker"
 )
 
 func Test_agentLabelsFor(t *testing.T) {
@@ -146,4 +149,40 @@ func Test_taskMatchesAgent(t *testing.T) {
 			"gpu": "true",
 		}, agent))
 	})
+}
+
+// Bucket routing (taskMatchesAgent) and static-agent netting
+// (labelfilter.matchFilter, reached through Filter.Satisfiable) each implement
+// the scheduler's org-only rule. Both must give the same verdict.
+func Test_taskMatchesAgent_orgAgentsOnlyParity(t *testing.T) {
+	tests := []struct {
+		name       string
+		agentOrgID int64
+		agentOrg   string
+		want       bool
+	}{
+		{name: "global wildcard agent", agentOrgID: -1, agentOrg: labelWildcard, want: false},
+		{name: "exact org agent", agentOrgID: 123, agentOrg: "123", want: true},
+		{name: "different org agent", agentOrgID: 456, agentOrg: "456", want: false},
+	}
+
+	task := woodpecker.Task{Labels: serverTaskLabels(map[string]string{
+		pipeline.LabelFilterPlatform: dockerAmd64Cap.Platform,
+		pipeline.LabelOrgAgentsOnly:  "true",
+	})}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bucketLabels := poolScope{
+				enforcedLabels: map[string]string{pipeline.LabelFilterOrg: tt.agentOrg},
+			}.agentLabelsFor(dockerAmd64Cap, nil)
+			filter := labelfilter.AgentFilter(&woodpecker.Agent{
+				OrgID:    tt.agentOrgID,
+				Platform: dockerAmd64Cap.Platform,
+			})
+
+			assert.Equal(t, tt.want, taskMatchesAgent(task.Labels, bucketLabels), "taskMatchesAgent")
+			assert.Equal(t, tt.want, filter.Satisfiable(task), "labelfilter")
+		})
+	}
 }

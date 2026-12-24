@@ -71,17 +71,27 @@ func agentLabelsFor(capability types.Capability, extraAgentLabels map[string]str
 // woodpecker server scheduler (server/scheduler/filter.go):
 //   - Every mandatory ("!"-prefixed) key must be present with the exact
 //     configured value; this is checked first.
-//   - Internal "woodpecker-ci.org/*" labels are ignored.
+//   - A task restricted to organization-owned agents only matches an agent
+//     advertising the task's exact, non-empty org-id; the wildcard of a global
+//     agent does not count.
+//   - Other internal "woodpecker-ci.org/*" labels are ignored.
 //   - Empty workflow label values are ignored.
 //   - For every remaining workflow label, the agent must advertise the same
 //     key (a mandatory key counts too) with a matching value or the wildcard.
 //
 // Scope labels the server enforces (e.g. "org-id=*" for a global agent) are
 // already baked into the agent label set by poolScope.agentLabelsFor, so this
-// matcher stays scope-agnostic.
+// matcher needs no knowledge of the pool's scope.
 func taskMatchesAgent(taskLabels map[string]string, agent agentLabelSet) bool {
 	for key, required := range agent.Mandatory {
 		if v, ok := taskLabels[key]; !ok || v != required {
+			return false
+		}
+	}
+
+	if taskLabels[pipeline.LabelOrgAgentsOnly] == "true" {
+		orgID := taskLabels[pipeline.LabelFilterOrg]
+		if orgID == "" || agent.Labels[pipeline.LabelFilterOrg] != orgID {
 			return false
 		}
 	}

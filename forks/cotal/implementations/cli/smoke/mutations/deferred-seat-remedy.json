@@ -1,0 +1,26 @@
+{
+  "suite": ["implementations/cli/smoke/seat-locality-honesty.smoke.ts"],
+  "guard": "Deferred seat refusals preserve the manager remedy without inventing an expiry.",
+  "command": "pnpm smoke:seat-locality-honesty",
+  "completionMarker": "seat-locality-honesty:",
+  "proveWith": "node scripts/mutation-proof.mjs --config implementations/cli/smoke/mutations/deferred-seat-remedy.json",
+  "why": ["Pure status fixtures cover both a provided remedy and an absent remedy."],
+  "mutations": [
+    {
+      "name": "discard the manager remedy",
+      "file": "implementations/cli/src/commands/agents.ts",
+      "find": "...(\"remedy\" in failure && typeof failure.remedy === \"string\" ? { remedy: failure.remedy } : {})",
+      "replace": "...{}",
+      "expectRed": "an unadopted seat reports its remedy with a pinned attestation and no expiry claim",
+      "cell": "an unadopted seat reports its remedy with a pinned attestation and no expiry claim"
+    },
+    {
+      "name": "invent expiry when no remedy is supplied",
+      "file": "implementations/cli/src/commands/agents.ts",
+      "find": "`inspect manager status; if its processes are confirmed gone, run ${command}`",
+      "replace": "`it terminalizes after its credential expires; run ${command}`",
+      "expectRed": "a deferred seat without a remedy makes no expiry claim and pins attestation",
+      "cell": "a deferred seat without a remedy makes no expiry claim and pins attestation"
+    }
+  ]
+}

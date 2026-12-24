@@ -77,8 +77,9 @@ try {
   const inactive = await exportSeatRecords({ root, space, instanceId, attemptId: "attempt-inactive", prepare: async () => ({ ok: false, error: "prepare refused" }), abort: async () => ({ ok: false, error: "is not the active manager attempt" }) });
   check("inactive abort after failed prepare is not a fence failure", inactive.prepareError === "prepare refused" && inactive.abortError === undefined);
 
-  const abortFailure = await exportSeatRecords({ root, space, instanceId, attemptId: "attempt-abort-failure", prepare: async () => ({ ok: true, inventory: { space, agents: [] } }), abort: async () => ({ ok: false, error: "fenced" }) });
-  check("abort failure is reported", abortFailure.abortError === "fenced");
+  const failureLogs: string[] = [];
+  const abortFailure = await exportSeatRecords({ root, space, instanceId, attemptId: "attempt-abort-failure", prepare: async () => ({ ok: true, inventory: { space, agents: [] } }), abort: async () => ({ ok: false, error: "fenced" }), log: (message) => failureLogs.push(message) });
+  check("abort failure is reported", abortFailure.abortError === "fenced" && failureLogs.some((message) => message.includes("A fenced manager stops renewing seat credentials") && message.includes(`cotal invoke ep:manager abort-preservation --admin --on '${instanceId}' --space '${space}' --args '{"attemptId":"attempt-abort-failure"}'`)));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

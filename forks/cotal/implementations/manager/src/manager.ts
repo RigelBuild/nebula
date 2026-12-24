@@ -37,6 +37,7 @@ import {
   deprovisionAgent,
   fenceLifecycleAcl,
   DeprovisionError,
+  SeatExitedError,
   addDeprovisionAccounting,
   type DeprovisionResourceAccounting,
   isConcreteChannel,
@@ -400,12 +401,14 @@ const DEFERRED_SEAT_REMEDY =
 /** The remedy when the expiry cannot be read: the seat never terminalizes on its own. */
 const UNREADABLE_EXPIRY_REMEDY =
   "the seat is unreachable and its credential expiry is unreadable (see lastError); it will not terminalize on its own, so confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
+const UNADOPTED_SEAT_REMEDY = "the seat was not adopted and its exit is not proved; credential renewal has stopped. If the seat is still running, fix the adoption error and restart the manager before its credential expires; otherwise confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
 
 type StaticReconcileItem = ManagerStaticReconciliationFailure & {
   owner: string;
   timer?: NodeJS.Timeout;
   flight?: Promise<StaticReconcileAttempt>;
   retryFlight?: Promise<void>;
+  unadoptedSeat?: boolean;
   /** Set when a live despawn, not startup reconcile, created this item; its recovery deletes it. */
   liveOrigin?: boolean;
 };
@@ -4342,15 +4345,8 @@ export class Manager {
         const managed = this.agents.get(entry.name);
         if (managed) managed.suppressCleanup = false;
       }
-      // distsys/security CONDITIONAL @ 9e13648: the boot sweep DEFERRED every active
-      // slot while a resume was pending (it could not know which would be adopted). Now adoption
-      // is complete and `this.agents` is EXACTLY the adopted set, so re-sweep to terminalize any
-      // active slot the resume did NOT claim — a durable ACTIVE ORPHAN (crashed after slot->active
-      // before agents.set, then not in the resumed inventory). This runs while `resumeRequired` is
-      // still true, so no ordinary spawn can race it (beginLifecycle refuses non-resume ops), and
-      // it closes both the alias wedge AND the membership-gate gap (the orphan's principal enters
-      // retiredPrincipals, so a copied JWT is refused). Best-effort + loud: a sweep failure must
-      // not fail the finalize (the next non-resume boot re-drives it), but it is never swallowed.
+      // Reconcile unclaimed slots while resume still fences spawns, preserving unsupervised seats
+      // whose exit is unproved. A failure is logged and a later manager start can retry.
       if (this.auth && !this.userMode)
         await this.reconcileStaticLifecycles(true).catch((e) => console.error(`! post-resume static reconcile: ${rejectionText(e)} - no per-alias retry could be planned; a later manager start re-reads unfinished durable terminals`));
       this.resumeFinalized = true;
@@ -9425,6 +9421,8 @@ export class Manager {
     // The reason is logged verbatim, so a line break could forge a second log line.
     if (/[\r\n]/.test(reason)) return { ok: false, error: `the attest-gone reason for "${name}" must be one line` };
     const row = await this.readStaticReconcileSlot(name);
+    if (this.staticReconcileItems.get(key) !== item || item.disposition !== "deferred" || this.agents.get(name)?.lifecycleUid === item.lifecycleUid)
+      return { ok: false, error: `the deferred seat for "${name}" changed while checking its slot; nothing was attested` };
     if (row === undefined || row.lifecycleUid !== item.lifecycleUid || row.actor !== item.actor)
       return { ok: false, error: `the durable slot for "${name}" is no longer at uid ${item.lifecycleUid}; nothing was attested` };
     if (ownedBySibling(row, this.managerInstanceId))
@@ -9434,15 +9432,16 @@ export class Manager {
     // Record the attestation only when this call started the terminal, never on a refused or joined one.
     if (item.flight === undefined || item.flight === before)
       return { ok: false, error: `the terminal for "${name}" at uid ${item.lifecycleUid} did not start (${item.timer ? "a retry is scheduled" : item.disposition}); nothing was attested` };
+    item.unadoptedSeat = undefined;
     item.attestedGone = reason;
     console.error(`static reconcile attested-gone alias=${name} uid=${item.lifecycleUid} by=${caller}: ${reason}`);
-    if (!(await attempt)) return { ok: false, error: `the terminal for "${name}" at uid ${item.lifecycleUid} did not complete: ${item.lastError ?? item.disposition}` };
+    if (!(await attempt).succeeded) return { ok: false, error: `the terminal for "${name}" at uid ${item.lifecycleUid} did not complete: ${item.lastError ?? item.disposition}` };
     return { ok: true, data: { name, lifecycleUid: item.lifecycleUid, phase: "retired", attestedGone: reason } };
   }
 
   /** The one refusal a deferred seat answers with: its uid, when it lapses, and the remedy it carries. */
   private deferredSeatRefusal(item: StaticReconcileItem): string {
-    const until = item.deferUntil !== undefined ? `until ${item.deferUntil}` : `with an unreadable credential expiry (${item.lastError ?? "no error recorded"})`;
+    const until = item.unadoptedSeat ? "without proof that the seat exited" : item.deferUntil !== undefined ? `until ${item.deferUntil}` : `with an unreadable credential expiry (${item.lastError ?? "no error recorded"})`;
     // Name this instance in the command: an unpinned attest-gone may reach a sibling that holds no such seat.
     const remedy = (item.remedy ?? DEFERRED_SEAT_REMEDY).replace("cotal stop --name <alias> --attest-gone", `cotal stop --name ${item.alias} --on ${this.managerInstanceId} --attest-gone`);
     return `"${item.alias}" is a deferred unreachable seat on manager instance ${this.managerInstanceId} at uid ${item.lifecycleUid} ${until}; NEXT: ${remedy}`;
@@ -9707,7 +9706,7 @@ export class Manager {
    *  clear, so recovery is visible without becoming stale process-lifetime history. */
   private staticReconciliationStatus(): ManagerStaticReconciliationStatus {
     const failures = [...this.staticReconcileItems.values()]
-      .map(({ owner: _owner, timer: _timer, flight: _flight, retryFlight: _retryFlight, liveOrigin: _liveOrigin, ...item }) => ({ ...item }))
+      .map(({ owner: _owner, timer: _timer, flight: _flight, retryFlight: _retryFlight, liveOrigin: _liveOrigin, unadoptedSeat: _unadoptedSeat, ...item }) => ({ ...item }))
       .sort((a, b) => a.alias.localeCompare(b.alias));
     const state: ManagerStaticReconciliationStatus["state"] =
       this.staticReconcileLastSweep?.error !== undefined ? "failed" :
@@ -11221,6 +11220,8 @@ export class Manager {
     if (key === undefined) throw new EpEnvelopeError("not-found", `no pending turn "${goalId}" on this manager`);
     const p = this.pendingTurns.get(key);
     if (!p) return this.settledTurnAnswer(key, goalId);
+    if (this.turnExecutorEpoch(p.seat.name, p.seat.owner, p.seat.actor, p.seat.uid) === null)
+      throw new EpEnvelopeError("unavailable", `the seat for turn "${goalId}" is not currently managed; retry after adoption`);
     await this.claimTurnHold(p);
     const epoch = this.serviceServe?.grant.epoch ?? 0;
     await this.assertGoalWriterEpochCurrent(epoch);
@@ -11311,6 +11312,8 @@ export class Manager {
     if (!p) return this.settledTurnAnswer(key, goalId);
     if (!p.once)
       throw new EpEnvelopeError("failed-precondition", `turn "${goalId}" is a run's turn; turn-unconfirmed reports only a once task, and a run's turn is offered again`);
+    if (this.turnExecutorEpoch(p.seat.name, p.seat.owner, p.seat.actor, p.seat.uid) === null)
+      throw new EpEnvelopeError("unavailable", `the seat for turn "${goalId}" is not currently managed; retry after adoption`);
     await this.claimTurnHold(p);
     const epoch = this.serviceServe?.grant.epoch ?? 0;
     await this.assertGoalWriterEpochCurrent(epoch);
@@ -11872,12 +11875,8 @@ export class Manager {
     if (ended !== undefined) this.stopOnceSeat(a, "turn-ended");
   }
 
-  /** Inherited once tasks whose seat is not bound here. On a static mesh the boot reconcile adopts
-   *  every seat it can and reaps the rest by their custody reference, so once it has finished with
-   *  a seat's slot, an unbound seat is proved gone. A manager that adopts no seats cannot reach the
-   *  old seat or prove its exit: it does not serve the task to it, a task with a deadline ends at
-   *  that deadline, and one without is settled `uncertain` after one readiness window. Its debt is
-   *  never cleared here, since nothing proves that seat gone. */
+  /** Inherited once tasks remain unsettled while their seat has an unresolved reconciliation item.
+   *  A manager without adoption cannot prove exit and retains the debt after an uncertain result. */
   private async settleInheritedOnce(): Promise<void> {
     const gw = this.goalWriter;
     if (!gw || !this.goalReconcileDone) return;
@@ -12180,30 +12179,30 @@ export class Manager {
     return record;
   }
 
-  private async adoptSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<string | undefined> {
+  private async adoptSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<{ reason: string; exited: boolean } | undefined> {
     const entry = record.agent;
-    if (entry.identity.mode !== "static") return "its record is not a static identity";
-    if (row.runtime === undefined) return "its slot names no seat";
+    if (entry.identity.mode !== "static") return { reason: "its record is not a static identity", exited: false };
+    if (row.runtime === undefined) return { reason: "its slot names no seat", exited: false };
     const runtime = this.runtimeFor(row.runtime.kind);
-    if (typeof runtime.adopt !== "function") return `runtime "${runtime.kind}" cannot adopt a seat`;
+    if (typeof runtime.adopt !== "function") return { reason: `runtime "${runtime.kind}" cannot adopt a seat`, exited: false };
     const credsPath = resolve(entry.identity.credential.path);
     if (credsPath !== resolve(agentLifecycleSecretFilePaths(this.workspaceRoot, this.space, entry.name, entry.identity.lifecycleUid).creds))
-      return `its credential reference ${credsPath} is not this lifecycle's manager-owned path`;
+      return { reason: `its credential reference ${credsPath} is not this lifecycle's manager-owned path`, exited: false };
     const stored = await this.secrets.get(agentSecretKeyForFile(credsPath, this.space));
-    if (stored === undefined) return "its credential is not in the secret store";
+    if (stored === undefined) return { reason: "its credential is not in the secret store", exited: false };
     let seed: string;
     try {
       const identity = identityFromCreds(stored);
-      if (identity.id !== entry.identity.id) return `its credential is identity ${identity.id}, not ${entry.identity.id}`;
+      if (identity.id !== entry.identity.id) return { reason: `its credential is identity ${identity.id}, not ${entry.identity.id}`, exited: false };
       seed = identity.seed;
     } catch (error) {
-      return `its credential is unreadable: ${rejectionText(error)}`;
+      return { reason: `its credential is unreadable: ${rejectionText(error)}`, exited: false };
     }
     let adopted: AgentHandle;
     try {
       adopted = runtime.adopt(row.runtime);
     } catch (error) {
-      return `the seat ${row.runtime.kind}:${row.runtime.id} could not be adopted: ${rejectionText(error)}`;
+      return { reason: `the seat ${row.runtime.kind}:${row.runtime.id} could not be adopted: ${rejectionText(error)}`, exited: error instanceof SeatExitedError };
     }
     const managed: ManagedAgent = {
       name: entry.name, role: entry.role, agent: entry.launch.connector, id: entry.identity.id, seed,
@@ -12716,15 +12715,8 @@ export class Manager {
     console.error(`managed cred renewal ${a.name}: re-signed for the same identity (exp +${exp - now}s); the agent endpoint's source re-read adopts it`);
   }
 
-  /** The static-slot reconciliation ("no active orphan"): ensure the authority stores, then sweep
-   *  every durable slot row and act by the TOTAL resume table — `provisioning`/`terminalizing`
-   *  re-drive the exact-op terminal; an `active` row survives ONLY when a LIVE managed agent this
-   *  manager process owns backs it at the same uid (`adopted`), else no managed owner claimed it and
-   *  its broker authority is contained and terminalized; `retired` rows seed the retired-principal refusal index. Two call sites: the BOOT sweep
-   *  (`postAdoption=false`, under the lease before control serving) DEFERS active-non-adopted
-   *  slots while a resume is still pending (adoption runs after it); the POST-ADOPTION sweep
-   *  (`postAdoption=true`, inside finalizeResume while `resumeRequired` still fences ordinary
-   *  spawns) terminalizes any active slot the resume did not claim. */
+  /** Sweep durable slots. Resume-pending active slots wait for adoption; unadopted unsupervised
+   *  seats with unproved exit remain held rather than being terminalized. */
   private staticReconcileKey(row: Pick<StaticManagedSlotRow, "owner" | "alias" | "lifecycleUid">): string {
     return JSON.stringify([row.owner, row.alias, row.lifecycleUid]);
   }
@@ -12801,6 +12793,17 @@ export class Manager {
     console.error(`! static reconcile deferred alias=${row.alias} phase=${row.phase} uid=${row.lifecycleUid} deferUntil=${deferral.deferUntil ?? "unknown"}${deferral.error ? `: ${deferral.error}` : ""}; NEXT: ${item.remedy}`);
   }
 
+  private deferUnadoptedSeat(row: StaticManagedSlotRow, reason: string): void {
+    const key = this.staticReconcileKey(row);
+    const existing = this.staticReconcileItems.get(key);
+    if (existing?.timer) clearTimeout(existing.timer);
+    this.staticReconcileItems.set(key, {
+      owner: row.owner, alias: row.alias, actor: row.actor, lifecycleUid: row.lifecycleUid,
+      phase: row.phase, attempts: existing?.attempts ?? 0, maxAttempts: STATIC_RECONCILE_MAX_ATTEMPTS,
+      disposition: "deferred", unadoptedSeat: true, lastError: reason, remedy: UNADOPTED_SEAT_REMEDY,
+    });
+  }
+
   /** The daemon renewal tick. Both timer sites use it, so a re-armed timer keeps the deferred re-check. */
   private onCredRenewTick(): void {
     void this.renewDaemonCreds();
@@ -12819,7 +12822,7 @@ export class Manager {
     if (!this.auth || this.staticReconcileStopping) return;
     const due = [...this.staticReconcileItems].filter(([, item]) =>
       // Same whole-second test as credentialDeferral, so a due seat is never deferred again.
-      item.disposition === "deferred" && (item.deferUntil === undefined || Math.floor(Date.parse(item.deferUntil) / 1000) < Math.floor(Date.now() / 1000)));
+      item.disposition === "deferred" && !item.unadoptedSeat && (item.deferUntil === undefined || Math.floor(Date.parse(item.deferUntil) / 1000) < Math.floor(Date.now() / 1000)));
     if (due.length === 0) return;
     this.staticReconcileSweepsInFlight++;
     try {
@@ -12827,7 +12830,7 @@ export class Manager {
         if (this.staticReconcileStopping) break;
         try {
           const row = await this.readStaticReconcileSlot(item.alias);
-          if (this.staticReconcileItems.get(key) !== item || item.disposition !== "deferred" || item.flight !== undefined) continue;
+          if (this.staticReconcileItems.get(key) !== item || item.disposition !== "deferred" || item.unadoptedSeat || item.flight !== undefined) continue;
           const live = row === undefined ? undefined : this.agents.get(row.alias);
           if (row === undefined || row.lifecycleUid !== item.lifecycleUid || row.actor !== item.actor || (row.phase !== "active" && row.phase !== "provisioning") || live?.lifecycleUid === row.lifecycleUid) {
             this.staticReconcileItems.delete(key);
@@ -12835,7 +12838,7 @@ export class Manager {
             continue;
           }
           const deferral = await this.credentialDeferral(row);
-          if (this.staticReconcileItems.get(key) !== item || item.disposition !== "deferred" || item.flight !== undefined) continue;
+          if (this.staticReconcileItems.get(key) !== item || item.disposition !== "deferred" || item.unadoptedSeat || item.flight !== undefined) continue;
           if (deferral !== undefined) {
             this.deferStaticReconcileItem(key, row, deferral);
             continue;
@@ -12868,7 +12871,7 @@ export class Manager {
   }
 
   private scheduleStaticReconcileRetry(key: string, item: StaticReconcileItem): void {
-    if (this.staticReconcileStopping || item.timer || item.attempts >= item.maxAttempts) return;
+    if (this.staticReconcileStopping || item.unadoptedSeat || item.timer || item.attempts >= item.maxAttempts) return;
     const delay = this.staticReconcileRetryDelaysMs[item.attempts - 1];
     if (delay === undefined) return;
     const nextRetryAtMs = Date.now() + delay;
@@ -12892,7 +12895,7 @@ export class Manager {
 
   private retryStaticReconcile(key: string): Promise<void> {
     const item = this.staticReconcileItems.get(key);
-    if (!item || this.staticReconcileStopping || item.disposition === "recovered") return Promise.resolve();
+    if (!item || this.staticReconcileStopping || item.unadoptedSeat || item.disposition === "recovered") return Promise.resolve();
     if (item.retryFlight) return item.retryFlight;
     const flight = this.driveStaticReconcileRetry(key, item);
     let wrapped!: Promise<void>;
@@ -12907,7 +12910,7 @@ export class Manager {
     if (item.flight) await item.flight;
     const deprovision = this.deprovisioningFlight.get(JSON.stringify([item.alias, item.lifecycleUid]));
     if (deprovision) await deprovision;
-    if (this.staticReconcileStopping || item.disposition === "recovered" || item.timer || item.attempts >= item.maxAttempts) return;
+    if (this.staticReconcileStopping || item.unadoptedSeat || item.disposition === "recovered" || item.timer || item.attempts >= item.maxAttempts) return;
     let row: StaticManagedSlotRow | undefined;
     try {
       row = await this.readStaticReconcileSlot(item.alias);
@@ -12924,6 +12927,7 @@ export class Manager {
       }
       return;
     }
+    if (this.staticReconcileItems.get(key) !== item || item.unadoptedSeat) return;
     if (row === undefined || row.owner !== item.owner || row.alias !== item.alias || row.actor !== item.actor || row.lifecycleUid !== item.lifecycleUid) {
       item.disposition = "refused";
       item.retainedReason = undefined;
@@ -13176,11 +13180,10 @@ export class Manager {
         const adopted = live !== undefined && live.lifecycleUid === row.lifecycleUid;
         if (adopted) {
           preservedAdopted++;
+          const key = this.staticReconcileKey(row);
+          if (this.staticReconcileItems.get(key)?.unadoptedSeat) this.staticReconcileItems.delete(key);
         }
-        // Boot sweep with a resume PENDING: an active slot may yet be adopted (the resume path runs
-        // AFTER this boot sweep), so DEFER it — the post-adoption sweep terminalizes any the resume
-        // did not claim. provisioning/terminalizing NEVER defer (they are crashed operations, never
-        // an agent to adopt). At `postAdoption` (or a non-resume boot) nothing defers.
+        // Active slots wait for a pending resume; crashed provisioning and terminalizing operations do not.
         if (!postAdoption && row.phase === "active" && !adopted && this.resumeRequired) {
           deferredSlots++;
           continue;
@@ -13192,11 +13195,24 @@ export class Manager {
             continue;
           }
         }
+        if (postAdoption && row.phase === "active" && !adopted && row.runtime !== undefined) {
+          const record = this.seatRecordFor(row);
+          if (record && !record.supervise) {
+            this.deferUnadoptedSeat(row, "the resume did not adopt the seat");
+            deferredSlots++;
+            continue;
+          }
+        }
         // A runtime reference alone does not identify the original launch metadata. In particular,
         // the slot does not record the spawner, source, working directory, or start time. Do not
         // turn missing or damaged metadata into authority to reap a potentially live seat.
         if (row.phase === "active" && !adopted && row.runtime !== undefined && !this.seatRecordFor(row)) {
           console.error(`! ${row.alias}: cannot recover the seat ${row.runtime.kind}:${row.runtime.id}: its matching seat record is unavailable and the slot does not prove its launch metadata; leaving the lifecycle unretired`);
+          this.deferUnadoptedSeat(row, "the matching seat record is unavailable");
+          deferredSlots++;
+          continue;
+        }
+        if (this.staticReconcileItems.get(this.staticReconcileKey(row))?.unadoptedSeat) {
           deferredSlots++;
           continue;
         }
@@ -13238,11 +13254,37 @@ export class Manager {
         for (const { row, record } of restartRows) {
           if (this.staticReconcileStopping) break;
           // A supervised seat is restarted; any other seat is adopted while it still runs.
-          const refusal = record.supervise ? await this.restartSupervisedSeat(row, record) : await this.adoptSeat(row, record);
-          if (refusal === undefined) {
+          let refusal: string | undefined;
+          let seatExited = false;
+          try {
+            if (record.supervise) {
+              refusal = await this.restartSupervisedSeat(row, record);
+            } else {
+              const adoption = await this.adoptSeat(row, record);
+              refusal = adoption?.reason;
+              seatExited = adoption?.exited ?? false;
+            }
+          } catch (error) {
+            const adopted = this.agents.get(row.alias)?.lifecycleUid === row.lifecycleUid;
+            console.error(`! ${row.alias}: ${adopted ? "seat was adopted but reconciliation failed" : "seat reconciliation failed"} (${rejectionText(error)})${!adopted && !record.supervise ? "; leaving the seat untouched" : ""}`);
+            if (!adopted && !record.supervise) this.deferUnadoptedSeat(row, rejectionText(error));
             this.reconcilingAliases.delete(row.alias);
+            if (!adopted) deferredSlots++;
             continue;
           }
+          if (refusal === undefined) {
+            this.reconcilingAliases.delete(row.alias);
+            if (this.staticReconcileItems.get(this.staticReconcileKey(row))?.unadoptedSeat) this.staticReconcileItems.delete(this.staticReconcileKey(row));
+            continue;
+          }
+          if (!record.supervise && !seatExited) {
+            console.error(`! ${row.alias}: the seat its previous manager left was not adopted (${refusal}); leaving the seat running`);
+            this.deferUnadoptedSeat(row, refusal);
+            this.reconcilingAliases.delete(row.alias);
+            deferredSlots++;
+            continue;
+          }
+          if (seatExited && this.staticReconcileItems.get(this.staticReconcileKey(row))?.unadoptedSeat) this.staticReconcileItems.delete(this.staticReconcileKey(row));
           console.error(record.supervise
             ? `! ${row.alias}: the supervised seat its previous manager left was not restarted (${refusal}); retiring the lifecycle`
             : `! ${row.alias}: the seat its previous manager left was not adopted (${refusal}); retiring the lifecycle`);

@@ -1,0 +1,18 @@
+{
+  "suite": ["implementations/manager/smoke/deferred-unreachable-seat.smoke.ts"],
+  "guard": "An attested terminal that fails is reported as a failure.",
+  "command": "pnpm smoke:deferred-unreachable-seat",
+  "completionMarker": "DEFERRED UNREACHABLE SEAT SMOKE",
+  "proveWith": "node scripts/mutation-proof.mjs --config implementations/manager/smoke/mutations/deferred-attestation-failure.json",
+  "why": ["The existing broker smoke injects a terminal failure for a deferred seat."],
+  "mutations": [
+    {
+      "name": "report failed attested terminal as successful",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "if (!(await attempt).succeeded) return { ok: false, error:",
+      "replace": "if (!(await attempt)) return { ok: false, error:",
+      "expectRed": "attest-gone: a failed terminal reports failure rather than retirement",
+      "cell": "attest-gone: a failed terminal reports failure rather than retirement"
+    }
+  ]
+}

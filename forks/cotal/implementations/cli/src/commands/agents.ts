@@ -329,7 +329,7 @@ export function deferredSeatLookupFailureMessage(name: string, result: Exclude<D
   return `✗ no manager instance in this space reports "${name}" as a deferred seat; check \`cotal status\`, or pass --on <instance>`;
 }
 
-export type DeferredSeat = { instanceId: string; lifecycleUid: string; deferUntil?: string };
+export type DeferredSeat = { instanceId: string; lifecycleUid: string; deferUntil?: string; remedy?: string };
 export type DeferredSeatLookup =
   | ({ kind: "found" } & DeferredSeat)
   | { kind: "none" }
@@ -345,7 +345,7 @@ export function deferredSeatIn(instances: readonly ScatterInstanceReply[], name:
     for (const failure of reconciliation.failures as unknown[]) {
       if (!failure || typeof failure !== "object" || !("alias" in failure) || failure.alias !== name || !("disposition" in failure) || failure.disposition !== "deferred") continue;
       if (!("lifecycleUid" in failure) || typeof failure.lifecycleUid !== "string" || failure.lifecycleUid.length === 0) continue;
-      return { instanceId: instance.instanceId, lifecycleUid: failure.lifecycleUid, ...("deferUntil" in failure && typeof failure.deferUntil === "string" ? { deferUntil: failure.deferUntil } : {}) };
+      return { instanceId: instance.instanceId, lifecycleUid: failure.lifecycleUid, ...("deferUntil" in failure && typeof failure.deferUntil === "string" ? { deferUntil: failure.deferUntil } : {}), ...("remedy" in failure && typeof failure.remedy === "string" ? { remedy: failure.remedy } : {}) };
     }
   }
   return undefined;
@@ -353,8 +353,12 @@ export function deferredSeatIn(instances: readonly ScatterInstanceReply[], name:
 
 /** The plain-stop refusal for a deferred seat, with the pinned attest-gone command to run. */
 export function deferredSeatMessage(name: string, seat: DeferredSeat): string {
-  const until = seat.deferUntil !== undefined ? ` until ${seat.deferUntil}` : " with an unreadable credential expiry";
-  return `"${name}" is a deferred unreachable seat on manager instance ${seat.instanceId} at uid ${seat.lifecycleUid}${until}; it terminalizes after its credential expires, or confirm its processes are gone and run cotal stop --name ${name} --on ${seat.instanceId} --attest-gone <reason>`;
+  const command = `cotal stop --name ${name} --on ${seat.instanceId} --attest-gone <reason>`;
+  const remedy = seat.deferUntil !== undefined
+    ? `it terminalizes after its credential expires, or confirm its processes are gone and run ${command}`
+    : seat.remedy?.replace("cotal stop --name <alias> --attest-gone <reason>", command) ?? `inspect manager status; if its processes are confirmed gone, run ${command}`;
+  const until = seat.deferUntil !== undefined ? ` until ${seat.deferUntil}` : "";
+  return `"${name}" is a deferred unreachable seat on manager instance ${seat.instanceId} at uid ${seat.lifecycleUid}${until}; ${remedy}`;
 }
 
 /** The console's wording for a seat the whole space proved absent. */

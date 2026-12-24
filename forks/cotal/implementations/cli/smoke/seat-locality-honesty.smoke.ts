@@ -172,6 +172,12 @@ console.log("5. a plain stop on a deferred seat names the seat's remedy, not abs
   const msg = holder === undefined ? "" : deferredSeatMessage("seat", holder);
   check("the plain-stop refusal names the instance, uid, deferUntil and the pinned --on attest-gone command",
     msg.includes(B) && msg.includes("u1") && msg.includes("2026-11-05T00:00:00.000Z") && msg.includes(`--on ${B} --attest-gone`), msg);
+  const unadoptedRemedy = "credential renewal has stopped; fix adoption and restart the manager, or confirm its processes are gone and run cotal stop --name <alias> --attest-gone <reason>";
+  const unadopted = deferredSeatIn([status(B, [{ alias: "seat", disposition: "deferred", lifecycleUid: "u1", remedy: unadoptedRemedy }])], "seat");
+  const unadoptedMessage = unadopted === undefined ? "" : deferredSeatMessage("seat", unadopted);
+  check("an unadopted seat reports its remedy with a pinned attestation and no expiry claim", unadoptedMessage.includes("credential renewal has stopped") && unadoptedMessage.includes(`cotal stop --name seat --on ${B} --attest-gone <reason>`) && !unadoptedMessage.includes("terminalizes after"), unadoptedMessage);
+  const noRemedy = deferredSeatMessage("seat", { instanceId: B, lifecycleUid: "u1" });
+  check("a deferred seat without a remedy makes no expiry claim and pins attestation", !noRemedy.includes("terminalizes after") && noRemedy.includes(`--on ${B} --attest-gone`), noRemedy);
   check("a non-deferred item for the same alias yields nothing, so attest-gone fails with the no-holder message",
     deferredSeatIn([status(A, [{ alias: "seat", disposition: "refused", lifecycleUid: "u1", remedy }])], "seat") === undefined);
   const failedLookup = deferredSeatLookupIn({ ok: false, error: "no manager replies" }, "seat");
@@ -185,7 +191,7 @@ console.log("5. a plain stop on a deferred seat names the seat's remedy, not abs
 }
 // DECLARED, not implied: a suite that ends early reddens no line, and `fail === 0` with a zero exit
 // reads as a pass in every one of those ways out. The count is checked however the process leaves.
-const EXPECTED_CELLS = 42;
+const EXPECTED_CELLS = 44;
 process.on("exit", () => {
   const ran = pass + fail;
   if (ran !== EXPECTED_CELLS) {

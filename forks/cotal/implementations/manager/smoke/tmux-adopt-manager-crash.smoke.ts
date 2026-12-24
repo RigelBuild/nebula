@@ -13,20 +13,22 @@
  */
 import { randomUUID } from "node:crypto";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect } from "@nats-io/transport-node";
+import { Kvm } from "@nats-io/kv";
 import {
   DEV_OWNER, createSpaceAuth, epCall, invokeCommand, isReachable, mintConnectionEvictorCreds, mintCreds,
-  mintMembershipObserverCreds, newIdentity, readAcceptedRow, resolveService, serverConfig,
+  mintMembershipObserverCreds, newIdentity, readAcceptedRow, recordsBucket, resolveService, serverConfig,
   setupSpaceStreams, standaloneConnectOpts, type EpCaller, type IssuedCaller,
 } from "@cotal-ai/core";
 import { agentLifecycleSecretFilePaths, authDir, mintControlInstrument, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
 import { SMOKE_BROKER_TOKEN, emitSentinel, freePort, skipSuite, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { MANAGER_CONTRACTS, MANAGER_ENDPOINT } from "../src/manager-service-contract.js";
-import { readSeatRecord, seatRecordPath } from "../src/resume.js";
+import { readSeatRecord, seatRecordPath, writeSeatRecord } from "../src/resume.js";
+import { walkStaticSlots } from "../src/static-lifecycle.js";
 import { bootDeliveryDaemon, type DeliveryDaemon } from "./_boot-delivery.js";
 
 if (spawnSync("tmux", ["-V"]).status !== 0) skipSuite("tmux is not installed");
@@ -34,12 +36,16 @@ if (spawnSync("tmux", ["-V"]).status !== 0) skipSuite("tmux is not installed");
 // Every cell, in order. A cell an earlier failure left unreachable is graded failed, so the suite
 // always reaches its completion line.
 const CELLS = [
-  "the first manager spawns two tmux seats and records both",
+  "the first manager spawns four tmux seats and records all",
   "a turn is accepted against the seat that will survive",
-  "both panes outlive the manager's SIGKILL",
+  "all panes outlive the manager's SIGKILL",
   "the successor is the same logical manager instance",
   "the successor adopts the surviving seat",
   "the adopted seat is the same pane process, neither closed nor relaunched",
+  "the refused seat stays live with its slot, record and credentials",
+  "refused seats appear as deferred in status",
+  "plain stop refuses the live unadopted seat",
+  "a seat whose credential read fails stays live and later seats still adopt",
   "the adopted seat pulls the turn the dead manager accepted",
   "the adopted seat yields that turn",
   "a seat whose process died while no manager ran is retired, not adopted",
@@ -81,11 +87,12 @@ const port = await freePort(); const servers = `nats://127.0.0.1:${port}`; const
 const auth = await createSpaceAuth(space); const observerCreds = await mintMembershipObserverCreds(auth, newIdentity()); const evictorCreds = await mintConnectionEvictorCreds(auth, newIdentity());
 const dir = mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN)); const root = join(dir, "ws");
 mkdirSync(join(root, ".cotal", "agents"), { recursive: true }); saveSpaceAuth(authDir(root), auth);
-for (const name of ["keeper", "lost"]) writeFileSync(join(root, ".cotal", "agents", `${name}.md`), `---\nname: ${name}\nrole: worker\nsubscribe: []\nallowSubscribe: []\nallowPublish: []\n---\n`);
+for (const name of ["z-keeper", "lost", "refused", "a-read-failure"]) writeFileSync(join(root, ".cotal", "agents", `${name}.md`), `---\nname: ${name}\nrole: worker\nsubscribe: []\nallowSubscribe: []\nallowPublish: []\n---\n`);
 writeFileSync(join(dir, "server.conf"), serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port, storeDir: join(dir, "js") }));
 const broker = spawn("nats-server", ["-c", join(dir, "server.conf")], { stdio: "ignore" }); const releaseBroker = teardownOnSignal(broker, dir);
 let daemon: DeliveryDaemon | undefined; const managers: ChildProcess[] = [];
 let runnerNc: Awaited<ReturnType<typeof connect>> | undefined;
+let displacedCredential: string | undefined;
 
 type Host = { child: ChildProcess; manager: { managerPid: number; managerInstanceId: string }; stderr: () => string };
 /** Start one manager process. A successor started while the dead one's lease still stands exits on
@@ -126,15 +133,20 @@ try {
   runnerNc = await connect({ servers, ...standaloneConnectOpts({ creds: runnerCreds, tls: false }), maxReconnectAttempts: 0 });
   // The successor registers the same manager instance at the next epoch.
   let epoch = 0;
-  const call = (command: string, args: Record<string, unknown>, opts: { id?: string; target?: { actor: string; lifecycleUid: string } }) =>
+  const call = (command: string, args: Record<string, unknown> | undefined, opts: { id?: string; target?: { actor: string; lifecycleUid: string } }) =>
     epCall(runnerNc!, space, { mode: "one" }, {
       endpoint: MANAGER_ENDPOINT, command, contract: MANAGER_CONTRACTS[command], caller: runner, args,
       ...(opts.id !== undefined ? { id: opts.id } : {}),
       ...(opts.target ? { target: { mode: "any" as const, owner: DEV_OWNER, actor: opts.target.actor, lifecycleUid: opts.target.lifecycleUid } } : {}),
     }, { deadlineMs: 20_000, currentEpoch: async () => epoch }).then((r) => r.reply, asValue);
+  const readSlots = async () => {
+    const nc = await connect({ servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "provisioner"), tls: false }), maxReconnectAttempts: 0 });
+    try { return await walkStaticSlots(await new Kvm(nc).open(recordsBucket(space)), DEV_OWNER); }
+    finally { await nc.drain().catch(() => nc.close()); }
+  };
   const seats: Record<string, { actor: string; uid: string; acceptedToken: string }> = {};
   const spawned: unknown[] = [];
-  for (const name of ["keeper", "lost"]) {
+  for (const name of ["a-read-failure", "lost", "refused", "z-keeper"]) {
     spawned.push(await call("spawn", { name, agent: "tmux-adopt-stub", cwd: repo, events: false }, { id: `spawn-${name}`.padEnd(43, "s") }));
     // The record is written once the seat is ready, so it is the readiness signal here.
     let record: ReturnType<typeof readSeatRecord>;
@@ -142,10 +154,11 @@ try {
     const identity = record?.agent.identity;
     if (identity?.mode === "static") seats[name] = { actor: identity.id, uid: identity.lifecycleUid, acceptedToken: identity.issued?.acceptedToken ?? "" };
   }
-  check("the first manager spawns two tmux seats and records both",
-    spawned.every((r) => (r as { ok?: boolean }).ok === true) && !!seats.keeper && !!seats.lost && readSeatRecord(root, space, "keeper")?.supervise === undefined,
+  check("the first manager spawns four tmux seats and records all",
+    spawned.every((r) => (r as { ok?: boolean }).ok === true) && ["z-keeper", "lost", "refused", "a-read-failure"].every((name) => !!seats[name]) && readSeatRecord(root, space, "z-keeper")?.supervise === undefined,
     { spawned, seats, stderr: first.stderr().slice(-2000) });
-  const keeper = seats.keeper!; const lost = seats.lost!;
+  const keeper = seats["z-keeper"]!;
+  const refused = seats.refused!; const readFailure = seats["a-read-failure"]!;
 
   const goalId = "adopt-turn".padEnd(43, "a");
   const accepted = await call("turn", { payload: JSON.stringify({ run: "r1", step: "turn:keeper", context: "do the thing" }), deadlineMs: 600_000 }, { id: goalId, target: { actor: keeper.actor, lifecycleUid: keeper.uid } });
@@ -155,25 +168,51 @@ try {
   const windows = tmux("list-windows", "-t", `cotal-${space}`, "-F", "#{window_name} #{window_id}").split("\n").filter(Boolean).map((l) => l.split(" "));
   const windowOf = (name: string) => windows.find(([n]) => n === name)?.[1];
   const paneOf = (window: string | undefined) => [...before.entries()].find(([, p]) => p.window === window)?.[0];
-  const keeperPane = paneOf(windowOf("keeper")); const lostPane = paneOf(windowOf("lost"));
+  const keeperPane = paneOf(windowOf("z-keeper")); const lostPane = paneOf(windowOf("lost"));
+  const refusedPane = paneOf(windowOf("refused")); const readFailurePane = paneOf(windowOf("a-read-failure"));
   const keeperPid = keeperPane ? before.get(keeperPane)!.pid : 0; const lostPid = lostPane ? before.get(lostPane)!.pid : 0;
+  const refusedPid = refusedPane ? before.get(refusedPane)!.pid : 0; const readFailurePid = readFailurePane ? before.get(readFailurePane)!.pid : 0;
   await crash(first);
-  check("both panes outlive the manager's SIGKILL", keeperPid > 0 && lostPid > 0 && alive(keeperPid) && alive(lostPid), { keeperPane, lostPane, windows });
+  check("all panes outlive the manager's SIGKILL", [keeperPid, lostPid, refusedPid, readFailurePid].every((pid) => pid > 0 && alive(pid)), { keeperPane, lostPane, refusedPane, readFailurePane, windows });
   // The other seat ends while no manager runs. remain-on-exit keeps its dead pane in its window,
   // so the successor finds the recorded window and pane and must refuse on the pane's state.
   tmux("set-option", "-w", "-t", windowOf("lost")!, "remain-on-exit", "on");
   stopGroup(lostPid);
   await until(() => panes().get(lostPane ?? "")?.dead === true, 10_000);
+  const slotsBefore = await readSlots();
+  const order = slotsBefore.map(({ row }) => row.alias);
+  if (order.indexOf("a-read-failure") < 0 || order.indexOf("z-keeper") <= order.indexOf("a-read-failure")) throw new Error(`unexpected slot walk order: ${order.join(", ")}`);
+  const refusedRecord = readSeatRecord(root, space, "refused");
+  if (!refusedRecord || refusedRecord.agent.identity.mode !== "static") throw new Error("refused seat record missing");
+  refusedRecord.agent.identity.credential.path = join(dir, "wrong.creds");
+  writeSeatRecord(root, refusedRecord);
+  const refusedCreds = agentLifecycleSecretFilePaths(root, space, "refused", refused.uid).creds;
+  const readFailureCreds = agentLifecycleSecretFilePaths(root, space, "a-read-failure", readFailure.uid).creds;
+  renameSync(readFailureCreds, `${readFailureCreds}.saved`);
+  displacedCredential = readFailureCreds;
+  mkdirSync(readFailureCreds);
 
   const successor = await startHost();
   epoch = 1;
   check("the successor is the same logical manager instance", successor.manager.managerInstanceId === first.manager.managerInstanceId, { first: first.manager, successor: successor.manager });
-  const adopted = await until(() => successor.stderr().includes("keeper: adopted the seat its previous manager left"), 90_000);
+  const adopted = await until(() => successor.stderr().includes("z-keeper: adopted the seat its previous manager left"), 90_000);
   check("the successor adopts the surviving seat", adopted, successor.stderr().slice(-3000));
   const after = panes().get(keeperPane ?? "");
   check("the adopted seat is the same pane process, neither closed nor relaunched", after !== undefined && after.pid === keeperPid && !after.dead && alive(keeperPid), { after, keeperPid });
+  const failuresHandled = await until(() => successor.stderr().includes("refused: the seat its previous manager left was not adopted") && successor.stderr().includes("a-read-failure: seat reconciliation failed"), 60_000);
+  const slotsAfter = await readSlots();
+  const slotSurvives = (name: string, uid: string) => slotsAfter.some(({ row }) => row.alias === name && row.lifecycleUid === uid && row.phase === "active");
+  const samePane = (pane: string | undefined, pid: number) => { const current = panes().get(pane ?? ""); return current !== undefined && current.pid === pid && !current.dead && alive(pid); };
+  check("the refused seat stays live with its slot, record and credentials", failuresHandled && samePane(refusedPane, refusedPid) && slotSurvives("refused", refused.uid) && readSeatRecord(root, space, "refused")?.agent.identity.lifecycleUid === refused.uid && existsSync(refusedCreds), successor.stderr().slice(-3000));
+  const status = await call("status", undefined, {});
+  const statusText = JSON.stringify(status);
+  check("refused seats appear as deferred in status", ["refused", "a-read-failure"].every((alias) => new RegExp(`"alias":"${alias}"[^}]*"disposition":"deferred"`).test(statusText)), status);
+  const plainStop = await call("inspect", { name: "refused" }, {});
+  const slotsAfterStop = await readSlots();
+  check("plain stop refuses the live unadopted seat", JSON.stringify(plainStop).includes("without proof that the seat exited") && samePane(refusedPane, refusedPid) && slotsAfterStop.some(({ row }) => row.alias === "refused" && row.lifecycleUid === refused.uid && row.phase === "active"), plainStop);
+  check("a seat whose credential read fails stays live and later seats still adopt", failuresHandled && samePane(readFailurePane, readFailurePid) && slotSurvives("a-read-failure", readFailure.uid) && readSeatRecord(root, space, "a-read-failure")?.agent.identity.lifecycleUid === readFailure.uid && adopted, { order, stderr: successor.stderr().slice(-3000) });
 
-  const seatNc = await connect({ servers, ...standaloneConnectOpts({ creds: readFileSync(agentLifecycleSecretFilePaths(root, space, "keeper", keeper.uid).creds, "utf8"), tls: false }), maxReconnectAttempts: 0 });
+  const seatNc = await connect({ servers, ...standaloneConnectOpts({ creds: readFileSync(agentLifecycleSecretFilePaths(root, space, "z-keeper", keeper.uid).creds, "utf8"), tls: false }), maxReconnectAttempts: 0 });
   try {
     const seatRef = await readAcceptedRow(seatNc, space, keeper.acceptedToken);
     const seatTriple: EpCaller = { owner: DEV_OWNER, actor: keeper.actor, uid: keeper.uid, generation: seatRef.generation } as IssuedCaller;
@@ -198,7 +237,7 @@ try {
   const despawned = await call("despawn", { graceful: false }, { target: { actor: keeper.actor, lifecycleUid: keeper.uid } });
   const closed = await until(() => !panes().has(keeperPane ?? "") && !alive(keeperPid), 30_000);
   check("a despawn through the successor closes the adopted seat's window", (despawned as { ok?: boolean }).ok === true && closed, { despawned, panes: [...panes().entries()] });
-  check("the adopted seat's record is removed at its despawn", await until(() => !existsSync(seatRecordPath(root, space, "keeper")), 30_000));
+  check("the adopted seat's record is removed at its despawn", await until(() => !existsSync(seatRecordPath(root, space, "z-keeper")), 30_000));
 } catch (error) {
   for (const name of CELLS) if (!graded.has(name)) check(name, false, `not reached: ${(error as Error).message}`);
 } finally {
@@ -206,6 +245,10 @@ try {
   const managerExits = managers.map((child) => child.exitCode === null ? new Promise<void>((r) => child.once("exit", () => r())) : Promise.resolve());
   for (const child of managers) if (child.exitCode === null) stopGroup(child.pid);
   await Promise.all(managerExits);
+  if (displacedCredential) {
+    rmSync(displacedCredential, { recursive: true, force: true });
+    renameSync(`${displacedCredential}.saved`, displacedCredential);
+  }
   try { tmux("kill-server"); } catch { /* already gone */ }
   rmSync(tmuxDir, { recursive: true, force: true });
   await daemon?.stop().catch(() => {});

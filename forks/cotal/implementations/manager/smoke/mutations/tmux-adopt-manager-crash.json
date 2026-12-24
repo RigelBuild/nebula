@@ -14,8 +14,8 @@
     {
       "name": "the successor retires a surviving tmux seat instead of adopting it",
       "file": "implementations/manager/src/manager.ts",
-      "find": "record.supervise ? await this.restartSupervisedSeat(row, record) : await this.adoptSeat(row, record);",
-      "replace": "record.supervise ? await this.restartSupervisedSeat(row, record) : \"adoption disabled\";",
+      "find": "const adoption = await this.adoptSeat(row, record);",
+      "replace": "const adoption = { reason: \"adoption disabled\", exited: true };",
       "expectRed": "the successor adopts the surviving seat",
       "cell": "the successor adopts the surviving seat"
     },
@@ -24,17 +24,49 @@
       "file": "implementations/manager/src/manager.ts",
       "find": "    const adoptable = a.handle.reference !== undefined && typeof runtime.adopt === \"function\";",
       "replace": "    const adoptable = false;",
-      "expectRed": "the first manager spawns two tmux seats and records both",
-      "cell": "the first manager spawns two tmux seats and records both"
+      "expectRed": "the first manager spawns four tmux seats and records all",
+      "cell": "the first manager spawns four tmux seats and records all"
     },
     {
       "name": "the tmux runtime adopts a pane whose process has exited",
       "file": "extensions/tmux/src/runtime.ts",
-      "find": "    if (tmux.paneState(paneId) !== \"running\") throw new Error(`tmux runtime: pane ${paneId} has exited`);\n    return this.handle(windowId, windowId, paneId, serverPid);",
+      "find": "    if (tmux.paneState(paneId, serverPid) !== \"running\") throw new SeatExitedError(`tmux runtime: pane ${paneId} has exited`);\n    return this.handle(windowId, windowId, paneId, serverPid);",
       "replace": "    return this.handle(windowId, windowId, paneId, serverPid);",
       "expectRed": "a seat whose process died while no manager ran is retired, not adopted",
       "cell": "a seat whose process died while no manager ran is retired, not adopted",
       "afterRestore": "pnpm --filter @cotal-ai/tmux build"
+    },
+    {
+      "name": "a refused unsupervised adoption retires its live seat",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "if (!record.supervise && !seatExited) {",
+      "replace": "if (!record.supervise && !seatExited && !refusal.startsWith(\"its credential reference \")) {",
+      "expectRed": "the refused seat stays live with its slot, record and credentials",
+      "cell": "the refused seat stays live with its slot, record and credentials"
+    },
+    {
+      "name": "a thrown adoption interrupts the remaining seats",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "if (!adopted) deferredSlots++;\n            continue;",
+      "replace": "if (!adopted) deferredSlots++;\n            throw error;",
+      "expectRed": "a seat whose credential read fails stays live and later seats still adopt",
+      "cell": "a seat whose credential read fails stays live and later seats still adopt"
+    },
+    {
+      "name": "refused adoption is omitted from status",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "            this.deferUnadoptedSeat(row, refusal);",
+      "replace": "            void refusal;",
+      "expectRed": "refused seats appear as deferred in status",
+      "cell": "refused seats appear as deferred in status"
+    },
+    {
+      "name": "plain stop omits the unproved exit refusal",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "item.unadoptedSeat ? \"without proof that the seat exited\"",
+      "replace": "item.unadoptedSeat ? \"unknown\"",
+      "expectRed": "plain stop refuses the live unadopted seat",
+      "cell": "plain stop refuses the live unadopted seat"
     }
   ]
 }

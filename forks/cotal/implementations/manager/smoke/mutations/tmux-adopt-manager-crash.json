@@ -51,6 +51,22 @@
       "replace": "if (!adopted) deferredSlots++;\n            throw error;",
       "expectRed": "a seat whose credential read fails stays live and later seats still adopt",
       "cell": "a seat whose credential read fails stays live and later seats still adopt"
+    },
+    {
+      "name": "refused adoption is omitted from status",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "            this.deferUnadoptedSeat(row, refusal);",
+      "replace": "            void refusal;",
+      "expectRed": "refused seats appear as deferred in status",
+      "cell": "refused seats appear as deferred in status"
+    },
+    {
+      "name": "plain stop omits the unproved exit refusal",
+      "file": "implementations/manager/src/manager.ts",
+      "find": "item.unadoptedSeat ? \"without proof that the seat exited\"",
+      "replace": "item.unadoptedSeat ? \"unknown\"",
+      "expectRed": "plain stop refuses the live unadopted seat",
+      "cell": "plain stop refuses the live unadopted seat"
     }
   ]
 }

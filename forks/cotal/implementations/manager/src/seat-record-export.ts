@@ -122,7 +122,7 @@ export async function exportSeatRecords(options: {
     if (result.abortError !== undefined) {
       const args = JSON.stringify({ attemptId: options.attemptId }).replaceAll("'", "'\\''");
       const shellWord = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-      log(`Preservation abort failed: ${result.abortError}. A fenced manager stops renewing seat credentials. Do not stop or restart it while fenced. Recover with: cotal invoke manager abort-preservation --admin --on ${shellWord(options.instanceId)} --space ${shellWord(options.space)} --args '${args}'`);
+      log(`Preservation abort failed: ${result.abortError}. A fenced manager stops renewing seat credentials. Do not stop or restart it while fenced. Recover with: cotal invoke ep:manager abort-preservation --admin --on ${shellWord(options.instanceId)} --space ${shellWord(options.space)} --args '${args}'`);
     }
   }
   return result;

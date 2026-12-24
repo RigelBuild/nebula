@@ -43,6 +43,8 @@ const CELLS = [
   "the successor adopts the surviving seat",
   "the adopted seat is the same pane process, neither closed nor relaunched",
   "the refused seat stays live with its slot, record and credentials",
+  "refused seats appear as deferred in status",
+  "plain stop refuses the live unadopted seat",
   "a seat whose credential read fails stays live and later seats still adopt",
   "the adopted seat pulls the turn the dead manager accepted",
   "the adopted seat yields that turn",
@@ -137,6 +139,11 @@ try {
       ...(opts.id !== undefined ? { id: opts.id } : {}),
       ...(opts.target ? { target: { mode: "any" as const, owner: DEV_OWNER, actor: opts.target.actor, lifecycleUid: opts.target.lifecycleUid } } : {}),
     }, { deadlineMs: 20_000, currentEpoch: async () => epoch }).then((r) => r.reply, asValue);
+  const readSlots = async () => {
+    const nc = await connect({ servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "provisioner"), tls: false }), maxReconnectAttempts: 0 });
+    try { return await walkStaticSlots(await new Kvm(nc).open(recordsBucket(space)), DEV_OWNER); }
+    finally { await nc.drain().catch(() => nc.close()); }
+  };
   const seats: Record<string, { actor: string; uid: string; acceptedToken: string }> = {};
   const spawned: unknown[] = [];
   for (const name of ["a-read-failure", "lost", "refused", "z-keeper"]) {
@@ -172,8 +179,7 @@ try {
   tmux("set-option", "-w", "-t", windowOf("lost")!, "remain-on-exit", "on");
   stopGroup(lostPid);
   await until(() => panes().get(lostPane ?? "")?.dead === true, 10_000);
-  const recordsKv = await new Kvm(runnerNc).open(recordsBucket(space));
-  const slotsBefore = await walkStaticSlots(recordsKv, DEV_OWNER);
+  const slotsBefore = await readSlots();
   const order = slotsBefore.map(({ row }) => row.alias);
   if (order.indexOf("a-read-failure") < 0 || order.indexOf("z-keeper") <= order.indexOf("a-read-failure")) throw new Error(`unexpected slot walk order: ${order.join(", ")}`);
   const refusedRecord = readSeatRecord(root, space, "refused");
@@ -194,10 +200,16 @@ try {
   const after = panes().get(keeperPane ?? "");
   check("the adopted seat is the same pane process, neither closed nor relaunched", after !== undefined && after.pid === keeperPid && !after.dead && alive(keeperPid), { after, keeperPid });
   const failuresHandled = await until(() => successor.stderr().includes("refused: the seat its previous manager left was not adopted") && successor.stderr().includes("a-read-failure: seat reconciliation failed"), 60_000);
-  const slotsAfter = await walkStaticSlots(recordsKv, DEV_OWNER);
+  const slotsAfter = await readSlots();
   const slotSurvives = (name: string, uid: string) => slotsAfter.some(({ row }) => row.alias === name && row.lifecycleUid === uid && row.phase === "active");
   const samePane = (pane: string | undefined, pid: number) => { const current = panes().get(pane ?? ""); return current !== undefined && current.pid === pid && !current.dead && alive(pid); };
   check("the refused seat stays live with its slot, record and credentials", failuresHandled && samePane(refusedPane, refusedPid) && slotSurvives("refused", refused.uid) && readSeatRecord(root, space, "refused")?.agent.identity.lifecycleUid === refused.uid && existsSync(refusedCreds), successor.stderr().slice(-3000));
+  const status = await call("status", {}, {});
+  const statusText = JSON.stringify(status);
+  check("refused seats appear as deferred in status", ["refused", "a-read-failure"].every((alias) => new RegExp(`"alias":"${alias}"[^}]*"disposition":"deferred"`).test(statusText)), status);
+  const plainStop = await call("inspect", { name: "refused" }, {});
+  const slotsAfterStop = await readSlots();
+  check("plain stop refuses the live unadopted seat", JSON.stringify(plainStop).includes("without proof that the seat exited") && samePane(refusedPane, refusedPid) && slotsAfterStop.some(({ row }) => row.alias === "refused" && row.lifecycleUid === refused.uid && row.phase === "active"), plainStop);
   check("a seat whose credential read fails stays live and later seats still adopt", failuresHandled && samePane(readFailurePane, readFailurePid) && slotSurvives("a-read-failure", readFailure.uid) && readSeatRecord(root, space, "a-read-failure")?.agent.identity.lifecycleUid === readFailure.uid && adopted, { order, stderr: successor.stderr().slice(-3000) });
 
   const seatNc = await connect({ servers, ...standaloneConnectOpts({ creds: readFileSync(agentLifecycleSecretFilePaths(root, space, "z-keeper", keeper.uid).creds, "utf8"), tls: false }), maxReconnectAttempts: 0 });

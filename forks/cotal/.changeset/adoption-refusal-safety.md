@@ -5,4 +5,4 @@
 "@cotal-ai/zellij": patch
 ---
 
-Preserve live seats when adoption is refused or fails, and report recovery steps when a preservation abort fails.
+Preserve live seats when adoption is refused or fails. Status reports unadopted seats as deferred; they stay held until adoption, proven exit, or operator attestation. Report a pinned native manager recovery command when a preservation abort fails.

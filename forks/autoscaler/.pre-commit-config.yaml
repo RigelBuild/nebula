@@ -9,11 +9,11 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
   - repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0
+    rev: v2.16.0
     hooks:
       - id: golangci-lint
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.50.0
+    rev: v0.50.1
     hooks:
       - id: markdownlint
         exclude: '^(CHANGELOG.md)$'
@@ -23,7 +23,7 @@ repos:
       - id: checkmake
         exclude: '^docker/Dockerfile.make$' # actually a Dockerfile and not a makefile
   - repo: https://github.com/hadolint/hadolint
-    rev: v2.15.1
+    rev: v2.17.0
     hooks:
       - id: hadolint
   - repo: https://github.com/adrienverge/yamllint.git
@@ -38,6 +38,7 @@ repos:
         entry: YAML filenames must have .yaml extension.
         language: fail
         files: .yml$
+        exclude: '^(.gitpod.yml|.github/ISSUE_TEMPLATE/config.yml)$'
 ci:
   autofix_commit_msg: |
     [pre-commit.ci] auto fixes from pre-commit.com hooks [CI SKIP]

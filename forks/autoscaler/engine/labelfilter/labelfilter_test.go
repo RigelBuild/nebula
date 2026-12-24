@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -176,8 +175,62 @@ func TestMatchFilter(t *testing.T) {
 			wantMatched: true,
 			wantScore:   10,
 		},
+		{
+			name: "organization-only task matches agent in same organization",
+			agentLabels: map[string]string{
+				pipeline.LabelFilterOrg: "123",
+				"platform":              "linux",
+			},
+			taskLabels: map[string]string{
+				pipeline.LabelFilterOrg:     "123",
+				pipeline.LabelOrgAgentsOnly: "true",
+				"platform":                  "linux",
+			},
+			wantMatched: true,
+			wantScore:   20,
+		},
+		{
+			name: "organization-only task rejects wildcard system agent",
+			agentLabels: map[string]string{
+				pipeline.LabelFilterOrg: "*",
+				"platform":              "linux",
+			},
+			taskLabels: map[string]string{
+				pipeline.LabelFilterOrg:     "123",
+				pipeline.LabelOrgAgentsOnly: "true",
+				"platform":                  "linux",
+			},
+			wantMatched: false,
+			wantScore:   0,
+		},
+		{
+			name: "organization-only task rejects agent from another organization",
+			agentLabels: map[string]string{
+				pipeline.LabelFilterOrg: "456",
+				"platform":              "linux",
+			},
+			taskLabels: map[string]string{
+				pipeline.LabelFilterOrg:     "123",
+				pipeline.LabelOrgAgentsOnly: "true",
+				"platform":                  "linux",
+			},
+			wantMatched: false,
+			wantScore:   0,
+		},
+		{
+			name: "organization-only task rejects agent without organization label",
+			agentLabels: map[string]string{
+				"platform": "linux",
+			},
+			taskLabels: map[string]string{
+				pipeline.LabelFilterOrg:     "123",
+				pipeline.LabelOrgAgentsOnly: "true",
+				"platform":                  "linux",
+			},
+			wantMatched: false,
+			wantScore:   0,
+		},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gotMatched, gotScore := matchFilter(tt.agentLabels, tt.taskLabels)
@@ -469,22 +522,33 @@ func TestAgentFilter(t *testing.T) {
 func TestParityVersionPin(t *testing.T) {
 	const modPath = "go.woodpecker-ci.org/woodpecker/v3"
 
-	// Locate go.mod relative to this source file (robust to the test's CWD):
-	// this file is engine/labelfilter/labelfilter_test.go, so go.mod is two
-	// directories up.
-	_, thisFile, _, ok := runtime.Caller(0)
-	require.True(t, ok, "runtime.Caller(0) failed; cannot locate go.mod")
-	goModPath := filepath.Join(filepath.Dir(thisFile), "..", "..", "go.mod")
+	// Walk upward from the test's working directory until the autoscaler module
+	// root is found. Tests may run from any package directory in the module.
+	cwd, err := os.Getwd()
+	require.NoError(t, err, "getting working directory")
+	moduleRe := regexp.MustCompile(`(?m)^module\s+go\.woodpecker-ci\.org/autoscaler\s*$`)
+	var moduleData []byte
+	var goModPath string
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		candidate := filepath.Join(dir, "go.mod")
+		data, err := os.ReadFile(candidate)
+		if err == nil && moduleRe.Match(data) {
+			goModPath = candidate
+			moduleData = data
+			break
+		}
 
-	data, err := os.ReadFile(goModPath)
-	require.NoError(t, err, "reading %s", goModPath)
-
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			require.FailNow(t, "autoscaler go.mod not found from working directory %s", cwd)
+		}
+	}
 	// Match the require line, tolerating both the single-line form
 	// (`require <mod> <ver>`) and the require-block form (indented `<mod>
 	// <ver>`), with an optional trailing `// indirect` comment. The optional
 	// `require` keyword prefix covers the single-line declaration.
 	re := regexp.MustCompile(`(?m)^\s*(?:require\s+)?` + regexp.QuoteMeta(modPath) + `\s+(v\S+)`)
-	m := re.FindSubmatch(data)
+	m := re.FindSubmatch(moduleData)
 	require.NotNil(t, m, "%s not found in %s; parity pin cannot be verified", modPath, goModPath)
 	pinned := string(m[1])
 

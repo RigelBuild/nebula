@@ -1,6 +1,7 @@
 """Private, one-use origin records for model-driven vault fills."""
 
 from collections import OrderedDict
+from contextlib import contextmanager
 from threading import Lock
 
 _lock = Lock()
@@ -39,3 +40,13 @@ def discard(call_id, task_id):
     if key is not None:
         with _lock:
             _records.pop(key, None)
+
+
+@contextmanager
+def discard_after(function_name, call_id, task_id):
+    """Drop a vault call's record however the call ends, so a refusal or exception never leaves one."""
+    try:
+        yield
+    finally:
+        if function_name == "browser_vault":
+            discard(call_id, task_id)

@@ -39,11 +39,30 @@ from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins,
 logger = logging.getLogger(__name__)
 
 
-def record_browser_vault_fill_origin(args, task_id, tool_call_id, *, preview_callback=None):
+def _locked_fill_refusal(handle: str) -> Optional[dict[str, Any]]:
+    """The refusal for a fill whose backend is locked, else None. Never prompts for an unlock."""
+    from agent.vault_backends import backend_for_handle
+
+    backend = backend_for_handle(handle)
+    if backend is None or not backend.needs_unlock or backend.is_unlocked():
+        return None
+    return {"success": False, "error_type": "unlock_required",
+            "error": f"Call browser_vault action=unlock with backend={backend.name}, then retry the fill."}
+
+
+def record_browser_vault_fill_origin(args, task_id, tool_call_id, *, preview_callback=None) -> Optional[dict[str, Any]]:
+    """Record the page a fill approval covers. Returns the refusal, recording nothing, when the vault is
+    locked: the caller must not ask for approval of a fill that cannot run."""
     if args.get("action") != "fill":
-        return
+        return None
     from tools.browser_vault_approval import record
 
+    try:
+        refusal = _locked_fill_refusal(str(args.get("handle") or ""))
+    except Exception:
+        refusal = None  # the fill handler repeats this check and reports the backend error
+    if refusal is not None:
+        return refusal
     task = task_id or "default"
     try:
         if args.get("target") == "preview":
@@ -67,6 +86,7 @@ def record_browser_vault_fill_origin(args, task_id, tool_call_id, *, preview_cal
         origin = None
     record(tool_call_id, task, origin if isinstance(origin, str) else None, args.get("target") or "browser",
            str(args.get("handle") or ""))
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -770,14 +790,12 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
 
 @plugin_errors_as_refusal
 def _browser_vault_fill_from_tool(handle, task_id, tool_call_id, *, target="browser"):
-    from agent.vault_backends import backend_for_handle
     from tools.browser_vault_approval import discard, take
 
-    backend = backend_for_handle(handle)
-    if backend is not None and backend.needs_unlock and not backend.is_unlocked():
+    refusal = _locked_fill_refusal(handle)
+    if refusal is not None:
         discard(tool_call_id, task_id)
-        return json.dumps({"success": False, "error_type": "unlock_required",
-                           "error": f"Call browser_vault action=unlock with backend={backend.name}, then retry the fill."})
+        return json.dumps(refusal)
 
     binding = take(tool_call_id, task_id)
     if not binding:

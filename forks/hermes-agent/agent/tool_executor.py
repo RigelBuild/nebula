@@ -58,6 +58,7 @@ from agent.tool_dispatch_helpers import (
 )
 from tools.terminal_tool_lifecycle import get_active_env
 from tools.thread_context import propagate_context_to_thread
+from tools import browser_vault_approval
 from tools.tool_result_storage import (
     maybe_persist_tool_result,
     enforce_turn_budget,
@@ -649,8 +650,7 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
     """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
     JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
     if ref.name == "browser_vault":
-        from tools.browser_vault_approval import discard
-        discard(ref.call_id, ref.task_id)
+        browser_vault_approval.discard(ref.call_id, ref.task_id)
     if block_body is not None:
         result = json.dumps(block_body, ensure_ascii=False)
         error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
@@ -663,14 +663,16 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
 
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
-    """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
+    """Vault lock check, then ``pre_tool_call`` plugin hooks; returns ``(block_body, final_args)`` with any
     hook-modified args applied. Hook failures never block."""
     if ref.name == "browser_vault":
         from agent.inline_tool_executors import resolve_vault_target
         from tools.browser_vault_tool import record_browser_vault_fill_origin
         ref.args = resolve_vault_target(agent, ref.args, ref.task_id)
-        record_browser_vault_fill_origin(ref.args, ref.task_id, ref.call_id,
-                                         preview_callback=getattr(agent, "drive_preview_callback", None))
+        refusal = record_browser_vault_fill_origin(ref.args, ref.task_id, ref.call_id,
+                                                   preview_callback=getattr(agent, "drive_preview_callback", None))
+        if refusal is not None:
+            return refusal, ref.args
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
@@ -680,7 +682,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
             **tool_hook_ids(agent, ref.task_id, ref.call_id),
             middleware_trace=list(ref.trace),
         )
-        return block_msg, (ref.args if modified_args is None else modified_args)
+        return (None if block_msg is None else {"error": block_msg}), (ref.args if modified_args is None else modified_args)
     except Exception:
         return None, ref.args
 
@@ -708,13 +710,12 @@ def _dispatch_authorized_once(
         elif callback is not None:
             callback()
 
-    block_message, block_error_type = scope_block, "tool_scope_block"
-    if block_message is None:
-        block_error_type = "plugin_block"
+    block_body, block_error_type = (None if scope_block is None else {"error": scope_block}), "tool_scope_block"
+    if block_body is None:
         resolve = lambda: _pre_tool_block(agent, ref)
-        block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        block_body, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        block_error_type = (block_body or {}).get("error_type", "plugin_block")
         state.args = ref.args
-    block_body = None if block_message is None else {"error": block_message}
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an
@@ -792,16 +793,17 @@ def _run_agent_tool_execution_middleware(
             state.dispatched = True
             state.blocked = False
             state.args = final_args
-        return _dispatch_authorized_once(
-            agent,
-            state,
-            _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
-            execute=execute,
-            scope_block=scope_block,
-            display_index=display_index,
-            begin_execution=begin_execution,
-            authorization_gate=authorization_gate,
-        )
+        with browser_vault_approval.discard_after(function_name, tool_call_id, effective_task_id):
+            return _dispatch_authorized_once(
+                agent,
+                state,
+                _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
+                execute=execute,
+                scope_block=scope_block,
+                display_index=display_index,
+                begin_execution=begin_execution,
+                authorization_gate=authorization_gate,
+            )
 
     from agent.terminal_approval_batch import bind_prepared_dispatch
     _authorized_dispatch = bind_prepared_dispatch(_authorized_dispatch)
@@ -870,8 +872,7 @@ def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_
     """Emit the terminal post_tool_call for a worker the sequential runner gave up on
     (timeout / interrupt) and wrap ``message`` in its marker ``result_cls``."""
     if ref.name == "browser_vault":
-        from tools.browser_vault_approval import discard
-        discard(ref.call_id, ref.task_id)
+        browser_vault_approval.discard(ref.call_id, ref.task_id)
     ref.emit_post(agent, message, **outcome)
     return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=True)
 
@@ -1533,8 +1534,7 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
     that never returned), emit its terminal post_tool_call, and return
     ``(function_result, tool_duration, effect_disposition)``."""
     if ref.name == "browser_vault":
-        from tools.browser_vault_approval import discard
-        discard(ref.call_id, ref.task_id)
+        browser_vault_approval.discard(ref.call_id, ref.task_id)
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"

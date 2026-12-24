@@ -801,7 +801,9 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             function_args = {**function_args, "target": "browser"}
         if function_name == "browser_vault":
             from tools.browser_vault_tool import record_browser_vault_fill_origin
-            record_browser_vault_fill_origin(function_args, ids.task_id, ids.tool_call_id)
+            refusal = record_browser_vault_fill_origin(function_args, ids.task_id, ids.tool_call_id)
+            if refusal is not None:
+                return function_args, (json.dumps(refusal), refusal["error_type"], refusal["error"])
         block_message: Optional[str] = None
         try:
             from hermes_cli.plugins import _dispatch_pre_tool_call_hooks

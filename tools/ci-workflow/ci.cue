@@ -116,6 +116,11 @@ workflow: #Workflow & {
 					}
 				},
 				{
+					name: "Wait for published releases"
+					env: GH_TOKEN: "${{ github.token }}"
+					run: "go -C tools/cd run . wait-releases -repo ../.."
+				},
+				{
 					name: "Set up Bun"
 					uses: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6"
 					with: "bun-version": "1.4.4"
@@ -310,6 +315,11 @@ workflow: #Workflow & {
 					}
 				},
 				{
+					name: "Wait for published releases"
+					env: GH_TOKEN: "${{ github.token }}"
+					run: "go -C tools/cd run . wait-releases -repo ../.."
+				},
+				{
 					name: "Build flake development checks"
 					run: #"""
 						set -euo pipefail
@@ -404,6 +414,11 @@ workflow: #Workflow & {
 							"""
 						cache: true
 					}
+				},
+				{
+					name: "Wait for published releases"
+					env: GH_TOKEN: "${{ github.token }}"
+					run: "go -C tools/cd run . wait-releases -repo ../.."
 				},
 				{
 					name: "Set up Bun"

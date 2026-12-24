@@ -5,12 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -111,5 +113,84 @@ func TestWaitReleasesCanceled(t *testing.T) {
 	err := waiter.wait(ctx, []releaseRef{{repository: "RigelBuild/nebula", tag: "v1"}})
 	if err != context.Canceled {
 		t.Fatalf("error = %v, want context canceled", err)
+	}
+}
+
+func TestWaitReleasesTransportFailures(t *testing.T) {
+	for _, kind := range []string{"network", "truncated body", "hung request"} {
+		t.Run(kind, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					switch kind {
+					case "network":
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						conn.Close()
+					case "truncated body":
+						w.Header().Set("Content-Length", "100")
+						fmt.Fprint(w, `{"tag_name":`)
+					case "hung request":
+						<-r.Context().Done()
+					}
+					return
+				}
+				fmt.Fprint(w, `{"tag_name":"v1","draft":false}`)
+			}))
+			defer server.Close()
+			now := time.Unix(0, 0)
+			waiter := releaseWaiter{
+				client: server.Client(), apiURL: server.URL, log: &bytes.Buffer{}, requestTimeout: 20 * time.Millisecond,
+				now:   func() time.Time { return now },
+				sleep: func(ctx context.Context, d time.Duration) error { now = now.Add(d); return ctx.Err() },
+			}
+			if err := waiter.wait(t.Context(), []releaseRef{{repository: "RigelBuild/nebula", tag: "v1"}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("calls = %d, want 2", got)
+			}
+		})
+	}
+}
+
+func TestWaitReleasesMalformedJSON(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{invalid}`)
+	}))
+	defer server.Close()
+	waiter := releaseWaiter{client: server.Client(), apiURL: server.URL}
+	_, err := waiter.published(t.Context(), releaseRef{repository: "RigelBuild/nebula", tag: "v1"})
+	if err == nil || !strings.Contains(err.Error(), "decode GitHub release") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestWaitReleasesCancelDuringSleep(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiter := releaseWaiter{
+		client: server.Client(), apiURL: server.URL, log: &bytes.Buffer{}, now: time.Now,
+		sleep: func(ctx context.Context, d time.Duration) error { cancel(); return ctx.Err() },
+	}
+	err := waiter.wait(ctx, []releaseRef{{repository: "RigelBuild/nebula", tag: "v1"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want cancellation", err)
+	}
+}
+
+func TestManifestReleasesInvalidURL(t *testing.T) {
+	repo := t.TempDir()
+	manifest := `{"component":{"version":"1","x":{"url":"https://example.com/not-a-release"}}}`
+	if err := os.WriteFile(filepath.Join(repo, manifestFile), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifestReleases(repo); err == nil || !strings.Contains(err.Error(), "invalid release URL") {
+		t.Fatalf("error = %v, want invalid release URL", err)
 	}
 }

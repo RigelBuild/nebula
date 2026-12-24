@@ -18,6 +18,7 @@ import (
 
 const releaseWaitLimit = 30 * time.Minute
 const releasePollInterval = 30 * time.Second
+const releaseRequestTimeout = 30 * time.Second
 
 type releaseRef struct {
 	repository string
@@ -65,12 +66,13 @@ func manifestReleases(repo string) ([]releaseRef, error) {
 }
 
 type releaseWaiter struct {
-	client *http.Client
-	apiURL string
-	token  string
-	now    func() time.Time
-	sleep  func(context.Context, time.Duration) error
-	log    io.Writer
+	client         *http.Client
+	apiURL         string
+	token          string
+	now            func() time.Time
+	sleep          func(context.Context, time.Duration) error
+	requestTimeout time.Duration
+	log            io.Writer
 }
 
 func (w releaseWaiter) wait(ctx context.Context, refs []releaseRef) error {
@@ -130,6 +132,12 @@ func releaseWaitError(ctx context.Context, pending []releaseRef) error {
 }
 
 func (w releaseWaiter) published(ctx context.Context, ref releaseRef) (bool, error) {
+	timeout := w.requestTimeout
+	if timeout <= 0 {
+		timeout = releaseRequestTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	endpoint := strings.TrimRight(w.apiURL, "/") + "/repos/" + ref.repository + "/releases/tags/" + url.PathEscape(ref.tag)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -154,8 +162,12 @@ func (w releaseWaiter) published(ctx context.Context, ref releaseRef) (bool, err
 	case response.StatusCode != http.StatusOK:
 		return false, fmt.Errorf("GitHub release %s/%s: HTTP %d", ref.repository, ref.tag, response.StatusCode)
 	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return false, nil
+	}
 	var release githubRelease
-	if err := json.NewDecoder(response.Body).Decode(&release); err != nil {
+	if err := json.Unmarshal(body, &release); err != nil {
 		return false, fmt.Errorf("decode GitHub release %s/%s: %w", ref.repository, ref.tag, err)
 	}
 	return !release.Draft && release.TagName == ref.tag, nil

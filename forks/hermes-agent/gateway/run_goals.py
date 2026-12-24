@@ -165,17 +165,22 @@ class GatewayGoalsMixin:
                 )
 
     async def _heartbeat_poll_watch(self, watch, quick_key, source, session_id):
+        from gateway.run_heartbeat_acceptance import (
+            NO_SESSION, SESSION_BUSY, TURN_NOT_STARTED, heartbeat_route_deliverable, note_heartbeat_fired,
+            note_heartbeat_skip)
+        from hermes_cli.heartbeat import HeartbeatManager, load_route_heartbeat, migrate_heartbeat_to_route
         await self._warm_goals_session_db("heartbeat poll")
         store = getattr(self, "session_store", None)
+        db_for_key = getattr(store, "_db_for_key", None)
         if store is not None:
             current = store.peek_session_id(quick_key)
             if not current:
                 watch.pop(quick_key, None)
+                state = load_route_heartbeat(quick_key, db_for_key(quick_key) if callable(db_for_key) else None)
+                note_heartbeat_skip(self, quick_key, state, NO_SESSION)
                 return
             session_id = current
             watch[quick_key] = (source, session_id)
-        from hermes_cli.heartbeat import HeartbeatManager, migrate_heartbeat_to_route
-        db_for_key = getattr(store, "_db_for_key", None)
         if callable(db_for_key):
             db = db_for_key(quick_key)
             if db is not None and db.get_meta("heartbeat:" + session_id) is not None:
@@ -187,10 +192,10 @@ class GatewayGoalsMixin:
             watch.pop(quick_key, None)
             return
         adapter = self._delivery_adapter_for(source)
-        from gateway.run_heartbeat_acceptance import heartbeat_route_deliverable
         if not await heartbeat_route_deliverable(
             self, adapter, source, None, check_envelope=False
         ):
+            note_heartbeat_skip(self, quick_key, mgr.state, "no connected adapter can deliver to this route")
             return
         from gateway.session_local import LocalSessionAdapter
         local = isinstance(adapter, LocalSessionAdapter)
@@ -206,9 +211,12 @@ class GatewayGoalsMixin:
             or quick_key in adapter._active_sessions
             or self._queue_depth(quick_key, adapter=adapter) > 0
         ):
+            handled = False
             if self._is_user_authorized_for_source(source, allow_adapter_delegation=False):
                 from gateway.run_heartbeat_acceptance import steer_busy_heartbeat
-                steer_busy_heartbeat(self, source, session_id, quick_key)
+                handled = steer_busy_heartbeat(self, source, session_id, quick_key)
+            if not handled:
+                note_heartbeat_skip(self, quick_key, mgr.state, SESSION_BUSY)
             return
         from agent.estop import check_paused
 
@@ -226,6 +234,14 @@ class GatewayGoalsMixin:
         event._heartbeat_session_id = session_id
         # A pinned route skips topic recovery: no await between the idle
         # check and adapter claim. FIFO alone never wakes an idle session.
+        def settled(done):
+            from gateway.run_heartbeat_acceptance import settle_heartbeat_attempt
+            settle_heartbeat_attempt(event, mgr, done)
+            if event._heartbeat_execution_started:
+                note_heartbeat_fired(self, quick_key)
+            else:
+                note_heartbeat_skip(self, quick_key, mgr.state, TURN_NOT_STARTED)
+
         try:
             await adapter.handle_message(event)
         except Exception as exc:
@@ -234,10 +250,11 @@ class GatewayGoalsMixin:
         finally:
             task = getattr(adapter, "_session_tasks", {}).get(quick_key)
             if task is not None:
-                from gateway.run_heartbeat_acceptance import settle_heartbeat_attempt
-                task.add_done_callback(lambda done: settle_heartbeat_attempt(event, mgr, done))
+                task.add_done_callback(settled)
             elif quick_key not in adapter._active_sessions:
                 mgr.abandon_fire()
+        if task is None:  # still due only when the claim was just refunded
+            note_heartbeat_skip(self, quick_key, mgr.state, TURN_NOT_STARTED)
 
     def _start_heartbeat_poller(self) -> None:
         """Start the single gateway-wide heartbeat poll task (idempotent)."""

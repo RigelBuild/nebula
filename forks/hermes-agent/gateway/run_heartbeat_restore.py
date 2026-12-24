@@ -13,6 +13,7 @@ async def restore_heartbeat_watches(runner) -> None:
     All storage reads and profile scope entries run in the executor.
     """
     from gateway.run import _profile_runtime_scope, _multiplex_profile_homes
+    from gateway.run_heartbeat_acceptance import NO_SESSION, note_heartbeat_skip
     from gateway.run_idle_gates import profile_has_active_heartbeat
     from hermes_cli.heartbeat import HeartbeatManager, HeartbeatState, _legacy_route, migrate_heartbeat_to_route
     from hermes_cli.goals import _get_session_db
@@ -28,15 +29,21 @@ async def restore_heartbeat_watches(runner) -> None:
         if not any(profile_has_active_heartbeat(path) for path in dict.fromkeys(watched_homes)):
             return []
         groups = {}
+        unwatched = {}  # route -> why the scan cannot watch it; None for a watchable route
         token = set_hermes_home_override(str(home))
         try:
             for entry in store.list_sessions():
                 if entry.origin is None or not entry.session_id or entry.suspended:
+                    unwatched[entry.session_key] = (
+                        "its session is suspended" if entry.suspended else
+                        "its session has no saved origin" if entry.session_id else NO_SESSION)
                     continue
+                unwatched[entry.session_key] = None
                 try:
                     source = runner._restored_source(entry)
                     groups.setdefault(runner._profile_scope_key_for_source(source), []).append((entry, source))
                 except Exception:
+                    unwatched[entry.session_key] = "its saved origin could not be restored"
                     logger.debug("heartbeat restore for %s failed", entry.session_key, exc_info=True)
         except BaseException:
             reset_hermes_home_override(token)
@@ -61,9 +68,14 @@ async def restore_heartbeat_watches(runner) -> None:
                         if meta_key.startswith("heartbeat:route:"):
                             try:
                                 state = HeartbeatState.from_json(raw)
+                                route = meta_key[len('heartbeat:route:'):]
                                 before = state.last_error
                                 if state.schedule and state.next_fire_or_none() is None and state.last_error != before:
-                                    HeartbeatManager('', route_key=meta_key[len('heartbeat:route:'):], db=db).record_error(state.last_error)
+                                    HeartbeatManager('', route_key=route, db=db).record_error(state.last_error)
+                                # The poller reports a route it already watches; two reporters would alternate.
+                                elif (route not in (getattr(runner, "_heartbeat_watch", None) or {})
+                                      and (reason := unwatched.get(route, NO_SESSION))):
+                                    note_heartbeat_skip(runner, route, state, reason)
                             except (ValueError, TypeError, AttributeError):
                                 pass
                             continue

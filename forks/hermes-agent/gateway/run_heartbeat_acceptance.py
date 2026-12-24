@@ -9,6 +9,30 @@ import logging
 
 logger = logging.getLogger("gateway.run")
 
+SESSION_BUSY = "the session is busy with another turn"
+NO_SESSION = "no current session for this route"
+TURN_NOT_STARTED = "the turn ended before the agent started"
+OWNER_CHANGED = "its session was replaced or suspended"
+
+
+def note_heartbeat_skip(runner, route, state, reason):
+    """Log why a due heartbeat did not fire, once per route until the reason changes or it fires.
+
+    Log only: this runs on the event loop, where a store write can wait on the write lock. The restore
+    scan calls it from an executor thread, so the shared dict sees only single get/set/pop operations.
+    """
+    from agent.estop import is_engaged
+    if state is None or not state.is_due() or is_engaged():
+        return
+    reasons = vars(runner).setdefault("_heartbeat_skip_reasons", {})
+    if reasons.get(route) != reason:
+        reasons[route] = reason
+        logger.warning("Heartbeat route %s did not fire: %s", route, reason)
+
+
+def note_heartbeat_fired(runner, route):
+    vars(runner).setdefault("_heartbeat_skip_reasons", {}).pop(route, None)
+
 
 async def resolve_heartbeat_owner(runner, event, entry):
     """Keep normal reset/topic resolution, then admit only the original lineage."""
@@ -22,6 +46,7 @@ async def resolve_heartbeat_owner(runner, event, entry):
 
         tip = await runner._run_in_executor_with_context(compression_tip)
         if tip != resolved:
+            logger.warning("Heartbeat route %s did not fire: %s", entry.session_key, OWNER_CHANGED)
             return False
     # Keep a value, not the mutable routing entry: preparation and hooks can yield
     # to /new or /stop before the agent runner starts.
@@ -34,7 +59,10 @@ def heartbeat_owner_is_current(runner, event, session_key):
     if not expected:
         return True
     current = runner.session_store.lookup_by_session_key(session_key)
-    return current is not None and not current.suspended and current.session_id == expected
+    if current is not None and not current.suspended and current.session_id == expected:
+        return True
+    logger.warning("Heartbeat route %s did not fire: %s", session_key, OWNER_CHANGED)
+    return False
 
 
 def settle_heartbeat_attempt(event, manager, task=None):
@@ -88,13 +116,15 @@ def settle_busy_heartbeat(turn):
         agent, ticket, manager = claim
         withdraw = getattr(agent, "withdraw_steer", None)
         if callable(withdraw) and withdraw(ticket):
-            manager.abandon_fire()
+            if manager.abandon_fire():
+                logger.warning("Heartbeat route %s did not fire: the running turn ended before it read the heartbeat",
+                               manager.route_key)
     except Exception:
         logger.warning("Failed to settle heartbeat steer", exc_info=True)
 
 
-def steer_busy_heartbeat(runner, source, session_id, route):
-    """Claim a due steer only when this route has a running agent."""
+def steer_busy_heartbeat(runner, source, session_id, route) -> bool:
+    """Claim a due steer only when this route has a running agent. False when that turn did not take it."""
     from agent.estop import check_paused
     from gateway.run import _AGENT_PENDING_SENTINEL
     from hermes_cli.heartbeat import HeartbeatManager
@@ -102,17 +132,17 @@ def steer_busy_heartbeat(runner, source, session_id, route):
     state = runner._peek_session_state(route)
     agent = state.turn.agent if state else None
     if agent is None or agent is _AGENT_PENDING_SENTINEL or state.turn.heartbeat_steered:
-        return
+        return False
     store = getattr(runner, "session_store", None)
     db = store._db_for_key(route) if store is not None else None
     manager = HeartbeatManager(session_id, route_key=route, db=db)
     if not manager.has_heartbeat() or manager.state.delivery_mode != "steer":
-        return
+        return False
     if check_paused("heartbeat", logger):
-        return
+        return False
     prompt = manager.due_prompt()
     if not prompt:
-        return
+        return False
     event = runner._synthetic_prompt_event(source, prompt)
     event._heartbeat_session_id = session_id
     event.metadata["gateway_session_key"] = route
@@ -123,12 +153,14 @@ def steer_busy_heartbeat(runner, source, session_id, route):
         logger.warning("Heartbeat steer failed for session %s", route, exc_info=True)
         manager.record_error(str(exc))
         manager.abandon_fire()
-        return
+        return True  # already logged above
     if accepted:
         state.turn.heartbeat_steered = True
         state.turn.heartbeat_claim = (agent, ticket, manager)
+        note_heartbeat_fired(runner, route)
     else:
         manager.abandon_fire()
+    return accepted
 
 
 async def recover_stalled_heartbeat(runner, authority, session_id, route, state, rows):
@@ -224,20 +256,23 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
     import json
     from gateway.platforms.event import MessageEvent
     from hermes_cli.heartbeat import HeartbeatManager
+    from gateway.session_unattended_unknown import heartbeat_session
     from hermes_state_runtime import list_session_admissions
 
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
-    if authority is None:
-        return
     store = getattr(runner, 'session_store', None)
     db_for_key = getattr(store, '_db_for_key', None)
     manager = (HeartbeatManager(session_id, route_key=route, db=db_for_key(route))
                if callable(db_for_key) else HeartbeatManager(session_id))
+    if authority is None:
+        note_heartbeat_skip(runner, route, manager.state, "no active session authority for this profile")
+        return
     if manager.state and manager.state.delivery_mode == "steer" and runner._is_session_running(route):
         from gateway.run import _AGENT_PENDING_SENTINEL
         turn = runner._peek_session_state(route).turn
         if turn.agent is _AGENT_PENDING_SENTINEL or turn.heartbeat_steered:
+            note_heartbeat_skip(runner, route, manager.state, SESSION_BUSY)
             return
         authority._require_admission_open()
         if not manager.state.is_due():
@@ -247,15 +282,20 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
             metadata={'gateway_session_key': route, 'gateway_session_id': session_id})
         await runner._run_in_executor_with_context(snapshot_automation, authority, adapter, event, 'heartbeat-validation')
         authority._require_admission_open()
-        if runner.session_store.peek_session_id(route) == session_id and runner._is_session_running(route):
-            steer_busy_heartbeat(runner, source, session_id, route)
+        if runner.session_store.peek_session_id(route) != session_id or not runner._is_session_running(route):
+            note_heartbeat_skip(runner, route, manager.state, "the session changed before the heartbeat was delivered")
+        elif not steer_busy_heartbeat(runner, source, session_id, route):
+            note_heartbeat_skip(runner, route, manager.state, SESSION_BUSY)
         return
     # Admissions live on the route's logical owner (the compression root), not its transcript tip;
     # a LOCAL route's heartbeat rides local_automation_v1.
     pending = list_session_admissions(authority.db, session_id=authority.logical_owner(session_id))
     await recover_stalled_heartbeat(runner, authority, session_id, route, manager.state, pending)
-    if any(row['payload'].get('native_text_v1', {}).get('automation', {}).get('heartbeat')
-           or row['payload'].get('local_automation_v1', {}).get('heartbeat') for row in pending):
+    earlier = [row for row in pending if heartbeat_session(row)]
+    if earlier:
+        note_heartbeat_skip(runner, route, manager.state,
+                            "an earlier heartbeat has an unknown result" if any(r['status'] == 'unknown' for r in earlier)
+                            else "an earlier heartbeat is still queued or running")
         return
     prompt = manager.due_prompt()
     if prompt is None:
@@ -274,3 +314,4 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
         if getattr(event, '_gateway_accepted', False) is not True:
             manager.abandon_fire()
         raise
+    note_heartbeat_fired(runner, route)

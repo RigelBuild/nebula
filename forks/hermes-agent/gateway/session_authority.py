@@ -1255,6 +1255,13 @@ class SessionAuthority:
         if (row['status'], row['outcome']) != ('terminal', 'cancelled'):
             self.cancel_obligations.discard(admission_id)
             return False
+        from gateway.session_unattended_unknown import heartbeat_session
+        # A retry of this refusal reads the row as terminal, so it is logged once.
+        if before is not None and before['status'] == 'queued' and heartbeat_session(before):
+            import logging
+            live = self.sessions.get(ref.session_id)
+            logging.getLogger(__name__).warning('Heartbeat route %s did not fire: %s',
+                                                (live.route if live is not None else None) or ref.session_id, reason)
         if admission_id in self.cancel_obligations:
             waiter = self.waiters.pop(admission_id, None)
             if waiter is not None and not waiter.done():

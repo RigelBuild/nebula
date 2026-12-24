@@ -143,9 +143,12 @@ func TestWaitReleasesTransportFailures(t *testing.T) {
 			defer server.Close()
 			now := time.Unix(0, 0)
 			waiter := releaseWaiter{
-				client: server.Client(), apiURL: server.URL, log: &bytes.Buffer{}, requestTimeout: 20 * time.Millisecond,
+				client: server.Client(), apiURL: server.URL, log: &bytes.Buffer{},
 				now:   func() time.Time { return now },
 				sleep: func(ctx context.Context, d time.Duration) error { now = now.Add(d); return ctx.Err() },
+			}
+			if kind == "hung request" {
+				waiter.requestTimeout = time.Second
 			}
 			if err := waiter.wait(t.Context(), []releaseRef{{repository: "RigelBuild/nebula", tag: "v1"}}); err != nil {
 				t.Fatal(err)

@@ -51,7 +51,7 @@ import { requestDeliveryAdminZeroMemberships } from "./_fake-delivery-admin.js";
 let passed = 0;
 let failed = 0;
 /** Intent, not a measurement: one per check below. A shortfall means a cell stopped running. */
-const EXPECTED_CHECKS = 24;
+const EXPECTED_CHECKS = 25;
 function check(label: string, cond: boolean, extra?: unknown): void {
   console.log(`${cond ? "✓" : "✗"} ${label}${cond ? "" : ` — ${JSON.stringify(extra) ?? ""}`}`);
   if (cond) passed++;
@@ -81,6 +81,7 @@ type Seams = {
   managerStatusData: () => ManagerStatus;
   driveDeferredRecheck: () => Promise<void>;
   readStaticReconcileSlot: (alias: string) => Promise<StaticManagedSlotRow | undefined>;
+  deferUnadoptedSeat: (row: StaticManagedSlotRow, reason: string) => void;
   credentialDeferral: (row: StaticManagedSlotRow) => Promise<{ deferUntil?: string; remedy?: string; lastError?: string } | undefined>;
   deferStaticReconcileItem: (key: string, row: StaticManagedSlotRow, deferral: { deferUntil?: string; remedy?: string; lastError?: string }) => void;
   managerServiceDefs: () => EpCommandDef[];
@@ -274,6 +275,17 @@ try {
   check("tick: the renewal tick re-armed by abortPreservation terminalizes it after deferUntil", tickRetired && item("tick") === undefined,
     { slot: await readSlot("tick"), item: item("tick") });
   check("tick: the unexpired seats stay deferred across the same tick", item("unexpired")?.disposition === "deferred" && (await readSlot("unexpired"))?.phase === "active", item("unexpired"));
+  // The boot sweep above must not see this coordinate: defer an already-expired seat after it.
+  const heldSeat = await plant("held", nowSec() - 120);
+  const heldRow = await readSlot("held");
+  if (heldRow === undefined) throw new Error("smoke: held slot was not durable after planting");
+  M.deferUnadoptedSeat(heldRow, "smoke: adoption was refused");
+  await M.recheckDeferredSeats();
+  const heldSlot = await readSlot("held");
+  const heldItem = item("held");
+  check("held: a refused adoption stays active through an expired-credential re-check",
+    heldSlot?.phase === "active" && heldSlot.lifecycleUid === heldSeat.uid && heldItem?.disposition === "deferred" && heldItem.deferUntil === undefined,
+    { heldSlot, heldItem, expectedLifecycleUid: heldSeat.uid });
 
   // ── A plain stop on a deferred seat returns the remedy, through the served door ──
   const plain = await serve("inspect", { name: "plain" });

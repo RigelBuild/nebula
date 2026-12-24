@@ -26,13 +26,22 @@ def record(call_id, task_id, origin, target="browser", handle=""):
             _records.popitem(last=False)
 
 
-def take(call_id, task_id):
+def _read(call_id, task_id, lookup):
     key = _key(call_id, task_id)
     if key is None:
         return None
     with _lock:
-        value = _records.pop(key, None)
+        value = lookup(key, None)
     return value if value and value[0] is not _NO_TAB else None
+
+
+def take(call_id, task_id):
+    return _read(call_id, task_id, _records.pop)
+
+
+def peek(call_id, task_id):
+    """``take`` without consuming, so an approval hook can check the origin the fill is bound to."""
+    return _read(call_id, task_id, _records.get)
 
 
 def discard(call_id, task_id):

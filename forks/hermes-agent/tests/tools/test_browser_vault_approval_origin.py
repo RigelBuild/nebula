@@ -580,6 +580,46 @@ def test_abandoned_sequential_call_discards_record(page, monkeypatch):
     assert ("abandoned", "task") not in approval._records
 
 
+def test_peek_leaves_record_for_take():
+    approval.record("peeked", "task", "https://example.test", "preview", "login")
+    expected = ("https://example.test", "preview", "login")
+    assert approval.peek("peeked", "task") == expected
+    assert approval.peek("peeked", "task") == expected
+    assert approval.take("peeked", "task") == expected
+    assert approval.peek("peeked", "task") is None
+
+
+@pytest.mark.parametrize("call_id", [None, "never-recorded", "peek-no-tab"])
+def test_peek_without_recorded_origin_returns_none(call_id):
+    if call_id == "peek-no-tab":
+        approval.record(call_id, "task", None)
+    assert approval.peek(call_id, "task") is None
+    approval.discard(call_id, "task")
+
+
+@pytest.mark.parametrize("path", APPROVAL_PATHS)
+def test_pre_tool_call_hook_can_peek_recorded_origin(page, monkeypatch, path):
+    from hermes_cli import plugins
+    from tools import browser_session
+
+    seen = []
+
+    def guard(*, tool_name, tool_call_id, task_id, **kwargs):
+        seen.append((tool_name, tool_call_id, approval.peek(tool_call_id, task_id)))
+
+    # The real dispatcher runs, so this covers the IDs a plugin callback actually receives.
+    manager = plugins.PluginManager()
+    manager._discovered = True
+    manager._hooks["pre_tool_call"] = [guard]
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(browser_session, "run_fenced", lambda session, fn: fn())
+    call_id = f"peek-{path}"
+    result = _tool_result_json(_run_path(path, {"action": "fill", "handle": "login"}, call_id))
+    assert seen == [("browser_vault", call_id, (page.origin, "browser", "login"))]
+    assert result["success"]
+    assert len(page.resolved) == 1
+
+
 def test_approved_fill_refuses_subdomain_navigation_before_inspection(monkeypatch):
     import shutil
     import subprocess

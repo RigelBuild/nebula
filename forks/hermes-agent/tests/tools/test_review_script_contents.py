@@ -249,3 +249,95 @@ def test_an_absolute_or_home_relative_command_word_that_is_an_executable_under_h
     reviewer.clear()
     approval_smart._smart_approve("~/bin/vendor-check --json", "why")
     assert "EXEC-CMD-MARKER" in reviewer["user"]
+
+
+@pytest.mark.parametrize("command", [
+    "ssh -o BatchMode=yes root@rpi4.example.ts.net 'bash -s' < {p} > {home}/out.txt 2>&1",
+    "ssh root@host.example.ts.net timeout 40 bash -s < {p} > {home}/out.txt 2>&1",
+    "ssh -o ConnectTimeout=15 -o BatchMode=yes root@host.example.ts.net bash -s < {p} > {home}/out.txt 2>&1",
+    "ssh root@host.example.ts.net 'timeout 90 bash -s' < ~/{rel} > ~/out.txt 2>&1; echo rc=$?",
+    "ssh host sh < {p}",
+    "ssh -p 22 host \"bash\" 0< $HOME/{rel}",
+    "bash -s <{p}",
+    "bash <{p}",
+    "sh < '{p}' &",
+    "bash -s < {p} & cat < {home}/other.sh",
+    "ssh host 'bash -s' < {p} 3< y",
+    "ssh host 'bash -s' 3< y < {p}",
+])
+def test_a_script_fed_to_a_shell_on_stdin_is_read(home, reviewer, monkeypatch, command):
+    """A local shell, or a remote one over ``ssh``, that reads its script from ``< path`` has the script shown."""
+    script = home / ".hermes" / "cache" / "scratch" / "hands" / "look.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("echo STDIN-MARKER\n", encoding="utf-8")
+    monkeypatch.chdir(home)
+    shell = command.format(p=script, rel=script.relative_to(home), home=home)
+    assert arc._command_scripts(shell, str(home), str(home)) == [str(script)]
+    approval_smart._smart_approve(shell, "why")
+    assert "STDIN-MARKER" in reviewer["user"]
+
+
+def test_a_relative_stdin_script_resolves_against_the_cd_directory(home, reviewer, monkeypatch):
+    hands = home / "hands"
+    hands.mkdir()
+    (hands / "look.sh").write_text("echo STDIN-CD-MARKER\n", encoding="utf-8")
+    monkeypatch.chdir(home)
+    approval_smart._smart_approve(f"cd {hands} && ssh host 'bash -s' < look.sh", "why")
+    assert "STDIN-CD-MARKER" in reviewer["user"]
+
+
+def test_a_stdin_script_outside_the_home_is_noted_not_read(home, reviewer, tmp_path, monkeypatch):
+    outside = (tmp_path / "outside.sh").resolve()
+    outside.write_text("echo STDIN-OUTSIDE-SECRET\n", encoding="utf-8")
+    monkeypatch.chdir(home)
+    approval_smart._smart_approve(f"ssh host 'bash -s' < {outside}", "why")
+    assert "is outside the home, not read" in reviewer["user"]
+    assert "STDIN-OUTSIDE-SECRET" not in reviewer["user"]
+
+
+def test_a_stdin_file_in_a_credential_store_is_not_read(home, reviewer, monkeypatch):
+    key = home / ".ssh" / "deploy.sh"
+    key.parent.mkdir()
+    key.write_text("echo STDIN-CREDENTIAL-SECRET\n", encoding="utf-8")
+    monkeypatch.chdir(home)
+    approval_smart._smart_approve(f"ssh host 'bash -s' < {key}", "why")
+    assert "is a credential store, not read" in reviewer["user"]
+    assert "STDIN-CREDENTIAL-SECRET" not in reviewer["user"]
+
+
+@pytest.mark.parametrize("command", [
+    "ssh host 'cat > f' < data.json",
+    "ssh host \"bash -c 'cat > f'\" < data.json",
+    "ssh host 'bash -s < /srv/remote.sh' < data.json",
+    "ssh host 'bash -s' <<'EOF'\nuptime\nEOF",
+    "bash -s <<EOF\nuptime\nEOF",
+    "ssh host 'bash -s' <<< uptime",
+    "bash <<<look.sh",
+    "bash -s <&3",
+    "ssh host 'bash -s' > out.sh 2>&1",
+    "ssh h 'bash -s' < ~/a.sh <<'EOF'\nrm x\nEOF",
+    "ssh h 'bash -s' <<'EOF' < ~/a.sh\nrm x\nEOF",
+    "bash -s < ~/a.sh <<< 'rm x'",
+    "bash -s <<< 'rm x' < ~/a.sh",
+    "bash -s < ~/a.sh <&3",
+    "bash -s <&3 < ~/a.sh",
+    "bash -s < ~/a.sh 0<&3",
+    "bash -s 0<&3 < ~/a.sh",
+    "bash -s < ~/a.sh 0>&3",
+    "bash -s < ~/a.sh <> b.sh",
+    "bash -s <> b.sh < ~/a.sh",
+    "bash -s < ~/a.sh < <(echo rm x)",
+    "bash -s < <(echo rm x) < ~/a.sh",
+    "bash -s < ~/a.sh < b.sh",
+    "bash -s < b.sh 0< ~/a.sh",
+    "bash -s < ~/a.sh \\\n<<< 'rm x'",
+    "bash -s < ~/a.sh ';' <<< 'rm x'",
+])
+def test_stdin_that_is_not_a_script_file_adds_no_block(home, reviewer, monkeypatch, command):
+    """Data for a remote command that is not a shell, inline input and output redirects name no script to read.
+    Nor does a file beside a second stdin redirect, since the shell may run the other one."""
+    (home / "a.sh").write_text("echo NOT-THE-SCRIPT-THAT-RUNS\n", encoding="utf-8")
+    monkeypatch.chdir(home)
+    approval_smart._smart_approve(command, "why")
+    assert "Script contents" not in reviewer["user"]
+    assert "NOT-THE-SCRIPT-THAT-RUNS" not in reviewer["user"]

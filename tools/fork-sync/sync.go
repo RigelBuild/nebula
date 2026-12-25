@@ -144,20 +144,33 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 		}
 	}
 	leaseSHA := ""
-	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "refs/heads/"+branch+":refs/remotes/fork-sync/"+branch); err == nil {
+	// A run without an open PR rewrites the branch, so the tracking ref must accept a non-fast-forward update.
+	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "+refs/heads/"+branch+":refs/remotes/fork-sync/"+branch); err == nil {
 		fetched, revErr := git(ctx, config.Root, nil, "rev-parse", "refs/remotes/fork-sync/"+branch)
 		if revErr != nil {
 			return fmt.Errorf("resolve existing sync branch: %w", revErr)
 		}
 		leaseSHA = strings.TrimSpace(string(fetched))
-		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/"+branch); err != nil {
-			return fmt.Errorf("checkout existing sync branch: %w", err)
+		pulls, listErr := listOpenPullRequests(ctx, config, branch)
+		if listErr != nil {
+			return listErr
 		}
-		// A sync PR from an earlier run already records this tip. Applying the diff again would
-		// produce no change, so the run stops here and leaves the PR as it is.
-		if onBranch, readErr := readUpstreamRecord(recordPath); readErr == nil && onBranch.Commit == tip {
-			fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
-			return nil
+		if len(pulls) == 0 {
+			// Without an open PR the branch is left over from a merged or closed sync. Start again from main;
+			// leaseSHA still guards the push against a concurrent branch update.
+			if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/main"); err != nil {
+				return fmt.Errorf("reset stale sync branch: %w", err)
+			}
+		} else {
+			if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/"+branch); err != nil {
+				return fmt.Errorf("checkout existing sync branch: %w", err)
+			}
+			// A sync PR from an earlier run already records this tip. Applying the diff again would
+			// produce no change, so the run stops here and leaves the PR as it is.
+			if onBranch, readErr := readUpstreamRecord(recordPath); readErr == nil && onBranch.Commit == tip {
+				fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
+				return nil
+			}
 		}
 	} else if gitExitCode(err) == 128 {
 		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/main"); err != nil {
@@ -210,9 +223,6 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 	lease := "--force-with-lease=refs/heads/" + branch + ":" + leaseSHA
 	if _, err := git(ctx, config.Root, nil, "push", lease, "--", remote, "HEAD:refs/heads/"+branch); err != nil {
 		return fmt.Errorf("push sync branch: %w", err)
-	}
-	if config.Client == nil {
-		return errors.New("GitHub client is not configured")
 	}
 	if err := updatePullRequest(ctx, config, branch, &result); err != nil {
 		return err
@@ -388,16 +398,40 @@ func syncOutput(config forkConfig) io.Writer {
 	return os.Stdout
 }
 
-func updatePullRequest(ctx context.Context, config forkConfig, branch string, result *syncResult) error {
+func githubRepository(config forkConfig) (owner, repository string, err error) {
 	owner, repository, ok := strings.Cut(config.Repository, "/")
 	if !ok || owner == "" || repository == "" {
-		return fmt.Errorf("invalid GitHub repository %q", config.Repository)
+		return "", "", fmt.Errorf("invalid GitHub repository %q", config.Repository)
+	}
+	return owner, repository, nil
+}
+
+// listOpenPullRequests returns the open pull requests from branch into the base branch.
+func listOpenPullRequests(ctx context.Context, config forkConfig, branch string) ([]*github.PullRequest, error) {
+	if config.Client == nil {
+		return nil, errors.New("GitHub client is not configured")
+	}
+	owner, repository, err := githubRepository(config)
+	if err != nil {
+		return nil, err
+	}
+	pulls, _, err := config.Client.PullRequests.List(ctx, owner, repository, &github.PullRequestListOptions{State: "open", Head: owner + ":" + branch, Base: config.BaseBranch})
+	if err != nil {
+		return nil, fmt.Errorf("list sync pull requests: %w", err)
+	}
+	return pulls, nil
+}
+
+func updatePullRequest(ctx context.Context, config forkConfig, branch string, result *syncResult) error {
+	owner, repository, err := githubRepository(config)
+	if err != nil {
+		return err
 	}
 	title := fmt.Sprintf("sync(%s): %s..%s", config.Name, short(result.Old), short(result.New))
 	body := fmt.Sprintf("Sync upstream %s from %s to %s.\n", config.Name, result.Old, result.New)
-	pulls, _, err := config.Client.PullRequests.List(ctx, owner, repository, &github.PullRequestListOptions{State: "open", Head: owner + ":" + branch, Base: config.BaseBranch})
+	pulls, err := listOpenPullRequests(ctx, config, branch)
 	if err != nil {
-		return fmt.Errorf("list sync pull requests: %w", err)
+		return err
 	}
 	if len(pulls) == 0 {
 		created, _, createErr := config.Client.PullRequests.Create(ctx, owner, repository, github.CreatePullRequest{Title: &title, Head: owner + ":" + branch, Base: config.BaseBranch, Body: &body})

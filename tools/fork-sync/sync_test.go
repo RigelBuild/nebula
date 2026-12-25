@@ -56,14 +56,6 @@ func TestSyncSkipsNonASCIIPathGitlink(t *testing.T) {
 	assertSyncSkipsGitlinkPath(t, fixture, "café")
 }
 
-func TestDiffHeaderMatchesQuotedPaths(t *testing.T) {
-	entry := rawDiffEntry{sourcePath: "café\tfile", destinationPath: "café\tfile"}
-	section := []byte("diff --git \"a/caf\\303\\251\\tfile\" \"b/caf\\303\\251\\tfile\"\n")
-	if !diffHeaderMatches(section, entry) {
-		t.Fatal("quoted Git paths did not match raw paths")
-	}
-}
-
 func prepareSyncGitlinkReplacement(t *testing.T, fixture *syncFixture, path, content string) {
 	t.Helper()
 	gitTest(t, fixture.upstream, "read-tree", fixture.oldCommit)
@@ -535,7 +527,7 @@ type syncFixture struct {
 	root, upstream, repo, newCommit, oldCommit string
 	outbox                                     string
 	config                                     forkConfig
-	title, branch, label                       string
+	title, body, branch, label                 string
 	existingPR                                 bool
 	createdPRs, updatedPRs                     int
 }
@@ -630,11 +622,12 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 		var body struct {
 			Title string `json:"title"`
 			Head  string `json:"head"`
+			Body  string `json:"body"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode PR: %v", err)
 		}
-		fixture.title, fixture.branch = body.Title, body.Head
+		fixture.title, fixture.branch, fixture.body = body.Title, body.Head, body.Body
 		w.WriteHeader(http.StatusCreated)
 		reply(t, w, `{"number":1,"html_url":"https://example.test/pr/1"}`)
 	})

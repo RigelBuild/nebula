@@ -129,6 +129,13 @@ check(
   realError || real?.length,
 );
 
+// The hosted job runs a short list, and the whole gate runs elsewhere. A name only on the short list would run nowhere else.
+const gate = new Set(real);
+const hosted = readCiSuites(join(process.cwd(), "bin/smoke/hosted-suites.txt")) as string[];
+check("every suite of the hosted list is in the gate", hosted.length > 0 && hosted.every((suite) => gate.has(suite)), hosted.filter((suite) => !gate.has(suite)));
+check("the hosted list names no suite the runner skips by policy", hosted.every((suite) => !/^smoke:mutation(?:-|$)/.test(suite)), hosted.filter((suite) => /^smoke:mutation(?:-|$)/.test(suite)));
+check("the hosted list names each suite once", new Set(hosted).size === hosted.length, hosted.filter((suite, i) => hosted.indexOf(suite) !== i));
+
 // ---- Simultaneous tail appends must stop for ordering ------------------------------------------------
 // `merge=union` kept both additions but placed the incoming branch block before main's newer block.
 // Because the chain is assigned by index, that clean merge silently moved main's suites to different
@@ -173,6 +180,7 @@ check(
   simultaneousAppendsConflict,
 );
 
+<<<<<<< 2d1d86f220edb7e2fd983fc3a30d663cbe1e68bb
 const mintCapabilitySuites = ["smoke:mint-capabilities:unit", "smoke:mint-capabilities:manager"];
 for (const suite of mintCapabilitySuites) {
   const fragment = real?.includes(suite) === true;
@@ -237,6 +245,9 @@ check("suite scrub does not create delegation outside the delegated run", Object
 check("the real manager-stop-reap suite is no longer quarantined", !QUARANTINED[DELEGATED_SUITE]);
 
 const EXPECTED = 48;
+=======
+const EXPECTED = 27;
+>>>>>>> 5cd66188eeb2871ef177dfd2cdafd7173bf81a9f
 check(
   `every cell ran - ${EXPECTED} expected, so a cell that stops existing is not mistaken for one that passed`,
   passed() + failed() === EXPECTED,

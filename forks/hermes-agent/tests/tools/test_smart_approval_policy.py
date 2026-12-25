@@ -1,10 +1,10 @@
 """Tests for the operator-customizable smart-approval policy.
 
 ``approvals.smart_policy`` (config.yaml) lets operators append their own
-rules to the smart-approval guardian's system prompt.  Security invariants
+rules to the smart-approval guardian's system prompt. Security invariants
 under test:
 
-  1. Empty/missing policy leaves the prompts exactly as they were.
+  1. An empty/missing policy adds the no-policy escalation rule and nothing else.
   2. A non-empty policy appears in the SYSTEM message sent to call_llm
      (the trusted channel), under a clearly delimited section.
   3. The policy text NEVER appears in the user message — the user message
@@ -14,10 +14,12 @@ under test:
 Inspired by ChatGPT Work's customizable auto-review guardian policy.
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from tools.approval_smart import _get_smart_policy, _smart_approve
+from tools.approval_smart import _NO_POLICY_RULE, _get_smart_policy, _smart_approve
 
 POLICY_TEXT = "Always ESCALATE commands that modify anything under /etc."
 
@@ -63,9 +65,8 @@ class TestSmartApprovePolicyInjection(unittest.TestCase):
 
     @patch("tools.approval_context._get_approval_config")
     @patch("agent.auxiliary_client.call_llm")
-    def test_empty_policy_leaves_prompts_unchanged(self, mock_call_llm, mock_cfg):
-        """With no policy configured, prompts must be byte-identical to the
-        prompts produced when the key is present but empty."""
+    def test_missing_and_empty_policy_give_the_same_prompts(self, mock_call_llm, mock_cfg):
+        """Missing and empty keys produce byte-identical prompts, including the no-policy fallback."""
         mock_call_llm.return_value = _make_response("ESCALATE")
 
         mock_cfg.return_value = {}  # key missing entirely
@@ -85,6 +86,96 @@ class TestSmartApprovePolicyInjection(unittest.TestCase):
         assert _unnonced(messages_missing) == _unnonced(messages_empty)
         sys_content = messages_missing[0]["content"]
         assert "Additional policy rules from the operator" not in sys_content
+        assert _NO_POLICY_RULE in messages_missing[0]["content"]
+        assert _NO_POLICY_RULE not in messages_missing[1]["content"]
+
+
+    @patch("tools.approval_context._get_approval_config")
+    @patch("agent.auxiliary_client.call_llm")
+    def test_no_policy_rule_is_system_only_for_missing_empty_or_whitespace_policy(
+        self, mock_call_llm, mock_cfg
+    ):
+        """Every empty policy representation gets the fallback only in the trusted system channel."""
+        mock_call_llm.return_value = _make_response("ESCALATE")
+
+        with patch.dict("os.environ", {"HERMES_APPROVAL_POLICY_FILE": ""}):
+            for config in ({}, {"smart_policy": ""}, {"smart_policy": " \n\t "}):
+                mock_cfg.return_value = config
+                _smart_approve("sudo echo hi", "sudo command")
+                messages = _messages_from(mock_call_llm)
+                assert _NO_POLICY_RULE in messages[0]["content"]
+                assert _NO_POLICY_RULE not in messages[1]["content"]
+
+    @patch("tools.approval_context._get_approval_config")
+    @patch("agent.auxiliary_client.call_llm")
+    def test_missing_policy_file_uses_no_policy_rule(self, mock_call_llm, mock_cfg):
+        """A configured but missing policy file leaves the no-policy fallback in the system prompt."""
+        mock_call_llm.return_value = _make_response("ESCALATE")
+        mock_cfg.return_value = {"smart_policy": POLICY_TEXT}
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_policy = Path(temp_dir) / "missing-policy.md"
+            with (
+                patch("tools.approval_review_context._writable_roots", return_value=()),
+                patch("tools.approval_review_context._chain_problem", return_value=("", "")),
+                patch.dict("os.environ", {"HERMES_APPROVAL_POLICY_FILE": str(missing_policy)}),
+                patch("tools.approval_review_context.logger") as mock_logger,
+            ):
+                _smart_approve("sudo echo hi", "sudo command")
+
+        messages = _messages_from(mock_call_llm)
+        assert POLICY_TEXT in messages[0]["content"]
+        assert _NO_POLICY_RULE in messages[0]["content"]
+        assert _NO_POLICY_RULE not in messages[1]["content"]
+        assert any("Approval policy file unreadable" in str(call) for call in mock_logger.warning.call_args_list)
+
+    @patch("tools.approval_context._get_approval_config")
+    @patch("agent.auxiliary_client.call_llm")
+    def test_refused_policy_file_uses_no_policy_rule(self, mock_call_llm, mock_cfg):
+        """A refused configured file adds the fallback while retaining smart-policy text."""
+        mock_call_llm.return_value = _make_response("ESCALATE")
+        mock_cfg.return_value = {"smart_policy": POLICY_TEXT}
+
+        with patch("tools.approval_smart._configured_operator_policy_path", return_value="/refused.md"):
+            with patch("tools.approval_review_context.approval_policy_path", return_value=""):
+                _smart_approve("sudo echo hi", "sudo command")
+
+        messages = _messages_from(mock_call_llm)
+        assert POLICY_TEXT in messages[0]["content"]
+        assert _NO_POLICY_RULE in messages[0]["content"]
+        assert _NO_POLICY_RULE not in messages[1]["content"]
+
+    @patch("tools.approval_context._get_approval_config")
+    @patch("agent.auxiliary_client.call_llm")
+    def test_loaded_policy_file_omits_no_policy_rule(self, mock_call_llm, mock_cfg):
+        """A loaded policy file satisfies the policy requirement alongside smart-policy text."""
+        mock_call_llm.return_value = _make_response("ESCALATE")
+        mock_cfg.return_value = {"smart_policy": POLICY_TEXT}
+
+        with (
+            patch("tools.approval_smart._configured_operator_policy_path", return_value="/loaded.md"),
+            patch("tools.approval_smart.load_operator_policy", return_value="File policy text"),
+        ):
+            _smart_approve("sudo echo hi", "sudo command")
+
+        messages = _messages_from(mock_call_llm)
+        assert POLICY_TEXT in messages[0]["content"]
+        assert "File policy text" in messages[0]["content"]
+        assert _NO_POLICY_RULE not in messages[0]["content"]
+
+    @patch("tools.approval_context._get_approval_config")
+    @patch("agent.auxiliary_client.call_llm")
+    def test_configured_smart_policy_without_file_omits_no_policy_rule(self, mock_call_llm, mock_cfg):
+        """Smart-policy text alone remains unchanged when no policy file is configured."""
+        mock_call_llm.return_value = _make_response("ESCALATE")
+        mock_cfg.return_value = {"smart_policy": POLICY_TEXT}
+
+        with patch.dict("os.environ", {"HERMES_APPROVAL_POLICY_FILE": ""}):
+            _smart_approve("echo hi", "flagged")
+
+        messages = _messages_from(mock_call_llm)
+        assert POLICY_TEXT in messages[0]["content"]
+        assert _NO_POLICY_RULE not in messages[0]["content"]
 
 
     @patch("tools.approval_context._get_approval_config")

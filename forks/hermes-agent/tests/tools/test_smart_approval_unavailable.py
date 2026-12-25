@@ -312,12 +312,12 @@ def test_escalation_record_holds_the_review_context_the_reviewer_saw(hermes_home
     assert "Session working directory" not in record["context"]
 
 
-def test_system_prompt_approves_what_matt_already_approved_in_session():
-    """A sudo run or a fill the user approved in this session is APPROVE, but only for a real user turn that
-    names the same command (round-2 H3 tightened the wording from "already approved")."""
+def test_system_prompt_leaves_sudo_and_browser_fills_to_general_rules():
+    """Sudo and browser fills follow the operator policy and general command rules."""
     prompt = approval_smart._SYSTEM_PROMPT
-    assert "a user turn" in prompt
-    assert "names the same command" in prompt
+    assert "APPROVE a sudo run or a browser fill only when" not in prompt
+    assert "- APPROVE if the command is clearly safe" in prompt
+    assert "- If the operator policy below names a verdict for the command, answer that verdict." in prompt
 
 
 def test_system_prompt_says_the_current_tab_is_not_the_fill_target():

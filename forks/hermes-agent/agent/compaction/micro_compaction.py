@@ -11,6 +11,7 @@ import logging
 import time
 from typing import Any, Dict, List, Optional
 
+<<<<<<< 6f52fafa70fb656970ecce8fb70988b7c7077b8e:forks/hermes-agent/agent/micro_compaction.py
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
@@ -18,6 +19,11 @@ from agent.message_metadata import record_absorbed_message
 from agent.think_scrubber import summary_visible_text
 =======
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+=======
+from agent.compaction.compaction_events import publish_micro
+from agent.compaction.context_compressor_telemetry import _safe_int
+from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
+>>>>>>> 5608a337185a0860acd3acbf01a766e9e325a36c:forks/hermes-agent/agent/compaction/micro_compaction.py
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY,
     MODEL_ONLY_DISPLAY_METADATA_KEY, _content_text_for_contains, record_absorbed_message,
@@ -477,7 +483,7 @@ class MicroCompactionMixin:
                 message for message in compacted_messages
                 if isinstance(message, dict) and message.get(_cc()._DB_PERSISTED_MARKER)
             ]
-            from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+            from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
             store = self._store_interface()
             watermark = None
             covered_ids = unresolved_held = None

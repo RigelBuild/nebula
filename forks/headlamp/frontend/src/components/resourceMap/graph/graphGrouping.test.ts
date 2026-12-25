@@ -681,6 +681,7 @@ describe('groupGraph', () => {
       expect(group.nodes?.some(n => n.kubeObject?.kind === 'ConfigMap')).toBe(true);
     });
   });
+
   describe('Pods of separate workloads sharing a ResourceClaimTemplate', () => {
     const node = (id: string, kind: string): GraphNode => ({ id, kubeObject: { kind } as any });
     const nodes = [

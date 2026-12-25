@@ -21,6 +21,7 @@ import ClusterRoleBinding from '../../../../lib/k8s/clusterRoleBinding';
 import CompositePodGroup from '../../../../lib/k8s/compositePodGroup';
 import ConfigMap from '../../../../lib/k8s/configMap';
 import CRD from '../../../../lib/k8s/crd';
+import Deployment from '../../../../lib/k8s/deployment';
 import DeviceClass from '../../../../lib/k8s/deviceClass';
 import Gateway from '../../../../lib/k8s/gateway';
 import HTTPRoute from '../../../../lib/k8s/httpRoute';
@@ -42,6 +43,7 @@ import TCPRoute from '../../../../lib/k8s/tcpRoute';
 import UDPRoute from '../../../../lib/k8s/udpRoute';
 import { useNamespaces } from '../../../../redux/filterSlice';
 import { TestContext } from '../../../../test';
+import { groupGraph } from '../../graph/graphGrouping';
 import { GraphNode, Relation } from '../../graph/graphModel';
 import { makeKubeSourceId } from './graphDefinitionUtils';
 import {
@@ -948,6 +950,79 @@ describe('useGetAllRelations', () => {
     expect(relationById(result.current, 'sa-daemonset').edgeAttributes?.(node(serviceAccount), node(policy))).toEqual({ nonGroupingSide: 'source' });
     expect(relationById(result.current, 'rolebinding-sa').edgeAttributes?.(node(policy), node(serviceAccount))).toEqual({ nonGroupingSide: 'target' });
     expect(relationById(result.current, 'ingress-secret').edgeAttributes?.(node(policy), node(configMap))).toEqual({ nonGroupingSide: 'target' });
+    expect(
+      relationById(result.current, 'clusterrolebinding-sa').edgeAttributes?.(
+        node(policy),
+        node(serviceAccount)
+      )
+    ).toEqual({ nonGroupingSide: 'target' });
+    expect(
+      relationById(result.current, 'sa-statefulset').edgeAttributes?.(
+        node(serviceAccount),
+        node(policy)
+      )
+    ).toEqual({ nonGroupingSide: 'source' });
+  });
+
+  it('keeps workloads that share a ServiceAccount in separate groups', () => {
+    vi.spyOn(CRD, 'useList').mockReturnValue({ items: null } as any);
+    const { result } = renderUseGetAllRelations();
+    const workload = (WorkloadClass: typeof Deployment | typeof StatefulSet, name: string) =>
+      node(
+        new WorkloadClass(
+          {
+            metadata: { uid: name, name, namespace: 'namespace-a' },
+            spec: { template: { spec: { serviceAccountName: 'shared', containers: [] } } },
+            status: {},
+          } as any,
+          'cluster-a'
+        )
+      );
+    const shared = node(serviceAccount({ uid: 'sa', name: 'shared', namespace: 'namespace-a' }));
+    const deployments = [workload(Deployment, 'deploy-a'), workload(Deployment, 'deploy-b')];
+    const statefulSet = workload(StatefulSet, 'db');
+    const binding = node(
+      clusterRoleBinding({ uid: 'binding', name: 'binding' }, { kind: 'ClusterRole', name: 'view' }, [
+        { kind: 'ServiceAccount', name: 'shared', namespace: 'namespace-a' },
+      ])
+    );
+
+    const groupsOf = (pairs: [string, GraphNode, GraphNode][]) => {
+      const edges = pairs.map(([id, from, to]) => {
+        const relation = relationById(result.current, id);
+        expect(relation.predicate(from, to), id).toBe(true);
+        return {
+          ...relation.edgeAttributes?.(from, to),
+          id: `${from.id}-${to.id}`,
+          source: from.id,
+          target: to.id,
+        };
+      });
+      const nodes = [...new Set(pairs.flatMap(([, from, to]) => [from, to]))];
+      const graph = groupGraph(nodes, edges, { namespaces: [], k8sNodes: [] });
+      return (graph.nodes ?? [])
+        .map(group =>
+          (group.nodes ?? [])
+            .map(member => member.id)
+            .filter(id => ['deploy-a', 'deploy-b', 'db', 'binding'].includes(id))
+        )
+        .filter(ids => ids.length > 0)
+        .sort();
+    };
+
+    const deploymentPairs = deployments.map(
+      deployment => ['sa-deployment', shared, deployment] as [string, GraphNode, GraphNode]
+    );
+    expect(groupsOf([...deploymentPairs, ['sa-statefulset', shared, statefulSet]])).toEqual([
+      ['db'],
+      ['deploy-a'],
+      ['deploy-b'],
+    ]);
+    expect(groupsOf([...deploymentPairs, ['clusterrolebinding-sa', binding, shared]])).toEqual([
+      ['binding'],
+      ['deploy-a'],
+      ['deploy-b'],
+    ]);
   });
 });
 

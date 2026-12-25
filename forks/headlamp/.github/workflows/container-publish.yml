@@ -68,7 +68,6 @@ jobs:
         echo "BUILD_TAG=${{ env.BUILD_TAG }}"
         echo "CONTAINER_TAGS=${{ env.CONTAINER_TAGS }}"
     - name: checkout to build branch
-      id: src
       run: |
         git fetch --tags --force origin
         git checkout ${{ env.BUILD_TAG }}

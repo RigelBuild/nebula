@@ -341,7 +341,7 @@ jobs:
               headlamp)
                 # The image must run and carry the tested commit as its frontend git
                 # version. $SOURCE is the commit passed as the build arg. An empty or
-                # "unknown" value fails: that is the Dockerfile default when the arg is
+                # "unknown" value fails: the frontend build writes "unknown" when the arg is
                 # missing. --version prints only the Go constant, so the check reads the
                 # frontend bundle the image serves.
                 test -n "$SOURCE" && test "$SOURCE" != unknown &&

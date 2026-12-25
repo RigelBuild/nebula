@@ -462,7 +462,8 @@ const clusterRoleBindingToServiceAccount = makeRelation(
         subject.kind === 'ServiceAccount' &&
         subject.name === sa.metadata.name &&
         subject.namespace === sa.metadata.namespace
-    )
+    ),
+  sharedEndpoint('target')
 );
 
 const serviceAccountToDeployments = makeRelation(
@@ -491,7 +492,8 @@ const serviceAccountToStatefulSets = makeRelation(
   StatefulSet,
   (sa, statefulSet) =>
     (statefulSet.spec?.template?.spec?.serviceAccountName ?? 'default') === sa.metadata.name &&
-    statefulSet.metadata.namespace === sa.metadata.namespace
+    statefulSet.metadata.namespace === sa.metadata.namespace,
+  sharedEndpoint('source')
 );
 
 const pvcToPods = makeRelation(

@@ -635,11 +635,12 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 		fixture.updatedPRs++
 		var body struct {
 			Title string `json:"title"`
+			Body  string `json:"body"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode PR update: %v", err)
 		}
-		fixture.title = body.Title
+		fixture.title, fixture.body = body.Title, body.Body
 		reply(t, w, `{"number":1}`)
 	})
 	mux.HandleFunc("POST /repos/RigelBuild/nebula/issues/1/labels", func(w http.ResponseWriter, r *http.Request) {
@@ -652,7 +653,10 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 		}
 		reply(t, w, `[]`)
 	})
-	mux.HandleFunc("DELETE /repos/RigelBuild/nebula/issues/1/labels/conflict", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("DELETE /repos/RigelBuild/nebula/issues/1/labels/conflict", func(w http.ResponseWriter, _ *http.Request) {
+		fixture.label = ""
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return httptest.NewServer(mux)
 }
 

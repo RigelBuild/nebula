@@ -31,7 +31,7 @@ import { join } from "node:path";
 import { CotalEndpoint, seedChannelRegistry, isReachable, unicastSubject, parsePrincipalKey } from "@cotal-ai/core";
 import { configFromEnv, cotalToolSpecs } from "@cotal-ai/connector-core";
 import { connect as rawConnect } from "@nats-io/transport-node";
-import { bootPlugin, bootPlugin2, fakeOpenCode2Context, disposeInProcess } from "./_boot-plugin.js";
+import { bootPlugin, bootPlugin2, deliverPrompt, fakeOpenCode2Context, disposeInProcess } from "./_boot-plugin.js";
 import { SMOKE_BROKER_TOKEN, awaitBrokerReady, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 
 const PORT = await freePort();
@@ -97,9 +97,13 @@ Object.assign(process.env, {
 // Fire one opencode bus event at the plugin's `event` hook.
 type Hooks = Awaited<ReturnType<typeof bootPlugin>>;
 const fire = (hooks: Hooks, event: unknown) => hooks.event!({ event } as never);
+type PromptModel = { providerID: string; modelID: string };
 const chatMessage = (hooks: Hooks) =>
   (hooks as Hooks & {
-    "chat.message"?: (input: { sessionID?: string; model?: { providerID: string; modelID: string }; variant?: string }, output: { parts?: { type: string; text?: string }[] }) => Promise<void>;
+    "chat.message"?: (input: { sessionID?: string; model?: PromptModel; variant?: string }, output: {
+      message?: { model: PromptModel & { variant?: string } };
+      parts?: { type: string; text?: string }[];
+    }) => Promise<void>;
   })["chat.message"]!;
 
 // A plain peer that posts ambient channel traffic at the agent.
@@ -136,6 +140,15 @@ try {
   await pub.multicast("hello team", { channel: "team" });
   await waitForPrompts(1);
   check("a channel message drives a turn (push works)", prompts.length === 1, prompts);
+  const submitted = prompts[0]?.body as { model?: PromptModel };
+  check("the automatic prompt does not submit a model when unpinned", submitted.model === undefined, submitted);
+  // OpenCode resolves the model before chat.message and supplies it on the user message.
+  await chatMessage(hooks)({ sessionID: SID }, {
+    message: { model: { providerID: "local", modelID: "gpt-6.2-sol", variant: "high" } },
+  });
+  for (let i = 0; i < 50 && otto()?.card.meta?.model !== "local/gpt-6.2-sol"; i++) await sleep(100);
+  check("an unpinned mesh turn reports the resolved model and variant to the roster",
+    otto()?.card.meta?.model === "local/gpt-6.2-sol" && otto()?.card.meta?.variant === "high", otto()?.card.meta);
 
   // (2) complete the connector's turn (acks it, returns the session to idle).
   await fire(hooks, { type: "session.idle", properties: { sessionID: SID } });
@@ -176,18 +189,25 @@ try {
   const pulledAgain = await inboxExecute({}, {});
   check("a repeated cotal_inbox pull does not repeat cleared quiet traffic", !pulledAgain.includes("quiet buffered"), pulledAgain);
 
-  // Receive-time automatic classification survives a later normal→quiet toggle while the item is
-  // held behind a busy turn. The idle boundary must still drive it.
+  // A normal→quiet toggle makes an item still waiting behind a busy turn pull-only. The idle
+  // boundary drives the other channel's waiting post without it, and cotal_inbox reads it.
   const modeExecute = (hooks.tool as Record<string, { execute: (...args: any[]) => Promise<string> }>).cotal_channel_mode!.execute;
   await modeExecute({ channel: "quiet", mode: "normal" }, {});
   await fire(hooks, { type: "session.status", properties: { sessionID: SID, status: { type: "busy" } } });
   await pub.multicast("automatic before quiet toggle", { channel: "quiet" });
+  await pub.multicast("team post behind the busy turn", { channel: "team" });
   await sleep(200);
   await modeExecute({ channel: "quiet", mode: "quiet" }, {});
   await fire(hooks, { type: "session.idle", properties: { sessionID: SID } });
   await waitForPrompts(2);
-  check("normal→quiet does not strand an already-automatic item", prompts.length === 2 && promptText(prompts[1]).includes("automatic before quiet toggle"), prompts);
+  check(
+    "normal→quiet leaves an item waiting behind a busy turn out of the next turn",
+    prompts.length === 2 && promptText(prompts[1]).includes("team post behind the busy turn") && !promptText(prompts[1]).includes("automatic before quiet toggle"),
+    prompts,
+  );
   await fire(hooks, { type: "session.idle", properties: { sessionID: SID } });
+  const pulledToggled = await inboxExecute({}, {});
+  check("cotal_inbox reads the item the toggle made pull-only", pulledToggled.includes("automatic before quiet toggle"), pulledToggled);
 
   // A directed DM auto-drives an unattended prompt_async. If that turn errors, the pending inbox id
   // is deduped and would not emit another `incoming`; the connector must schedule a delayed retry.
@@ -525,7 +545,8 @@ try {
   const auth2 = `Basic ${Buffer.from("opencode:test-secret-2").toString("base64")}`;
   const prompts2: { body: { text?: string } }[] = [];
   let modelListing: Array<{ providerID: string; modelID: string }> = [];
-  let modelReads = 0;
+  // What GET /api/plugin lists: a real server lists nothing until its plugins have loaded.
+  let pluginListing: Array<{ id: string }> = [{ id: "opencode.agent" }];
   // Holds the `POST /api/session` answer, so a cell can feed events before the adapter knows its session.
   let sessionGate: Promise<void> | undefined;
 
@@ -539,19 +560,30 @@ try {
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
       if (req.method === "POST" && req.url === "/api/session") {
+        // A created session stores the model the create asked for, the way the server does. Without
+        // this the answer never carries a model, so a launch that pins one reads back a session
+        // without its pin, `resolveOpencode2Root` throws, and `plugin2.ts` shuts the seat down a
+        // moment after it joined. That shutdown lands in whichever cell the host happens to be in,
+        // so an unrelated later cell goes red on a loaded machine and green on an idle one.
+        const asked: { model?: unknown } = raw ? JSON.parse(raw) : {};
         void (sessionGate ?? Promise.resolve()).then(() =>
-          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: { id: SID2 } })),
+          res.writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ data: { id: SID2, ...(asked.model ? { model: asked.model } : {}) } })),
         );
         return;
       }
       if (req.method === "GET" && req.url === "/api/model") {
-        modelReads++;
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: modelListing }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/api/plugin") {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: pluginListing }));
         return;
       }
       if (req.method === "POST" && req.url === `/api/session/${SID2}/prompt`) {
         prompts2.push({ body: raw ? JSON.parse(raw) : {} });
         res.writeHead(204).end();
+        deliverPrompt(SID2, prompts2.at(-1)!.body);
         return;
       }
       res.writeHead(404).end();
@@ -581,6 +613,17 @@ try {
   let originalStderrWrite2: typeof process.stderr.write | undefined;
   let sessionLine = "";
   let dispose2: (() => Promise<void>) | void = undefined;
+  // The host closes its event subscription on abort. Close the fake stream as well so
+  // an expected startup refusal can finish asynchronous teardown before the next arm.
+  const context2 = () => {
+    const ctx = fakeOpenCode2Context();
+    const subscribe = ctx.event.subscribe.bind(ctx.event);
+    ctx.event.subscribe = (opts) => {
+      opts.signal.addEventListener("abort", () => ctx.end(), { once: true });
+      return subscribe(opts);
+    };
+    return ctx;
+  };
   try {
     await awaitBrokerReady(() => isReachable(servers2), { servers: servers2, attempts: 50, delayMs: 200 });
     await seedChannelRegistry({ servers: servers2, space: space2, file: { defaults: { replay: false }, channels: { team: { replay: false }, quiet: { replay: false } } } });
@@ -588,8 +631,8 @@ try {
 
     // 2.x model check: `GET /api/model` (not 1.x's `/provider`) must refuse before join when the
     // configured model is not in the server's list — parity with 1.x's catalog/server mismatch
-    // cell. The listing below names the provider but not the model, so the check must throw
-    // before any session is created without waiting on the settle loop.
+    // cell. The plugins have loaded and the listing names the provider but not the model, so the
+    // check must throw before any session is created.
     modelListing = [{ providerID: "prov", modelID: "other" }];
     process.env.COTAL_MODEL = "prov/absent-model";
     process.env.COTAL_NAME = "ModelReadiness2";
@@ -607,11 +650,15 @@ try {
       return originalStderrWriteMR.call(process.stderr, chunk, ...(args as [BufferEncoding, (error?: Error | null) => void]));
     }) as typeof process.stderr.write;
     delete (globalThis as { __cotalOpencodeSetup?: boolean }).__cotalOpencodeSetup;
-    const ctxMR = fakeOpenCode2Context();
-    const disposeMR = await bootPlugin2(ctxMR);
-    for (let i = 0; i < 30 && exitCode2 === undefined; i++) await sleep(100);
-    process.exit = originalExit2;
-    process.stderr.write = originalStderrWriteMR;
+    try {
+      const disposeMR = await bootPlugin2(context2());
+      for (let i = 0; i < 30 && exitCode2 === undefined; i++) await sleep(100);
+      // Session resolution also shuts down after the rejected mesh start. Keep its exit stubbed.
+      await disposeMR?.();
+    } finally {
+      process.exit = originalExit2;
+      process.stderr.write = originalStderrWriteMR;
+    }
     check(
       "2.x: an unlisted model refuses before join (GET /api/model, empty list)",
       exitCode2 === 1 &&
@@ -620,12 +667,12 @@ try {
         modelRefusal2.includes("GET /api/model does not list it"),
       { exitCode2, modelRefusal2 },
     );
-    await disposeMR?.();
     delete process.env.COTAL_MODEL;
 
-    // 2.x model check: an empty listing after boot is waited on rather than refused immediately.
-    modelReads = 0;
-    modelListing = [];
+    // 2.x model check: while the plugins load, the listing names the provider but not the model. The
+    // check judges only the settled listing, so it waits and joins once the plugins have loaded.
+    pluginListing = [];
+    modelListing = [{ providerID: "prov", modelID: "other" }];
     process.env.COTAL_MODEL = "prov/m";
     process.env.COTAL_NAME = "ModelWait2";
     process.env.COTAL_ID = "modelwait2";
@@ -642,10 +689,11 @@ try {
       return originalStderrWriteWait.call(process.stderr, chunk, ...(args as [BufferEncoding, (error?: Error | null) => void]));
     }) as typeof process.stderr.write;
     delete (globalThis as { __cotalOpencodeSetup?: boolean }).__cotalOpencodeSetup;
-    const ctxWait = fakeOpenCode2Context();
+    const ctxWait = context2();
     const disposeWait = await bootPlugin2(ctxWait);
     setTimeout(() => {
       modelListing = [{ providerID: "prov", modelID: "m" }];
+      pluginListing = [{ id: "opencode.agent" }];
     }, 500);
     let waitOnline = false;
     for (let i = 0; i < 100; i++) {
@@ -658,14 +706,15 @@ try {
     process.exit = originalExitWait;
     process.stderr.write = originalStderrWriteWait;
     check(
-      "2.x: an empty listing is waited on, and the model check passes once the server lists it",
-      waitOnline && modelReads >= 2 && exitCodeWait === undefined && !refusalLineWait.includes("Refusing before join"),
-      { waitOnline, modelReads, exitCodeWait, refusalLineWait },
+      "2.x: the model check waits for OpenCode's plugins and passes once the settled listing names the model",
+      waitOnline && exitCodeWait === undefined && !refusalLineWait.includes("Refusing before join"),
+      { waitOnline, exitCodeWait, refusalLineWait },
     );
     await disposeWait?.();
     delete process.env.COTAL_MODEL;
 
-    // 2.x model check: a listing still empty at the settle deadline is a real refusal, not a hang.
+    // 2.x model check: plugins still loading at the settle deadline are a real refusal, not a hang.
+    pluginListing = [];
     modelListing = [];
     process.env.COTAL_MODEL = "prov/m";
     process.env.COTAL_MODEL_LIST_SETTLE_MS = "700";
@@ -684,28 +733,31 @@ try {
       return originalStderrWriteDeadline.call(process.stderr, chunk, ...(args as [BufferEncoding, (error?: Error | null) => void]));
     }) as typeof process.stderr.write;
     delete (globalThis as { __cotalOpencodeSetup?: boolean }).__cotalOpencodeSetup;
-    const ctxDeadline = fakeOpenCode2Context();
-    const disposeDeadline = await bootPlugin2(ctxDeadline);
-    for (let i = 0; i < 30 && exitCodeDeadline === undefined; i++) await sleep(100);
-    process.exit = originalExitDeadline;
-    process.stderr.write = originalStderrWriteDeadline;
+    try {
+      const disposeDeadline = await bootPlugin2(context2());
+      for (let i = 0; i < 30 && exitCodeDeadline === undefined; i++) await sleep(100);
+      await disposeDeadline?.();
+    } finally {
+      process.exit = originalExitDeadline;
+      process.stderr.write = originalStderrWriteDeadline;
+    }
     check(
-      "2.x: a listing still empty at the deadline refuses, naming the wait",
+      "2.x: plugins still loading at the deadline refuse, naming the wait",
       exitCodeDeadline === 1 &&
         modelRefusalDeadline.includes("prov/") &&
-        modelRefusalDeadline.includes("listed no provider within"),
+        modelRefusalDeadline.includes("plugins did not finish loading within"),
       { exitCodeDeadline, modelRefusalDeadline },
     );
-    await disposeDeadline?.();
     delete process.env.COTAL_MODEL;
     delete process.env.COTAL_MODEL_LIST_SETTLE_MS;
 
+    pluginListing = [{ id: "opencode.agent" }];
     modelListing = [{ providerID: "dead", modelID: "m" }];
     process.env.COTAL_NAME = "Otto2";
     process.env.COTAL_ID = "otto2";
     delete (globalThis as { __cotalOpencodeSetup?: boolean }).__cotalOpencodeSetup;
 
-    const ctx2 = fakeOpenCode2Context();
+    const ctx2 = context2();
     originalStderrWrite2 = process.stderr.write;
     process.stderr.write = ((chunk: string | Uint8Array, ...args: unknown[]) => {
       const line = String(chunk);
@@ -742,7 +794,10 @@ try {
     await pub2.unicast(otto2Id!, "hello via 2.x");
     for (let i = 0; i < 50 && prompts2.length < 1; i++) await sleep(100);
     check("2.x: one DM drives exactly one prompt POST with text", prompts2.length === 1 && prompts2[0]?.body.text?.includes("hello via 2.x") === true, prompts2);
+    // Each DM turn below replies, as a model would, so its clean end drives no reply reminder.
+    const reply2 = () => ctx2.addedTools.find((t) => t.name === "cotal_dm")!.execute({ to: "Pubby2", text: "ok" });
 
+    await reply2();
     ctx2.feed({ type: "session.execution.started", durable: { aggregateID: SID2, seq: 1 }, data: { sessionID: SID2 } });
     ctx2.feed({ type: "session.execution.succeeded", durable: { aggregateID: SID2, seq: 2 }, data: { sessionID: SID2 } });
     await sleep(300);
@@ -762,6 +817,7 @@ try {
     const whileOpen = { sessionID: SID2, prompt: { text: "typed while a batch is open" } };
     await prompt2(whileOpen);
     check("2.x: a native prompt carries nothing while a driven batch is open", whileOpen.prompt.text === "typed while a batch is open", whileOpen);
+    await reply2();
     ctx2.feed({ type: "session.execution.started", durable: { aggregateID: SID2, seq: 3 }, data: { sessionID: SID2 } });
     ctx2.feed({ type: "session.execution.succeeded", durable: { aggregateID: SID2, seq: 4 }, data: { sessionID: SID2 } });
     for (let i = 0; i < 50 && prompts2.length < 3; i++) await sleep(100);
@@ -770,6 +826,7 @@ try {
       prompts2.length === 3 && prompts2[2]?.body.text?.includes("third turn via 2.x") === true && !prompts2[2]?.body.text?.includes("second turn via 2.x"),
       prompts2,
     );
+    await reply2();
     ctx2.feed({ type: "session.execution.started", durable: { aggregateID: SID2, seq: 5 }, data: { sessionID: SID2 } });
     ctx2.feed({ type: "session.execution.succeeded", durable: { aggregateID: SID2, seq: 6 }, data: { sessionID: SID2 } });
     await sleep(300);

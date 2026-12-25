@@ -1,5 +1,1007 @@
 # @cotal-ai/connector-jcode
 
+## 0.229.1
+
+No changes in this release.
+
+## 0.229.0
+
+### Patch Changes
+
+- 5f0024f: The Jcode connector no longer installs a copy of the Jcode program, about 130 MB for each platform, and about 95 other packages. It has always started the `jcode` on your `PATH`, so nothing changes for agents.
+
+## 0.228.1
+
+### Patch Changes
+
+- 9aac466: A process with both a WebSocket and a TCP connection, for example to a Cotal Cloud space and a local one, now reconnects both after a broker restart or a network break. Before, the connection opened first redialed with the other one's transport and stayed offline for about three minutes. The NATS client packages move together from 3.4.0 to 3.5.0, which ties the transport to each connection.
+
+## 0.228.0
+
+No changes in this release.
+
+## 0.227.1
+
+No changes in this release.
+
+## 0.227.0
+
+### Minor Changes
+
+- bc8397b: An agent that a manager started in another folder than its own workspace root can now send files from that folder with `cotal_artifact_send`. Until now it could send only files under the manager's root, so an agent with its own checkout could not attach what it made there.
+  
+  Two things change for existing agents. A relative path now starts at the folder the agent was started in, so an agent in another folder has to give the absolute path of a file under the manager's root. And no file in a `.cotal` folder is sent any more, except from `.cotal/attachments` in the root, where fetched attachments are saved, because such a folder can hold a sign-in.
+
+### Patch Changes
+
+- 8a1bf44: An agent that a manager runs on Jcode can now send and save channel attachments. `cotal_artifact_send` and `cotal_artifact_fetch` were offered there and refused every file, because the Jcode host removes the seat's folders from its environment before the tools run. The host now hands both folders to these two tools directly. Jcode itself still gets neither.
+
+## 0.226.0
+
+### Patch Changes
+
+- b559c93: Static managed seats on connector builds that declare support now send self lifecycle and workflow-turn calls directly to the Manager that launched them.
+  
+  New credentials replace the six baseline self class routes with exact instance routes, while old class-only credentials retain their existing behavior.
+
+## 0.225.0
+
+No changes in this release.
+
+## 0.224.7
+
+No changes in this release.
+
+## 0.224.6
+
+No changes in this release.
+
+## 0.224.5
+
+No changes in this release.
+
+## 0.224.4
+
+No changes in this release.
+
+## 0.224.3
+
+No changes in this release.
+
+## 0.224.2
+
+No changes in this release.
+
+## 0.224.1
+
+No changes in this release.
+
+## 0.224.0
+
+No changes in this release.
+
+## 0.223.1
+
+No changes in this release.
+
+## 0.223.0
+
+No changes in this release.
+
+## 0.222.0
+
+No changes in this release.
+
+## 0.221.0
+
+No changes in this release.
+
+## 0.220.0
+
+No changes in this release.
+
+## 0.219.1
+
+No changes in this release.
+
+## 0.219.0
+
+No changes in this release.
+
+## 0.218.0
+
+No changes in this release.
+
+## 0.217.0
+
+### Minor Changes
+
+- 22d0396: A persona can ask its harness to load a bundled stack of agent skills for its own launch.
+  
+  An agent file takes a new `stacks:` list, and the one stack shipped today is `coding`: 17 skills for
+  tracing, designing, building, fixing, reviewing, migrating, releasing and handing over a change. The
+  launcher carries the list from the persona to the connector, and every relaunch path resolves it
+  again, so a seat keeps its stacks across restart, resume, wake and upgrade. An agent whose persona
+  names no stack gets none, whichever harness it runs on.
+  
+  Each harness loads the stack through its own on-demand skill loading, which lists a skill's name and
+  description and reads its body only when the agent uses it: Claude Code takes a second plugin
+  directory, pi a skill directory, OpenCode the inline configuration's skill folders in the shape its
+  resolved line reads, Hermes the managed profile's external skill directories, and Jcode and Codex
+  links in the private home Cotal owns for the seat. Nothing is copied into a person's own skill
+  folders, no configuration of theirs is edited, nothing is installed machine-wide, no skill text
+  enters a prompt, a relaunch leaves no duplicate, and live sessions are not restarted. A harness that
+  cannot load the stack for a launch refuses the launch and names the harness and the stack, as Hermes
+  does for a launch pointed at a person's own profile. A Jcode or Codex seat's private home outlives
+  one launch, so a launch of that seat whose persona has dropped the stack removes the links the
+  earlier launch made.
+  
+  The published binary ships the stack once through its workspace package. The Manager and direct CLI
+  launch resolve each name to that bundle before calling a connector, so built-in and later-installed
+  connectors receive the same absolute bundle root without looking for data beside their own bundle.
+  
+  A manifest launch and an inline persona record carry no stacks: both are closed records with no
+  field for them. A `stacks` list in the prompt frontmatter of a new `cotal_persona` definition is saved
+  to the catalog and reaches a later spawn of that persona by name. A redefinition keeps the stored
+  list whatever its prompt says, as it keeps the stored grants, so a saved persona's stacks change
+  only in its file on the Manager's host.
+
+## 0.216.0
+
+No changes in this release.
+
+## 0.215.0
+
+No changes in this release.
+
+## 0.214.0
+
+No changes in this release.
+
+## 0.213.2
+
+### Patch Changes
+
+- 5e25311: Serve a directed message that arrives while a Jcode seat is still starting up. The queue fallback
+  was armed only for ambient arrivals, so a DM reaching a seat whose native session was already busy
+  took the idle-drive branch, found the host not yet initialized, and then waited for an unrelated
+  later event: measured at 30 seconds and at 60 seconds against a 50 ms steer for a message arriving
+  after startup. Every automatic arrival now arms the level-triggered server, which returns at once
+  when nothing is owed.
+
+## 0.213.1
+
+No changes in this release.
+
+## 0.213.0
+
+### Patch Changes
+
+- 503ccf6: Jcode keeps your next turn queued while the terminal is working. The seat recognizes the terminal's provider request even when Jcode sends no busy status.
+- 458a347: Jcode now reports a failed terminal turn as a failure even when the session never showed as busy. The connector uses the session's explicit failure signal when closing the run.
+
+## 0.212.0
+
+No changes in this release.
+
+## 0.211.3
+
+No changes in this release.
+
+## 0.211.2
+
+No changes in this release.
+
+## 0.211.1
+
+No changes in this release.
+
+## 0.211.0
+
+### Patch Changes
+
+- f5b4174: The six built-in agent connectors take less disk space. They keep their TypeScript declarations and omit maps to source files the packages do not ship.
+
+## 0.210.0
+
+No changes in this release.
+
+## 0.209.0
+
+No changes in this release.
+
+## 0.208.0
+
+No changes in this release.
+
+## 0.207.0
+
+### Minor Changes
+
+- 93059e0: Jcode seats now serve native MCP status and the `plan` and `fast` agent commands. Native controls read the seat's private `mcp.json` and `mcp_ready` discovery state without exposing commands, paths, or relay tokens; `plan` starts Jcode's plan-only turn and `fast` switches the session's service tier through `runtime_commands`; and unsupported owner `steer`, `/compact mode`, tool prompts, and agent modes refuse truthfully.
+
+### Patch Changes
+
+- f6b5f35: Refuse Jcode launches with a clear Node.js version error before spawning the seat host when the runtime does not satisfy the connector's `>=22.13.0 <23 || >=23.4.0` requirement. `jcodeConnector.buildLaunch` now checks `process.versions.node` against the range declared in `package.json` up front instead of letting the spawned `dist/host.js` process fail at module link on `node:sqlite`.
+- 2e29a61: An agent app installed in a folder that only your account's PATH reaches runs from the Manager with your account's PATH added after the service's, so the programs it starts by name are found. This covers its agents, model list, command list, seat modes, saved sessions, and the Claude Code setup the Manager runs for it, which can install a plugin. The options a connector receives for a launch and for those reads also carry `resolvedPath`, the PATH its binaries were found on; a connector that ignores it behaves as before.
+
+## 0.206.0
+
+No changes in this release.
+
+## 0.205.2
+
+No changes in this release.
+
+## 0.205.1
+
+No changes in this release.
+
+## 0.205.0
+
+No changes in this release.
+
+## 0.204.0
+
+### Patch Changes
+
+- 98e6b79: An agent holding the `artifacts` capability can now fetch a file attached in a channel it reads with the new `cotal_artifact_fetch` tool, which saves it in the agent's workspace. The tool takes the artifact's digest and channel. It checks the bytes against the digest before writing anything, and saves the file privately at `.cotal/attachments/<digest>/<name>` under the session's workspace root. A symbolic link or another user's file on the way is refused, and the attachments folder holds an ignore file so fetched files stay out of the workspace's commits. A PNG, JPEG, GIF or WebP image of up to 2 MiB also comes back as an image in hosts that show tool images: Claude Code, Codex, Jcode and pi. OpenCode and Hermes give the path. A session started outside a manager has no workspace root, and the tool refuses there.
+  
+  Each connector now passes the workspace root to every managed session, including one with events off. Only `COTAL_EVENTS` turns on the event plane, as before.
+  
+  For integrators, `@cotal-ai/core` adds `beginPut` and `commitPut`, the two ends of an artifact put for a caller that hashes the bytes itself and sends them to the upload link, such as a browser. `putArtifact` is unchanged and now uses them. Tool results in `@cotal-ai/connector-core` can carry images.
+
+## 0.203.6
+
+No changes in this release.
+
+## 0.203.5
+
+No changes in this release.
+
+## 0.203.4
+
+No changes in this release.
+
+## 0.203.3
+
+No changes in this release.
+
+## 0.203.2
+
+No changes in this release.
+
+## 0.203.1
+
+No changes in this release.
+
+## 0.203.0
+
+No changes in this release.
+
+## 0.202.8
+
+No changes in this release.
+
+## 0.202.7
+
+No changes in this release.
+
+## 0.202.6
+
+No changes in this release.
+
+## 0.202.5
+
+No changes in this release.
+
+## 0.202.4
+
+No changes in this release.
+
+## 0.202.3
+
+No changes in this release.
+
+## 0.202.2
+
+No changes in this release.
+
+## 0.202.1
+
+No changes in this release.
+
+## 0.202.0
+
+No changes in this release.
+
+## 0.201.1
+
+No changes in this release.
+
+## 0.201.0
+
+No changes in this release.
+
+## 0.200.0
+
+No changes in this release.
+
+## 0.199.7
+
+No changes in this release.
+
+## 0.199.6
+
+No changes in this release.
+
+## 0.199.5
+
+No changes in this release.
+
+## 0.199.4
+
+No changes in this release.
+
+## 0.199.3
+
+No changes in this release.
+
+## 0.199.2
+
+No changes in this release.
+
+## 0.199.1
+
+No changes in this release.
+
+## 0.199.0
+
+No changes in this release.
+
+## 0.198.0
+
+No changes in this release.
+
+## 0.197.1
+
+No changes in this release.
+
+## 0.197.0
+
+### Minor Changes
+
+- 22e2130: Jcode saved sessions. On Linux, the saved-session launch picker lists up to 16 of the operator's Jcode sessions recorded for the exact launch directory, read from their Jcode home with the journal applied. It lists the sessions Jcode's own picker shows by default and leaves out one still running in a live process. Each row is titled "Jcode session" with its date. A selection is read again, refused if it changed since it was listed, and forked into the new agent's home through the same approved path as a live fork, so the agent's record names an opaque reference. `cotal spawn --resume <id>` is unchanged.
+
+## 0.196.0
+
+### Minor Changes
+
+- 553423c: On Linux, a running managed Jcode seat can be forked into a new agent through the Manager's live fork source. The seat exports its current session from its own home with its journal applied, 2 MiB at most, and refuses while it runs a turn or while an operator TUI is attached. The new agent checks the export against the approved revision, session and folder, writes its fork the same way as an explicit resume, and records an opaque reference instead of the source session id.
+
+## 0.195.0
+
+No changes in this release.
+
+## 0.194.0
+
+No changes in this release.
+
+## 0.193.1
+
+No changes in this release.
+
+## 0.193.0
+
+### Minor Changes
+
+- 2b31141: Let owners of Jcode seats read the seat's saved sessions, the running session's history and the skills Jcode has loaded, and rename the running session.
+- 75ac63b: Show whether memory, automatic review, and automatic judging are enabled for a running Jcode session. The owner view uses read-only status requests to the existing bridge.
+
+### Patch Changes
+
+- a7c1568: Keep registered Cotal tools off the event payload rail regardless of the MCP server name, including personal-session tools and deferred Jcode calls.
+- 7dc5ce4: Request no console window for the background Jcode version check.
+- 31f6e1f: Show confirmed conversation points from the current idle Jcode 0.99.0 or 1.3.2 session without exposing message numbers, transcript text, or restore actions.
+- 72a751a: Let owners search selectable models on the running provider of idle Jcode 0.99.0 and 1.3.2 seats. The search omits ambiguous IDs and does not infer effort levels or start a turn.
+- d2be88a: Show the current idle Jcode session's latest Overnight run state in the owner Tasks view, with no actions or private run details.
+- 2e07db6: Keep a previous Cotal-owned turn failure visible in Jcode queue activity during an automatic retry. A successful turn clears the note.
+- a1c0bba: Show Jcode skills from the project’s `.agents/skills` and `.claude/skills` folders as project skills, alongside those from `.jcode/skills`. Skill paths remain private.
+- 1b7e872: Show when the oldest queued message reached a Jcode seat instead of an age that stays on screen while the turn is open.
+  
+  The roster activity now reads `inbound: 2 automatic queued, oldest since <ISO time>`, the same form the Claude Code seat uses, and leaves the time out when it is unknown.
+
+## 0.192.0
+
+No changes in this release.
+
+## 0.191.0
+
+No changes in this release.
+
+## 0.190.0
+
+No changes in this release.
+
+## 0.189.0
+
+### Patch Changes
+
+- 49ee070: A connector's `dispatch` may now resolve with `{ output }`, the text a command answered for its owner. The agent keeps it on `sent-item` before the command reads `started`, so an owner's client, such as the ACP bridge, can show it. It never goes on the event channel. Jcode's `compact` answers with the line Jcode gives when it schedules the compaction.
+
+## 0.188.0
+
+### Patch Changes
+
+- eb86458: A Jcode seat starts no turn while Jcode has not answered a `set-model` switch, so a message that arrives during the switch goes in the turn after it instead of running on the model being replaced.
+- 8c7b8a4: A Jcode seat answers `usage` with its context on Jcode 0.99.0. That Jcode sends no context budget with a call, so the seat answered with no numbers after every turn; it now reads the model's context window from Jcode's `info` runtime command while the session is idle, at a model change and at each turn's end, and counts the last call against it.
+
+## 0.187.0
+
+### Patch Changes
+
+- ebefc1e: A Jcode seat now publishes a view with the arguments of its shell, file, patch, search and web tool calls, so a client shows the command, the file and each edit's diff without knowing Jcode's tools. `todo` and MCP tools carry no view.
+
+## 0.186.0
+
+No changes in this release.
+
+## 0.185.4
+
+No changes in this release.
+
+## 0.185.3
+
+No changes in this release.
+
+## 0.185.2
+
+No changes in this release.
+
+## 0.185.1
+
+No changes in this release.
+
+## 0.185.0
+
+No changes in this release.
+
+## 0.184.1
+
+No changes in this release.
+
+## 0.184.0
+
+No changes in this release.
+
+## 0.183.1
+
+No changes in this release.
+
+## 0.183.0
+
+### Patch Changes
+
+- 297bd76: Detached Jcode spawns now show the corrected `--model` retry when a provider prefix precedes a catalog model ID that contains a slash.
+
+## 0.182.1
+
+### Patch Changes
+
+- fba35eb: Jcode seats can now start with model IDs that contain a slash when those IDs appear in the model catalog.
+- 8eead0e: The desktop app has an Agent apps screen. It lists the application each connector runs (Claude Code, Codex, OpenCode, pi, Hermes and Jcode) with its logo, version and whether it is signed in, and installs a missing one with its maker's own installer in one click, with no terminal. Before you install, each app says which site it downloads from, and a connector that is not one of Cotal's own also shows its package name. When an installer leaves its folder off PATH, the app adds it, and the background service picks the application up. Claude Code and Codex sign in from the app through their own browser sign-in. A connector declares all this in a new `install` field beside `requires`, which the extensions manifest caches and checks.
+- 572cb42: Detached Jcode spawns now show a retry with a bare model ID when a persona supplies a prefixed model.
+
+## 0.182.0
+
+### Patch Changes
+
+- 71dcf8e: Reject provider-prefixed Jcode model IDs before starting the seat and show a corrected detached spawn command that uses the bare model ID.
+- 9f63fee: Keep Windows consoles from opening during background extension installs, updates, and helper commands.
+
+## 0.181.0
+
+### Minor Changes
+
+- b05f907: In ACP clients such as T3 Code, choosing another model or reasoning level on a running thread now switches its agent from the next turn, with no `/despawn`.
+  
+  - The `agent` endpoint advances to revision 6 with the owner-only `set-model`, and presence `agentEndpoint` gains `setModel`. Reconnect clients after the auth callout is updated, so their sign-in carries the new command.
+  - Codex switches with `thread/settings/update`, OpenCode with the model each prompt carries (1.x) or its session model route (2.x), pi 0.84.3 or later with its session setters, Jcode with its model and effort calls, and Claude Code through its command mod for later turns of the session alone. Each checks the model against its own list first. Hermes does not switch yet, and the thread says to use `/despawn`.
+  - A Manager keeps the switch and restarts or resumes the agent on it.
+  - An agent whose role `modelPolicy` governs refuses every switch, since the policy is checked only at launch.
+
+## 0.180.0
+
+No changes in this release.
+
+## 0.179.0
+
+### Minor Changes
+
+- 3b5bde1: T3 Code and other ACP clients now get from every Cotal agent what that harness's own provider shows: replies streamed as they are written, tool calls with their arguments, results and diffs, plans, approvals, questions, the agent's own commands, cancel, later prompts with images, context usage, reasoning, and the model and effort pickers.
+  
+  - Core: the `agent` endpoint is at revision 5, with `turn` (the owner's next prompt, with images) and `usage` (context and cost). Presence gains `agentEndpoint: { interrupt, turn, images, usage }`, which says what a process serves now, so a caller picks one path per agent before it sends anything. `ModelCatalogOpts.envAllow` gives a model catalog read the `spawn.env` names a launch receives.
+  - Manager: cluster revision 56. `spawn` takes the opt-in `askPermissions` (ask before tool use) and `reasoningEvents` (publish the model's reasoning), and every `status.connectors` row says whether its connector takes them. Update Managers and their callers together. `@cotal-ai/workspace` carries the two fields in a managed launch and in the cached connector rows.
+  - connector-core: a delta journal beside each thread's journal streams harness text and reasoning before the harness saves it, merged into the durable source, and a connector may journal records of its own there. `JsonlFileSource.holdsSync` tells whether a cursor is on the file at the path now. A tool result marker may leave out `isError`, and `web` reads one without it.
+  - Claude Code: reply text streams while the command mod runs; the owner's turns take images as files the model reads; usage, both launch fields, `AskUserQuestion` as a question form, and the model list read with the launch's `spawn.env` names. Reply text that Claude Code does not show, such as "No response requested.", is not published. The release plugin tree now ships `hooks/stream.js`. The to-do tools stay off as Claude Code's terminal has them for current models; an operator turns them on with `CLAUDE_CODE_ENABLE_TODO_TOOLS` through `spawn.env`.
+  - Codex: replies and reasoning summaries stream; turns with images and usage; approval requests, questions, permissions requests and MCP elicitations go to the prompt desk; `askPermissions` launches in the approval-required mode; a code-mode script's calls and plan show as their own tool calls while they run. Codex now publishes reasoning only for a launch with `reasoningEvents`, where before it published every summary it recorded.
+  - Hermes: turns, interrupt, usage and the gateway's slash commands on the agent endpoint; streamed replies; reasoning with `reasoningEvents`; `askPermissions` for the commands Hermes stops; `clarify` questions on the prompt desk; the models of the provider a launch's environment selects, with Hermes's reasoning efforts as variants; tools run in the seat's folder; and a run shared by several messages ends with the outcome of the message that ends it.
+  - Jcode: native session commands, interrupt, turns with images, usage and streamed text and reasoning; a failed turn closes its run with the error; the seat's real home, so the shell tool runs on Jcode 1.1; and streaming keeps going across a journal fold that reuses the file's inode.
+  - OpenCode: agent commands and interrupt on 1.x; turns with images and usage, permission asks and questions on the agent endpoint, both launch fields, streamed replies and running tool calls on 2.x and 1.x. On 1.x, usage reads the newest step, and a command whose turn never starts frees the seat after 5 seconds. Before launch, `harness-commands` lists a 1.x install's commands and skills too, from a private server it starts and stops. The 2.x model list read stops its private server's whole process group, reports OpenCode's own error when that server fails to start, and gives up after 10 seconds in all.
+  - Pi: tool arguments and results on the payload rail, turns and usage, `askPermissions`, streamed replies, thinking with `reasoningEvents`, and the model catalog read with the launch's `spawn.env` names.
+  - `cotal acp`: picks each agent's cancel, prompt, image and usage path from its presence; sends a turn's usage before the prompt answers; gives each model's reasoning choices in the session's model state, so T3 shows the effort picker before a thread runs; launches with the two fields where the connector takes them; shows tool details, plans, Codex's change approvals as diffs, and the agent's own commands; asks an agent's approvals and questions, also ones it opens between the thread's turns, and asks a prompt again when its first read fails; keeps a prompt queued behind the agent's other work open until the agent runs it, and a cancel takes it out of the queue; never defaults a thread to another computer's manager; offers a short persona and channel select plus `/persona` and `/join` where the lists are too long for a select; and says what it cannot replay when an agent's tool details cannot be read.
+  - `cli`: the Hermes model remedy no longer suggests `--no-events`.
+
+## 0.178.0
+
+### Minor Changes
+
+- 49e5380: `cotal models --harness jcode` now lists the models your Jcode can use, including on a default install with no `config.toml`. The catalog runs `jcode model list --json` and keeps each model that Jcode reports with an available route. It no longer reads `model_catalog` or `reasoning_efforts` from Jcode's `config.toml`, and it lists no effort variants, because Jcode reports none per model. `--variant` still sets the effort at launch, and a seat still stops before its first turn when Jcode rejects that effort.
+
+## 0.177.0
+
+No changes in this release.
+
+## 0.176.6
+
+No changes in this release.
+
+## 0.176.5
+
+No changes in this release.
+
+## 0.176.4
+
+No changes in this release.
+
+## 0.176.3
+
+No changes in this release.
+
+## 0.176.2
+
+No changes in this release.
+
+## 0.176.1
+
+No changes in this release.
+
+## 0.176.0
+
+No changes in this release.
+
+## 0.175.3
+
+No changes in this release.
+
+## 0.175.2
+
+No changes in this release.
+
+## 0.175.1
+
+No changes in this release.
+
+## 0.175.0
+
+No changes in this release.
+
+## 0.174.4
+
+No changes in this release.
+
+## 0.174.3
+
+No changes in this release.
+
+## 0.174.2
+
+No changes in this release.
+
+## 0.174.1
+
+### Patch Changes
+
+- 2b7f154: The Jcode host's bridge recovery moves into its own module, with no change in behaviour.
+
+## 0.174.0
+
+### Minor Changes
+
+- 5053a5e: An agent's owner can now rename the agent, and every client in the space sees the new name while the agent keeps its identity. The `agent` endpoint advances to revision 4 with `set-name` `{ name }`, which only the owner's interactive session may call. The agent checks the name with the shared name rule, refuses the name of another live agent compared lowercased, changes its card's display name and republishes presence at once; refusals are typed with the `ai.cotal.agent.name-refused` detail (`name-invalid` or `name-taken`), and the current name again changes nothing. Messages sent afterwards carry the new `from.name`, and stored history keeps the old one. `CotalEndpoint.setCardName` makes the change, and an endpoint that watches presence reports a changed display name as a `presence` update and a `roster` event. A manager keeps a seat's last shown name apart from its alias and passes it as `COTAL_DISPLAY_NAME` (`LaunchOpts.displayName`) when it starts the seat again after a crash or a preserved resume, so the seat comes back under the same alias and actor with its last name. `ps`, resume commit and name allocation find a renamed seat by its principal, and in user mode a new spawn does not take a renamed agent's actor.
+
+## 0.173.0
+
+### Patch Changes
+
+- f79e065: Jcode startup failures report the full path to the private log, so you can open it from any directory on the host that ran Jcode.
+
+## 0.172.2
+
+### Patch Changes
+
+- 13da322: The jcode host keeps its turn state in one typed object shared by the closures that drive turns. Behaviour is unchanged.
+- 004dae3: The jcode host turn closures (inbox driver, mid-turn steering, queue fallback, bridge recovery and client watcher) live in their own module. Behaviour is unchanged.
+
+## 0.172.1
+
+No changes in this release.
+
+## 0.172.0
+
+No changes in this release.
+
+## 0.171.5
+
+### Patch Changes
+
+- 2fdf963: Restore reliable smoke coverage for foreground launches, authorization refusals, and roster diagnostics without changing CLI behavior.
+
+## 0.171.4
+
+No changes in this release.
+
+## 0.171.3
+
+No changes in this release.
+
+## 0.171.2
+
+### Patch Changes
+
+- a55bdb0: Refuse invalid spawn arguments and inaccessible working directories before provisioning credentials, reject pi resume flags, and remove Hermes launch credentials, sockets and disposable profiles after stopping.
+
+## 0.171.1
+
+No changes in this release.
+
+## 0.171.0
+
+### Patch Changes
+
+- 3f5b207: Move the Jcode host's module-level support code (timing bounds, the bridge-recovery classifier, the seat home, MCP config, relay server and env scrub) out of `host.ts` into `host-support.ts`. `host.ts` re-exports the public names, so imports and behaviour are unchanged.
+- e7cf4bc: A Jcode seat now stops its TUI before its server, on a normal stop and when a launch fails. From Jcode 0.99.1 a TUI that loses its server starts a new one on the seat's socket, and that server made the next launch of the same name fail until Jcode's idle timeout ended it. The TUI also starts with Jcode's desktop companion autostart off, so Jcode 1.0 no longer leaves a companion process behind each seat.
+
+## 0.170.0
+
+### Patch Changes
+
+- 1a4fbae: Jcode seats join again on Jcode 0.99.1 and later. Those releases renamed the deferred MCP tool from `mcp_call` to `mcp`, and the readiness check did not count a `cotal_orientation` call made through it, so every launch failed after two readiness turns.
+- 2211285: Keep the private Jcode startup log path readable in detached launch failures, even in deeply nested workspaces.
+
+## 0.169.0
+
+### Minor Changes
+
+- a59864f: A connector's local control endpoint no longer trusts whoever holds its name, and sessions launched before this release must be restarted. A hook used to send the endpoint key in its first frame and print whatever came back, so another local user who took the socket or pipe name after the connector's server exited received the key and could answer the hook. Each connection now runs the control exchange: the client and the server each prove with HMAC-SHA256 over fresh nonces that they hold the key, the reply carries a MAC, the hook's delivery receipt carries a MAC over that reply, and neither side sends the key. Every line is bounded in bytes before it is parsed, every reply included. The lifecycle hooks, the Manager's cooperative stop and session calls, and the Hermes Python hooks all move to it. The Hermes bridge adapter now presents a token derived from the key (HMAC-SHA256 over `cotal-hermes-bridge/1`) in place of the key. A client waits at most 1 second for the server's proof, and a server drops a connection that proves nothing within 5 seconds.
+  
+  The exchange has a version, `CONTROL_PROTOCOL_VERSION` (1), that travels with the key: `LaunchSpec.control` is now `{ path, token, version }`. The key moves to new carrier names: the launch material carries `controlKey` and `controlVersion`, and a hand-driven session sets `COTAL_CONTROL_KEY` and `COTAL_CONTROL_VERSION=1`. A hook or connector from an earlier release finds no key in a new launch, so one that requires a control endpoint refuses to start, and this release refuses the old `controlToken` and `COTAL_CONTROL_TOKEN`. An earlier Hermes launcher mints its own key and keeps running its own sidecar and gateway. A key without a version, a version a build does not speak, and a peer of another version are all refused, with no fallback. A hand-set key with whitespace around it and a version set without a key are refused, by the TypeScript and Python readers alike. A Claude Code session that reloads its plugin after the upgrade re-reads launch material written before it, which has no version, so it refuses until the session is restarted. `materialEnv` takes `control` (the endpoint) in place of `controlToken`, and `controlEndpoint` takes the launch's artifact list as its third argument.
+  
+  Off Windows each launch's control socket now sits in a directory of its own, `cotal-ctl-<id>` under the temp directory, named from the key. Minting the endpoint creates it with mode 0700 and refuses one that already exists, the server checks its owner and mode before it binds and never creates it, every client checks it before it connects, and the launcher removes it with the launch's other artifacts. A directory that is missing or fails the check counts as no endpoint, so a hand-driven `COTAL_CONTROL_SOCKET` must point into a private directory that exists. A Hermes stop now waits for the gateway to exit in every mode before it removes that directory, and keeps the directory when it cannot prove the exit. Hermes standalone mode keeps its own `cotal-hermes-*` directory instead, which nothing removes. The Hermes bridge socket moves beside the control socket, and a Hermes adapter whose bridge directory is not private reports a permanent error instead of a connected platform that drops its replies. `@cotal-ai/core` exports the exchange (`clientExchange`, `serverExchange`, `controlCall`, `checkControlSocketDir`, `assertControlSocketDir`, `assertControlEndpoint`), and `clientExchange` and `controlCall` require `maxReplyBytes` as a finite, non-negative whole number; `tokenMatches`, `AUTH_DEADLINE_MS`, `MAX_FRAME_BYTES` and `HANDOFF_RECEIPT` are no longer exported by `@cotal-ai/connector-core`.
+
+### Patch Changes
+
+- a103e1e: Quote the missing-application spawn retry command and verify retained setup seeds, absent stopped targets, unverified Pi sender labels and private Jcode startup diagnostics.
+- 1360657: Stop child harnesses and retire provisioned credentials when foreground `cotal spawn` receives `SIGTERM` or `SIGHUP`, forward non-secret seat attribution into managed Codex and Jcode sessions so `cotal stop --self` works there, and report the specific field or YAML position when `cotal spawn` rejects an invalid persona file.
+- 320fd05: Report application startup failures truthfully, retain actionable diagnostics, leave unsupported event planes off by default, and distinguish unavailable applications from missing executables during setup.
+
+## 0.168.0
+
+### Patch Changes
+
+- 64bd407: A Jcode agent refused for project MCP configuration in its working directory now says which of `.jcode/mcp.json`, `.mcp.json` or `.claude/mcp.json` it found, and to start the agent in another directory. It used to point at the private Jcode logs, which never recorded the refusal. A home directory with Jcode's own `.jcode/mcp.json` is the common case.
+
+## 0.167.0
+
+No changes in this release.
+
+## 0.166.3
+
+No changes in this release.
+
+## 0.166.2
+
+No changes in this release.
+
+## 0.166.1
+
+No changes in this release.
+
+## 0.166.0
+
+### Patch Changes
+
+- cdf1c43: Keep internal Codex and Jcode connector helpers and types module-private without changing their published APIs.
+
+## 0.165.4
+
+### Patch Changes
+
+- e61f1d5: Preserve event startup settings when Jcode clears its launch environment so sessions can join spaces that require events.
+
+## 0.165.3
+
+No changes in this release.
+
+## 0.165.2
+
+No changes in this release.
+
+## 0.165.1
+
+### Patch Changes
+
+- 78aa32d: Pin the NATS client packages (`@nats-io/nats-core`, `transport-node`, `jetstream`, `kv`, `obj`) to 3.4.0, the versions every suite runs against. They were declared as `^3.4.0`, so an install made after their 3.5.0 release ran a client the product was never tested with.
+
+## 0.165.0
+
+### Patch Changes
+
+- afd22be: A Jcode seat no longer reports `done` for a manager turn its model never received.
+  
+  Jcode acknowledges a message before it checks whether the API connection is still processing an earlier one, and then refuses the busy send with `Already processing a message`. The acknowledgement marked the send's manager turns as delivered, so a refused turn was never offered again. It settled as `done` at the seat's next turn boundary, or waited out its deadline when no boundary came. When the refusal answers the connector's latest send, those turns now go back to waiting and are sent again once the running native turn ends. `MeshAgent.unsurfaceTurns()` hands run turns back this way; a once task's confirmed handoff is unchanged.
+- 5028254: Provider HTTP 4xx readiness refusals now report a client-error category instead of an unknown startup failure. Existing authentication, payment, permission, rate-limit and model-refusal diagnostics keep their categories, and provider response text stays private.
+
+## 0.164.18
+
+No changes in this release.
+
+## 0.164.17
+
+No changes in this release.
+
+## 0.164.16
+
+No changes in this release.
+
+## 0.164.15
+
+No changes in this release.
+
+## 0.164.14
+
+No changes in this release.
+
+## 0.164.13
+
+No changes in this release.
+
+## 0.164.12
+
+No changes in this release.
+
+## 0.164.11
+
+No changes in this release.
+
+## 0.164.10
+
+No changes in this release.
+
+## 0.164.9
+
+No changes in this release.
+
+## 0.164.8
+
+No changes in this release.
+
+## 0.164.7
+
+### Patch Changes
+
+- ad8d996: Jcode seats launched from a source checkout can finish graceful shutdown without a wrapper killing the host.
+  
+  Source launches load TypeScript directly in Node instead of using the tsx command-line signal forwarder. Published compiled-host launches are unchanged.
+
+## 0.164.6
+
+No changes in this release.
+
+## 0.164.5
+
+No changes in this release.
+
+## 0.164.4
+
+No changes in this release.
+
+## 0.164.3
+
+### Patch Changes
+
+- 31efd24: `cotal down` stops a process-bound seat gracefully, and a jcode seat signals its private daemon before the rest of its shutdown. A hard kill left that daemon running after the seat's terminal process was gone.
+
+## 0.164.2
+
+No changes in this release.
+
+## 0.164.1
+
+No changes in this release.
+
+## 0.164.0
+
+### Minor Changes
+
+- 471b464: Publish bounded tool inputs and results to permitted event readers and show them in interactive console details and dashboard Work turns.
+  
+  Payloads use a separate owner-scoped rail. Owners and space admins can read them by default, while another owner needs an explicit concrete event-channel grant. Cotal tool payloads are excluded. Use `--no-event-payloads` or a persona's `eventPayloads: false` to retain names and times without publishing inputs or results. The credential grant enforces withholding. The Manager cluster advances to revision 49 for the optional boolean `spawn.eventPayloads` input.
+  
+  Full backups retain payload frames and their owner-scoped subjects. Registry-only restores leave payloads empty. New backups use format v3, and restore continues to accept the exact v1 and v2 inventories. A space without the payload stream keeps publishing tool names and times and reports that payloads are unavailable until its broker setup is upgraded.
+
+## 0.163.5
+
+No changes in this release.
+
+## 0.163.4
+
+### Patch Changes
+
+- d127034: A jcode seat that arms an optional event plane reports `ai.cotal.events: on` after it removes `COTAL_EVENTS` from the process environment. The card follows the decision the connector already made.
+
+## 0.163.3
+
+No changes in this release.
+
+## 0.163.2
+
+No changes in this release.
+
+## 0.163.1
+
+No changes in this release.
+
+## 0.163.0
+
+No changes in this release.
+
+## 0.162.0
+
+No changes in this release.
+
+## 0.161.1
+
+No changes in this release.
+
+## 0.161.0
+
+No changes in this release.
+
+## 0.160.8
+
+No changes in this release.
+
+## 0.160.7
+
+No changes in this release.
+
+## 0.160.6
+
+No changes in this release.
+
+## 0.160.5
+
+No changes in this release.
+
+## 0.160.4
+
+No changes in this release.
+
+## 0.160.3
+
+No changes in this release.
+
+## 0.160.2
+
+No changes in this release.
+
+## 0.160.1
+
+No changes in this release.
+
+## 0.160.0
+
+No changes in this release.
+
+## 0.159.1
+
+No changes in this release.
+
+## 0.159.0
+
+No changes in this release.
+
+## 0.158.1
+
+No changes in this release.
+
+## 0.158.0
+
+No changes in this release.
+
+## 0.157.9
+
+No changes in this release.
+
+## 0.157.8
+
+No changes in this release.
+
+## 0.157.7
+
+No changes in this release.
+
+## 0.157.6
+
+No changes in this release.
+
+## 0.157.5
+
+### Patch Changes
+
+- a722365: Enable unused-local checks in the shared TypeScript configuration and remove unused imports and declarations from source and smoke tests. Preserve initialization, validation and build-time inbox compatibility checks.
+
+## 0.157.4
+
+No changes in this release.
+
+## 0.157.3
+
+No changes in this release.
+
+## 0.157.2
+
+No changes in this release.
+
+## 0.157.1
+
+No changes in this release.
+
+## 0.157.0
+
+No changes in this release.
+
+## 0.156.0
+
+No changes in this release.
+
+## 0.155.2
+
+No changes in this release.
+
+## 0.155.1
+
+No changes in this release.
+
+## 0.155.0
+
+### Minor Changes
+
+- fb752e3: On an authenticated mesh a sender now learns which holder took an anycast request and can cancel it while it waits. A `cotal_anycast` send names the holders online at send by name and id. Just before a holder's connector shows a role request to its agent, it records its take with the delivery daemon, and the daemon sends the sender a notice naming that holder, with a second notice if the request's ack wait ran out and another holder took it. The Claude Code, Codex, Jcode, OpenCode, Hermes and pi connectors and `cotal_inbox` take only the requests they show, so a request left for a later read can still be cancelled. When more is waiting than one pi turn holds, pi fits role requests into the turn before channel posts. `MeshAgent` gains `inboxPreview` and `takeChosen` for that, and `inboxPending` for a notice that counts held requests without showing them; pi's exported `InboxSource` requires the first two. `cotal_anycast` with `seq` reads the request's status, and with `seq` and `cancel: true` cancels it while it waits; a cancel of a taken request is refused and names the taker. The daemon keeps one CAS-fenced record per request in a new `cotal_anycast_<space>` bucket, serves takes on `cotal.<space>.take.<role>.<owner>.<actor>`, and answers the new `anycastStatus` and `anycastCancel` ops on its control service (SPEC §8.1). A take carries the task stream's creation time, and the daemon refuses one from a stream since recreated. Backups exclude the bucket and `cotal restore` recreates it empty.
+  
+  Two credential shapes change. An agent credential gains a take subject for its role and for each `role:<r>` token it holds, and the delivery credential gains task-stream reads and deletes, the records bucket and a DM publish as itself. Restart the delivery daemon at this version and respawn every seat that holds a role. Until then a holder on the new connector keeps role requests unshown and reports which of the two it needs. A daemon on an older credential keeps serving durable delivery and records no takes. An open mesh is unchanged and refuses status and cancel. docs/UPGRADING.md has the steps.
+
+## 0.154.0
+
+No changes in this release.
+
+## 0.153.1
+
+No changes in this release.
+
+## 0.153.0
+
+No changes in this release.
+
+## 0.152.0
+
+No changes in this release.
+
+## 0.151.3
+
+No changes in this release.
+
 ## 0.151.2
 
 No changes in this release.

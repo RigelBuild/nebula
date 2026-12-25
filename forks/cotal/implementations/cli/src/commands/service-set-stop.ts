@@ -9,7 +9,7 @@ import { STACK_DEFINITION, stackMemberFor } from "../lib/stack-journal.js";
 import { canPrompt } from "./meshes-wizard.js";
 import { yesRequired } from "../lib/confirmation-required.js";
 import { nativeImpactView, unsavedServiceStep } from "./service-actions.js";
-import { resolvePresetService, type PresetServiceTarget } from "../lib/service-preset-target.js";
+import { resolvePresetService, stopPreviewStep, wholeStackPreviewStep, type PresetServiceTarget } from "../lib/service-preset-target.js";
 import { announcePresetTarget, recordedProcessRefusal } from "./service-registry.js";
 
 type Hold = ReturnType<ReturnType<typeof serviceDefinitionStore>["pin"]>;
@@ -34,22 +34,21 @@ function setView(rows: readonly MemberResult[], title: string): Report {
 
 const BROKER_NAMES = new Set(["nats", "broker", STACK_DEFINITION.broker]);
 
-/** A set never stops the broker, so each of its names gets one refusal, which names the bare `down`
- *  that stops it with the whole stack. */
-function brokerMember(space: string, name: string): CommandFailure {
+/** A set never stops the broker. Its whole-stack alternative is a preview in the selected project. */
+function brokerMember(space: string, root: string, name: string, values: ParsedArgs["values"]): CommandFailure {
   return new CommandFailure("refused", "TARGET_NOT_FOUND", `${oneLine(name)} matches no service a set of names can stop in space ${oneLine(space)}; no service was stopped`, {
     target: { space, name },
-    remedy: "a set of names never stops the broker; a bare `cotal down` stops it with the whole stack",
+    remedy: `a set of names never stops the broker; ${wholeStackPreviewStep(space, root, presentationOf(values))}`,
   });
 }
 
 /** Why the set refuses a name that reaches no saved definition, with the step a single named `down`
  *  names. */
-function unmatchedMember(space: string, name: string): CommandFailure {
+function unmatchedMember(space: string, name: string, values: ParsedArgs["values"]): CommandFailure {
   const stackName = stackMemberFor(space, name);
   return new CommandFailure("refused", "TARGET_NOT_FOUND", `${oneLine(name)} matches no saved definition or preset in space ${oneLine(space)}; no service was stopped`, {
     target: { space, name },
-    remedy: stackName ? `this space's controller stack names it ${stackName}; name ${stackName} instead, or run bare \`cotal down\` to stop the whole stack` : unsavedServiceStep(name, "stop"),
+    remedy: values["dry-run"] ? stopPreviewStep(space, values) : stackName ? `this space's controller stack names it ${stackName}; name ${stackName} instead, or run bare \`cotal down\` to stop the whole stack` : unsavedServiceStep(name, "stop", space),
   });
 }
 
@@ -99,26 +98,27 @@ export async function stopNamedServiceSet(args: ParsedArgs): Promise<void> {
   // The broker's three names refuse alike, before any member resolves. A saved service of your own
   // named nats or broker is that service.
   const broker = args.positionals.find((name) => BROKER_NAMES.has(name) && (name === STACK_DEFINITION.broker || !store.read(name)));
-  if (broker) throw brokerMember(space, broker);
+  if (broker) throw brokerMember(space, root, broker, args.values);
   for (const requested of args.positionals) {
     // A preset name reaches the service built on it, as a single named down does.
     const resolved = resolvePresetService(space, root, requested, "stop", args.values);
-    if (resolved?.recorded) throw recordedProcessRefusal(requested, resolved.recorded, space, "down");
+    if (resolved?.recorded) throw recordedProcessRefusal(requested, resolved.recorded, space, root, "down", presentation);
     const name = resolved?.name ?? requested, definition = store.read(name);
-    if (!definition) throw unmatchedMember(space, name);
+    if (!definition) throw unmatchedMember(space, name, args.values);
     const same = members.find((member) => member.definition.name === name);
     if (same) throw new CommandFailure("refused", "USAGE_INVALID", `${oneLine(same.requested)} and ${oneLine(requested)} both name ${oneLine(name)}; name each service once, and no service was stopped`, { target: { space, name } });
     if (resolved) presetTargets.push(resolved);
     const instances = serviceInstances(space, name);
+    const target = { space, name };
     let selected: ServiceInstanceSnapshot | undefined;
     if (instances.length > 1 && interactive) {
       const id = await prompts.select({ message: `Choose the full owned instance of ${oneLine(name)}`, options: instances.map((row) => ({ value: row.name, label: row.name, hint: `${oneLine(row.record.value.host.name)} · ${observeServiceProcess(row.record.value)}` })) });
       if (prompts.isCancel(id)) { writeResult(presentation, { command: "down", target: { space, names: args.positionals }, result: { kind: "service-set-stop-cancelled", stopped: false }, noOp: true }, () => ({ sections: [{ title: "Services kept", blocks: [{ kind: "lines", lines: ["No stop was submitted."] }] }] })); return; }
-      selected = selectServiceInstance(instances, id);
-    } else selected = selectServiceInstance(instances, undefined);
+      selected = selectServiceInstance(instances, target, id);
+    } else selected = selectServiceInstance(instances, target, undefined);
     members.push({ definition, instance: selected!, requested });
   }
-  for (const resolved of presetTargets) announcePresetTarget(resolved, space, presentation);
+  for (const resolved of presetTargets) announcePresetTarget(resolved, space, presentation, args.values.space !== undefined);
   membersStillEligible(members);
   const target = { space, members: members.map((member) => ({ name: member.definition.name, instanceId: member.instance.name, ...(member.requested !== member.definition.name ? { requested: member.requested } : {}) })) };
   const rows: MemberResult[] = members.map((member) => ({ name: member.definition.name, instanceId: member.instance.name, state: "not-attempted", noOp: false, instance: instanceProjection(member.instance), instanceObservation: "selection-before-stop", impact: null }));

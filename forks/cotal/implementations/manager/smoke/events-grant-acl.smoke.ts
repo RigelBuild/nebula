@@ -141,13 +141,11 @@ const fakeHandle = (name: string): AgentHandle => ({ name, kind: "fake", status:
 // The launch each connector renders is captured, so the ARMING half of the record can be read on the
 // way back out of a resume without a real child process.
 let lastLaunchEvents: boolean | undefined;
-let lastLaunchAllowPublish: string[] | undefined;
 const base = {
   kind: "connector" as const,
   requires: ["node"],
   buildLaunch: (o: { events?: boolean; allowPublish?: string[] }): LaunchSpec => {
     lastLaunchEvents = o.events;
-    lastLaunchAllowPublish = o.allowPublish;
     return { command: "true", args: [], env: {} };
   },
 };
@@ -223,14 +221,22 @@ try {
     check("and the launch is explicitly unarmed", lastLaunchEvents === false, lastLaunchEvents);
   }
 
-  // 3 — the default + a connector that cannot emit: refuse and name the opt-out.
+  // 3 — explicit events on a connector that cannot emit still refuse before allocation.
   {
-    const before = (mgr as unknown as { reserved: Set<string> }).reserved.size;
-    const reply = await mgr.startAgent({ name: "event-bot", agent: "smoke-silent" });
-    check("bare spawn on a non-emitting connector fails loud", reply.ok === false && /connector "smoke-silent".*--no-events/.test(reply.error ?? ""), reply);
+    const before = (mgr as unknown as {
+      namesCapacity: {
+        reserved: Set<string>;
+      };
+    }).namesCapacity.reserved.size;
+    const reply = await mgr.startAgent({ name: "event-bot", agent: "smoke-silent", events: true });
+    check("explicit events on a non-emitting connector fails loud", reply.ok === false && /connector "smoke-silent".*omit --events/.test(reply.error ?? ""), reply);
     // The refusal runs before the name is reserved, so it must leave none behind. A leaked reserve
     // is silent: it costs the next spawn its un-suffixed name and nothing reports why.
-    check("the refusal releases the reserved name", (mgr as unknown as { reserved: Set<string> }).reserved.size === before, before);
+    check("the refusal releases the reserved name", (mgr as unknown as {
+      namesCapacity: {
+        reserved: Set<string>;
+      };
+    }).namesCapacity.reserved.size === before, before);
   }
   // 3b — registration policy makes the arm non-optional and names the space on every refusal.
   {
@@ -287,7 +293,11 @@ try {
     // grades a refusal this rule did not make.
 
     // (a) over the READ set, which is the form that matters: this is a read amplification.
-    const before = (mgr as unknown as { reserved: Set<string> }).reserved.size;
+    const before = (mgr as unknown as {
+      namesCapacity: {
+        reserved: Set<string>;
+      };
+    }).namesCapacity.reserved.size;
     const rowsBefore = (mgr as unknown as { agents: Map<string, unknown> }).agents.size;
     const r1 = await mgr.startAgent({ name: "event-bot", agent: "smoke-emitter", allowSubscribe: ["work", foreign] });
     remedyRefusal = r1.error ?? "";
@@ -296,7 +306,11 @@ try {
       r1.ok === false && /another agent's event channel/.test(r1.error ?? ""),
       r1,
     );
-    check("the refusal releases the reserved name", (mgr as unknown as { reserved: Set<string> }).reserved.size === before, before);
+    check("the refusal releases the reserved name", (mgr as unknown as {
+      namesCapacity: {
+        reserved: Set<string>;
+      };
+    }).namesCapacity.reserved.size === before, before);
     // Nothing was minted. A refusal that returned an error but left a credential on disk would pass
     // the cell above and hand out the channel anyway, which is the failure the cell is about.
     // COUNTED, not name-guessed. The manager auto-numbers a collision, so naming the row a refused
@@ -405,6 +419,34 @@ try {
     const { parseResumeControlArgs } = await import("../src/resume.js");
     const entry = JSON.parse(JSON.stringify({ ...preserved, agents: [preserved!.agents[0]] }));
     delete entry.agents[0].launch.events;
+    delete entry.agents[0].launch.eventPayloads;
+    for (const version of ["cotal-manager-resume/v1", "cotal-manager-resume/v2"]) {
+      for (const choice of [undefined, true, false]) {
+        const document = structuredClone(entry);
+        document.version = version;
+        // v1 predates array-valued shareTools.
+        if (version === "cotal-manager-resume/v1") delete document.agents[0].launch.shareTools;
+        if (choice !== undefined) document.agents[0].launch.eventPayloads = choice;
+        let result: ReturnType<typeof parseResumeControlArgs> | undefined;
+        let error: string | undefined;
+        try { result = parseResumeControlArgs({ attemptId: "payload-compat", inventory: document }); }
+        catch (e) { error = String((e as Error).message); }
+        check(`${version} preserves payload choice ${String(choice)}`,
+          result !== undefined && result.inventory.agents[0]?.launch.eventPayloads === choice, error ?? result);
+      }
+    }
+    for (const invalid of ["false", null]) {
+      const document = structuredClone(entry);
+      document.agents[0].launch.eventPayloads = invalid;
+      let refused = false;
+      try { parseResumeControlArgs({ attemptId: "payload-invalid", inventory: document }); } catch { refused = true; }
+      check(`inventory refuses nonboolean payload choice ${String(invalid)}`, refused);
+    }
+    const unknown = structuredClone(entry);
+    unknown.agents[0].launch.unknownPayloadPolicy = false;
+    let unknownRefused = false;
+    try { parseResumeControlArgs({ attemptId: "payload-unknown", inventory: unknown }); } catch { unknownRefused = true; }
+    check("inventory still refuses unknown launch keys", unknownRefused);
     // The refusal this cell is about is a THROW, so it has to be caught here: an uncaught one would
     // abort the suite before either assertion printed, and a cell that never runs cannot fail.
     let parsed: ReturnType<typeof parseResumeControlArgs> | null = null;
@@ -536,7 +578,7 @@ try {
     // write it to. The operator reading this refusal is on the manager's mesh.
     check(
       "the resume refusal's remedy is chosen off the MANAGER's mesh, not off the resumed document",
-      /cotal mint /.test(rf) && !/cotal actor grant/.test(rf),
+      /cotal auth mint /.test(rf) && !/cotal actor grant/.test(rf),
       rf.slice(0, 600),
     );
     const rc2 = JSON.stringify(await newManager().resumePreserved(build(false)));
@@ -566,7 +608,7 @@ try {
     // here green, which is the defect this section exists for, one field over. So the mint runs on
     // the channel the refusal PRINTED and the result is compared against the channel the manager
     // actually refused.
-    const named = /cotal mint <reader> --profile (\S+) --allow-subscribe (\S+)/.exec(remedyRefusal);
+    const named = /cotal auth mint <reader> --profile (\S+) --allow-subscribe (\S+)/.exec(remedyRefusal);
     check("the refusal prints a mint command, naming a profile and a channel", named !== null, remedyRefusal.slice(0, 400));
     // The mint cells run only on a parsed command. Without one, the cell above is already red, and
     // minting on a stand-in would throw, skip section 10 and leave the count guard to report it.
@@ -651,6 +693,7 @@ try {
       (r1.error ?? "").includes("nothing to grant on an open mesh") &&
         (r1.error ?? "").includes("connecting bare") &&
         !/cotal mint /.test(r1.error ?? "") &&
+        !/cotal auth mint /.test(r1.error ?? "") &&
         !/cotal actor grant/.test(r1.error ?? ""),
       r1,
     );
@@ -693,7 +736,7 @@ try {
       "the OPEN resume door prints the open-mesh arm too (#567)",
       /another agent's event channel/.test(r2) &&
         r2.includes("nothing to grant on an open mesh") &&
-        !/cotal mint |cotal actor grant/.test(r2),
+        !/cotal mint |cotal auth mint |cotal actor grant/.test(r2),
       r2.slice(0, 500),
     );
 
@@ -715,8 +758,8 @@ try {
 
 // A count, because several cells above only run when the spawn before them succeeded: a regression
 // that refuses every spawn DELETES them rather than failing them, and the run still prints a verdict.
-const EXPECTED = 48;
-check(`every cell ran - ${EXPECTED} expected`, cells === EXPECTED + 1, `${cells} cells reported`);
+const EXPECTED = 58;
+check(`every cell ran - ${EXPECTED} expected`, cells === EXPECTED, `${cells} cells reported`);
 
 console.log(`\nEVENTS-GRANT/ACL SMOKE ${failures === 0 ? "OK ✅" : "FAILED ❌"}`);
 process.exit(failures === 0 ? 0 : 1);

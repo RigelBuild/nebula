@@ -24,6 +24,13 @@ must be renewed after a reconnect or manager restart.
 
 ## Spawn ownership [#spawn-ownership-and-cleanup]
 
+Agent arguments take the handle returned by `spawn` or `participant`, not a name such as
+`"bob"`. Keep the returned value and pass it to `turn`, `ask`, `monitor`, `replied` and `down`.
+The same rule applies to members of `notify` and `conclave` and to `message`'s `from` option.
+A malformed handle is refused at evaluation with L3050, naming the argument to repair, before
+the effect is dispatched. The host still checks whether that handle belongs to this run and
+whether the operation supports its kind.
+
 `spawn` is
 the manager's spawn action submitted under the step's own identity: the goal binds under the step's
 request id, so a resumed run re-attaches to the same seat instead of allocating a second one, a
@@ -37,9 +44,13 @@ the seat stays up until you stop it with `cotal stop` once every run sharing it 
 migration handed to a later spawn follows that spawn's policy, and it stays up if any spawn that held
 it was marked `onFork: "adopt"`, because a fork taken before the migration may still share it. In a
 space with several managers, a despawn counts a seat as already gone only when the manager that
-allocated it says so. A run that
-fails or is released keeps its seats until a resume completes it or you stop them with
-`cotal stop`. Start a seat with `cotal spawn` when it should outlive any run.
+allocated it says so. A seat release gets at most three unanswered attempts, always for the same
+lifecycle. Completion attempts every owned seat even if an earlier release fails. A release that
+still cannot be confirmed is named in the host log for inspection with `cotal ps` and manual
+cleanup with `cotal stop`; the finished program keeps its `completed` outcome. Cancellation
+cleanup still stays owed when its discharge fails. A run that is released keeps its seats until a
+resume completes it or you stop them with `cotal stop`; a run that fails ends the seats it spawned.
+Start a seat with `cotal spawn` when it should outlive any run.
 
 ## Seat budgets [#seat-budgets]
 
@@ -78,7 +89,7 @@ at spawn. A spent restart budget, changed persona or expired credential prevents
 
 `events: false` is the workflow form of
 `cotal spawn --no-events`: the seat starts without its AG-UI event plane. A connector that
-publishes none, such as Hermes, needs it, because an omitted `events` arms the plane and the
+publishes none needs it, because an omitted `events` arms the plane and the
 manager refuses that connector at the spawn. A value that is not a boolean is refused at the
 spawn. `runtime` names the terminal runtime of this one seat (`pty`, or an installed extension such
 as `tmux`). Omitted, the seat uses the serving manager's own runtime. A name that manager cannot
@@ -108,8 +119,22 @@ pause expires and refuses a relay already past it. The seat calls `cotal_describ
 `manager`, then `cotal_invoke` with `endpoint: "manager"`, `command: "run-answer"`, `self: true`
 and `args` containing the relayed `runId`, `stepKey` and requested `value`. This uses the native
 connection's own identity even when the harness strips the shell's mesh environment. It needs no
-`run` grant or `run-status` read. Answer before ending the host turn. `cotal_yield` submits no
-answer value and can withdraw the pending relay that authorizes a baseline answer.
+`run` grant or `run-status` read. On a user-auth mesh, a managed seat with its own bearer command
+sends a matching pending ask answer to the manager instance that delivered the relay. When the
+manager accepts that answer, it retires the matching attempt's relay. A refused record is followed
+by the next attempt, and a conforming record lets the seat receive its next turn without waiting for
+the ask deadline. Checkpoint relays keep their existing yield and deadline behavior. When the
+seat's local turn list does not hold that pause, it refreshes its pending turns once from its
+launching manager before falling back to the unpinned route. If that
+instance cannot accept the answer, the seat's answer is refused and is not sent to another manager.
+While the manager still drives the run, an `ask` with no conforming answer by its deadline fails
+with `L4006`. If the manager stops, the drive is released if it reaches its next step during
+shutdown. If it is still waiting, the run keeps its `running` record, as described in
+[workflow operations](workflow-operations.mdx). A replacement with a different instance ID cannot
+take that run back, so it stays parked.
+Seats that use a host-provided bearer keep the unpinned manager route. Answer before ending the
+host turn. `cotal_yield` submits no answer value and can withdraw the pending relay that authorizes
+a baseline answer.
 The manager records the authenticated caller as the answerer. A spawned seat's
 baseline credential carries only the self-targeted `run-answer` row, and the manager accepts it only
 for the open ask or escalation relayed to that exact incarnation. It cannot answer another seat's
@@ -127,7 +152,10 @@ including one that passes before an attempt's pause is armed.
 
 `checkpoint` binds what it asks on its own entry, so `cotal run show` prints the question under
 the step key an answer is addressed by while the pause is open: the address alone left whoever was
-asked reading the source to find out what "approve" meant. The entry also records the open
+asked reading the source to find out what "approve" meant. When supplied, its schema is recorded
+beside the question and printed as JSON. Checkpoint schemas remain uninterpreted; they guide the
+answerer without restricting the answer. An older entry that recorded no schema carries none.
+The entry also records the open
 attempt's deadline and the `onExpiry` it was armed with, which `run show --json` reports; what
 an expiry does is still decided from the program's source. An escalation's attempt records its own
 deadline, one `timeout` after it opens, and a resumed attempt keeps the deadline it recorded. After a checkpoint or `ask` accepts an
@@ -156,7 +184,7 @@ a monitored agent, and refuses one the run never performed `monitor` on. It read
 same witness a conclave join resolves members through: the value carries the handle, the reason
 (`lapsed` when nothing live holds the name any more, `superseded` when a live row holds it under
 a different incarnation) and the time of observation. Presence liveness skips any value without a
-string `card.id` equal to its key, a string `card.name`, a known `status` and a finite `ts`, so a
+string `card.id` equal to its key, a non-blank string `card.name`, a known `status` and a finite `ts`, so a
 participant that publishes a malformed row under its own key
 cannot fail another run's wait, turn or conclave join. A superseded incarnation is down at once. A
 lapsed one is down only after its presence row has stayed gone for 30 seconds, because a seat whose
@@ -180,11 +208,16 @@ submits the turn under the step's own identity, the manager holds it as a goal p
 seat's incarnation, and the seat pulls it under its own reach ahead of its next host turn, so
 nothing is pushed into a session mid-thought. The manager sends the seat a turn notice whenever
 its pending turns change, and repeats it every 5 seconds until the seat pulls a new turn. The seat
-pulls when a notice arrives, when it first connects, and after a reconnect while it holds a turn,
-so an idle seat sends no requests ([SPEC §14.3](../SPEC.md#143-the-run-record)). The payload the seat reads names the run and the
+pulls when a notice arrives, when it first connects, and after a reconnect if it holds a turn or
+still owes a pull. A seat with no turn or pending pull sends no requests after reconnecting
+([SPEC §14.3](../SPEC.md#143-the-run-record)). The payload the seat reads names the run and the
 step and carries the rendered run context, plus any pending notices addressed to it, which the
 turn consumes. The seat yields through `cotal_yield` (`done`, `blocked`, or `handoff` with an
-addressee), and ending its host turn yields `done` for every turn it was shown. A
+addressee), and ending its host turn yields `done` for every ordinary turn it was shown. Ending a
+host turn does not yield `done` on a turn that carries an open `ask` or `checkpoint` token, so the
+pending relay stays valid until answered or until its deadline expires. A host turn
+that its connector reports as failed, as Claude Code's does on `StopFailure`, yields `blocked`
+instead, with the harness's error as the note. A
 `cotal_status` call changes presence only, including when it sets `idle`. It does not yield a turn.
 If a yield times out with an unknown outcome, it may already be recorded. After reconnecting,
 retry the same turn id and intended status. An already-settled reply confirms a terminal turn,
@@ -196,7 +229,10 @@ to a different worktree is L4004. The deadline elapsing before any yield is the 
 the acceptance names the instant, the manager's goal-bound hold denies at it, and the run arms its
 own pause on that same instant, so either side outliving the other still converges on the same
 answer. A seat that pulled the turn earlier stops showing it to its session at that same
-instant. A seat that dies mid-turn is read off its own presence row by the run itself, with the
+instant. A seat can answer in time while its manager fails to save the answer, for example because
+the manager restarted just then. That turn is L4003 too. The seat has five minutes past the deadline
+to retry, and then the manager records the turn as `uncertain`, because the work may have been done.
+A seat that dies mid-turn is read off its own presence row by the run itself, with the
 same 30-second confirmation for a lapsed row, and is the catchable L4002, and a death the manager
 marked on the deadline terminal reads the same way. Two
 turns on one seat, from two branches or from two runs, reach it one at a time: the language
@@ -210,6 +246,27 @@ itself once due. An accept the manager cannot finish is unwound to a failed term
 it bound, and a retry of that submission is refused naming the terminal rather than accepted a
 second time.
 
+While a turn waits, a NATS client timeout reading its result, deadline or presence is retried
+with bounded backoff. The diagnostic names `readGoalResult`, `expired` or `presenceDeath`.
+Six unanswered attempts fail with L4026. Six attempts affected by measured host starvation
+fail with L4025. The counters are separate and neither resets during a read's retries.
+Other read errors are not retried. A turn that fails on a read claims its primary timer and
+withdraws its relay before returning, so a later yield cannot report that it continued an
+abandoned turn. A cleanup failure reports both errors without replacing L4025 or L4026 with
+L4000. Withdrawal must finish before the failure returns and can wait until the relay's
+deadline if the manager is unreachable.
+
+For every effect kind, the host reads the run's journal before it hands the effect to its handler,
+and reads it again after the handler records a binding, to check that the binding landed. A
+NATS client timeout on either read is retried the same way: with bounded backoff, six unanswered
+attempts fail the step with L4026, six attempts affected by measured host starvation fail it with
+L4025, and the two counters are separate. Other errors from that read are not retried. The fetch
+that reads the journal's records ends with a client timeout 20 seconds after it starts, which is the
+broker's 15 second expiry plus 5 seconds, so a broker link that drops during the fetch is reported
+after at most that time. The other requests in the read keep their 5 second client timeout. A step
+that fails on the read after its binding fails with the work already submitted, so a spawn that fails
+this way can leave its seat up.
+
 
 ## Reply waits [#reply-waits]
 
@@ -221,6 +278,23 @@ or cancelled turn is never a reply, so an unanswered wait rides its own mediated
 `null`, and a handle the run never spawned or turned refuses loudly, since only this run's turns
 are observable. A turn the run itself ended without an accepted yield (its deadline, a
 cancellation, a refused handoff) is never a reply, whatever the seat yields to the relay later.
+
+
+## Message waits [#message-waits]
+
+`wait(message(channel("name")))` resolves with the first message posted on the channel after the
+wait opens that passes its filters. The first argument to `message` is a channel handle. Pass
+`from` and `matches` in an optional second argument. A message whose `from.id` differs from the sender its
+subject names never matches, whether or not the wait sets `from`
+([SPEC §5](../SPEC.md#5-envelopes)). `from` matches only messages whose subject sender is the
+principal this run recorded for the handle when it spawned the seat or bound the participant. The
+payload's `from.name` is not compared, so a peer that gives itself the agent's name does not match.
+A `from` handle outside the run's roster refuses the wait.
+
+A wait with no `from` is satisfied by a message from any principal that can post on the channel.
+`matches` tests the message's text and identifies no sender, so a wait that must hear from one
+participant sets `from`. `from` names a principal, not one seat: a seat the same owner respawns
+under the same name has the same principal, so its messages still match.
 
 
 ## Cancellation [#cancellation]
@@ -262,8 +336,12 @@ handle, re-describes and re-issues, for a bounded number of attempts; after them
 surfaces as the effect's own failure and still states that nothing ran. A spawn that names a
 `placement` addresses one instance by name, so a refusal from it is that incarnation answering
 about itself and is never re-issued. When the spawn also names `cwd`, that manager resolves the
-existing absolute directory to its canonical host path before accepting the spawn. A missing,
-relative or non-directory path refuses with no seat and never falls back to the manager workspace.
+existing absolute directory to its canonical host path before accepting the spawn. If the directory
+lookup times out without an answer, the run repeats that lookup once on the same manager. The
+lookup has up to two 30-second waits, after up to 10 seconds to describe the manager. Cancellation
+stops an in-flight directory wait without submitting the spawn. The run does not repeat the spawn
+submission. A missing, relative or non-directory path refuses with no seat and never falls back to
+the manager workspace.
 One hosted run may name one placement instance; a program naming several is refused instead of
 widening one run credential across hosts. The run's spawn names its run, so on a static mesh the
 placed manager reads the run's admission and revocation marker and bounds the helper as the hosting

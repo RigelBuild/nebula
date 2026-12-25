@@ -1,5 +1,5 @@
 import type { Command } from "@cotal-ai/core";
-import { boundedValue, oneLine, SHOWN_VALUE_MAX } from "@cotal-ai/workspace";
+import { boundedValue, codeSpan, oneLine, SHOWN_VALUE_MAX } from "@cotal-ai/workspace";
 import { OFFICIAL_COMMANDS } from "../ext-loader.js";
 
 /** The optimal string alignment distance between `a` and `b`: insertions, deletions, substitutions
@@ -15,10 +15,9 @@ function editDistance(a: string, b: string): number {
   return d[a.length]![b.length]!;
 }
 
-/** `did you mean <candidate>?` for the candidates nearest to a mistyped `word`, or an empty string
- *  when none is near: one edit for a word of four characters or fewer, two for a longer one, leading
- *  dashes not counted. The word itself is never suggested, and a tie names each nearest candidate. */
-export function didYouMean(word: string, candidates: Iterable<string>): string {
+/** The closest spellings to a mistyped `word`: one edit for a word of four characters or fewer,
+ *  two for a longer one, leading dashes not counted. Excludes the word itself and keeps ties. */
+export function nearestWords(word: string, candidates: Iterable<string>): string[] {
   const bare = (text: string) => text.replace(/^-+/, "");
   const limit = bare(word).length <= 4 ? 1 : 2;
   let best = limit, nearest: string[] = [];
@@ -29,7 +28,13 @@ export function didYouMean(word: string, candidates: Iterable<string>): string {
     if (distance < best) { best = distance; nearest = [candidate]; }
     else if (distance === best) nearest.push(candidate);
   }
-  return nearest.length ? `did you mean ${nearest.sort().join(" or ")}?` : "";
+  return nearest.sort();
+}
+
+/** The spelling hint for `word`, or an empty string when none is near. */
+function didYouMean(word: string, candidates: Iterable<string>): string {
+  const nearest = nearestWords(word, candidates);
+  return nearest.length ? `did you mean ${nearest.join(" or ")}?` : "";
 }
 
 /** The tail of an unknown-word refusal: the suggestion for `word` if there is one, then `remedy`. */
@@ -39,7 +44,7 @@ export function suggestThen(word: string, candidates: Iterable<string>, remedy: 
 }
 
 /** The flags `cotal` reads before a command word, the words a mistyped leading flag is matched to. */
-const LEADING_FLAGS = ["--json", "--plain", "--no-color", "--no-input", "--version", "--help"];
+export const LEADING_FLAGS = ["--json", "--plain", "--no-color", "--no-input", "--version", "--help"];
 
 /** The words that name a listed command: its name and aliases. A word that begins with `-` is
  *  matched to the leading flags instead. */
@@ -54,13 +59,14 @@ const COMMAND_SYNONYMS: Readonly<Record<string, string>> = { despawn: "stop" };
 
 /** The usage line for a word that names no command: the package to add when an official extension
  *  provides it, else the command it is Cotal's own word for, else the nearest command or leading flag. */
-export function unknownCommandMessage(commands: readonly Command[], word: string): string {
+export function unknownCommandMessage(commands: readonly Command[], word: string, helpLauncher = "cotal"): string {
   const pkg = Object.hasOwn(OFFICIAL_COMMANDS, word) ? OFFICIAL_COMMANDS[word] : undefined;
   if (pkg) return `no installed extension provides command "${word}" - install it with \`cotal ext add ${pkg}\``;
   const words = commandWords(commands, word);
   const synonym = Object.hasOwn(COMMAND_SYNONYMS, word) ? COMMAND_SYNONYMS[word] : undefined;
-  if (synonym !== undefined && words.includes(synonym)) return `unknown command: ${oneLine(word)} - did you mean ${synonym}? Or run \`cotal help\` to list commands`;
-  return `unknown command: ${oneLine(boundedValue(word, SHOWN_VALUE_MAX))} - ${suggestThen(word, words, "run `cotal help` to list commands")}`;
+  const list = `run ${codeSpan(`${helpLauncher} help`)} to list commands`;
+  if (synonym !== undefined && words.includes(synonym)) return `unknown command: ${oneLine(word)} - did you mean ${synonym}? Or ${list}`;
+  return `unknown command: ${oneLine(boundedValue(word, SHOWN_VALUE_MAX))} - ${suggestThen(word, words, list)}`;
 }
 
 /** The usage line for a first word that names none of `surface`'s subcommands: the nearest, or the

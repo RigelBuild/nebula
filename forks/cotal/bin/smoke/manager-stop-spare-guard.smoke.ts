@@ -26,6 +26,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 const SELF = "bin/smoke/manager-stop-spare-guard.smoke.ts";
@@ -42,8 +43,22 @@ const SPARE_COVERAGE = new Set([
   "implementations/manager/smoke/start-model-preflight.smoke.ts",
   "implementations/manager/smoke/preserve-state.smoke.ts",
   "implementations/manager/smoke/lease-loss-keeps-serving.smoke.ts",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   // Successor release needs the retained seat to outlive its manager's spare stop.
   "implementations/manager/smoke/seat-release.smoke.ts",
+=======
+  // Its default stop runs over a seat still waiting for readiness and asserts that the PTY exited.
+  "implementations/manager/smoke/shutdown-custody.smoke.ts",
+  // Cell d stops with `{ withAgents: false }` so the sleeping seat survives the Manager restart;
+  // teardown in `finally` stops with `{ withAgents: true }`.
+  "implementations/manager/smoke/claude-session-binding.smoke.ts",
+  // Cells 2 and 3 call `first.stop()` so the sleeping Codex seat survives for the second Manager to wake;
+  // teardown in `finally` stops both Managers with `{ withAgents: true }`.
+  "implementations/manager/smoke/codex-wake-after-restart.smoke.ts",
+  // Its control calls `first.stop()` so the custodied Codex seat is released for the second Manager to adopt;
+  // teardown in `finally` stops with `{ withAgents: true }`.
+  "implementations/manager/smoke/codex-live-move.smoke.ts",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 ]);
 
 /**
@@ -54,7 +69,6 @@ const SPARE_COVERAGE = new Set([
  * change its teardown to `{ withAgents: true }` and delete the stale entry.
  */
 const FROZEN_DROPPED = [
-  "bin/smoke/readiness-window-live.smoke.ts",
   "bin/smoke/spawn-detach-live.smoke.ts",
   "implementations/cli/smoke/scatter-pinned-probe.smoke.ts",
   "implementations/manager/smoke/boot-self-heal-gate.smoke.ts",
@@ -62,11 +76,7 @@ const FROZEN_DROPPED = [
   "implementations/manager/smoke/manager-restart-live.smoke.ts",
 ] as const;
 
-let pass = 0, fail = 0;
-const check = (name: string, condition: boolean, detail?: unknown) => {
-  if (condition) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, detail ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 
 function smokeSources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -234,24 +244,24 @@ for (const named of SPARE_COVERAGE) {
   check(`spare-coverage suite is present: ${named}`, files.some((f) => relative(ROOT, f) === named), named);
 }
 
-const managerSrc = readFileSync(join(ROOT, "implementations/manager/src/manager.ts"), "utf8");
-const detach = managerSrc.match(/private releaseManagedAgents\(\): \{ failures: string\[\]; stop: ManagedAgent\[\] \} \{([\s\S]*?)\n  \}/)?.[1] ?? "";
+const managerSrc = readFileSync(join(ROOT, "implementations/manager/src/preservation.ts"), "utf8");
+const detach = managerSrc.match(/\n  async releaseManagedAgents\(\): Promise<ReleaseReport> \{([\s\S]*?)\n  \}/)?.[1] ?? "";
 check("releaseManagedAgents is present in manager.ts", detach.includes("for (const a of [...this.agents.values()])"));
 check("releaseManagedAgents does not optional-chain close", !/close\?\./.test(detach), detach);
 // The PTY-release predicate lives in isProcessBoundSeat; releaseManagedAgents leaves such a seat for
 // the caller to stop before it releases anything.
-const processBound = managerSrc.match(/private isProcessBoundSeat\(agent: ManagedAgent\): boolean \{([\s\S]*?)\n  \}/)?.[1] ?? "";
+const processBound = managerSrc.match(/\n  isProcessBoundSeat\(agent: ManagedAgent\): boolean \{([\s\S]*?)\n  \}/)?.[1] ?? "";
 check(
   "releaseManagedAgents validates PTY release before invoking handles",
   /if \(this\.isProcessBoundSeat\(a\)\) \{\s*stop\.push\(a\);\s*continue;/.test(detach)
     && /agent\.handle\.kind === "pty"/.test(processBound) && /typeof agent\.handle\.release !== "function"/.test(processBound)
-    && /a\.handle\.release\?\.\(\)/.test(detach),
+    && /a\.handle\.release\?\.\(\)/.test(detach) && /releaseConfirmed/.test(detach),
   { detach, processBound },
 );
 const custodialSrc = readFileSync(join(ROOT, "implementations/manager/src/runtime/custodial-pty.ts"), "utf8");
 check(
   "CustodialPtyRuntime exposes release() that removes its custody record and then closes the seat socket",
-  /release:\s*\(\)\s*=>\s*\{\s*this\.records\.delete\(rec\.id\);\s*seat\.close\(\);\s*\}/.test(custodialSrc),
+  /release:\s*\(\)\s*=>\s*\{\s*this\.records\.delete\(rec\.id\);\s*seat\.release\(\);\s*\}/.test(custodialSrc),
 );
 const legacySrc = readFileSync(join(ROOT, "implementations/manager/src/runtime/pty.ts"), "utf8");
 check(
@@ -259,5 +269,5 @@ check(
   !/readonly supportsRelease\s*=\s*true/.test(legacySrc) && !/release:\s*/.test(legacySrc),
 );
 
-console.log(`\nMANAGER-STOP-SPARE-GUARD ${fail === 0 ? "OK" : "FAILED"}  (${pass} passed, ${fail} failed)`);
-if (fail) process.exitCode = 1;
+console.log(`\nMANAGER-STOP-SPARE-GUARD ${failed() === 0 ? "OK" : "FAILED"}  (${passed()} passed, ${failed()} failed)`);
+finish();

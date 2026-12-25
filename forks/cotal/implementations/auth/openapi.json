@@ -1,9 +1,10 @@
 {
   "openapi": "3.1.0",
+  "x-source": "implementations/auth/src/service.ts public route table; implementations/auth/src/service-exchange-routes.ts exchange and face policy; implementations/auth/src/service-manager-routes.ts manager routes",
   "info": {
     "title": "Auth HTTP API",
     "version": "1.0.0",
-    "description": "HTTP interface of the stock auth public listener: 11 paths and 12 operations. Public means reachable through the configured listener, not unauthenticated. This implementation surface uses Cotal native contracts and does not establish a stable cloud API. Description version 1.0.0 identifies this document, not the wire or npm package version.\n\nCredentials are JSON body proofs, with no loopback capability required. No CORS headers are sent. All POST routes and service authority GET reject any Origin header. Health, JWKS and mesh discovery GET permit Origin headers.\n\nThe listener binds 127.0.0.1; an operator HTTPS proxy supplies the external origin. Service endpoint routes require service endpoints enabled. Route lookup uses the exact request target: query strings and trailing slashes do not match and return JSON 404. Unknown paths and loopback-only lifecycle, enrollment verification, human-proof and consent routes return JSON 404. Configuration and route-specific native parser checks remain authoritative.\n\nPOST JSON bodies default to 65536 bytes; service authority accepts 2097152 bytes. Public work has 64 concurrent admissions and a 10000 ms deadline. Its separate rolling 30-refusal/minute peer budget is bounded to 1024 peer entries. Failure accounting is route-specific. Manager dispatch failures and chat native or store failures can consume the budget after valid proof verification. Otherwise successful requests are still evaluated when the refusal budget is full. Peer is socket address unless trusted proxy mode selects the last X-Forwarded-For hop."
+    "description": "HTTP interface of the stock auth public listener: 12 paths and 13 operations. Public means reachable through the configured listener, not unauthenticated. This implementation surface uses Cotal native contracts and does not establish a stable cloud API. Description version 1.0.0 identifies this document, not the wire or npm package version.\n\nCredentials are JSON body proofs, with no loopback capability required. No CORS headers are sent. All POST routes and service authority GET reject any Origin header. Health, JWKS and mesh discovery GET permit Origin headers.\n\nThe listener binds 127.0.0.1; an operator HTTPS proxy supplies the external origin. Service endpoint routes require service endpoints enabled. Route lookup uses the exact request target: query strings and trailing slashes do not match and return JSON 404. Unknown paths and loopback-only lifecycle, enrollment verification, human-proof and consent routes return JSON 404. Configuration and route-specific native parser checks remain authoritative.\n\nPOST JSON bodies default to 65536 bytes; service authority accepts 2097152 bytes. Public work has 64 concurrent admissions and a 10000 ms deadline. Its separate rolling 30-refusal/minute peer budget is bounded to 1024 peer entries. Failure accounting is route-specific. Manager dispatch failures and chat native or store failures can consume the budget after valid proof verification. Otherwise successful requests are still evaluated when the refusal budget is full. Peer is socket address unless trusted proxy mode selects the last X-Forwarded-For hop."
   },
   "servers": [
     {
@@ -12,6 +13,40 @@
     }
   ],
   "paths": {
+    "/endpoint-deregister": {
+      "post": {
+        "operationId": "auth-endpoint-deregister",
+        "summary": "Remove one departed Manager registration",
+        "description": "A fresh IdP proof derives the same-account owner. The current cli grant needs supervise. Both stored spec and manager gate must belong to that account. A pinned describe answer, silence without broker-affirmed absence, unavailable probe or in-flight registration refuses. Status precedes spec with both revisions pinned. The issuance gate is unchanged. Native refused and unknown results also answer HTTP 200, so inspect state. No static credential or operator claim is accepted from the client. Origin is refused.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false, "required": ["idpToken", "request"],
+                "properties": {
+                  "idpToken": { "type": "string", "minLength": 1 },
+                  "request": { "$ref": "#/components/schemas/EndpointDeregisterRequest" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Native guard result, including refused and unknown outcomes.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/EndpointDeregisterResult" } } } },
+          "400": { "$ref": "#/components/responses/RequestError" },
+          "403": { "$ref": "#/components/responses/RequestError" },
+          "405": { "$ref": "#/components/responses/RequestError" },
+          "413": { "$ref": "#/components/responses/RequestError" },
+          "415": { "$ref": "#/components/responses/RequestError" },
+          "422": { "$ref": "#/components/responses/RequestError" },
+          "429": { "$ref": "#/components/responses/RequestError" },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "auth-health",
@@ -160,7 +195,7 @@
       "post": {
         "operationId": "auth-manager-service-authority",
         "summary": "Dispatch a native manager authority request",
-        "description": "Fresh JSON idpToken derives the owner; request.actor is checked against its current interactive ledger grant. Native request kinds and phase-specific results are not a stable cloud API. Manager lifecycle prepare/activate/renew/retire, enrollment, retirement preparation, retained validation, goal-index scan, admin authorization and run operations dispatch to their native contracts. Stock runtime-create/runtime-status and delegated intent kinds require host interception; the HTTP wrapper currently reports those refusals as 403 (not 501). Missing IdP proof is 400; a native conflict, such as a name another lifecycle holds or a stale serve epoch, is 409; failed proof, native parser/authority/unsupported failures are 403. A 403 or 409 refusal is 429 instead when the peer is throttled. Origin is refused. Credential verification and native dispatch failures share the public peer refusal budget.",
+        "description": "Fresh JSON idpToken derives the owner; request.actor is checked against its current interactive ledger grant. Native request kinds and phase-specific results are not a stable cloud API. Manager lifecycle prepare/activate/renew/retire, presence keeper issuance, enrollment, retirement preparation, retained validation, goal-index scan, admin authorization and run operations dispatch to their native contracts. The keepPresence operation requires the Manager's current serve epoch, registration proof, and a fresh public user nkey for a same-owner active lifecycle. The result echoes the keeper and serve epoch and returns only credentials.presenceKeeper. Stock runtime-create/runtime-status and delegated intent kinds require host interception; the HTTP wrapper currently reports those refusals as 403 (not 501). Missing IdP proof is 400; a native conflict, such as a name another lifecycle holds or a stale serve epoch, is 409; failed proof, native parser/authority/unsupported failures are 403. When prepare is refused because the actor's grant lacks the supervise scope or the instance is registered to another member, the 403 names that reason in refusal: scope-missing or instance-owned-by-another. Other 403s can omit the field, also for the same two reasons, so a client treats an absent or unknown value as no reason given. A 403 or 409 refusal is 429 instead when the peer is throttled. A temporarily unavailable run credential issuer answers 503 and does not spend the refusal budget. Origin is refused. Credential verification and other native dispatch failures share the public peer refusal budget.",
         "security": [],
         "responses": {
           "200": {
@@ -735,6 +770,33 @@
   },
   "components": {
     "schemas": {
+      "EndpointDeregisterRequest": {
+        "type": "object", "additionalProperties": false,
+        "required": ["v", "kind", "space", "endpoint", "instanceId"],
+        "properties": {
+          "v": { "const": 1 }, "kind": { "const": "endpoint-deregister" },
+          "space": { "type": "string", "minLength": 1 }, "endpoint": { "const": "manager" },
+          "instanceId": { "type": "string", "minLength": 1 }
+        }
+      },
+      "EndpointDeregisterResult": {
+        "type": "object", "additionalProperties": false,
+        "required": ["v", "kind", "space", "endpoint", "instanceId", "state"],
+        "properties": {
+          "v": { "const": 1 }, "kind": { "const": "endpoint-deregister" },
+          "space": { "type": "string", "minLength": 1 }, "endpoint": { "const": "manager" },
+          "instanceId": { "type": "string", "minLength": 1 },
+          "state": { "enum": ["removed", "refused", "unknown"] },
+          "removedSpecRevision": { "type": "integer", "minimum": 1 },
+          "removedStatusRevision": { "type": ["integer", "null"], "minimum": 1 },
+          "condition": { "enum": ["instance-answered", "instance-not-affirmed-gone", "liveness-unestablishable", "not-registered", "registration-in-flight", "permission-denied", "unavailable", "superseded"] }
+        },
+        "oneOf": [
+          { "properties": { "state": { "const": "removed" } }, "required": ["removedSpecRevision", "removedStatusRevision"], "not": { "required": ["condition"] } },
+          { "properties": { "state": { "const": "refused" }, "condition": { "enum": ["instance-answered", "instance-not-affirmed-gone", "liveness-unestablishable", "not-registered", "registration-in-flight", "permission-denied", "unavailable"] } }, "required": ["condition"], "not": { "anyOf": [{ "required": ["removedSpecRevision"] }, { "required": ["removedStatusRevision"] }] } },
+          { "properties": { "state": { "const": "unknown" }, "condition": { "enum": ["superseded", "unavailable"] } }, "required": ["condition"], "not": { "anyOf": [{ "required": ["removedSpecRevision"] }, { "required": ["removedStatusRevision"] }] } }
+        ]
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -751,6 +813,10 @@
               "executed",
               "unknown"
             ]
+          },
+          "refusal": {
+            "type": "string",
+            "description": "Optional reason of a manager-service-authority 403: scope-missing or instance-owned-by-another. An absent or unknown value means no reason was given."
           }
         },
         "required": [
@@ -1204,6 +1270,23 @@
             "required": [
               "actor"
             ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "kind": {
+                      "const": "manager-service-authority"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "then": {
+                  "$ref": "#/components/schemas/ManagerAuthorityRequest"
+                }
+              }
+            ],
             "description": "Transport envelope only. Nested native fields and operation-specific constraints are defined by RemoteManagerAuthorityRequest and dispatchManagerAuthorityRequest request union in the linked source; this schema is not a complete native command contract.",
             "x-native-contract": {
               "name": "RemoteManagerAuthorityRequest and dispatchManagerAuthorityRequest request union",
@@ -1215,6 +1298,106 @@
           "idpToken",
           "request"
         ]
+      },
+      "ManagerAuthorityRequest": {
+        "type": "object",
+        "description": "The manager-service-authority arm of ManagerRequest. The native parser checks the full registration envelope and each operation's fields.",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "prepare",
+              "activate",
+              "renew",
+              "session",
+              "retire",
+              "keepPresence",
+              "renewStandingBundle",
+              "renewRunDriver",
+              "transferReader"
+            ]
+          },
+          "registrationProof": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "serveEpoch": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The current Manager serve epoch. This top-level field is for keepPresence only."
+          },
+          "keeper": {
+            "$ref": "#/components/schemas/ManagerPresenceKeeper"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "keepPresence"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "registrationProof",
+                "serveEpoch",
+                "keeper"
+              ]
+            },
+            "else": {
+              "properties": {
+                "serveEpoch": false,
+                "keeper": false
+              }
+            }
+          }
+        ]
+      },
+      "ManagerPresenceKeeper": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "target"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^U[A-Z2-7]{55}$",
+            "description": "A fresh public user nkey. The caller keeps its seed."
+          },
+          "target": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "owner",
+              "actor",
+              "lifecycleUid"
+            ],
+            "properties": {
+              "owner": {
+                "type": "string",
+                "pattern": "^u_[a-z2-7]{26}$",
+                "description": "Must equal the owner authenticated for the HTTP request."
+              },
+              "actor": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_]+$"
+              },
+              "lifecycleUid": {
+                "type": "string",
+                "pattern": "^[a-z0-9]{26,32}$",
+                "description": "Must be the current active lifecycle for the target alias."
+              }
+            }
+          }
+        }
       },
       "ManagerResult": {
         "type": "object",
@@ -1251,6 +1434,15 @@
           "requestId": {
             "type": "string",
             "minLength": 1
+          },
+          "serveEpoch": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The serve epoch echoed by keepPresence."
+          },
+          "keeper": {
+            "$ref": "#/components/schemas/ManagerPresenceKeeper"
           },
           "issuedAt": {
             "type": "integer",
@@ -1416,6 +1608,25 @@
                   }
                 }
               },
+              "presenceKeeper": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "jwt",
+                  "exp"
+                ],
+                "properties": {
+                  "jwt": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "exp": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "JWT expiry in Unix seconds."
+                  }
+                }
+              },
               "transferReader": {
                 "type": "object",
                 "required": [
@@ -1445,7 +1656,39 @@
         "x-native-contract": {
           "name": "dispatchManagerAuthorityRequest return union; RemoteManagerAuthorityMaterial and native result types",
           "url": "https://github.com/Cotal-AI/Cotal/blob/main/implementations/auth/src/service.ts"
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "manager-service-authority"
+                },
+                "operation": {
+                  "const": "keepPresence"
+                }
+              },
+              "required": [
+                "operation"
+              ]
+            },
+            "then": {
+              "required": [
+                "serveEpoch",
+                "keeper",
+                "credentials"
+              ],
+              "properties": {
+                "credentials": {
+                  "required": [
+                    "presenceKeeper"
+                  ],
+                  "maxProperties": 1
+                }
+              }
+            }
+          }
+        ]
       },
       "ServiceWitness": {
         "type": "object",

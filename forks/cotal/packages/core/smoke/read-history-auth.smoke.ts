@@ -39,8 +39,9 @@ import {
   serverConfig, newIdentity, setupSpaceStreams, seedChannelRegistry, principalKey, DEV_OWNER,
   type CotalMessage,
 } from "../src/index.js";
+import { PLUGIN_CHANNEL_ROOT } from "../src/plugin-channel-route.js";
 import { pickFreePort } from "./_free-port.js";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, teardownOnSignal, createSuite } from "@cotal-ai/smoke-kit";
 
 /** A message's text lives in `parts`, not a `text` field. Asserting on `m.text` compares
  *  `undefined === undefined` for the empty case and silently passes a page that carries nothing. */
@@ -49,11 +50,7 @@ const textOf = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.te
 const PORT = await pickFreePort();
 const SERVERS = `nats://127.0.0.1:${PORT}`;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-let pass = 0, fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 
 const space = `read-history-${randomUUID().slice(0, 8)}`;
 const auth = await createSpaceAuth(space);
@@ -86,9 +83,19 @@ try {
   // Backlog worth reading back.
   const pId = newIdentity();
   const uidP = mintLifecycleUid();
-  const pCreds = await provisionAgent(mgr, auth, pId, { allowSubscribe: ["ops", "bulk", "many"], allowPublish: ["ops", "bulk", "many"], subscribe: ["ops", "bulk", "many"], lifecycleUid: uidP });
+  const legacyPluginName = `${PLUGIN_CHANNEL_ROOT}.sample.thread`;
+  const pCreds = await provisionAgent(mgr, auth, pId, { allowSubscribe: ["ops", "bulk", "many", legacyPluginName], allowPublish: ["ops", "bulk", "many", legacyPluginName], subscribe: ["ops", "bulk", "many"], lifecycleUid: uidP });
   poster = new CotalEndpoint({ space, servers: SERVERS, creds: pCreds, channels: ["ops", "bulk", "many"], consume: false, lifecycleUid: uidP, watchPresence: false, registerPresence: false, card: { id: pId.id, name: "poster", kind: "agent" } });
   poster.on("error", () => {}); await poster.start();
+  const legacy = await poster.multicast("legacy channel on chat", { channel: legacyPluginName });
+  const legacyPage = await poster.channelHistoryPage(legacyPluginName);
+  check("a dark space stores and reads the plugin-shaped name on chat", legacyPage.items[0]?.id === legacy.id, legacyPage);
+  check("the dark-space frontier uses the chat sequence domain", await poster.channelFrontier(legacyPluginName) === await poster.chatFrontier());
+  let pointerRefusal: unknown;
+  try { await poster.readPluginMentionHistory({ channel: legacyPluginName, message: legacy.id, seq: await poster.chatFrontier() }); }
+  catch (error) { pointerRefusal = error; }
+  check("exact mention lookup does not fall back to matching CHAT history in an off space",
+    pointerRefusal instanceof Error && pointerRefusal.message.includes("not on the isolated plugin rail"), pointerRefusal);
   for (let i = 1; i <= 6; i++) await poster.multicast(`scrollback line ${i}`, { channel: "ops" });
   // A backlog whose full page CANNOT fit one NATS message: 20 x ~60 KB is over the 1 MB default
   // max_payload, so a count-only bound would build a reply the broker refuses to carry.
@@ -361,5 +368,6 @@ try {
   rmSync(dir, { recursive: true, force: true });
   releaseBroker(); // last: ownership is held until this teardown has actually finished
 }
-console.log(fail === 0 ? `\nREAD-HISTORY SMOKE OK ✅  (${pass} passed, 0 failed)` : `\nREAD-HISTORY SMOKE FAILED ❌  (${pass} passed, ${fail} failed)`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(failed() === 0 ? `\nREAD-HISTORY SMOKE OK ✅  (${passed()} passed, 0 failed)` : `\nREAD-HISTORY SMOKE FAILED ❌  (${passed()} passed, ${failed()} failed)`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

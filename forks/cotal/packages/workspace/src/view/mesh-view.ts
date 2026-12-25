@@ -2,7 +2,9 @@
 
 import { EventEmitter } from "node:events";
 import type { CotalEndpoint, CotalMessage, DeliveryClass, EndpointRef, MembershipChange, MembershipSnapshot, Presence, PresenceStatus, TransportState } from "@cotal-ai/core";
-import { deliveryOf, chatWildcard, isEventChannel, partsToText } from "@cotal-ai/core";
+import { PLUGIN_CHANNEL_ROOT, channelRoute, chatWildcard, deliveryOf, isConcreteChannel, isEventChannel, partsToText, patternCovers } from "@cotal-ai/core";
+
+const reserved = (channel: string) => channel === PLUGIN_CHANNEL_ROOT || channel.startsWith(`${PLUGIN_CHANNEL_ROOT}.`);
 
 // ---- the model the surfaces render -----------------------------------------
 
@@ -39,12 +41,7 @@ export interface FeedEntry {
 
 type ThreadFields = Pick<FeedEntry, "replyTo" | "mentions" | "contextId">;
 
-export interface StatusCounts {
-  working: number;
-  waiting: number;
-  idle: number;
-  offline: number;
-}
+export type StatusCounts = Record<PresenceStatus, number>;
 
 /** One message inside a DM thread (un-coalesced). */
 export interface DmMessage {
@@ -127,7 +124,7 @@ export interface MeshViewOptions {
 
 // ---- internals -------------------------------------------------------------
 
-const STATUS_ORDER: Record<string, number> = { working: 0, waiting: 1, idle: 2, offline: 3 };
+const STATUS_ORDER: Record<PresenceStatus, number> = { working: 0, waiting: 1, idle: 2, asleep: 3, offline: 4 };
 const BURST_MS = 400; // unicast burst-coalescing window
 const TICK_MS = 75; // batch every source into one "change"
 const CHANNELS_MS = 2000; // listChannels() refresh
@@ -200,6 +197,7 @@ export class MeshView extends EventEmitter {
   private channelCounts = new Map<string, number>();
   private arrivals = new Map<string, number>();
   private feed: FeedEntry[] = [];
+  private chatPrefillDiscards?: Set<string | undefined>;
   private seen = new Set<string>(); // feed ids, for prefill ∪ live dedupe-by-id
   private pending = new Map<string, Burst>();
   private dmLog: RawDm[] = []; // raw unicast for the DM roll-up
@@ -225,6 +223,7 @@ export class MeshView extends EventEmitter {
   private readonly tapSubject?: string;
   private readonly chatOnly: boolean;
   private timers: ReturnType<typeof setInterval>[] = [];
+  private stopped = false;
 
   private readonly onRoster = (r: Presence[]) => this.setRoster(r);
   private readonly onPresence = (ev: unknown) => this.emit("presence", ev);
@@ -272,6 +271,7 @@ export class MeshView extends EventEmitter {
   }
 
   async start(): Promise<void> {
+    if (this.stopped) return;
     // The error listener MUST be attached before start() — async faults surface as events.
     this.ep.on("error", this.onError);
     this.ep.on("warning", this.onWarning);
@@ -281,16 +281,35 @@ export class MeshView extends EventEmitter {
     this.ep.on("presence", this.onPresence);
     this.ep.on("presence-view", this.onPresenceView);
     await this.ep.start();
+    // A cancelled endpoint start can resolve after stop has cleared the view's timers.
+    if (this.stopped) return;
     this.bound = true;
     this.setRoster(this.ep.getRoster());
-    this.ep.tap(
-      (subject, msg) => {
-        if (msg) this.ingest(subject, msg);
-      },
-      this.tapSubject ? { subject: this.tapSubject } : undefined,
-    );
-    void this.prefill();
-    void this.refreshChannels();
+    const isolated = this.chatOnly && this.ep.channelRoutingMode() === "isolated";
+    const subject = isolated ? channelRoute(this.ep.space, "*", "*", ">", "isolated").subject : this.tapSubject;
+    this.ep.tap((wire, msg) => {
+      if (!msg) return;
+      if (msg.channel && reserved(msg.channel) && this.ep.channelRoutingMode() !== "legacy") return;
+      this.ingest(deliveryOf(wire), msg);
+    }, subject ? { subject } : undefined);
+    const initial = isolated ? await this.ep.listChannels() : undefined;
+    if (initial) {
+      // Core lists isolated names only from the current connection's read grants. A family
+      // can also cover a concrete joined thread; one subscription suffices for both.
+      if (this.stopped) return;
+      if (this.ep.channelRoutingMode() !== "isolated") throw new Error("channel routing changed while starting the view");
+      const grants = initial.map(c => c.channel).filter(reserved);
+      const families = grants.filter(channel => !isConcreteChannel(channel));
+      for (const channel of grants) {
+        if (families.some(pattern => pattern !== channel && patternCovers(pattern, channel, true))) continue;
+        const route = channelRoute(this.ep.space, "*", "*", channel, "isolated");
+        this.ep.tap((_, msg) => {
+          if (msg && this.ep.channelRoutingMode() === "isolated") this.ingest("chat", msg);
+        }, { subject: route.subject });
+      }
+    }
+    void this.prefill(initial);
+    void this.refreshChannels(initial);
     void this.startMembership();
     this.timers.push(setInterval(() => this.flush(), TICK_MS));
     this.timers.push(setInterval(() => void this.refreshChannels(), CHANNELS_MS));
@@ -298,6 +317,7 @@ export class MeshView extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     for (const b of this.pending.values()) clearTimeout(b.timer); // bursts hold live timers
@@ -368,6 +388,17 @@ export class MeshView extends EventEmitter {
     this.dirty = true;
   }
 
+  /** Discard local chat for one channel, or all chat if no channel is given, after a confirmed purge. */
+  discardChatHistory(channel?: string): void {
+    this.chatPrefillDiscards?.add(channel);
+    this.feed = this.feed.filter((entry) => {
+      if (entry.delivery !== "multicast" || (channel !== undefined && entry.channel !== channel)) return true;
+      if (entry.id) this.seen.delete(entry.id);
+      return false;
+    });
+    this.dirty = true;
+  }
+
   snapshot(): MeshSnapshot {
     const channels = [...this.channelCounts]
       .map(([channel, messages]) => ({ channel, messages, arrivals: this.arrivals.get(channel) ?? 0, deliveryClass: this.ep.channelDeliveryClass(channel) }))
@@ -391,8 +422,12 @@ export class MeshView extends EventEmitter {
     };
   }
 
-  // Stable identity across snapshots; reads the live byId map.
-  nameOf = (id: string): string => this.byId.get(id) ?? id.slice(0, 8);
+  // Stable identity across snapshots; reads the live byId map. A blank roster name is not a label.
+  nameOf = (id: string): string => {
+    const name = this.byId.get(id);
+    if (name === undefined) return id.slice(0, 8);
+    return name.trim() ? name : id;
+  };
 
   // ---- sources -------------------------------------------------------------
 
@@ -405,8 +440,7 @@ export class MeshView extends EventEmitter {
   /** Live read-only tap. Drops control/presence/trace frames (deliveryOf → null). A payload
  *  from.name is sender-chosen display text, not identity (#1399): the roster is the only writer
  *  of id→name, so a spoofed name can never re-key a thread or a label. */
-  private ingest(subject: string, msg: CotalMessage): void {
-    const kind = deliveryOf(subject);
+  private ingest(kind: ReturnType<typeof deliveryOf>, msg: CotalMessage): void {
     if (!kind) return;
     const now = Date.now();
     this.recentTs.push(now);
@@ -475,8 +509,8 @@ export class MeshView extends EventEmitter {
 
   /** Append to the feed, dedupe by id, keep it windowed, and notify stream consumers. */
   private push(e: FeedEntry): void {
-    if (this.seen.has(e.id)) return;
-    this.seen.add(e.id);
+    if (e.id && this.seen.has(e.id)) return;
+    if (e.id) this.seen.add(e.id);
     this.feed.push(e);
     this.trim();
     // Surface a brand-new channel as a tab now, not at the next poll. The third filter site, and it
@@ -484,7 +518,10 @@ export class MeshView extends EventEmitter {
     // as a tab the moment a frame landed and then vanish at the next `refreshChannels`, which reads
     // as a flickering bug rather than as a filter.
     if (e.delivery === "multicast" && e.channel && !e.events) {
-      if (!this.channelCounts.has(e.channel)) this.channelCounts.set(e.channel, 1);
+      if (!this.channelCounts.has(e.channel)) {
+        const plugin = reserved(e.channel) && this.ep.channelRoutingMode() === "isolated";
+        this.channelCounts.set(e.channel, plugin ? 0 : 1);
+      }
       // Counted on ARRIVAL, not read back from the broker: the retained count is capped per sender
       // and stops climbing under live traffic, so a badge derived from it goes quiet at the cap.
       this.arrivals.set(e.channel, (this.arrivals.get(e.channel) ?? 0) + 1);
@@ -495,7 +532,9 @@ export class MeshView extends EventEmitter {
 
   private trim(): void {
     if (this.feed.length <= this.window) return;
-    for (const d of this.feed.splice(0, this.feed.length - this.window)) this.seen.delete(d.id);
+    for (const d of this.feed.splice(0, this.feed.length - this.window)) {
+      if (d.id) this.seen.delete(d.id);
+    }
   }
 
   private recordDm(d: RawDm): void {
@@ -503,15 +542,29 @@ export class MeshView extends EventEmitter {
     if (this.dmLog.length > DM_LOG_CAP) this.dmLog.splice(0, this.dmLog.length - DM_LOG_CAP);
   }
 
-  /** One-shot backlog: prefill each channel's history (multicast), plus the DM backlog when DMs
-   *  are visible (god-view — `dmHistory` needs an admin cred), deduped by id, oldest-first. */
-  private async prefill(): Promise<void> {
-    let chans: { channel: string; messages: number }[];
+  private visibleChannel(channel: string): boolean {
+    if (isEventChannel(channel)) return false;
+    if (!reserved(channel)) return true;
+    const mode = this.ep.channelRoutingMode();
+    return mode === "legacy" || (mode === "isolated" && isConcreteChannel(channel));
+  }
+
+  /** One-shot backlog: prefill chat and, when visible, DMs. */
+  private async prefill(initial?: { channel: string }[]): Promise<void> {
+    const discarded = this.chatPrefillDiscards = new Set<string | undefined>();
     try {
-      chans = await this.ep.listChannels();
-    } catch {
-      return;
+      const chans = initial ?? await this.ep.listChannels().catch(() => undefined);
+      if (!chans) return;
+      await this.prefillChat(chans, discarded);
+    } finally {
+      this.chatPrefillDiscards = undefined;
     }
+    if (!this.chatOnly) await this.prefillDms();
+  }
+
+  /** Merge channel history, deduped by id, unless a purge invalidated the read. */
+  private async prefillChat(chans: { channel: string }[], discarded: ReadonlySet<string | undefined>): Promise<void> {
+    if (discarded.has(undefined)) return;
     // THE FILTER RUNS BEFORE THE HISTORY READ, AND THE ORDER IS THE WHOLE POINT.
     //
     // `listChannels()` derives an entry from every RETAINED CONCRETE SUBJECT, and the chat stream
@@ -520,17 +573,18 @@ export class MeshView extends EventEmitter {
     // fetch would enumerate every one of them, issue a `channelHistory` round trip each, and then
     // throw the results away: unbounded work to display nothing. That is a performance defect
     // rather than a cosmetic one, which is why it is filtered here and not in the loop below.
-    const chat = chans.filter((c) => !isEventChannel(c.channel));
+    const chat = chans.filter((c) => this.visibleChannel(c.channel) && !discarded.has(c.channel));
     const batches = await Promise.all(
       chat.map((c) =>
         this.ep.channelHistory(c.channel, { limit: HISTORY_LIMIT }).catch(() => [] as CotalMessage[]),
       ),
     );
+    if (discarded.has(undefined)) return;
     const history: FeedEntry[] = [];
     for (const msgs of batches)
       for (const msg of msgs) {
-        if (!msg.channel || this.seen.has(msg.id)) continue;
-        this.seen.add(msg.id);
+        if (!msg.channel || discarded.has(msg.channel) || (msg.id && this.seen.has(msg.id))) continue;
+        if (msg.id) this.seen.add(msg.id);
         history.push({
           id: msg.id,
           ts: msg.ts,
@@ -546,7 +600,6 @@ export class MeshView extends EventEmitter {
       this.trim();
       this.dirty = true;
     }
-    if (!this.chatOnly) await this.prefillDms();
   }
 
   /** Best-effort DM backlog for the roll-up — only meaningful for a god-view cred; a non-admin
@@ -575,10 +628,10 @@ export class MeshView extends EventEmitter {
     this.dirty = true;
   }
 
-  private async refreshChannels(): Promise<void> {
+  private async refreshChannels(initial?: { channel: string; messages: number }[]): Promise<void> {
     let chans: { channel: string; messages: number }[];
     try {
-      chans = await this.ep.listChannels();
+      chans = initial ?? await this.ep.listChannels();
     } catch {
       return;
     }
@@ -589,9 +642,16 @@ export class MeshView extends EventEmitter {
     // the strip on this poll instead of lingering with its last count.
     const next = new Map<string, number>();
     for (const { channel, messages } of chans)
-      if (!isEventChannel(channel)) next.set(channel, messages);
+      if (this.visibleChannel(channel)) next.set(channel, messages);
+    // A family grant lists the pattern, not the concrete threads observed under it.
+    const families = chans.filter(c => reserved(c.channel) && !isConcreteChannel(c.channel));
+    for (const channel of this.arrivals.keys()) {
+      if (next.has(channel)) continue;
+      if (reserved(channel) && this.ep.channelRoutingMode() === "isolated" && families.some(c => patternCovers(c.channel, channel, true)))
+        next.set(channel, 0);
+      else this.arrivals.delete(channel);
+    }
     this.channelCounts = next;
-    for (const channel of this.arrivals.keys()) if (!next.has(channel)) this.arrivals.delete(channel);
     this.dirty = true;
   }
 
@@ -599,14 +659,14 @@ export class MeshView extends EventEmitter {
 
   private signals(): MeshSignals {
     const agents = this.roster.filter((p) => p.card.kind === "agent");
-    const counts: StatusCounts = { working: 0, waiting: 0, idle: 0, offline: 0 };
-    for (const p of agents) if (p.status in counts) counts[p.status as keyof StatusCounts]++;
+    const counts: StatusCounts = { working: 0, waiting: 0, idle: 0, asleep: 0, offline: 0 };
+    for (const p of agents) if (Object.hasOwn(counts, p.status)) counts[p.status]++;
     // Name-ordered, deliberately not by `ts`: that is the last heartbeat, so sorting by it and
     // presenting the result as a priority queue would imply an age we cannot compute.
     const waiting = agents
       .filter((p) => p.status === "waiting")
       .sort((a, b) => a.card.name.localeCompare(b.card.name) || a.card.id.localeCompare(b.card.id));
-    const live = agents.filter((p) => p.status !== "offline");
+    const live = agents.filter((p) => p.status !== "offline" && p.status !== "asleep");
     return {
       counts,
       waiting,

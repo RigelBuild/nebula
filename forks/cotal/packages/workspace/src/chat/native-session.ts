@@ -35,10 +35,16 @@ import {
   type PresenceStatus,
   type PresenceView,
 } from "@cotal-ai/core";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import type { PsReply } from "../control/actions.js";
 import type { RefusalCode } from "../output.js";
 import { createPresencePoller, type PresencePoller } from "../presence-poller.js";
 import { spaceStreamsAbsent, spaceStreamsExpected } from "../space-streams.js";
+=======
+import { concreteChannelProblem, payloadRefused } from "../messaging.js";
+import type { RefusalCode } from "../output.js";
+import { localStackRoot, spaceStreamsAbsent, spaceStreamsExpected } from "../space-streams.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { mentionsName } from "./compose.js";
 import { ParticipantEngine } from "./engine.js";
 import type {
@@ -118,6 +124,7 @@ export function grantRefusal(grant: readonly string[], channel: string, use: "re
   return { outcome: "refused", code: "PERMISSION_DENIED", message };
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 function vouchable(p: Presence): boolean {
   return p.card.kind === "agent" && p.card.meta?.sessionKind !== "chat" && p.lifecycleUid !== undefined;
 }
@@ -142,6 +149,22 @@ function needsManagerCensus(to: DmTarget, roster: readonly Presence[], rosterSta
 
 /** Resolve a DM target before effects. Exact principals bypass names; names include roster peers and heard senders.
  * Absence is a verdict only on a current roster. Absent or offline heard senders are skipped only beside one present agent confirmed by a complete manager census. */
+=======
+/** A roster or heard name to show for a direct-message recipient. A missing or whitespace-only name is the principal. */
+function dmName(name: string | undefined, id: string): string {
+  return name !== undefined && name.trim() ? name : id;
+}
+
+/**
+ * Resolve a DM target before any effect. A `{ principal }` target, or a typed string that parses as
+ * a principal `<owner>.<actor>`, goes to that principal as is, whether or not it is present or was
+ * heard from. It is never matched against display names, so a peer whose display name spells a
+ * principal cannot capture it; that peer is reached by its own principal or `/reply`. Any other
+ * string is a display name, which must name one principal across the roster and the heard senders:
+ * a name both carry refuses and lists them instead of picking the present one. Absence is a verdict
+ * only on a current roster (endpoint.ts:2816-2823).
+ */
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 export function resolveDmTarget(
   to: DmTarget,
   roster: readonly Presence[],
@@ -155,7 +178,9 @@ export function resolveDmTarget(
     const principal = typeof to === "string" ? to : to.principal;
     if (!parsePrincipalKey(principal)) return refusedUsage(`"${principal}" is not a principal <owner>.<actor>`);
     if (principal === self.principal) return refusedUsage("a direct message needs a principal other than this session");
-    return { id: principal, name: roster.find((p) => p.card.id === principal)?.card.name ?? engine.senderName(principal) ?? principal };
+    const cardName = roster.find((p) => p.card.id === principal)?.card.name;
+    const heard = cardName === undefined ? engine.senderName(principal) : undefined;
+    return { id: principal, name: dmName(cardName ?? heard, principal) };
   }
   const peers = roster.filter((p) => p.card.id !== self.principal);
   let peer: Presence | undefined;
@@ -166,6 +191,7 @@ export function resolveDmTarget(
     return { outcome: "refused", code: "TARGET_AMBIGUOUS", message: (e as Error).message };
   }
   const named = new Map<string, { id: string; name: string }>();
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   if (peer) named.set(peer.card.id, { id: peer.card.id, name: peer.card.name });
   const presentPeer = rosterState === "current" && peer !== undefined && peer.status !== "offline" && managerAnsweredFor(census, peer);
   for (const sender of engine.sendersNamed(to)) {
@@ -174,6 +200,10 @@ export function resolveDmTarget(
     if (presentPeer && !senderPresent) continue;
     named.set(sender.id, sender);
   }
+=======
+  if (peer) named.set(peer.card.id, { id: peer.card.id, name: dmName(peer.card.name, peer.card.id) });
+  for (const sender of engine.sendersNamed(to)) if (!named.has(sender.id)) named.set(sender.id, { id: sender.id, name: dmName(sender.name, sender.id) });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   if (named.size > 1) {
     const ids = [...named.keys()];
     // Each one-shot `cotal send` signs with its own principal and exits once it has sent, so a
@@ -213,6 +243,8 @@ export class NativeChatSession implements AdmittedChatSession {
    *  reports, this session's own row included. The first subscriber gets it, so nothing is lost. */
   private early: SessionEvent[] | undefined = [];
   private state: ConnectionState = "connected";
+  private bound = true;
+  private transportConnected = true;
   private attention: "open" | "dnd" | "focus" = "open";
   private closed: Promise<CloseReport> | undefined;
   /** Why the session ended itself, when it could not continue. */
@@ -224,11 +256,13 @@ export class NativeChatSession implements AdmittedChatSession {
   private overflowTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly rosterPoller: PresencePoller;
   private readonly onMessage = (m: CotalMessage, d: Delivery, meta?: MessageMeta) => this.ingest(m, d, meta);
-  /** The endpoint drops its connection during a reconnect this session asked for. That outage was
-   *  reported when the reconnect started, so the state stays reconnecting until it is back. */
   private readonly onConnection = (s: { connected: boolean }) => {
-    if (s.connected) this.setState("connected");
-    else if (this.state !== "reconnecting") this.setState("disconnected");
+    this.bound = s.connected;
+    this.updateConnection();
+  };
+  private readonly onTransport = (s: { connected: boolean }) => {
+    this.transportConnected = s.connected;
+    this.updateConnection();
   };
   /** The last row each roster member's presence event carried, as JSON. */
   private readonly rows = new Map<string, string>();
@@ -267,6 +301,7 @@ export class NativeChatSession implements AdmittedChatSession {
     const ep = inputs.endpoint;
     ep.on("message", this.onMessage);
     ep.on("connection", this.onConnection);
+    ep.on("transport", this.onTransport);
     ep.on("presence", this.onPresence);
     ep.on("error", this.onError);
     ep.on("warning", this.onWarning);
@@ -443,13 +478,18 @@ export class NativeChatSession implements AdmittedChatSession {
   }
 
   async join(channel: string): Promise<Result<{ joined: boolean; backfilled: number; durable: boolean; reason?: string }>> {
+    const problem = concreteChannelProblem(channel);
+    if (problem) return refusedUsage(problem);
     const outside = grantRefusal(this.inputs.identity.allowSubscribe, channel, "read", this.inputs.words);
     if (outside) return outside;
     return this.call(() => this.inputs.endpoint.joinChannel(channel));
   }
 
   leave(channel: string): Promise<Result<{ left: boolean }>> {
-    return this.call(() => this.inputs.endpoint.leaveChannel(channel));
+    const message = localStackRoot(this.inputs.identity.space) !== undefined
+      ? undefined
+      : "this space's host runs an older delivery service, so this durable leave was not applied and the channel stays joined; the host must update the delivery service";
+    return this.call(() => this.inputs.endpoint.leaveChannel(channel, message));
   }
 
   // ---- reads -------------------------------------------------------------------------------------
@@ -561,6 +601,7 @@ export class NativeChatSession implements AdmittedChatSession {
       const ep = this.inputs.endpoint;
       ep.off("message", this.onMessage);
       ep.off("connection", this.onConnection);
+      ep.off("transport", this.onTransport);
       ep.off("presence", this.onPresence);
       ep.off("warning", this.onWarning);
       this.reportOverflow();
@@ -587,6 +628,12 @@ export class NativeChatSession implements AdmittedChatSession {
 
   /** Refresh the connection observation without rewriting an attempted publish's outcome. */
   private async afterPublish(e: unknown): Promise<PublishResult> {
+    if (payloadRefused(e)) {
+      let limit: number | undefined;
+      try { limit = this.inputs.endpoint.maxPayload; } catch { /* the connection can close after the refusal */ }
+      const ceiling = limit === undefined ? "message limit" : `${limit}-byte message limit`;
+      return { outcome: "refused", code: "UNSUPPORTED", message: `the message with its envelope exceeds this broker's ${ceiling}; nothing was stored. Shorten the message or split it across several sends.` };
+    }
     await this.observeStreams();
     return classify(e);
   }
@@ -597,6 +644,13 @@ export class NativeChatSession implements AdmittedChatSession {
     const present = await chatStreamPresent(this.inputs.endpoint, this.inputs.identity.space, this.inputs.identity.mode);
     if (present === true) this.streamsGone = undefined;
     else if (present === false) this.streamsGone = spaceStreamsAbsent(this.inputs.identity.space, undefined).message;
+  }
+
+  /** A transient socket drop keeps the binding but loses live traffic. A fresh dial is not ready
+   *  until its full bind returns. An explicit reconnect has already reported its outage. */
+  private updateConnection(): void {
+    if (this.bound && this.transportConnected) this.setState("connected");
+    else if (this.state !== "reconnecting") this.setState("disconnected");
   }
 
   private setState(s: ConnectionState, reason?: string): void {

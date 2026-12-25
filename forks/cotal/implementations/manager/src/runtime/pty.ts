@@ -13,6 +13,9 @@ import {
   preferSeatForOomKill,
 } from "@cotal-ai/seat";
 import { preparePtyLaunch } from "./windows-launch.js";
+import { WindowsSeatStop } from "./windows-stop.js";
+import { LinuxSeatStop, type RecordedStopHandle } from "./linux-stop.js";
+import { spawnHeadless } from "./headless.js";
 
 /**
  * In-process node-pty runtime used off Linux, with no custodian.
@@ -22,13 +25,21 @@ export class LegacyPtyRuntime implements Runtime {
   readonly kind = "pty" as const;
   readonly streamsTerminal = true;
   readonly reportsStartupOutcome = true;
+  readonly sleepPolicy = "stop" as const;
 
   spawn(name: string, spec: LaunchSpec, cwd: string): AgentHandle {
+    if (spec.headless) return spawnHeadless(name, spec, cwd);
     // POSIX: passthrough (node-pty's exec resolves the bare name). win32: resolve the EXACT file and
     // adapt — a `.cmd`/`.bat` shim runs through cmd.exe with a pre-escaped command line. Resolve
     // against `spec.env` (the env we actually launch with), not the manager's, so executable
     // selection stays inside the launch env's isolation.
-    const { command, args } = preparePtyLaunch(spec.command, spec.args, spec.env ?? {});
+    let launch: ReturnType<typeof preparePtyLaunch>;
+    try {
+      launch = preparePtyLaunch(spec.command, spec.args, spec.env ?? {});
+    } catch {
+      // The Windows command-line builder's diagnostic can quote the launch arguments.
+      throw new SpawnRefused("could not resolve or prepare the terminal command");
+    }
     // Honor LaunchSpec.confirm literally: match the connector-owned text in normalized early output,
     // press Enter exactly once when it appears, and fail loud if the declared gate never materializes.
     // Built before the child exists, so a prompt that cannot match is a refusal.
@@ -39,11 +50,13 @@ export class LegacyPtyRuntime implements Runtime {
     } catch (err) {
       throw new SpawnRefused((err as Error).message);
     }
-    const proc = pty.spawn(command, args, {
+    const proc = pty.spawn(launch.command, launch.args, {
       name: "xterm-256color",
       cols: DEFAULT_COLS,
       rows: DEFAULT_ROWS,
       cwd,
+      // The bundled ConPTY releases its console host when the last attached process exits.
+      ...(process.platform === "win32" ? { useConptyDll: true } : {}),
       // Pass ONLY the connector-declared env (OS allow-list + identity + named model key) —
       // never `...process.env`. The operator's unrelated secrets (AWS/GH/other service keys) don't
       // bleed into the child. `spec.env ?? {}` so a connector that forgets env fails loud (no
@@ -57,6 +70,25 @@ export class LegacyPtyRuntime implements Runtime {
 
     const dataSubs = new Set<(c: Buffer) => void>();
     const exitSubs = new Set<() => void>();
+    const seatStop = process.platform === "win32" ? new WindowsSeatStop(() => proc.pid) : process.platform === "linux" ? new LinuxSeatStop(() => proc.pid) : undefined;
+    let stopRequested = false;
+    let stopProof: Promise<void> | undefined;
+    let stopVerified = false;
+    const rawExitSubs = new Set<() => void>();
+    const rawExit = (): Promise<void> => alive
+      ? new Promise<void>((resolve) => {
+          const done = (): void => { rawExitSubs.delete(done); resolve(); };
+          rawExitSubs.add(done);
+          if (!alive) done();
+        })
+      : Promise.resolve();
+    const exitWaiters = new Set<{ resolve: () => void; reject: (err: unknown) => void }>();
+    const fireExitSubs = (): void => {
+      for (const fn of [...exitSubs]) {
+        exitSubs.delete(fn);
+        fn();
+      }
+    };
     // Mirror the child's PTY into a headless terminal, so on attach we hand the new client a
     // reconstructed screen image — the alternate-screen buffer of a full-screen TUI, or the
     // scrollback of an inline one — instead of a raw byte replay. A raw replay can't rebuild an
@@ -82,6 +114,7 @@ export class LegacyPtyRuntime implements Runtime {
     const diagnostic = new ConnectorDiagnosticReader();
 
     proc.onData((d) => {
+      seatStop?.capture();
       term.write(d); // mirror into the screen model for attach-time reconstruction
       diagnostic.push(d);
       const b = Buffer.from(d, "utf8");
@@ -90,15 +123,24 @@ export class LegacyPtyRuntime implements Runtime {
     });
     proc.onExit(({ exitCode, signal }) => {
       alive = false;
+      seatStop?.onProcessExit();
       // `signal` is absent on an ordinary exit and 0 is a real exit code, so both are recorded as
       // present-or-absent rather than coalesced into one number.
       const last = diagnostic.read();
       exit = { code: exitCode, ...(signal === undefined ? {} : { signal }), ...(last ? { diagnostic: last } : {}) };
       confirmGate?.disarm();
-      for (const fn of exitSubs) fn();
+      for (const fn of rawExitSubs) fn();
+      if (!stopRequested) {
+        seatStop?.close();
+        for (const w of [...exitWaiters]) {
+          exitWaiters.delete(w);
+          w.resolve();
+        }
+        fireExitSubs();
+      }
     });
 
-    const handle: AgentHandle = {
+    const handle: RecordedStopHandle = {
       name,
       kind: "pty",
       // Read when asked: node-pty's ConPTY backend creates the child after `spawn` returns and
@@ -106,34 +148,44 @@ export class LegacyPtyRuntime implements Runtime {
       get pid() {
         return proc.pid > 0 ? proc.pid : undefined;
       },
-      status: () => (alive ? "running" : "exited"),
+      status: () => (alive || (stopRequested && !stopVerified) ? "running" : "exited"),
       exitInfo: () => exit,
+      unendedRecorded: () => (seatStop instanceof LinuxSeatStop ? seatStop.recordedStillRunning() : undefined),
       startupOutcome: () => confirmGate?.outcome ?? "pending",
       stop: (opts) => {
-        if (!alive) return;
-        // node-pty's ConPTY backend has no signals: kill(<signal>) throws on Windows, and a
-        // pseudoconsole can't deliver SIGTERM for a graceful mesh-leave. The manager instead sends a
-        // cooperative `{op:"shutdown"}` over the agent's control endpoint BEFORE a graceful stop, so
-        // here we just give the agent a window to run its exit handlers (leave the mesh, publish
-        // offline) and exit on its own, then hard-kill (ConPTY close) as a fallback. A hard stop
-        // (graceful:false — emergency reap) skips the window and kills immediately.
-        if (process.platform === "win32") {
-          if (opts?.graceful === false) {
-            proc.kill();
+        if (seatStop) {
+          if (stopVerified || (!alive && !stopRequested)) {
+            seatStop.close();
             return;
           }
-          // `alive` guards the already-exited case; the try/catch covers the narrow race where the
-          // ConPTY tears down between the check and the kill (node-pty throws on a dead handle).
-          setTimeout(() => {
-            if (!alive) return;
-            try {
-              proc.kill();
-            } catch {
-              /* already gone */
-            }
-          }, GRACE_MS);
+          stopRequested = true;
+          const next = seatStop.stop(opts?.graceful === false ? 0 : GRACE_MS, 9_000, rawExit);
+          if (stopProof !== next) {
+            stopProof = next;
+            void next.then(
+              () => {
+                if (stopVerified) return;
+                stopVerified = true;
+                seatStop.close();
+                for (const w of [...exitWaiters]) {
+                  exitWaiters.delete(w);
+                  w.resolve();
+                }
+                fireExitSubs();
+              },
+              (err) => {
+                if (stopProof === next) {
+                  for (const w of [...exitWaiters]) {
+                    exitWaiters.delete(w);
+                    w.reject(err);
+                  }
+                }
+              },
+            );
+          }
           return;
         }
+        if (!alive) return;
         if (opts?.graceful === false) {
           proc.kill("SIGKILL");
           return;
@@ -143,16 +195,14 @@ export class LegacyPtyRuntime implements Runtime {
         proc.kill("SIGTERM");
         setTimeout(() => alive && proc.kill("SIGKILL"), GRACE_MS);
       },
-      waitForExit: () => alive
-        ? new Promise<void>((resolve) => {
-            const done = (): void => {
-              exitSubs.delete(done);
-              resolve();
-            };
-            exitSubs.add(done);
-            if (!alive) done();
-          })
-        : Promise.resolve(),
+      waitForExit: () => {
+        if (!seatStop) return rawExit();
+        if (stopVerified || (!alive && !stopRequested)) return Promise.resolve();
+        if (stopProof) return stopProof;
+        return new Promise<void>((resolve, reject) => {
+          exitWaiters.add({ resolve, reject });
+        });
+      },
       interrupt: () => {
         if (alive) proc.write("\x03");
       },
@@ -189,7 +239,7 @@ export class LegacyPtyRuntime implements Runtime {
           // bridge surfaces a `process-exit` end frame instead of a silent zombie. proc.onExit fired
           // ONCE before this listener existed, so a late subscriber would otherwise never hear it
           // (waitForExit carries the same already-dead guard).
-          if (!alive) { queueMicrotask(fn); return () => {}; }
+          if (!alive && (!stopRequested || stopVerified)) { queueMicrotask(fn); return () => {}; }
           exitSubs.add(fn);
           return () => exitSubs.delete(fn);
         },

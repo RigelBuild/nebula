@@ -291,9 +291,14 @@ try {
   );
 
   const semanticDownOnly = new Set([
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     "extensions/zellij/package.smoke.ts",
+=======
+    "implementations/runtime/smoke/agent-arguments.smoke.ts",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     "implementations/runtime/smoke/mesh-wait.smoke.ts",
     "implementations/runtime/smoke/mesh-monitor.smoke.ts",
+    "packages/lang/smoke/agent-arguments.smoke.ts",
     "packages/lang/smoke/engine.smoke.ts",
   ]);
 

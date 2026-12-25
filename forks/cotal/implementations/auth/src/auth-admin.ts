@@ -50,8 +50,12 @@
 import { Kvm } from "@nats-io/kv";
 import {
   AUTH_ENDPOINT,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   AUTH_ROSTER_COMMAND,
   EP_CMD_RETIRE_LIFECYCLE,
+=======
+  displayLabelRows, EP_CMD_RETIRE_LIFECYCLE,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   EpEnvelopeError,
   epAuthBucket,
   epServeGrantRows,
@@ -62,7 +66,6 @@ import {
   serveIssuanceGateKv,
   type EpServeContext,
   type EpServeGrant,
-  type EpServeHandle,
 } from "@cotal-ai/core";
 import { authCommandDefs, AUTH_PLACEMENT_COMMANDS, type AuthServiceHandlers } from "./auth-service-contract.js";
 import { answerAuthRoster, type Presence } from "@cotal-ai/core";
@@ -89,7 +92,11 @@ export function authAdminListenerGrants(
     endpoint: AUTH_ENDPOINT,
     instanceId: responder.instanceId,
     epoch: responder.epoch,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     ephemeralCommands: [EP_CMD_RETIRE_LIFECYCLE, AUTH_ROSTER_COMMAND, ...AUTH_PLACEMENT_COMMANDS],
+=======
+    ephemeralCommands: [EP_CMD_RETIRE_LIFECYCLE, ...displayLabelRows.map(row => row.name)],
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   });
   return {
     publish: [
@@ -149,6 +156,8 @@ export function joinOrStartRetirement(
 
 export interface AuthAdminListener {
   close(): Promise<void>;
+  /** The listener connection's terminal close, as {@link AuthorityClient.closeClass}. */
+  closeClass: Promise<string>;
 }
 
 /**
@@ -164,6 +173,7 @@ export async function openAuthAdminListener(opts: {
   retirement: RetirementDeps;
   rosterReader: { read(): Promise<Presence[]>; dropOversized(id: string): void };
   barrierFlight: RetirementFlights;
+  labels: Omit<AuthServiceHandlers, "retireLifecycle">;
   /** The plane's #399 M2-registered instance id and current process epoch (`authServeGrant.epoch`)
    *  — the SAME instance/epoch the registration ceremony fenced. The gate's process-epoch reader is
    *  the fence now; there is no separate fixed responder identity to mint. */
@@ -222,8 +232,12 @@ export async function openAuthAdminListener(opts: {
   };
 
   const handlers: AuthServiceHandlers = {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     ...createPlacementDoorHandlers(opts.placement),
     roster: (ctx, input) => answerAuthRoster(opts.rosterReader, ctx, input),
+=======
+    ...opts.labels,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     retireLifecycle: async (ctx: EpServeContext) => {
       // The TARGET comes from the subject (`exact` mode, arity 3) — broker-enforced and
       // grant-pinned, not a claim the caller can vary independently of what it may publish.
@@ -316,11 +330,14 @@ export async function openAuthAdminListener(opts: {
   const handle: import("@cotal-ai/core").EpServeHandle = serveEndpoint(
     client.nc, space, opts.grant, authCommandDefs(handlers), { public: true }, { resolveTarget },
   );
+  try { await handle.bound(); }
+  catch (error) { await handle.stop(); await client.close(); throw error; }
 
   return {
     close: async () => {
       await handle.stop();
       await client.close();
     },
+    closeClass: client.closeClass,
   };
 }

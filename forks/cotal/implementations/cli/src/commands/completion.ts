@@ -10,10 +10,11 @@ import {
   type ParsedArgs,
   type Subcommand,
 } from "@cotal-ai/core";
-import { codeSpan, CommandFailure, isCommandFailure, jsonFlag, loadMeshes, loadPreparedSpaces, plainFlag, presentationOf, writeResult, type OutputWarning, type Report, type Styled } from "@cotal-ai/workspace";
+import { codeSpan, CommandFailure, isCommandFailure, jsonFlag, plainFlag, presentationOf, writeResult, type OutputWarning, type Report, type Styled } from "@cotal-ai/workspace";
 import { metadataPositionals } from "../lib/command-path.js";
 import { fileCompletion, spaceCompletion } from "../lib/completion.js";
 import { debugFlag } from "../lib/debug-flag.js";
+import { leadingInvocation } from "../lib/leading-flags.js";
 import { servicePresetCommand } from "../lib/service-presets.js";
 import { commandSurface } from "../ext-loader.js";
 import { changeCompletion, completionOwnership, completionPaths as stubPaths, completionSourceLine, completionUnsafeFolders, readCompletionText } from "../lib/completion-install.js";
@@ -57,28 +58,20 @@ function emit(items: CompletionItem[], directive: NonNullable<CompletionResult["
  *  half-typed line, never parsed). The words after `cotal`, up to and including the (possibly
  *  empty) word being completed, arrive as `args.positionals` verbatim. */
 export async function complete(args: ParsedArgs): Promise<void> {
-  const argv = args.positionals;
+  const { original, args: words } = leadingInvocation(args.positionals);
   // Mirror help()'s visibility: the SAME surface runCli resolved (registered commands plus
   // extension stubs when the root opted in), minus `__`-internal and `hidden` ones. Extension
   // candidates come from the manifest CACHE — a <TAB> never imports an extension.
   const commands = commandSurface().filter((cmd) => !cmd.name.startsWith("__") && !cmd.hidden);
-  // No command word yet: offer the command names. If the lone word is an exact command, many
-  // shells omitted the trailing empty cursor word; complete inside that command instead.
-  if (argv.length === 0) {
-    emit(commands.map((cmd) => ({ value: cmd.name, description: cmd.summary })), "nofiles");
-    return;
-  }
-  // The command word resolves as dispatch resolves it: by exact name or alias, never by prefix. A
-  // lone alias is still the word being typed (`sp` on the way to `spawn`), so only a lone exact name
-  // completes inside its command.
-  const cmd = findCommand(commands, argv[0]);
-  if (argv.length === 1 && cmd?.name === argv[0]) return emitCommandCompletion(cmd, [""]);
-  if (argv.length === 1) {
+  const cmd = original === undefined ? undefined : findCommand(commands, original);
+  // Some shells omit the empty cursor after a command. A lone alias may still be a prefix being
+  // typed (`sp` on the way to `spawn`), so only a completed canonical name enters its command.
+  if (!words.length) {
+    if (cmd && cmd.name === original) return emitCommandCompletion(cmd, [""]);
     emit(commands.map((cmd) => ({ value: cmd.name, description: cmd.summary })), "nofiles");
     return;
   }
   // A finished subcommand word reaches the command's completer by its canonical name.
-  const words = argv.slice(1);
   const sub = cmd && words.length > 1 ? findSubcommand(cmd, words[0]) : undefined;
   return emitCommandCompletion(cmd, sub ? [sub.name, ...words.slice(1)] : words);
 }
@@ -111,7 +104,8 @@ async function emitCommandCompletion(cmd: Command | undefined, argv: string[]): 
   }
   // Every `--space` names a space and every `--creds` a file, so one rule completes each for every
   // command: the spaces `use` offers, and the shell's file names.
-  const value = word.startsWith("-") ? undefined : context?.valueFlag?.name;
+  const attachedSpace = word.startsWith("--space=") && !context?.optionsEnded && !context?.valueFlag && flags.some(flag => flag.name === "space" && flag.type === "string");
+  const value = attachedSpace ? "space" : word.startsWith("-") ? undefined : context?.valueFlag?.name;
   const completer = value === "space" ? spaceCompletion : value === "creds" ? fileCompletion : cmd?.complete;
   if (!completer) {
     const cursor = context?.positionals.find((item) => item.index === argv.length - 1);
@@ -123,7 +117,7 @@ async function emitCommandCompletion(cmd: Command | undefined, argv: string[]): 
   }
   try {
     const res = await completer(argv);
-    emit(res.items, res.directive ?? "nofiles");
+    emit(attachedSpace ? res.items.map(item => ({ ...item, value: `--space=${item.value}` })) : res.items, res.directive ?? "nofiles");
   } catch (e) {
     // No fallback: a completer that can't produce its authoritative set (e.g. a malformed agent
     // file) fails the process — nothing on stdout, non-zero exit — so the shell offers nothing and
@@ -153,17 +147,25 @@ export function validateCompletionArguments(args: ParsedArgs): void {
   if ((sub === "script" && shell === undefined) || (shell !== undefined && !Object.hasOwn(SCRIPTS, shell))) throw new CommandFailure("refused", "USAGE_INVALID", "choose a supported shell", { remedy: `pass one of: ${Object.keys(SCRIPTS).join(", ")}` });
 }
 
+const RELATIVE_ZDOTDIR = "relative ZDOTDIR makes the startup target depend on the shell's working directory";
+const ZDOTDIR_REMEDY = "use an absolute ZDOTDIR or manage the printed script manually";
+const relativeZdotdir = () => Boolean(process.env.ZDOTDIR && !isAbsolute(process.env.ZDOTDIR));
+
 export async function completion(args: ParsedArgs): Promise<void> {
   validateCompletionArguments(args);
   const [sub, shell] = args.positionals;
   const values = args.values as FlagValues<typeof completionFlags>;
   const presentation = presentationOf(values);
   if (sub === undefined) {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     const { status, unread, unsafe, repairs, warnings: nonPartialWarnings } = completionStatus();
+=======
+    const { status, unread, unsafe, repairs, customStartup } = completionStatus();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     const count = unread.length + unsafe.reduce((sum, folder) => sum + folder.unopened, 0);
     const warnings = [...unsafe.map(folderWarning), ...unread, ...nonPartialWarnings];
     const partial = count ? { completeness: "partial" as const, warnings, partial: { message: `completion could not read ${count === 1 ? "one file" : `${count} files`}`, remedy: unread.length ? "review each named file without overwriting custom startup content" : "fix the folder the warning names, then run `cotal completion` again" } } : warnings.length ? { warnings } : {};
-    return writeResult(presentation, { command: "completion", target: null, result: status, ...partial }, (result) => statusView(result, unsafe, repairs));
+    return writeResult(presentation, { command: "completion", target: null, result: status, ...partial }, (result) => statusView(result, unsafe, repairs, customStartup));
   }
   if (sub === "script") { process.stdout.write(SCRIPTS[shell!]!); return; }
   const sh = shell ?? currentShell();
@@ -173,7 +175,7 @@ export async function completion(args: ParsedArgs): Promise<void> {
     : new CommandFailure("refused", "USAGE_INVALID", "SHELL is not set, so the current shell is unknown", { remedy: "pass one of: bash, zsh, fish, powershell" });
   const paths = stubPaths(sh);
   if (!paths) throw new CommandFailure("refused", "UNSUPPORTED", "owned PowerShell profile installation is unavailable on this host or the shell is not installed; no profile path was guessed", { remedy: `review your profile manually; the supported loading command is: ${codeSpan(LOAD_NOW.powershell)}` });
-  if (sh === "zsh" && process.env.ZDOTDIR && !isAbsolute(process.env.ZDOTDIR)) throw new CommandFailure("refused", "USAGE_INVALID", "relative ZDOTDIR makes the startup target depend on the shell's working directory", { remedy: "use an absolute ZDOTDIR or manage the printed script manually" });
+  if (sh === "zsh" && relativeZdotdir()) throw new CommandFailure("refused", "USAGE_INVALID", RELATIVE_ZDOTDIR, { remedy: ZDOTDIR_REMEDY });
   const operation = sub as "install" | "uninstall";
   const result = changeCompletion(operation, sh, paths, SCRIPTS[sh]!, Boolean(values.force));
   writeResult(presentation, { command: `completion ${operation}`, target: { shell: sh }, noOp: result.noOp, result }, (data): Report => ({ sections: [
@@ -246,12 +248,17 @@ function readText(path: string): string | undefined | NodeJS.ErrnoException {
 
 /** Each shell's stub against the script this binary prints, a warning for each file it could not
  *  read, and each unsafe folder above them. Reads local files only. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 export function completionStatus(): { status: CompletionStatus; unread: OutputWarning[]; warnings: OutputWarning[]; unsafe: UnsafeFolder[]; repairs: FileRepair[] } {
+=======
+export function completionStatus(): { status: CompletionStatus; unread: OutputWarning[]; unsafe: UnsafeFolder[]; repairs: FileRepair[]; customStartup: Set<string> } {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const unread: OutputWarning[] = [];
   const warnings: OutputWarning[] = [];
   const detected = currentShell();
   const unsafe = new Map<string, UnsafeFolder>();
   const repairs: FileRepair[] = [];
+  const customStartup = new Set<string>();
   /** The unsafe folders above `path`, noted once for every shell under them. A check that cannot run
    *  here is left to the read, which reports it. */
   const unsafeAbove = (shell: string, path: string): UnsafeFolder | undefined => {
@@ -286,8 +293,13 @@ export function completionStatus(): { status: CompletionStatus; unread: OutputWa
     if (!paths) return { shell, stub: null, state: "not-installed-by-cotal", wiredIn: null, ownership: "manual", legacyWiring: false };
     const content = read(shell, paths.stub);
     const state: StubState = content === null ? "unreadable" : content === undefined ? "missing" : content === SCRIPTS[shell] ? "current" : "differs";
+    const rc = paths.rc ? read(shell, paths.rc) : undefined;
     let ownership: ShellCompletion["ownership"];
-    try { ownership = completionOwnership(shell, paths); }
+    try {
+      const [owned, custom] = completionOwnership(shell, paths, rc ?? "");
+      ownership = owned;
+      if (custom) customStartup.add(shell);
+    }
     // The refusal names the record or folder and why, so it is passed on rather than a generic sentence.
     catch (error) {
       ownership = "unreadable";
@@ -300,11 +312,15 @@ export function completionStatus(): { status: CompletionStatus; unread: OutputWa
       }
     }
     if (!paths.rc) return { shell, stub: paths.stub, state, wiredIn: content === undefined || content === null ? null : dirname(paths.stub), ownership, legacyWiring: false };
-    const rc = read(shell, paths.rc);
     const legacyWiring = typeof rc === "string" && new RegExp(`cotal[ \t]+completion[ \t]+${shell}(?:[ \t;|)]|$)`, "m").test(rc);
     return { shell, stub: paths.stub, state, wiredIn: rc && holdsSourceLine(rc, paths.stub, shell) ? paths.rc : null, ownership, legacyWiring };
   });
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   return { status: { shell: Object.hasOwn(SCRIPTS, detected) ? detected : null, shells }, unread, warnings, unsafe: [...unsafe.values()], repairs };
+=======
+  const detected = currentShell();
+  return { status: { shell: Object.hasOwn(SCRIPTS, detected) ? detected : null, shells }, unread, unsafe: [...unsafe.values()], repairs, customStartup };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 const STATE: Record<ShellCompletion["state"], Styled> = {
@@ -325,15 +341,19 @@ function completionCell(shell: ShellCompletion): Styled {
   return { ...STATE[shell.state], mark: shell.state === "unreadable" || shell.state === "differs" ? "●" : "○" };
 }
 
-function statusView(status: CompletionStatus, unsafe: readonly UnsafeFolder[] = [], repairs: readonly FileRepair[] = []): Report {
+function statusView(status: CompletionStatus, unsafe: readonly UnsafeFolder[], repairs: readonly FileRepair[], customStartup: ReadonlySet<string>): Report {
   const selected = status.shells.find((shell) => shell.shell === status.shell);
+  const zshBlocked = relativeZdotdir();
+  const selectedBlocked = zshBlocked && selected?.shell === "zsh";
+  const showZdotdirRemedy = zshBlocked && status.shells.some((shell) => shell.shell === "zsh" && (shell === selected || shell.ownership === "modified"));
   // An unsafe folder, a refused file or an unreadable record makes install and uninstall refuse, so its
   // chmod comes first. They are offered only when every block has one. Uninstall is offered only when
-  // something is installed.
-  const blocking = selected ? unsafe.filter((folder) => folder.shells.has(selected.shell)) : [];
-  const fileRepairs = selected ? repairs.filter((repair) => repair.shell === selected.shell) : [];
+  // something is installed. A stub with no ownership record refuses both, so neither is offered for it.
+  const blocking = selected && !selectedBlocked ? unsafe.filter((folder) => folder.shells.has(selected.shell)) : [];
+  const fileRepairs = selected && !selectedBlocked ? repairs.filter((repair) => repair.shell === selected.shell) : [];
   const fileChmods = [...new Set(fileRepairs.flatMap((repair) => repair.chmod ? [repair.chmod] : []))];
-  const changeable = selected?.ownership !== "unreadable" && blocking.every((folder) => folder.chmod) && fileRepairs.every((repair) => repair.chmod);
+  const unowned = selected?.ownership === "unrecorded" && (selected.state === "current" || selected.state === "differs");
+  const changeable = process.platform !== "win32" && !selectedBlocked && !unowned && selected?.ownership !== "unreadable" && blocking.every((folder) => folder.chmod) && fileRepairs.every((repair) => repair.chmod);
   const installed = !selected || selected.state !== "missing" || selected.wiredIn !== null || selected.ownership === "managed" || selected.ownership === "modified";
   const dangling = status.shells.filter((shell) => shell.state === "missing" && shell.wiredIn !== null);
   return {
@@ -353,19 +373,23 @@ function statusView(status: CompletionStatus, unsafe: readonly UnsafeFolder[] = 
           { text: "Files only. The running shell was not inspected or changed.", tone: "hint" },
         ] },
       ] },
-      { title: "Next", blocks: [{ kind: "commands", items: [
-        // A modified integration refuses a plain install or uninstall, so it is offered only with --force.
-        ...blocking.flatMap((folder) => folder.chmod ? [{ command: folder.chmod, description: "Remove the access another local account could use, so completion can read and change its files there" }] : []),
-        ...fileChmods.map((command) => ({ command, description: "Remove the access another local account could use, so completion can read and change this file" })),
-        ...status.shells.filter((shell) => shell.ownership === "modified" && shell !== selected).map((shell) => ({ command: `cotal completion install ${shell.shell} --force`, description: "Rewrite the modified owned integration; text outside the cotal markers is kept" })),
-        ...!changeable ? [] : [selected?.ownership === "modified"
-          ? { command: `cotal completion install ${selected.shell} --force`, description: "Rewrite the modified owned integration; text outside the cotal markers is kept" }
-          : { command: `cotal completion install ${selected?.shell ?? "<shell>"}`, description: "Install or refresh the managed integration" }],
-        { command: `cotal completion script ${selected?.shell ?? "<shell>"}`, description: "Print the script for manual setup" },
-        ...!changeable || !installed ? [] : [selected?.ownership === "modified"
-          ? { command: `cotal completion uninstall ${selected.shell} --force`, description: "Remove the modified owned integration; text outside the cotal markers is kept" }
-          : { command: `cotal completion uninstall ${selected?.shell ?? "<shell>"}`, description: "Remove only unchanged recorded material" }],
-      ] }] },
+      { title: "Next", blocks: [
+        ...(showZdotdirRemedy ? [{ kind: "lines" as const, lines: [RELATIVE_ZDOTDIR, ZDOTDIR_REMEDY] }] : []),
+        { kind: "commands", items: [
+          // A modified integration refuses a plain install or uninstall, so it is offered only with --force.
+          ...blocking.flatMap((folder) => folder.chmod ? [{ command: folder.chmod, description: "Remove the access another local account could use, so completion can read and change its files there" }] : []),
+          ...fileChmods.map((command) => ({ command, description: "Remove the access another local account could use, so completion can read and change this file" })),
+          ...status.shells.filter((shell) => shell.ownership === "modified" && shell !== selected && !(zshBlocked && shell.shell === "zsh") && !customStartup.has(shell.shell)).map((shell) => ({ command: `cotal completion install ${shell.shell} --force`, description: "Rewrite the modified owned integration; text outside the cotal markers is kept" })),
+          ...!changeable || selected && customStartup.has(selected.shell) ? [] : [selected?.ownership === "modified"
+            ? { command: `cotal completion install ${selected.shell} --force`, description: "Rewrite the modified owned integration; text outside the cotal markers is kept" }
+            : { command: `cotal completion install ${selected?.shell ?? "<shell>"}`, description: "Install or refresh the managed integration" }],
+          { command: `cotal completion script ${selected?.shell ?? "<shell>"}`, description: "Print the script for manual setup" },
+          ...showZdotdirRemedy && !selectedBlocked ? [{ command: "cotal completion script zsh", description: "Print the zsh script for manual setup" }] : [],
+          ...!changeable || !installed || selected?.wiredIn && customStartup.has(selected.shell) ? [] : [selected?.ownership === "modified"
+            ? { command: `cotal completion uninstall ${selected.shell} --force`, description: "Remove the modified owned integration; text outside the cotal markers is kept" }
+            : { command: `cotal completion uninstall ${selected?.shell ?? "<shell>"}`, description: "Remove only unchanged recorded material" }],
+        ] },
+      ] },
     ],
   };
 }

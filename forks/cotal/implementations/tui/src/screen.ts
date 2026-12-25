@@ -31,7 +31,7 @@ export function treeItems(entries: Entry[], conn: Conn, seen: Record<string, num
   if (!mesh) return items
   items.push({ kind: "header", title: "CHANNELS", right: String(mesh.channels.length) }, { key: "channel:*", kind: "channel", unread: 0 })
   for (const c of mesh.channels) items.push({ key: `channel:${c.channel}`, kind: "channel", channel: c.channel, unread: Math.max(0, c.arrivals - (seen[c.channel] ?? 0)) })
-  const live = mesh.agents.filter((a) => a.status !== "offline").length
+  const live = mesh.agents.filter((a) => a.status !== "offline" && a.status !== "asleep").length
   items.push({ kind: "header", title: "AGENTS", right: `${live}/${mesh.agents.length}` })
   for (const p of mesh.agents) items.push({ key: peerKey(p.card.id), kind: "peer", presence: p })
   // Each chat session has its own principal, so one that ended is never reached again, and the
@@ -49,14 +49,14 @@ const inConversation = (e: FeedEntry, open: Open) => {
   return false
 }
 
-/** The open conversation's newest `limit` rows. Where the observer cannot see direct messages, as
- *  on an auth space, the session's own directed traffic joins the observer's feed, deduplicated by
- *  id and ordered by time. */
+/** The open conversation's newest `limit` rows. The human's direct messages from earlier sessions join
+ *  the observer's feed, and where the observer cannot see direct messages, as on an auth space, so does
+ *  the session's own directed traffic, deduplicated by id and ordered by time. */
 export function conversationFeed(mesh: Mesh, open: Open, own: OwnTraffic, limit: number): FeedEntry[] {
   const seen = mesh.feed.filter((e) => inConversation(e, open))
-  if (mesh.status.dmVisible) return seen.slice(-limit)
   const ids = new Set(seen.map((e) => e.id))
-  const mine = [...own.received, ...own.sent].filter((e) => !ids.has(e.id) && inConversation(e, open))
+  const mine = [...own.earlier, ...(mesh.status.dmVisible ? [] : [...own.received, ...own.sent])].filter((e) => !ids.has(e.id) && inConversation(e, open))
+  if (mesh.status.dmVisible && !mine.length) return seen.slice(-limit)
   return [...seen, ...mine].sort((a, b) => a.ts - b.ts).slice(-limit)
 }
 
@@ -72,27 +72,35 @@ export function conversationKey(open: Open): string {
 export type DraftKey = string & { readonly __draftKey: unique symbol }
 export const draftKey = (space: string, open: Open) => `${space}\0${conversationKey(open)}` as DraftKey
 
+/** A name the terminal app can print. A blank name is not one, so the row uses the id. */
+export function tuiName(name: string | undefined, id: string): string {
+  return name !== undefined && name.trim() ? name : id
+}
+
 /** Where writing in a conversation goes: its channel, the peer's exact principal or its role. All
  *  traffic and catalog rows have none. Derived on every read, so a draft never follows the human to
  *  another conversation. */
 export function conversationRecipient(open: Open, mesh: Mesh): Recipient | undefined {
   if (open.kind === "channel") return open.channel === undefined ? undefined : { kind: "channel", channel: open.channel }
-  if (open.kind === "peer") return { kind: "peer", principal: open.id, name: peerOf(mesh, open.id)?.card.name ?? open.id }
+  if (open.kind === "peer") return { kind: "peer", principal: open.id, name: tuiName(peerOf(mesh, open.id)?.card.name, open.id) }
   if (open.kind === "role") return { kind: "role", role: open.role }
   return undefined
 }
 
-/** Whether a sender is the human: a session this app run opened, or one under their chat name in any
- *  letter case. */
+/** Whether a sender is the human: a session the app opened, in this run or in an earlier one it
+ *  remembers, or one under their chat name in any letter case. */
 export const isYou = (you: You, who: FeedEntry["from"]) => you.principals.has(who.id) || who.name.toLowerCase() === you.name
+
+/** Whether a row is a direct message to a session the app opened. */
+const toYou = (you: You, e: FeedEntry) => e.delivery === "unicast" && !!e.toIds?.some((id) => you.principals.has(id))
 
 /** What the human did with a card in this app run: opened it, or dismissed it without replying. */
 export type Mark = "seen" | "dismissed"
 
-/** A message that still needs the human's answer, for the inspector: a reply to one they sent, or one
- *  that mentions them. `open` is the conversation it opens: its channel, its sender's conversation or
- *  its role's. */
-export type Card = { kind: "reply" | "mention"; entry: FeedEntry; open: Open }
+/** A message the inspector lists: a reply to one the human sent or one that mentions them, which
+ *  needs their answer, or another direct message to them, which needs reading. `open` is the
+ *  conversation it opens: its channel, its sender's conversation or its role's. */
+export type Card = { kind: "reply" | "mention" | "dm"; entry: FeedEntry; open: Open }
 
 /** The conversation a card opens. A channel post with no channel or a role task with no role has
  *  none, since it would open all traffic or an empty role. */
@@ -105,8 +113,8 @@ const cardOpen = (e: FeedEntry): Open | undefined => {
 /** The cards in `feed`, oldest first, the ids of the messages the human's own messages in it reply
  *  to, and the ids of those own messages. A reply card answers one of the human's messages in `feed`
  *  or in `sentBefore`, the ids an earlier call returned as `sent`. A message that both replies and
- *  mentions is one reply card. The human's own messages and a message with no conversation to open
- *  make none. */
+ *  mentions is one reply card, and a direct message that does either is no `dm` card. The human's
+ *  own messages and a message with no conversation to open make none. */
 export function cardsFor(feed: readonly FeedEntry[], you: You, mentionsYou: (e: FeedEntry) => boolean, sentBefore: ReadonlySet<string>): { cards: Card[]; answered: string[]; sent: string[] } {
   const own = feed.filter((e) => isYou(you, e.from))
   const sent = own.map((e) => e.id)
@@ -114,11 +122,28 @@ export function cardsFor(feed: readonly FeedEntry[], you: You, mentionsYou: (e: 
   const cards: Card[] = []
   for (const e of feed) {
     if (e.events || isYou(you, e.from)) continue
-    const kind = e.replyTo !== undefined && yours.has(e.replyTo) ? "reply" : mentionsYou(e) ? "mention" : undefined
+    const kind = e.replyTo !== undefined && yours.has(e.replyTo) ? "reply" : mentionsYou(e) ? "mention" : toYou(you, e) ? "dm" : undefined
     const open = kind ? cardOpen(e) : undefined
     if (kind && open) cards.push({ kind, entry: e, open })
   }
   return { cards, answered: own.flatMap((e) => (e.replyTo === undefined ? [] : [e.replyTo])), sent }
+}
+
+/** One sender's direct messages to the human that the human has not read, newest first. */
+export type Unread = { open: Open; messages: FeedEntry[] }
+
+/** The unread direct messages among `cards`, which are newest first, by sender, the sender with the
+ *  newest first. */
+export function unreadBySender(cards: readonly Card[], read: ReadonlySet<string>): Unread[] {
+  const by = new Map<string, Unread>()
+  for (const c of cards) {
+    if (c.kind !== "dm" || read.has(c.entry.id)) continue
+    const key = conversationKey(c.open)
+    const u = by.get(key)
+    if (u) u.messages.push(c.entry)
+    else by.set(key, { open: c.open, messages: [c.entry] })
+  }
+  return [...by.values()]
 }
 
 export const peerOf = (mesh: Mesh, id: string) => [...mesh.agents, ...mesh.endpoints].find((p) => p.card.id === id)
@@ -127,6 +152,7 @@ export const STATUS = {
   working: { mark: "●", word: "working" },
   waiting: { mark: "◐", word: "waiting" },
   idle: { mark: "○", word: "idle" },
+  asleep: { mark: "☾", word: "asleep" },
   offline: { mark: "⨯", word: "offline" },
 } as const
 
@@ -151,7 +177,7 @@ export function overview(p: Presence, now: number, managed: Managed): { label: s
   const row = p.card.kind === "agent" && managed.phase === "rows" ? managed.byId.get(p.card.id) : undefined
   const uptime = row
     ? duration(row.uptimeMs + (row.status === "running" && managed.phase === "rows" ? now - managed.readAt : 0))
-    : p.status !== "offline" && p.runtime
+    : p.status !== "offline" && p.status !== "asleep" && p.runtime
       ? duration(now - p.runtime.startedAt)
       : "not reported"
   return [

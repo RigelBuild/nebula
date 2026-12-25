@@ -366,7 +366,7 @@ log("rounds", rounds, r.status);`,
   ],
   [
     "notify and monitor, which journal and answer nothing",
-    'const a = await spawn("one");\nawait notify([a], { decision: "build", outcome: "blocked" });\nawait monitor([a], { name: "m" });\nlog("done");',
+    'const a = await spawn("one");\nawait notify([a], { decision: "build", outcome: "blocked" });\nawait monitor(a, { name: "m" });\nlog("done");',
     {},
   ],
   // `waitUntil` ON BOTH ENGINES, and the row is deliberately one that OBSERVES MORE THAN ONCE. A
@@ -651,8 +651,15 @@ log("rounds", rounds, r.status);`,
   // A RECORD HAS NO PROTOTYPE TO REACH, so these three are undefined rather than refused - measured,
   // because the cell that assumed a refusal here was the one a mutation walked straight past.
   ["a record has no prototype to reach", "const o = { a: 1 }; log(o.constructor, o.toString, o.__proto__);", {}],
-  ["refusals: a prototype member of a string", 'const s = "a"; log(s.constructor);', {}, "L4020"],
-  ["refusals: a prototype member of an array", "const xs = [1]; log(xs.constructor);", {}, "L4020"],
+  // A PROTOTYPE NAME IS NOT IN THE METHOD TABLE. These two read L4020 while the lookup took inherited
+  // names, so a call such as `[].constructor()` handed the program the interpreter's frame (#7058).
+  // Spec §4.2 makes any member outside the table L4014, read or called.
+  ["refusals: a prototype member of a string", 'const s = "a"; log(s.constructor);', {}, "L4014"],
+  ["refusals: a prototype member of an array", "const xs = [1]; log(xs.constructor);", {}, "L4014"],
+  ["refusals: an inherited constructor called on an array", "const f = [].constructor(); log(keys(f));", {}, "L4014"],
+  ["refusals: an inherited constructor called on a string", 'const f = "a".constructor(); log(keys(f));', {}, "L4014"],
+  ["refusals: an inherited constructor called on a number", "const f = (5).constructor(); log(keys(f));", {}, "L4014"],
+  ["refusals: an inherited method called on an array", 'log([].hasOwnProperty("x"));', {}, "L4014"],
   ["refusals: a member of a function", "const f = () => 1; log(f.call);", {}, "L4014"],
   ["an array's length is a member, not a prototype reach", "const xs = [1, 2]; log(xs.length);", {}],
   ["refusals: a method is not a value", "const xs = [1]; const m = xs.map; log(m);", {}, "L4020"],
@@ -1214,13 +1221,21 @@ const RESUMABLE: readonly (readonly [string, string, object])[] = [
     // The pins are resolved ONCE and travel with the journal, the way a run record carries them.
     const pins = resolvePins({ runId: "d", seed: SEED, startedAt: AT }, AT, wrote === "walker" ? WALKER_LANGUAGE_VERSION : ENGINE_LANGUAGE_VERSION);
     const journal = new Journal({ run: "d" });
-    let asked = 0;
+    // RELEASE ON EFFECTS RECORDED, never on calls to this function. An earlier version counted its
+    // own invocations and released on the third, which held only while the interpreter asked once
+    // per effect. It asks twice: `perform.ts` reads `shouldStop` before anything is begun, and again
+    // after the entry is begun and before the handler is dispatched. So the third call arrived inside
+    // the SECOND effect and released with one entry written, failing a cell that names two. Settled
+    // entries are the unit the cell is about, and a pending entry is not one: counting every entry
+    // would release at the second effect's post-begin read and settle a refusal for a sleep that
+    // never ran.
+    const settled = () => journal.entries().filter((e) => e.endedAt !== undefined).length;
     const first = {
       runId: "d",
       handler: new SimHandler({}),
       journal,
       pins,
-      shouldStop: () => (asked++ >= 2 ? "operator paused" : undefined),
+      shouldStop: () => (settled() >= 2 ? "operator paused" : undefined),
     };
     let stopped: string | null = null;
     try {

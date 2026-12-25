@@ -33,14 +33,17 @@ import {
 } from "@nats-io/jwt";
 import { createAccount, createCurve, fromCurveSeed, fromPublic, fromSeed, NKeysError, NKeysErrorCode } from "@nats-io/nkeys";
 import nacl from "tweetnacl";
-import { assertInboxConnId, calloutReaderId, decodeNatsJwt, nativeNkeySigner, newIdentity, principalKey, principalTags, token } from "@cotal-ai/core";
+import { assertUserInboxConnId, calloutReaderId, decodeNatsJwt, MANAGER_START_PAYLOAD_FLOOR, nativeNkeySigner, newIdentity, principalKey, principalTags, token } from "@cotal-ai/core";
 import type { JWTVerifyGetKey, CryptoKey } from "jose";
 import { expiredBearerPrincipal, validateUserToken, type ValidatedUserToken } from "./token.js";
 import { ConnectLimiter, ConnectRateLimited } from "./connect-limit.js";
-import { SESSION_EXP, ENDPOINT_CALLER_EXP, ENDPOINT_CALLER_RECHECK } from "./permissions.js";
+import { SESSION_EXP, ENDPOINT_CALLER_EXP, ENDPOINT_CALLER_RECHECK, PERMISSION_FINALIZE, PLUGIN_CHANNEL_RECHECK } from "./permissions.js";
 import type { NativeIssuanceRecorder } from "./native-issuance.js";
 import { assertNativeServiceCalloutAuthority, issueNativeServiceCallout, type NativeServiceCalloutAuthority } from "./native-service-callout.js";
 import type { ServiceKeys } from "./store.js";
+import { assertLinkHolds, LINK_UNREADABLE, LinkUnreadable, type LinkReader } from "./agent-link-reader.js";
+import { ChatSessionRowError, ChatSessionRowSpaceError } from "./chat-session-row.js";
+import { GRANT_UNREADABLE, GrantUnreadable } from "./grant-unreadable.js";
 
 /** The one subject the callout serves (ADR-26). */
 export const AUTH_CALLOUT_SUBJECT = "$SYS.REQ.USER.AUTH";
@@ -101,18 +104,30 @@ export interface AuthCalloutLimits {
   maxInFlight?: number;
   /** A callout that takes longer than this, in milliseconds, logs its line at warn. Default 500. */
   slowMs?: number;
+  /** The largest sealed authorization response the callout releases, in bytes: the smallest
+   *  `max_payload` asserted for the cluster (SPEC 13.9, 13.12). The callout also never releases more
+   *  than its own connection's live `max_payload`, so on a broker with a smaller limit the bound is
+   *  that limit. A minted response over the bound gets a signed denial instead, since the broker would
+   *  drop it and the client time out. Default {@link CALLOUT_RESPONSE_MAX_BYTES}. */
+  maxResponseBytes?: number;
 }
+
+/** The default bound on a sealed callout response: 263,168 bytes, the smallest `max_payload` a
+ *  managed space asserts (SPEC 13.12, `MANAGER_START_PAYLOAD_FLOOR`). */
+export const CALLOUT_RESPONSE_MAX_BYTES = MANAGER_START_PAYLOAD_FLOOR;
 
 /** Resolve limits against their defaults. Throws on a value out of range. */
 export function calloutLimits(limits: AuthCalloutLimits = {}): Required<AuthCalloutLimits> {
-  const { authTimeoutMs = 2000, maxInFlight = 32, slowMs = 500 } = limits;
+  const { authTimeoutMs = 2000, maxInFlight = 32, slowMs = 500, maxResponseBytes = CALLOUT_RESPONSE_MAX_BYTES } = limits;
   if (!Number.isSafeInteger(authTimeoutMs) || authTimeoutMs < 2 * DEADLINE_MARGIN_MS)
     throw new Error(`auth callout: authTimeoutMs must be a whole number of milliseconds of at least ${2 * DEADLINE_MARGIN_MS}, got ${authTimeoutMs}`);
   if (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1)
     throw new Error(`auth callout: maxInFlight must be a positive whole number, got ${maxInFlight}`);
   if (!Number.isSafeInteger(slowMs) || slowMs < 1)
     throw new Error(`auth callout: slowMs must be a positive whole number of milliseconds, got ${slowMs}`);
-  return { authTimeoutMs, maxInFlight, slowMs };
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1)
+    throw new Error(`auth callout: maxResponseBytes must be a positive whole number, got ${maxResponseBytes}`);
+  return { authTimeoutMs, maxInFlight, slowMs, maxResponseBytes };
 }
 
 // The auth account is a quarantine: no JetStream, unlimited conns (every callout-mode connect
@@ -202,12 +217,49 @@ export async function createCalloutAuth(input: CalloutProvisionInput): Promise<C
 /** The minimal connection surface the callout needs — structurally satisfied by a nats.js
  *  `NatsConnection` without this package depending on a transport. */
 export interface CalloutConnection {
-  subscribe(subject: string, opts?: { queue?: string }): AsyncIterable<CalloutMsg>;
+  subscribe(subject: string, opts?: { queue?: string }): AsyncIterable<CalloutMsg> & { drain?(): Promise<void> };
+  /** The broker's INFO for this connection. Its `max_payload` is the largest message the broker
+   *  carries here, so the callout never releases a response larger than it (SPEC 13.9). */
+  readonly info?: { readonly max_payload?: number };
 }
 export interface CalloutMsg {
   data: Uint8Array;
   headers?: { get(key: string): string | undefined };
   respond(data: Uint8Array): unknown;
+}
+
+class PermissionFinalizer {
+  private value: unknown;
+  set(value: unknown): void { this.value = value; }
+  async release(beforeCommit: () => Promise<void>): Promise<void> {
+    const finalize = this.value;
+    this.value = undefined;
+    if (finalize === undefined) return;
+    if (typeof finalize !== "function") throw new Error("callout: invalid permission finalizer");
+    await finalize(true, beforeCommit);
+  }
+  async abort(error: unknown): Promise<unknown> {
+    const finalize = this.value;
+    this.value = undefined;
+    if (typeof finalize !== "function") return error;
+    try { await finalize(false); return error; }
+    catch (cleanup) { return new AggregateError([error, cleanup], "callout permission preparation failed and its abort did not finish"); }
+  }
+}
+
+async function recheckPermissionMint(plugin: unknown, endpoint: unknown): Promise<void> {
+  for (const [value, invalid] of [[plugin, "callout: invalid plugin channel final check"], [endpoint, "callout: invalid endpoint caller final check"]] as const) {
+    if (value === undefined) continue;
+    if (typeof value !== "function") throw new Error(invalid);
+    await value();
+  }
+}
+
+async function preparePermissionRows(opts: StartAuthCalloutOpts, prepared: PermissionFinalizer,
+  token: ValidatedUserToken, connId: string, readerId: string): Promise<Record<string, unknown>> {
+  const { [PERMISSION_FINALIZE]: finalize, ...rows } = await opts.permissionsFor(token, connId, readerId);
+  prepared.set(finalize);
+  return rows;
 }
 
 /** Hooks for distinct connections may run concurrently. Each connection still awaits its own
@@ -226,6 +278,10 @@ export interface StartAuthCalloutOpts {
   /** The spawn-ledger hook: THROW to deny. Client-supplied actor claims are only as good as this
    *  server-side check — the flip wires the manager's authenticated spawn ledger in here. */
   authorizeActor: (t: ValidatedUserToken) => void | Promise<void>;
+  /** The permanent agent link reader. Absent: every bearer carrying an agent ID is refused before any
+   *  other hook runs. Present: such a bearer goes on only while the reader names that agent ID for
+   *  its lifecycle, and a reader that fails refuses it. */
+  links?: LinkReader;
   /** Allow-list of trusted nats-server ids (`server_id.id`) — the tightest request-provenance pin:
    *  a request whose server id is not listed is dropped (no response). STRONGLY RECOMMENDED for any
    *  hardened / multi-server deploy. When omitted, the ONLY barrier left is NATS $SYS system-subject
@@ -236,13 +292,12 @@ export interface StartAuthCalloutOpts {
    *  the list is safe today; startup logs a WARNING so the over-trust is never silent. */
   expectedServerIds?: string[];
   /** Permission builder for a validated principal (the flip feeds core's `permissionsFor` via a thin
-   *  `@cotal-ai/auth` adapter). `connId` is the client-chosen inbox nonce (`req.connect_opts.name`), NOT
-   *  the NATS-minted `req.user_nkey` — the builder scopes the private reply inbox `_INBOX_<connId>.>` on
-   *  it. The client picks and passes this nonce because neither it nor this callout knows the per-connect
-   *  nkey pre-connect; core's `assertInboxConnId` rejects a nonce with subject metacharacters, so it
-   *  cannot widen the grant. An absent/invalid nonce makes the builder throw → a signed deny.
+   *  `@cotal-ai/auth` adapter). `connId` is the connection `name` (`req.connect_opts.name`), NOT the
+   *  NATS-minted `req.user_nkey`. The builder scopes the private reply inbox `_INBOX_<connId>.>` on it.
+   *  The callout checks that a principal-bound name matches the bearer. Legacy nonces remain
+   *  valid. Neither form may contain subject metacharacters.
    *  `readerId` is core's `calloutReaderId` of this connection, which keys the observer and admin
-   *  profiles' history-reader deletes: the client chooses the nonce, so the nonce cannot key them. */
+   *  profiles' history-reader deletes: the client chooses the connId, so the connId cannot key them. */
   permissionsFor: (t: ValidatedUserToken, connId: string, readerId: string) => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** REQUIRED: durably record the minted JWT's broker user key (`req.user_nkey`) against the validated
    *  principal BEFORE the response leaves (SPEC 13.1 `natkey.`). Awaited; a throw becomes the signed
@@ -263,6 +318,8 @@ export interface StartAuthCalloutOpts {
    *  plus its principal and bound expiry. For metering/audit and for asserting the revocation lever
    *  (the mint's `exp` is bound to the bearer's, so broker access dies with the bearer). */
   onMint?: (info: { jwt: string; principal: string; exp: number }) => void;
+  /** Optional serving-lane fence immediately before sending an ordinary signed response. */
+  beforeRelease?: () => void;
 }
 
 type CalloutPhase = "verify" | "ledger" | "policy" | "sign";
@@ -302,7 +359,7 @@ const field = (s: string) => (/^[\w.:@|-]+$/.test(s) ? s : JSON.stringify(s));
  *  broker's auth timeout less 250 ms after it arrived. A request still unanswered then gets a signed
  *  timeout denial, and its work stops at its next step. While the oldest request still waiting for a
  *  slot has waited more than half that budget, a new request gets the same denial at once. */
-export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOpts): { done: Promise<void> } {
+export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOpts): { done: Promise<void>; drain(): Promise<void> } {
   if (!opts.xkeySeed) throw new Error("auth callout: xkey seed is required - refusing to start a callout that would receive bearer tokens unsealed");
   const xkp = fromCurveSeed(new TextEncoder().encode(opts.xkeySeed)); // throws on non-curve seeds
   const { secret: xkeySecret, decode: decodeServerXkey } = curveSecret(xkp);
@@ -334,6 +391,7 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
   const sub = nc.subscribe(AUTH_CALLOUT_SUBJECT, { queue: "cotal-auth-callout" });
   const queue: Callout[] = []; // admitted and not started, oldest first
   const running = new Set<Promise<void>>();
+  const refusing = new Set<Promise<void>>();
   let stopped = false;
   let workerFailed = false;
   let workerError: unknown;
@@ -351,7 +409,9 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
       ` verify_ms=${ms(c.ms.verify)} ledger_ms=${ms(c.ms.ledger)} policy_ms=${ms(c.ms.policy)} sign_ms=${ms(c.ms.sign)} total_ms=${ms(total)}${extra}`);
   };
 
-  /** Sign and seal a response to one request. */
+  /** Sign and seal a response to one request. A minted response larger than the bound throws, so
+   *  the request gets the signed denial instead of a response the broker would drop. The bound is
+   *  the configured one or this connection's live `max_payload`, whichever is smaller. */
   const seal = async (c: Callout, data: { jwt?: string; error?: string }): Promise<Uint8Array> => {
     const resp = await encodeAuthorizationResponse(
       fromPublic(c.req.user_nkey),
@@ -360,7 +420,11 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
       { ...data, issuer_account: opts.authAccount.pub },
       { algorithm: Algorithms.v2 },
     );
-    return sealXkv1(enc(resp), c.sharedKey);
+    const sealed = sealXkv1(enc(resp), c.sharedKey);
+    const bound = responseBound(limits.maxResponseBytes, nc.info?.max_payload);
+    if (data.jwt !== undefined && sealed.byteLength > bound)
+      throw new Error(`the authorization response is ${sealed.byteLength} bytes, over the ${bound} the broker's max_payload carries`);
+    return sealed;
   };
 
   /** Release a sealed response unless the request is already answered. `beforeSend` runs only
@@ -373,20 +437,21 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
     try {
       c.msg.respond(sealed);
     } catch (e) {
-      log(`auth callout: failed to send the ${outcome} response to ${c.id}: ${e instanceof Error ? e.message : String(e)}`);
+      const why = e instanceof Error ? e.message : String(e);
+      log(`auth callout: failed to send the ${outcome} response to ${c.id}: ${why}`);
+      if (outcome === "minted") {
+        denyUnsent(c.msg, why, (error) => seal(c, { error }), (m) => log(`auth callout: failed to send deny response to ${c.id}: ${m}`));
+        journal(c, "denied", ` reason=${JSON.stringify(`response not sent: ${why}`)}`);
+        return true;
+      }
     }
     journal(c, outcome, extra);
     return true;
   };
 
   /** Answer the signed timeout denial: at the deadline, or at once when admission sheds. */
-  const refuse = async (c: Callout, outcome: "timeout" | "shed", extra: string) => {
-    if (c.answered) return;
-    try {
-      send(c, await seal(c, { error: CALLOUT_TIMEOUT_REASON }), outcome, extra);
-    } catch (e) {
-      log(`auth callout: failed to send the ${outcome} response to ${c.id}: ${e instanceof Error ? e.message : String(e)}`);
-    }
+  const refuse = (c: Callout, outcome: "timeout" | "shed", extra: string) => {
+    sendTimeoutDenial(c, outcome, extra, seal, send, log, refusing);
   };
 
   /** One timed step of a callout's work. Stops the work once something else answered it. */
@@ -401,6 +466,12 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
     }
     if (c.answered) throw ANSWERED;
     return out;
+  };
+
+  const finalCheck = async (c: Callout, exp: number, plugin: unknown, endpoint: unknown): Promise<void> => {
+    await step(c, "policy", () => recheckPermissionMint(plugin, endpoint));
+    if (exp <= Math.floor(Date.now() / 1000)) throw new Error("callout: authority expired before response release");
+    opts.beforeRelease?.();
   };
 
   /** Authenticate a request as it arrives. Shape violations get NO response. */
@@ -462,7 +533,7 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
 
   // ---- validate the bearer; failures are authenticated denials (signed error response) ----
   async function work(c: Callout): Promise<void> {
-    const { req } = c;
+    const { req } = c, preparedPermissions = new PermissionFinalizer();
     try {
       const bearer = req.connect_opts?.auth_token;
       let validated: ValidatedUserToken;
@@ -489,6 +560,12 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
       c.actor = validated.act.actor;
       // Before any ledger read or issuance write: a reconnect loop stops here once it is limited.
       limiter.take({ owner: validated.owner, actor: validated.act.actor });
+      // A linked bearer is admitted only by a link reader that names its agent ID. With no reader the
+      // callout refuses every linked bearer, whatever its own authorizeActor would say.
+      if (validated.act.agentUid !== undefined) await step(c, "ledger", () => admitLinkedBearer(opts.links, validated));
+      // Both arms accept legacy names and validate principal-bound names against the bearer before
+      // issuance. The broker's connection nkey is not known to the client when it chooses its inbox.
+      const connId = assertUserInboxConnId(req.connect_opts?.name ?? "", validated.owner, validated.act.actor);
       if (validated.act.view === "service-endpoint") {
         if (!serviceAuthority)
           throw new Error("callout: service-endpoint requires dedicated native service authority; ordinary actor hooks refuse it");
@@ -497,7 +574,7 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
           throw new Error("service callout requires an authenticated broker client id");
         const minted = await step(c, "ledger", () => issueNativeServiceCallout(serviceAuthority, validated, {
           connection: { userNkey: req.user_nkey, serverId: req.server_id.id, clientId },
-          inboxNonce: assertInboxConnId(req.connect_opts?.name ?? ""), admittedAt: c.admittedAt,
+          inboxNonce: connId, admittedAt: c.admittedAt,
         }));
         const sealed = await step(c, "sign", () => seal(c, { jwt: minted.jwt }));
         if (minted.exp <= Math.floor(Date.now() / 1000))
@@ -506,24 +583,14 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
         return;
       }
       await step(c, "ledger", () => opts.authorizeActor(validated));
-      // The private reply-inbox (`_INBOX_<connId>.>`) must scope on a token the CLIENT knows pre-connect
-      // — but under the callout the connection nkey (`req.user_nkey`) is minted per-connect by NATS, so
-      // the client cannot set its `inboxPrefix` to match it. So the client picks its own random inbox
-      // nonce and passes it as the connection `name`; we scope the grant on THAT (empirically: a scoped
-      // `_INBOX_<nonce>.>` round-trips through the rebind, and the nonce is a per-connection secret, the
-      // same security model as NATS's default random mux inbox). core's `assertInboxConnId` (via
-      // permissionsFor) rejects a nonce carrying subject metacharacters, so a client cannot widen the
-      // grant to `_INBOX_>.>`; a missing/garbled name throws → this becomes a signed deny (fail-closed).
-      // Validate the nonce HERE, at the boundary where untrusted client input enters — not inside the
-      // injected permissionsFor hook (which could be any implementation). assertInboxConnId throws on a
-      // missing/wildcard name → the catch below turns it into a signed deny (fail-closed).
-      const inboxNonce = assertInboxConnId(req.connect_opts?.name ?? "");
       // The history-reader deletes key on what the SERVER assigned this connection, never on the
-      // nonce: a client that named another connection's nonce would otherwise be granted the
-      // deletes of that connection's readers. A request without a client id throws → signed deny.
+      // client-chosen connId: two connections of one principal may name the same connId, and neither
+      // may be granted the deletes of the other's readers. A request without a client id throws →
+      // signed deny.
       const readerId = calloutReaderId(req.server_id.id, req.client_info?.id as number);
-      const { [SESSION_EXP]: sessionExp, [ENDPOINT_CALLER_EXP]: endpointExp, [ENDPOINT_CALLER_RECHECK]: endpointRecheck, ...perms } =
-        await step(c, "policy", () => opts.permissionsFor(validated, inboxNonce, readerId));
+      const { [SESSION_EXP]: sessionExp, [ENDPOINT_CALLER_EXP]: endpointExp, [ENDPOINT_CALLER_RECHECK]: endpointRecheck,
+        [PLUGIN_CHANNEL_RECHECK]: pluginChannelRecheck, ...perms } =
+        await step(c, "policy", () => preparePermissionRows(opts, preparedPermissions, validated, connId, readerId));
       // #2312: a session-caller connection carries EXACTLY the static arm's expiry, the grant's,
       // and only when the permission builder vouched for it from the live session row.
       const exp = validated.act.view === "session-caller" ? sessionExp : endpointExp === undefined ? validated.exp : Math.min(validated.exp, endpointExp as number);
@@ -548,19 +615,17 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
         );
         return { userJwt: jwt, iat: signedIat(jwt) };
       });
-      await step(c, "ledger", () => opts.recordIssuance({ userNkey: req.user_nkey, token: validated, connId: inboxNonce, iat, exp }));
-      if (endpointRecheck !== undefined) {
-        if (typeof endpointRecheck !== "function") throw new Error("callout: invalid endpoint caller final check");
-        await step(c, "policy", () => endpointRecheck());
-      }
-      const sealed = await step(c, "sign", () => seal(c, { jwt: userJwt }));
-      if (exp <= Math.floor(Date.now() / 1000)) throw new Error("callout: authority expired before response release");
+      await step(c, "ledger", () => opts.recordIssuance({ userNkey: req.user_nkey, token: validated, connId, iat, exp,
+        connection: { serverId: req.server_id.id, cid: req.client_info!.id! },
+      }));
+      const check = () => finalCheck(c, exp, pluginChannelRecheck, endpointRecheck);
+      await step(c, "policy", () => preparedPermissions.release(check));
+      await check();
+      const sealed = await seal(c, { jwt: userJwt }); // local signing and sealing only; no broker await after the release gate
       send(c, sealed, "minted", "", () => opts.onMint?.({ jwt: userJwt, principal: key, exp }));
-    } catch (e) {
+    } catch (caught) { const e = await preparedPermissions.abort(caught);
       if (e === ANSWERED || c.answered) return;
-      const reason = e instanceof ConnectRateLimited
-        ? `${e.code} retry-after ${e.retryAfterSeconds}s: ${e.message}`
-        : e instanceof Error ? e.message : String(e);
+      const { reason, replied } = denialOf(e);
       try {
         // The deny response MUST always encode: a denied connect that can't be answered TIMES OUT
         // instead of getting a legible signed refusal, which breaks the fail-closed "refuse, never
@@ -568,7 +633,7 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
         // non-ASCII char like the em-dash in many of our throw messages raises "Invalid character"),
         // so coerce the reason to ASCII at this boundary. It is a human-readable hint, not a security
         // token, so lossy folding (em-dash → "-", smart quotes → ASCII, else "?") is fine.
-        send(c, await seal(c, { error: asciiFold(reason) }), "denied", ` reason=${JSON.stringify(reason)}`);
+        send(c, await seal(c, { error: asciiFold(replied) }), "denied", ` reason=${JSON.stringify(reason)}`);
       } catch (re) {
         log(`auth callout: failed to send deny response to ${c.id} (${reason}): ${re instanceof Error ? re.message : String(re)}`);
       }
@@ -626,12 +691,33 @@ export function startAuthCallout(nc: CalloutConnection, opts: StartAuthCalloutOp
   })();
   // Requests admitted before the input ended are still answered: each finish starts the next queued.
   const done = Promise.race([pump, workerFailure]).finally(async () => {
-    while (running.size) await Promise.all(running);
+    while (running.size || refusing.size) await Promise.all([...running, ...refusing]);
     stopped = true;
     if (workerFailed) throw workerError;
   });
 
-  return { done };
+  return { done, drain: () => drainCalloutSubscription(sub, done) };
+}
+
+async function drainCalloutSubscription(sub: { drain?(): Promise<void> }, done: Promise<void>): Promise<void> {
+  // Drain only this subscription. The full connection must still be able to send replies.
+  if (!sub.drain) throw new Error("auth callout: this subscription does not support draining");
+  await sub.drain();
+  await done;
+}
+
+function sendTimeoutDenial(
+  c: Callout, outcome: "timeout" | "shed", extra: string,
+  seal: (c: Callout, data: { error: string }) => Promise<Uint8Array>,
+  send: (c: Callout, sealed: Uint8Array, outcome: CalloutOutcome, extra: string) => boolean,
+  log: (line: string) => void, refusing: Set<Promise<void>>,
+): void {
+  if (c.answered) return;
+  const task = seal(c, { error: CALLOUT_TIMEOUT_REASON })
+    .then((sealed) => { send(c, sealed, outcome, extra); })
+    .catch((e: unknown) => { log(`auth callout: failed to send the ${outcome} response to ${c.id}: ${e instanceof Error ? e.message : String(e)}`); })
+    .finally(() => { refusing.delete(task); });
+  refusing.add(task);
 }
 
 /** The `iat` `encodeUser` stamped into a JWT this process just signed, read from its claims: the
@@ -640,6 +726,46 @@ function signedIat(jwt: string): number {
   const { iat } = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8")) as { iat?: unknown };
   if (typeof iat !== "number") throw new Error("callout: the minted user JWT carries no iat");
   return iat;
+}
+
+/** The largest sealed response to release: the configured bound, or the connection's live
+ *  `max_payload` when that is smaller (SPEC 13.9). */
+function responseBound(configured: number, live: number | undefined): number {
+  return typeof live === "number" && live > 0 ? Math.min(configured, live) : configured;
+}
+
+/** A linked bearer goes on only while `links` names its agent ID for its lifecycle. With no reader the
+ *  callout refuses every linked bearer, whatever its own authorizeActor would say. */
+async function admitLinkedBearer(links: LinkReader | undefined, t: ValidatedUserToken): Promise<void> {
+  if (!links) throw new Error("callout: permanent agent link verification is unavailable");
+  const lifecycleUid = t.act.lifecycleUid;
+  if (lifecycleUid === undefined) throw new Error("callout: a linked bearer carries no lifecycle claim");
+  await assertLinkHolds(links, { owner: t.owner, actor: t.act.actor, lifecycleUid }, t.act.agentUid!);
+}
+
+/** A refusal's two texts: `reason` for the callout's own line and `replied` for the sealed reply. A
+ *  link reader's or a grant file's read failure can name a ledger path or another principal, and the
+ *  sealed reply leaves this service, so the reply holds a fixed sentence and only the callout's line
+ *  keeps the cause. */
+function denialOf(e: unknown): { reason: string; replied: string } {
+  if (e instanceof ConnectRateLimited) {
+    const reason = `${e.code} retry-after ${e.retryAfterSeconds}s: ${e.message}`;
+    return { reason, replied: reason };
+  }
+  if (e instanceof LinkUnreadable)
+    return { reason: `${e.message}: ${e.cause instanceof Error ? e.cause.message : String(e.cause)}`, replied: LINK_UNREADABLE };
+  if (e instanceof GrantUnreadable || e instanceof ChatSessionRowError || e instanceof ChatSessionRowSpaceError)
+    return { reason: `${GRANT_UNREADABLE}: ${e.message}`, replied: GRANT_UNREADABLE };
+  const reason = e instanceof Error ? e.message : String(e);
+  return { reason, replied: reason };
+}
+
+/** Answer a request whose minted response the broker would not carry with the signed denial, small
+ *  enough to go, so the client is refused at once instead of waiting out its connect timeout. */
+function denyUnsent(msg: CalloutMsg, why: string, sealDenial: (error: string) => Promise<Uint8Array>, warn: (m: string) => void): void {
+  void sealDenial(asciiFold(`the authorization response could not be sent: ${why}`))
+    .then((denial) => msg.respond(denial))
+    .catch((e) => warn(e instanceof Error ? e.message : String(e)));
 }
 
 /** Fold a string to ASCII so the Latin1-limited auth-response encoder can always send it (a denied

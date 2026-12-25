@@ -52,6 +52,7 @@ import { pickFreePort } from "./_free-port.js";
 import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
 
 const PORT = await pickFreePort();
+const monitorPort = await pickFreePort();
 const SERVERS = `nats://127.0.0.1:${PORT}`;
 const enc = (s: string) => new TextEncoder().encode(s);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -68,7 +69,7 @@ const pkey = (id: string) => principalKey(DEV_OWNER, id).key;
 const space = `membership-${randomUUID().slice(0, 8)}`;
 const auth = await createSpaceAuth(space); // sys.signingSeed lives in-memory here — mint the observer below
 const dir = mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN));
-writeFileSync(join(dir, "server.conf"), serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: PORT, storeDir: join(dir, "js") }));
+writeFileSync(join(dir, "server.conf"), serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: PORT, storeDir: join(dir, "js") }) + `\nhttp: 127.0.0.1:${monitorPort}\n`);
 const srv = spawn("nats-server", ["-c", join(dir, "server.conf")], { stdio: "ignore" });
 const releaseBroker = teardownOnSignal(srv, dir);
 
@@ -96,6 +97,10 @@ try {
   conns.push(a1b);
   a1b.subscribe(chatSubject(space, "*", "*", "logs")); // a second conn for the SAME nkey
   await a1b.flush();
+  const tap = await connect({ servers: SERVERS, authenticator: credsAuthenticator(enc(aliceCreds)), name: "cotal:observer/history" });
+  conns.push(tap);
+  tap.subscribe(chatSubject(space, "*", "*", "review.history"));
+  await tap.flush();
 
   // --- bob: a durable member of #deploys (no live conn), written straight to the members registry ---
   // The members registry is the DELIVERY daemon's to write (closure (i): the manager cred no longer holds
@@ -138,13 +143,13 @@ try {
   // were a god-tap (review-general/socrates: shape-based exclusion wrongly erased exactly these). ---
   const dave = newIdentity();
   const daveCreds = await provisionAgent(noop, auth, dave, { subscribe: ["general"], allowSubscribe: [">"], lifecycleUid: mintLifecycleUid() });
-  const dnc = await connect({ servers: SERVERS, authenticator: credsAuthenticator(enc(daveCreds)), name: "cotal:dave" });
+  const dnc = await connect({ servers: SERVERS, authenticator: credsAuthenticator(enc(daveCreds)), name: "cotal:observer:history" });
   conns.push(dnc);
   dnc.subscribe(chatSubject(space, "*", "*", ">")); // chat.*.> — reads everything
   await dnc.flush();
 
   // --- run the feed and force a reconcile ---
-  feed = await startMembershipFeed({ servers: SERVERS, space, accountId: auth.account.pub, observerCreds, rwCreds, intervalMs: 60_000 });
+  feed = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId: auth.account.pub, observerCreds, rwCreds, intervalMs: 60_000 });
   await feed.poll();
   await wait(400);
 
@@ -167,7 +172,8 @@ try {
   const bobRec = out.get(membershipKey(pkey(bob.id)));
 
   check("silent live subscriber appears (zero traffic)", !!aliceRec);
-  check("live patterns unioned across an agent's connections (wildcards kept)", !!aliceRec && eq(aliceRec.live, ["general", "review.>", "logs"]), aliceRec?.live);
+  check("live patterns unioned across an agent's participant connections, excluding the observer tap",
+    !!aliceRec && eq(aliceRec.live, ["general", "review.>", "logs"]), aliceRec?.live);
   check("alice's durable arm merged in (live ∪ durable)", !!aliceRec && eq(aliceRec.durable, ["general"]), aliceRec?.durable);
   check("durable-only member (no live conn) appears", !!bobRec && eq(bobRec.durable, ["deploys"]) && eq(bobRec.live, []), bobRec);
   const daveRec = out.get(membershipKey(pkey(dave.id)));
@@ -240,6 +246,26 @@ try {
   check("a disconnected live subscriber keeps its durable membership", !!aliceAfter && eq(aliceAfter.durable, ["general"]), aliceAfter);
   check("a disconnected live subscriber's live set is pruned to empty", !!aliceAfter && eq(aliceAfter.live, []), aliceAfter?.live);
 
+  // After a warm poll, unchanged members need no replay. The feed reads only its changed keys.
+  // Use the native connection's output counters so this checks broker traffic, not a JS call count.
+  const cid = feed.nativeDataConnections()[0]!.cid;
+  const outbound = async () => {
+    const response = await fetch(`http://127.0.0.1:${monitorPort}/connz?cid=${cid}`);
+    const stats = await response.json() as { connections: Array<{ out_msgs: number }> };
+    return stats.connections[0]!.out_msgs;
+  };
+  const idleCost = async () => {
+    const start = await outbound();
+    await feed!.poll();
+    return await outbound() - start;
+  };
+  const idleBefore = await idleCost();
+  for (let i = 0; i < 64; i++) await commitMember(members, rec(`cold.${i}`, pkey(bob.id)));
+  await feed.poll();
+  check("feed sees durable memberships added after startup", (await readFeed()).out.get(membershipKey(pkey(bob.id)))?.durable.includes("cold.63") === true);
+  const idleAfter = await idleCost();
+  check("unchanged membership poll transfers no extra rows as the registry grows", idleAfter <= idleBefore + 2, { idleBefore, idleAfter });
+
   // --- incomplete-sweep guard (review-general): a poll that gets ZERO CONNZ replies must NOT prune the
   // live half or advance the freshness heartbeat. Simulate deterministically by running a feed with a
   // MISMATCHED accountId, so the observer's CONNZ publish is denied (not in its pub.allow) → zero replies
@@ -247,7 +273,7 @@ try {
   await feed.stop();
   const before = await readFeed();
   const beforeKeys = [...before.out.keys()].sort().join(",");
-  feed = await startMembershipFeed({ servers: SERVERS, space, accountId: auth.sys.pub /* wrong acct → CONNZ pub denied */, observerCreds, rwCreds, intervalMs: 60_000, maxWaitMs: 500 });
+  feed = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId: auth.sys.pub /* wrong acct → CONNZ pub denied */, observerCreds, rwCreds, intervalMs: 60_000, maxWaitMs: 500 });
   await feed.poll();
   await wait(300);
   const afterBad = await readFeed();
@@ -267,7 +293,7 @@ try {
   await feed.stop();
   const logged: string[] = [];
   const td = await startMembershipFeed({
-    servers: SERVERS, space, accountId: auth.account.pub, observerCreds, rwCreds,
+    servers: SERVERS, tls: false, space, accountId: auth.account.pub, observerCreds, rwCreds,
     intervalMs: 60_000, log: (m) => logged.push(m),
   });
   void td.poll();

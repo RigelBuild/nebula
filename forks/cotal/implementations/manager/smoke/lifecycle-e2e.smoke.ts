@@ -4,7 +4,7 @@
  * actual production paths and INSPECTING the real broker footprint.
  *
  *   1. STARTED via real presence — startAgent resolves ok only once the agent's assigned id is live in
- *      presence; its footprint (dm_local-/dlv_local- durables + ACL row + creds file) exists on the broker/disk.
+ *      presence; its DM durable, ACL row and creds file exist. A channel-authorized seat also has a DLV durable.
  *   2. DEPROVISION on despawn — a real despawn tears that footprint down: durables gone, ACL row gone,
  *      creds file gone.
  *   3. FAILED launch — an agent whose process exits on arrival is reported {ok:false} "exited on launch",
@@ -37,7 +37,7 @@ import { CustodialPtyRuntime } from "../src/runtime/custodial-pty.js";
 import { launchSeat, loadSeat, seatCgroupContained, seatId, trustedSetpriv } from "@cotal-ai/seat";
 import { registry } from "@cotal-ai/core";
 import { agentCredsDir, agentLifecycleSecretFilePaths, authDir, renewalRecordPath, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
-import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, killAndAwaitExit } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, killAndAwaitExit, createSuite } from "@cotal-ai/smoke-kit";
 import { bootDeliveryDaemon } from "./_boot-delivery.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,12 +51,16 @@ process.env.COTAL_SEAT_ROOT = seatRoot;
 const PORT = await freePort();
 const SERVERS = `nats://127.0.0.1:${PORT}`;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 let pass = 0, fail = 0;
 const check = (name: string, cond: boolean, extra?: unknown) => {
   if (cond) { pass++; console.log(`  ✓ ${name}`); }
   else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
 };
 const NO_PROOF = "setpriv not provably root-owned in this namespace";
+=======
+const { check, finish, passed, failed } = createSuite();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 const space = `life-${randomUUID().slice(0, 8)}`;
 const auth = await createSpaceAuth(space);
@@ -71,7 +75,7 @@ mkdirSync(process.env.COTAL_HOME, { recursive: true });
 const workspaceRoot = join(dir, "ws");
 mkdirSync(join(workspaceRoot, ".cotal", "agents"), { recursive: true });
 saveSpaceAuth(authDir(workspaceRoot), auth); // seeds the FS composition; the manager's start() reads it via getSpaceAuth(this.secrets) (FS default)
-for (const n of ["w1", "w2", "bad1", "idle1", "nouid1", "wrong1", "wrongreg1", "bypass1"]) writeFileSync(join(workspaceRoot, ".cotal", "agents", `${n}.md`), `---\nname: ${n}\nrole: worker\n---\n`);
+for (const n of ["w1", "w2", "bad1", "idle1", "nouid1", "wrong1", "wrongreg1", "bypass1"]) writeFileSync(join(workspaceRoot, ".cotal", "agents", `${n}.md`), `---\nname: ${n}\nrole: worker\n${n === "w2" ? "subscribe: [general]\n" : ""}---\n`);
 writeFileSync(join(dir, "server.conf"), serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: PORT, storeDir: join(dir, "js") }));
 const srv = spawn("nats-server", ["-c", join(dir, "server.conf")], {
   stdio: "ignore", env: { PATH: process.env.PATH, HOME: process.env.COTAL_HOME, TMPDIR: dir },
@@ -106,7 +110,7 @@ async function until(f: () => Promise<boolean>, want: boolean, ms = 8000): Promi
   while (Date.now() < end) { if ((await f()) === want) return true; await wait(300); }
   return (await f()) === want;
 }
-/** Does the whole local-principal footprint exist? (dm_local- + dlv_local- + acl + creds file) */
+/** Inspect the local-principal footprint, including the optional channel delivery durable. */
 async function footprint(id: string, uid: string, name: string): Promise<{ dm: boolean; dlv: boolean; acl: boolean; creds: boolean }> {
   return {
     dm: await consumerExists(DM, dmDurable(DEV_OWNER, id, uid)),
@@ -210,7 +214,7 @@ try {
   const uid1 = uidOf("w1"); // capture the manager-minted uid while w1 is still managed (despawn clears it)
   const fp1 = await footprint(id1, uid1, "w1");
   check("footprint exists after start — dm_ durable", fp1.dm, fp1);
-  check("footprint exists after start — dlv_ durable", fp1.dlv, fp1);
+  check("channel-less agent has no dlv_ durable after start", !fp1.dlv, fp1);
   check("footprint exists after start — read-ACL row", fp1.acl, fp1);
   check("footprint exists after start — creds file", fp1.creds, fp1);
   let seat1: { path: string; childPid: number } | undefined;
@@ -346,7 +350,7 @@ try {
   // 3b — UNCERTAIN: a process that runs but never joins presence → neither started nor failed within the
   // backstop → {ok:false} uncertain, and the agent is KEPT (not deprovisioned; it may still be booting).
   console.log("3b. runs-but-never-joins → uncertain + kept:");
-  (mgr as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 3000; // shrink the backstop for the test
+  (mgr as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 3000; // shrink the backstop for the test
   const r3b = await mgr.startAgent({ name: "idle1", agent: "e2e-idle", cwd: repoRoot, events: false });
   check("startAgent reports {ok:false}", r3b.ok === false, r3b);
   check("failure names it 'uncertain'", /uncertain/i.test((r3b as { error?: string }).error ?? ""), (r3b as { error?: string }).error);
@@ -354,7 +358,7 @@ try {
   const uidIdle = uidOf("idle1");
   check("uncertain agent is KEPT (still managed, not despawned)", idleId !== "" && (await footprint(idleId, uidIdle, "idle1")).creds, [...(mgr as unknown as { agents: Map<string, unknown> }).agents.keys()]);
   check("uncertain agent NOT deprovisioned (footprint intact)", (await footprint(idleId, uidIdle, "idle1")).dm, await footprint(idleId, uidIdle, "idle1"));
-  (mgr as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 30000; // restore for w2 below
+  (mgr as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 30000; // restore for w2 below
 
   // 3c — FAIL BEFORE PRESENCE (SPEC 13.1, residual #6): an authed launch whose connector DROPS
   // the launcher uid (a broken launcher, the pre-cut shape) or LIES a different one while
@@ -385,11 +389,11 @@ try {
     // proof, so it DOES publish presence with its lied uid (a ghost record exists). The manager
     // readiness LIFECYCLE FENCE rejects it anyway - client-authored kind is not the authority
     // boundary; the manager owns the expected uid, so the ghost never reports STARTED.
-    (mgr as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 3000;
+    (mgr as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 3000;
     const rBypass = await mgr.startAgent({ name: "bypass1", agent: "e2e-bypass-kind", cwd: repoRoot, events: false });
     check("a kind:endpoint child with a lied uid never reports STARTED (manager readiness lifecycle fence, not client kind)",
       rBypass.ok === false && /uncertain/i.test((rBypass as { error?: string }).error ?? ""), rBypass);
-    (mgr as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 30000;
+    (mgr as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 30000;
   }
 
   // 4 — EXPLICIT SHUTDOWN teardown: withAgents deprovisions the still-managed agents (w2 + the kept idle1).
@@ -399,6 +403,7 @@ try {
   const id2 = (r4.data as { id?: string } | undefined)?.id ?? "";
   const uid2 = uidOf("w2"); // capture before stop() clears the managed set
   check("w2 footprint exists before stop", (await footprint(id2, uid2, "w2")).dm, await footprint(id2, uid2, "w2"));
+  check("channel-authorized w2 has a dlv_ durable before stop", (await footprint(id2, uid2, "w2")).dlv);
   await mgr.stop({ withAgents: true }); // awaits teardownManagedAgents → deprovision
   const fp2 = await footprint(id2, uid2, "w2");
   check("w2 dm_ durable gone after explicit stop", !fp2.dm, fp2);
@@ -406,8 +411,8 @@ try {
   check("w2 read-ACL row gone after explicit stop", !fp2.acl, fp2);
   check("w2 creds file gone after explicit stop", !fp2.creds, fp2);
 
-  console.log(`\nLIFECYCLE E2E ${fail === 0 ? "OK ✅" : "FAILED ❌"}  (${pass} passed, ${fail} failed)`);
-  if (fail) process.exitCode = 1;
+  console.log(`\nLIFECYCLE E2E ${failed() === 0 ? "OK ✅" : "FAILED ❌"}  (${passed()} passed, ${failed()} failed)`);
+  finish();
 } catch (e) {
   console.error("  ✗ scenario threw:", e);
   process.exitCode = 1;

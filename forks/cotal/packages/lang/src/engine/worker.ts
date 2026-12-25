@@ -31,7 +31,7 @@
 import { MessageChannel, Worker, type MessagePort } from "node:worker_threads";
 import type { EffectHandler } from "../effects.js";
 import type { JournalEntry, JournalStore } from "./../journal.js";
-import type { RunPins } from "../pins.js";
+import type { RunPins, EffectCeilings } from "../pins.js";
 import { serviceBridge } from "./bridge.js";
 import type { InspectionSnapshot } from "./inspection.js";
 import { PACKAGE_VERSION as hostPackageVersion } from "./package-version.js";
@@ -85,6 +85,7 @@ export interface WorkerRunRequest {
    */
   readonly seed?: string;
   readonly effectCeiling?: number;
+  readonly ceilings?: EffectCeilings;
   readonly stepBudget?: number;
 }
 
@@ -114,7 +115,7 @@ export type WorkerRunFailed = {
  */
 export type WorkerFailure =
   | { readonly class: "cancelled"; readonly reason: string }
-  | { readonly class: "released"; readonly reason: string }
+  | { readonly class: "released"; readonly reason: string; readonly pending?: boolean; readonly handover?: boolean }
   | { readonly class: "held"; readonly step: string; readonly reason: string; readonly pending: boolean }
   // `kind` is what failure handling branches on; `detail` is a recorded value, fenced at its throw site.
   | { readonly class: "effect"; readonly code: string; readonly kind: string; readonly detail?: Readonly<Record<string, unknown>> }
@@ -173,7 +174,7 @@ function publishStop(buffer: SharedArrayBuffer, reason: string): void {
 /**
  * THE WORKER ENTRY IS AN INPUT, not something this module derives.
  *
- * A thread's entry is a FILE ON DISK, and which file that is depends on how the caller was built and
+ * A thread's entry is a module URL or path, and which entry that is depends on how the caller was built and
  * installed - not on anything this module can see about itself. From the compiled package it is
  * `new URL("./worker-entry.js", import.meta.url)` resolved in the compiled module; a suite that
  * wants to grade the SHIPPED artifact names that artifact; a bundler that rewrote the layout names
@@ -191,7 +192,7 @@ function publishStop(buffer: SharedArrayBuffer, reason: string): void {
 export interface WorkerRunOptions {
   /**
    * The module the thread starts at: `engine/worker-entry`, in whatever build the caller is running.
-   * A `file:` URL or an absolute path.
+   * A `file:` or `data:` URL, or an absolute path.
    */
   readonly entry: URL | string;
   /** Called for each `log` the run emits, as it emits it. */

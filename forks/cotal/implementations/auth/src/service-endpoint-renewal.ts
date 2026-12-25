@@ -8,13 +8,13 @@
  * restarts included. The first pull activates (the signed-in IdP proof); every later pull renews on
  * the stored renewal proof. A replay re-checks the gate and mints from now, so the same renew request
  * keeps producing fresh material for as long as the root and the approval allow.
- * When the stored renewal proof has expired, the source replays the same persisted activate request
- * on the signed-in login instead: the door's activate replay mints again while the root and the
- * approval stand, and takes no new request slot.
+ * If the stored proof has expired or the authority refuses it as unauthenticated, the source
+ * replays the persisted activate request on the signed-in login. The door mints again while the
+ * root and approval stand, and takes no new request slot.
  *
- * It owns no timer: the endpoint calls it ahead of each expiry and on reconnect. Concurrent pulls share
- * one request. A transport failure, a rate limit, a missing or rejected sign-in, or a store failure is
- * an outage the next pull retries with the same request; any other door denial ends the source for
+ * It owns no timer: the endpoint calls it ahead of each expiry and on reconnect. Concurrent callers
+ * share one pull. A transport failure, a rate limit, a missing or rejected sign-in, or a store failure
+ * is an outage the next pull retries; other door denials end the source for
  * good. Tokens leave only through `bearer()` and `credential()`, and the renewal proof never
  * leaves at all; state and errors carry fixed text and expiries.
  */
@@ -34,13 +34,13 @@ interface Material { accessBearer: string; accessExpiresAt: number; renewalProof
 interface RenewalRecord { v: 1; kind: typeof KIND; witnessDigest: string; activateRequestId: string; renewRequestId: string; material: Material | null }
 
 /** Where one witness's renewal record lives in the caller's store. */
-export function serviceRenewalKey(witness: ServiceRegistrationWitness): string {
+function serviceRenewalKey(witness: ServiceRegistrationWitness): string {
   return `auth/${spaceSegment(witness.space)}/service-renewal/${serviceWitnessDigest(witness).slice("sha256:".length)}.json`;
 }
 
 /** Denials that do not end the source: the next pull replays the same request. */
 const TRANSIENT = new Set(["rate-limited"]);
-/** Denial codes reported by name (each ends the source). Any other is reported as `unrecognized`, so no remote text escapes. */
+/** Terminal denials reported by name. Any other is reported as `unrecognized`, so no remote text escapes. */
 const KNOWN = new Set(["expired", "approval-revoked", "root-revoked", "stale-witness", "permission-denied", "unauthenticated", "proof-mismatch",
   "unsupported", "conflict", "resource-exhausted", "registration-pending", "bad-request", "registration-active", "approval-mismatch", "not-found"]);
 
@@ -63,13 +63,14 @@ function parseRecord(raw: string, witnessDigest: string): RenewalRecord {
 }
 
 /** Build the renewal source for one witness over the provider's own authority client. */
-export function serviceEndpointRenewal(provider: AuthProvider, opts: { store: SecretStore; dir: string; witness: ServiceRegistrationWitness }): ServiceEndpointRenewal {
-  const { store, dir, witness } = opts;
+export function serviceEndpointRenewal(provider: AuthProvider, opts: { store: SecretStore; dir: string; sessionDir?: string; witness: ServiceRegistrationWitness }): ServiceEndpointRenewal {
+  const { store, dir, sessionDir, witness } = opts;
   if (!provider.serviceEndpointAuthority) throw new Error("this auth provider does not host service endpoints");
   const authority = provider.serviceEndpointAuthority.bind(provider);
   const witnessDigest = serviceWitnessDigest(witness), key = serviceRenewalKey(witness);
   let state: ServiceEndpointRenewalState = { state: "idle" };
   let sentinelCreds: string | undefined;
+  let refusedRenewalProof: string | undefined;
   let inflight: Promise<Shared> | undefined;
   let closed = false;
   const abort = new AbortController();
@@ -90,49 +91,62 @@ export function serviceEndpointRenewal(provider: AuthProvider, opts: { store: Se
     state = { state: "ended", reason };
     throw new Error(`service renewal ended (${reason}); nothing more will be requested for this registration`);
   };
-  const outage = (sentence: string): never => {
-    state = { state: "unavailable" };
+  const outage = (sentence: string, cause?: Extract<ServiceEndpointRenewalState, { state: "unavailable" }>["cause"]): never => {
+    state = { state: "unavailable", ...(cause ? { cause } : {}) };
     throw new Error(sentence);
   };
 
   /** The stored record, with any store or parse failure reported as fixed text. */
   async function readRecord(): Promise<RenewalRecord> {
     try { return await record(); } catch (e) {
-      return outage(e instanceof Error && e.message === UNREADABLE ? `${UNREADABLE}; nothing was sent` : "service renewal could not read its record from the store; nothing was sent");
+      return outage(e instanceof Error && e.message === UNREADABLE ? `${UNREADABLE}; nothing was sent` : "service renewal could not read its record from the store; nothing was sent", "store");
     }
   }
 
-  async function pull(): Promise<Shared> {
-    const rec = await readRecord();
-    const m = rec.material;
-    // No material, or a renewal proof past its expiry: replay the persisted activate on the signed-in login.
-    const renewing = m !== null && m.renewalExpiresAt > nowS();
+  async function requestMaterial(rec: RenewalRecord, renewalProof?: string) {
+    if (closed) throw new Error("service renewal is closed");
+    const renewing = renewalProof !== undefined;
     const operation = renewing ? "renew" : "activate";
-    const request = { v: 1, kind: "service-endpoint-authority", operation, requestId: renewing ? rec.renewRequestId : rec.activateRequestId,
-      space: witness.space, accountPublicKey: witness.accountPublicKey, endpoint: witness.endpoint, instanceId: witness.instanceId, witness } as ServiceAuthorityRequest;
-    let answer: { result: ServiceAuthorityResult; sentinelCreds: string };
+    const request: ServiceAuthorityRequest = { v: 1, kind: "service-endpoint-authority", operation, requestId: renewing ? rec.renewRequestId : rec.activateRequestId,
+      space: witness.space, accountPublicKey: witness.accountPublicKey, endpoint: witness.endpoint, instanceId: witness.instanceId, witness };
+    let answer: Awaited<ReturnType<typeof authority>>;
     try {
-      answer = await authority({ store, dir, request, signal: abort.signal, ...(renewing ? { proof: { kind: "service-renewal", token: m.renewalProof } } : {}) });
+      answer = await authority({ store, dir, ...(sessionDir === undefined ? {} : { sessionDir }), request, signal: abort.signal, ...(renewing ? { proof: { kind: "service-renewal", token: renewalProof } } : {}) });
     } catch (e) {
       if (closed) throw new Error("service renewal is closed");
       if (e instanceof ServiceAuthorityTransportError) outage(`service renewal is unavailable (${operation} not confirmed); the next pull replays the same request`);
       // A missing session (`signed-out`) or the IdP refusing the cached one (stock fetchIdpJwt's 401 sentence).
       if (!renewing && ((e as { code?: unknown }).code === "signed-out" || /rejected the cached session/.test((e as Error).message ?? "")))
         outage("service renewal needs this machine's sign-in to reactivate; sign in again, and the next pull replays the same request");
-      outage(`service renewal could not send its ${operation} request; the next pull retries it`);
+      return outage(`service renewal could not send its ${operation} request; the next pull retries it`);
     }
-    const r = answer!.result;
+    if (closed) throw new Error("service renewal is closed");
+    return answer;
+  }
+
+  async function pull(): Promise<Shared> {
+    const rec = await readRecord();
+    const m = rec.material;
+    const proof = m !== null && m.renewalExpiresAt > nowS() && m.renewalProof !== refusedRenewalProof ? m.renewalProof : undefined;
+    let answer = await requestMaterial(rec, proof);
+    if (proof !== undefined && answer.result.state === "denied" && answer.result.reason === "unauthenticated") {
+      // Remember the refusal across sign-in or transport outages without overwriting the shared record.
+      refusedRenewalProof = proof;
+      answer = await requestMaterial(rec);
+    }
+    const r = answer.result;
     if (r.state === "denied") {
       if (TRANSIENT.has(r.reason)) outage(`service renewal is unavailable (${r.reason}); the next pull replays the same request`);
       end(KNOWN.has(r.reason) ? r.reason : "unrecognized");
     }
     if (r.state !== "credential") end("unrecognized");
     const c = r as Credential;
-    if (c.accessExpiresAt <= nowS()) outage("service renewal received an access bearer that has already expired; the next pull replays the same request");
+    if (c.accessExpiresAt <= nowS()) outage("service renewal received an access bearer that has already expired; the next pull replays the same request", "credential-expired");
     const material: Material = { accessBearer: c.accessBearer, accessExpiresAt: c.accessExpiresAt, renewalProof: c.renewalProof, renewalExpiresAt: c.renewalExpiresAt };
     try { await store.put(key, JSON.stringify({ ...rec, material } satisfies RenewalRecord)); }
-    catch { outage("service renewal could not store its new material; the next pull replays the same request"); }
-    sentinelCreds = answer!.sentinelCreds;
+    catch { outage("service renewal could not store its new material; the next pull replays the same request", "store"); }
+    refusedRenewalProof = undefined;
+    sentinelCreds = answer.sentinelCreds;
     state = { state: "current", accessExpiresAt: material.accessExpiresAt, renewalExpiresAt: material.renewalExpiresAt };
     const { renewalProof: _proof, renewalExpiresAt: _renewal, ...credential } = c;
     return { credential, bearer: c.accessBearer };

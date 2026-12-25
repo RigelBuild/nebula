@@ -1,40 +1,65 @@
 ---
-title: CLI endpoints
-description: Presence, local endpoint references, contract authoring, native invocation, and guarded removal.
+title: Endpoint commands
+description: CLI reference for running local services and inspecting, authoring, and invoking native endpoints.
 kind: Reference
-audience: operators
+audience: developers and operators
 ---
 
-import { Callout } from 'fumadocs-ui/components/callout';
+Use `cotal service` to run built-in Cotal daemons and your own local programs, `cotal artifacts store` to see where a space's artifacts are stored, and `cotal endpoint` to author contracts and invoke native endpoints.
 
-The CLI separates participant presence, local endpoint references, native registrations, and verified command contracts. Each read reports its own authority and completeness.
+## Services
 
+### `cotal service`
 
-## endpoints [#endpoints]
-
-```bash
-cotal endpoints [--space <s>] [--server <url>] [--creds <path>]
-```
-
-Lists the mesh presence roster: agents, the manager, and any other protocol endpoint, with each
-endpoint's role, kind, status, and current activity. Unlike `ps`, this is a read-only presence view;
-it is not limited to child processes owned by the manager. The Participant column holds the name
-that `endpoint describe` takes, and the role has its own column.
-
-
-## who [#who]
+Manage built-in services and custom program definitions saved on this machine.
 
 ```bash
-cotal who [--waiting] [--all] [--json | --plain] [--space <s>] [--server <url>] [--creds <path>]
+cotal service [list] [--json|--plain]
+cotal service show <name> [--json|--plain]
+cotal service add <name> (--exec <cmd> | --preset <name> | --file <def>) [--json|--plain]
+cotal service remove <name> [--json|--plain]
+cotal service start <name> [--json|--plain]
+cotal service stop <name> [--json|--plain]
+cotal service restart <name> [--json|--plain]
+cotal service status <name> [--json|--plain]
+cotal service logs <name> [--json|--plain]
+cotal service install <name> [--json|--plain]
+cotal service uninstall <name> [--json|--plain]
 ```
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--waiting` | off | Only rows that are waiting or report a condition |
-| `--all` | off | Also list infrastructure endpoints such as the manager |
-| `--json` / `-j` | off | One JSON document: `result.items` holds one row per participant |
-| `--plain` | off | The same report without color or marks |
+Aliases: `svc`, `services`.
 
+| Subcommand | Description |
+|---|---|
+| `list` (default) | List built-in services and saved custom services with their current state. |
+| `show <name>` | Read a saved service definition without printing argument secrets or credentials. |
+| `add <name>` | Save a custom program (`--exec`), a preset, or a definition file. Starts nothing. |
+| `remove <name>` | Delete a stopped, unsupervised owned definition. |
+| `start <name>` | Start a saved service. A built-in service is saved from its defaults on first start. |
+| `stop <name>` | Stop the owned process using its declared stop policy. |
+| `restart <name>` | Confirm the owned process stopped before starting one replacement process. |
+| `status <name>` | Read instance identity and process state without modifying or repairing it. |
+| `logs <name>` | Read the selected instance's private log file or systemd journal output. |
+| `install <name>` | Install an owned Linux user systemd unit and enable autostart. |
+| `uninstall <name>` | Remove a stopped, unchanged owned Linux user unit and its private store. |
+
+## Artifact store
+
+### `cotal artifacts store`
+
+Show where a space's artifacts are stored: the default `jetstream`, or a direct store that whatever
+provisions the space has bound. Run it from the space's root on the broker host.
+
+```bash
+cotal artifacts store [show] [--json|--plain]
+cotal artifacts store unbind [-y]
+```
+
+`unbind` moves the space back to `jetstream`, and refuses while the store being left still holds live
+artifacts. See the
+[full reference](cli-services.mdx#artifacts-store).
+
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 Reads the live presence roster of the selected space. Each row has the participant's name, role, kind, status and condition,
 activity, attention mode, harness, model and host, as its presence reports them. A name that two or
 more live participants share is not an address, so each of those rows appends its instance id in
@@ -50,46 +75,28 @@ space, `--all` shows each of your managers as a row whose id ends in `manager_<i
 `--on` takes, with its host and its runtime in the activity, such as `agent host (tmux)`; older
 managers report `supervisor (tmux)`. A manager row reads `manager <name>`, with the name the manager
 was started with, or `manager <host>/<runtime>` for one started without a name.
+=======
+## Endpoints
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
+### `cotal endpoint`
 
-### Manager census
-
-`managed` says whether a manager runs the seat. With no manager on the roster it is `false` for
-every row and no manager is asked. Otherwise every registered manager is asked for its seats, and a
-seat is matched on its lifecycle UID. In a user-auth space each of your live managers is asked, and
-each answers only for the caller's own seats, so other seats show `managed: null` with a
-`MANAGED_SCOPE` warning. An
-identity the broker does not let ask the managers, such as a user whose grant has no `admin`, sees
-every seat `null` with a `MANAGERS_DENIED` warning. So does a credential passed with `--creds`: it
-carries no caller the managers accept from this command, so they are not asked. These two warnings
-say how far the identity's
-grant reaches; the roster itself was read in full, so they do not make the run partial. A manager
-that does not answer leaves every unmatched seat `null` with a warning. In a user-auth space the
-Next names those managers, as `ps` does.
-
-A part `who` could not read makes the run `partial` (exit 4): a roster snapshot that did not finish
-(`ROSTER_INCOMPLETE`), a roster that has gone stale (`ROSTER_STALE`), an error on the roster watch
-(`ROSTER_ERROR`), or a manager census it could not read in full (`MANAGERS_UNREAD`, and the warnings
-`ps` names). A credential that may not read the roster is refused with `PERMISSION_DENIED` (exit 2),
-never shown an empty roster.
-A mesh where nobody is present is a complete roster: `who` says so and exits 0.
-
-
-### Watch consumer lifetime
-
-`who` watches the roster and the channel registry on every mesh so it can report those states. On a
-static-auth or user-auth mesh the credential `who` connects with may not delete its watch consumers,
-so each one stays on the broker for five minutes after `who` exits. A script that runs `who` in a
-tight loop there can reach the broker's limit of 1000 consumers per stream.
-
-
-## whoami [#whoami]
+Save local endpoint references, scaffold and compile contracts offline, and inspect or invoke live endpoints.
 
 ```bash
-cotal whoami [--json | --plain] [--space <s>] [--server <url>]
-cotal whoami --creds <file> [--json | --plain]
+cotal endpoint [list] [--space <s>] [--json|--plain]
+cotal endpoint --live [--space <s>] [--server <url>] [--creds <path>] [--json|--plain]
+cotal endpoint init <name> [--dir <directory>]
+cotal endpoint check <file>
+cotal endpoint add <name> [options]
+cotal endpoint show <name>
+cotal endpoint remove <name>
+cotal endpoint describe <endpoint> [--space <s>] [--server <url>] [--creds <path>] [--json|--plain]
+cotal endpoint invoke <endpoint> <command> [--args '<json>'] [--space <s>] [--server <url>] [--creds <path>] [--json|--plain]
+cotal endpoint deregister <class> <full-instance-id> [--space <s>] [--server <url>] [--yes|--dry-run] [--json|--plain]
 ```
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 Reports the identity this CLI acts under in the selected space and what it may read, post and do.
 It reads the mesh registry and login cache. For a signed-in remote user-auth space it asks the
 pinned issuer to exchange a fresh IdP proof and reports the current grant returned beside the
@@ -644,3 +651,20 @@ See the [current command contract](cli-endpoints.mdx#endpoint-authoring) for thi
 ### One-way casts [#one-way-casts]
 
 See the [current command contract](cli-endpoints.mdx#native-endpoint-reports) for this behavior.
+=======
+Aliases: `ep`.
+
+| Subcommand | Description |
+|---|---|
+| `list` (default) | List saved local endpoint references for the selected space. Pass `--live` to query live endpoints in the space. |
+| `init <name>` | Create a contract and handler template without starting anything. Use `--dir` to choose the directory. |
+| `check` | Compile and validate a local endpoint contract offline without executing its handler. |
+| `add` | Save a validated local endpoint reference. |
+| `show` | Print a saved local reference and its recorded revision. |
+| `remove` | Remove a saved local reference. |
+| `describe <endpoint>` | Fetch and verify the command contracts published by a live endpoint. |
+| `invoke <endpoint> <command>` | Invoke one declared command under your current caller authority. Pass JSON arguments with `--args`. |
+| `deregister <class> <full-instance-id>` | Remove a stale registration after the broker confirms the endpoint is gone. Use `--dry-run` to preview the removal. |
+
+See [Mesh commands](mesh-commands.mdx) for the built-in Manager, auth, and registry endpoint commands.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de

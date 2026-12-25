@@ -1,9 +1,15 @@
 import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { discardLaunchArtifacts, SeatExitedError, type AgentHandle, type AttachSession, type LaunchSpec, type RuntimeReference } from "@cotal-ai/core";
 import type { ReleasableRuntime, RuntimeReapEvidence, RuntimeReleaseCheck } from "./index.js";
 import { adoptSeatSync, agentCanReplace, agentPrimaryGid, CGROUP_DELEGATED_ENV, checkSeatRelease, exitPath, launchSeat, loadSeat, reapSeat, recordPath, removeSeatCustody, resolveCgroupBase, sealSeatLaunch, seatCgroupPath, seatId, unsupportedTransport, type SeatCgroup } from "@cotal-ai/seat";
+=======
+import { discardLaunchArtifacts, type AgentHandle, type AttachSession, type LaunchSpec, type RuntimeReference } from "@cotal-ai/core";
+import type { CustodialRuntime, RuntimeReapEvidence } from "./index.js";
+import { adoptSeatSync, launchSeat, loadSeat, reapSeat, seatId, unsupportedTransport, type LaunchSeatOpts, type SeatRecord } from "@cotal-ai/seat";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** Where custodial pty seats keep their records: `COTAL_SEAT_ROOT`, else `~/.cotal/seats`. */
 export function custodyRoot(): string {
@@ -34,6 +40,7 @@ export class CustodialPtyRuntime implements ReleasableRuntime {
   readonly kind = "pty" as const;
   readonly streamsTerminal = true;
   readonly supportsRelease = true;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   readonly root: string;
   /** Undefined: layer 3 is off on this host, so every reap of a live seat stays retained. */
   readonly cgroupBase: string | undefined;
@@ -50,6 +57,24 @@ export class CustodialPtyRuntime implements ReleasableRuntime {
     this.cgroupBase = process.platform !== "linux" || !declared ? undefined : (opts.cgroupBase ?? resolveCgroupBase());
     if (process.platform === "linux" && this.cgroupBase === undefined)
       console.error(`custodial pty: no delegated cgroup v2 base (set ${CGROUP_DELEGATED_ENV}=1 in a Delegate=yes unit whose own cgroup this euid can write); seat cgroups are off and reaps of live seats stay retained`);
+=======
+  readonly sleepPolicy = "stop" as const;
+  /**
+   * Private cache of active SeatRecords keyed by custody reference id, populated on spawn and adopt
+   * and pruned on reap or release. Custody records are retained on disk across seat exit so that
+   * reapSeat can verify kernel start identities and ensure the process group is gone even after a
+   * manager process restarts. An unadopted reference without a pinned or on-disk record falls back
+   * to fail-closed absent handling (RuntimeReapUnproven).
+   */
+  private readonly records = new Map<string, SeatRecord>();
+
+  /** `assignment` names the space and Manager instance every seat this runtime launches serves, so
+   *  its custodian accepts that Manager's protocol 2 claim. Without one, seats speak protocol 1. */
+  constructor(
+    private readonly root: string = custodyRoot(),
+    private readonly assignment?: { space: string; managerInstanceId: string },
+  ) {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     mkdirSync(this.root, { recursive: true, mode: 0o700 });
     if (this.agentUid !== euid) assertCustodyRoot(this.root, this.agentUid, euid);
   }
@@ -81,7 +106,14 @@ export class CustodialPtyRuntime implements ReleasableRuntime {
   }
 
   spawn(name: string, spec: LaunchSpec, cwd: string, reference?: RuntimeReference): AgentHandle {
+    return this.spawnWrapped(name, spec, cwd, reference, undefined);
+  }
+
+  /** {@link spawn}, with the custodian started through `wrapper` (see `LaunchSeatOpts.wrapper`), and held
+   *  for the next claim after its holder releases it when `holdLifecycleUid` is given. */
+  spawnWrapped(name: string, spec: LaunchSpec, cwd: string, reference: RuntimeReference | undefined, wrapper: LaunchSeatOpts["wrapper"], holdLifecycleUid?: string): AgentHandle {
     try {
+      if (spec.headless) throw new Error("The custodial terminal runtime cannot supervise a headless connector.");
       if (process.platform !== "linux") throw unsupportedTransport();
       if (reference !== undefined && reference.kind !== "pty")
         throw new Error(`cannot spawn under runtime kind "${reference.kind}" with pty`);
@@ -97,20 +129,57 @@ export class CustodialPtyRuntime implements ReleasableRuntime {
       spec: { command: spec.command, args: spec.args, env: spec.env ?? {}, confirm: spec.confirm, confirmBefore: spec.confirmBefore, confirmReady: spec.confirmReady, confirmBlockers: spec.confirmBlockers, artifacts: spec.artifacts },
       cwd,
       ...(reference ? { id: reference.id } : {}),
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       ...(this.cgroupBase === undefined ? {} : { cgroupBase: this.cgroupBase }),
       agentUid: this.agentUid,
+=======
+      ...this.assignment,
+      ...(wrapper ? { wrapper } : {}),
+      ...(holdLifecycleUid === undefined ? {} : { holdLifecycleUid }),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     });
     const seat = adoptSeatSync(rec);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     return { ...seat, release: () => seat.close() } as AgentHandle;
+=======
+    return {
+      ...seat,
+      release: () => {
+        this.records.delete(rec.id);
+        seat.release();
+      },
+      releaseConfirmed: (timeoutMs?: number) => {
+        this.records.delete(rec.id);
+        return seat.releaseConfirmed(timeoutMs);
+      },
+    } as AgentHandle;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
   adopt(reference: RuntimeReference): AgentHandle {
     if (process.platform !== "linux") throw unsupportedTransport();
     if (reference.kind !== "pty") throw new Error(`cannot adopt runtime kind "${reference.kind}" with pty`);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     if (existsSync(exitPath(recordPath(this.root, reference.id))))
       throw new SeatExitedError(`custodial pty: seat ${reference.id} has exited`);
     const seat = adoptSeatSync(loadSeat(this.root, reference.id));
     return { ...seat, release: () => seat.close() } as AgentHandle;
+=======
+    const rec = loadSeat(this.root, reference.id);
+    this.records.set(rec.id, rec);
+    const seat = adoptSeatSync(rec);
+    return {
+      ...seat,
+      release: () => {
+        this.records.delete(rec.id);
+        seat.release();
+      },
+      releaseConfirmed: (timeoutMs?: number) => {
+        this.records.delete(rec.id);
+        return seat.releaseConfirmed(timeoutMs);
+      },
+    } as AgentHandle;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
   async reap(reference: RuntimeReference): Promise<RuntimeReapEvidence> {

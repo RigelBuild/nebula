@@ -37,8 +37,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import {
   isReachable, createSpaceAuth, serverConfig, setupSpaceStreams, mintCreds, newIdentity,
@@ -52,7 +51,6 @@ import { MANAGER_ENDPOINT, managerShippedSurface } from "../src/manager-service-
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 const shipped = managerShippedSurface();
 
-const here = dirname(fileURLToPath(import.meta.url));
 
 const PORT = await freePort();
 const SERVERS = `nats://127.0.0.1:${PORT}`;
@@ -227,13 +225,13 @@ try {
   console.log("\n2c. command handles and the full describe surface use separate caches");
   const client = new CotalEndpoint({
     space, servers: SERVERS, creds, lifecycleUid: uid,
-    card: { id: id.id, name: "cache-probe", kind: "agent" }, channels: [],
+    card: { id: id.id, name: "cache-probe", kind: "endpoint" }, channels: [],
     consume: false, watchPresence: false, watchChannels: false, registerPresence: false,
   });
   await client.start();
-  const clientPriv = client as unknown as { nc: NatsConnection };
+  const clientPriv = client as unknown as { conn: { nc: NatsConnection } };
   const cacheMeter = newMeter();
-  clientPriv.nc = meteredConnection(clientPriv.nc, cacheMeter, 0);
+  clientPriv.conn.nc = meteredConnection(clientPriv.conn.nc, cacheMeter, 0);
   const ps = await client.invokeService(MANAGER_ENDPOINT, "ps", undefined, { deadlineMs: 10_000 });
   const afterPs = cacheMeter.total;
   const status = await client.invokeService(MANAGER_ENDPOINT, "status", undefined, { deadlineMs: 10_000 });

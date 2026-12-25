@@ -7,7 +7,7 @@ import {
   validateServiceStartupPath, type LocalProcess, type ServicePreset,
 } from "@cotal-ai/workspace";
 import { authServiceFlags } from "./daemon-flags.js";
-import { authServiceConfiguration, runAuthService } from "./service.js";
+import { authServiceConfiguration } from "./service-config.js";
 
 const daemonOptions = authServiceFlags.filter((flag) => flag.name !== "space");
 const portOptions = new Set(["port", "exchange-public-port"]);
@@ -40,13 +40,13 @@ function nativeValues(space: string, server: string, options: Readonly<Record<st
   return values;
 }
 
-export const authServicePreset: ServicePreset = {
+const authServicePreset: ServicePreset = {
   kind: "service-preset", name: "auth-service", adapter: "auth-service", timeoutMs: 60000,
   summary: "sign-in and access checks for a user-auth space",
   defaults: { root: { space: "root" } },
 };
 
-export const authServiceProcess: LocalProcess = {
+const authServiceProcess: LocalProcess = {
   kind: "local-process", name: "auth-service", label: "auth service", order: 30,
   controllerOnly: true, pidFile: AUTH_PIDFILE,
   service: {
@@ -79,7 +79,7 @@ function validateChild(args: ParsedArgs): void {
   serviceOperationId(args.values["service-instance"]); serviceOperationId(args.values["launch-request"]);
 }
 
-export const nativeAuthServiceCommand: Command = {
+const nativeAuthServiceCommand: Command = {
   kind: "command", name: "__service-auth", hidden: true, prepareMeshTarget: false,
   summary: "native auth-service child with exclusive process custody and a private startup receipt",
   flags: [...authServiceFlags,
@@ -92,6 +92,7 @@ export const nativeAuthServiceCommand: Command = {
     const values = nativeValues(target.space, target.server, args.values);
     const instanceId = serviceOperationId(args.values["service-instance"]), launchRequestId = serviceOperationId(args.values["launch-request"]), path = String(args.values["ready-file"]);
     validateServiceStartupPath(path, instanceId, launchRequestId);
+    const { runAuthService } = await import("./service-host.js");
     const release = claimServicePid({ root: target.root, space: target.space }, AUTH_PIDFILE);
     try {
       await runAuthService({ ...args, values }, undefined, {

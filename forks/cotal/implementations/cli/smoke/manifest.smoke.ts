@@ -13,6 +13,8 @@ import { preparePersonas } from "../src/lib/manifest/preflight.js";
 import { registry } from "@cotal-ai/core";
 import type { Connector } from "@cotal-ai/core";
 import { renderTopology } from "../src/lib/manifest/render.js";
+import { buildLedger } from "../src/lib/manifest/ledger.js";
+import { classifyAgents, detectUnmanagedActors } from "../src/lib/manifest/spawn-plan.js";
 import type { ResolvedAgent, ResolvedManifest } from "../src/lib/manifest/model.js";
 
 const PATH = "/tmp/cotal.yaml";
@@ -133,6 +135,11 @@ agents: { a: ./a.md }
 channels: { general: { subscribe: [a] } }
 `, "no connector");
 
+// An agent name that begins with `-` would reach a runtime's argument list as an option, so the
+// manifest refuses it before any channel is created. A `-` after the first character is a name.
+fails(`${HEAD}agents: { "-x": ./a.md }\nchannels: { general: { subscribe: ["-x"] } }\n`, 'invalid agent name "-x": a name may not begin with "-"');
+assert.equal(ok(`${HEAD}agents: { a-x: ./a.md }\nchannels: { general: { subscribe: [a-x] } }\n`).agents[0]!.name, "a-x");
+
 // --- semantic errors ---------------------------------------------------------------------------
 
 // allowSubscribe ⊉ subscribe
@@ -186,6 +193,12 @@ channels: { general: { subscribe: [a] } }
 // (issue #23: session resume is excluded from the declarative path by construction).
 fails(`${HEAD}
 agents: { a: { persona: ./a.md, resume: sess-123 } }
+channels: { general: { subscribe: [a] } }
+`, "Unrecognized key");
+
+// A manifest agent has no `endpoints` slot (SPEC 13.15): the key is refused, never forwarded.
+fails(`${HEAD}
+agents: { a: { persona: ./a.md, endpoints: [{ endpoint: com.example.orders, commands: [list] }] } }
 channels: { general: { subscribe: [a] } }
 `, "Unrecognized key");
 
@@ -347,6 +360,14 @@ const declared = new Set(["general", "review"]);
   assert.ok(issues.some((i) => i.message.includes("wildcard")));
 }
 
+// a persona that lists endpoints is refused by name under either personaPermissions, `[]` included,
+// so a manifest launch never starts it without them
+for (const personaPermissions of ["include", "reject"] as const)
+  for (const endpoints of [[{ endpoint: "com.example.orders", commands: ["list"] }], []]) {
+    const { issues } = prepareAgent(agent({ persona: "/x/a.md", personaPermissions }), persona({ endpoints }), declared);
+    assert.ok(issues.some((i) => i.message.includes("lists `endpoints`") && i.message.includes("cotal spawn --detach")), `${personaPermissions} ${JSON.stringify(endpoints)}`);
+  }
+
 // empty-ACL agent → warning; loud when it has capabilities
 {
   const empty = { subscribe: [], allowSubscribe: [], allowPublish: [] };
@@ -381,6 +402,22 @@ const declared = new Set(["general", "review"]);
   fails(source(""), "cwd");
   fails(source("bad\0path"), "cwd");
   fails(`${HEAD}agents:\n  worker: { model: opus, cwd: 42 }\nchannels: {}\n`, "cwd");
+}
+
+// Matching a ledger name remains a deploy no-op even when the peer is asleep.
+{
+  const prepared = prepareAgent(agent({}), undefined, declared).prepared;
+  const card = { id: "local.sleeper", name: "sleeper", kind: "agent" } as const;
+  const prior = buildLedger({ runId: "test", space: "experiment-1", server: "nats://localhost:4222", manifestHash: "abc", manifestPath: PATH,
+    channels: [], agents: [{ requested: prepared.name, name: card.name, id: card.id, hash: hashAgent(prepared) }] });
+  for (const status of ["idle", "asleep", "offline"] as const) {
+    const roster = [{ card, status, ts: Date.now() }];
+    const plan = classifyAgents([prepared], roster, prior);
+    assert.equal(plan.entries[0]?.running, status === "idle");
+    assert.equal(plan.entries[0]?.disposition, "already-owned");
+    assert.equal(plan.willCreate.length, 0);
+    assert.equal(detectUnmanagedActors([], null, roster, { ids: new Set(), names: new Set() }).presentUnowned.length, status === "offline" ? 0 : 1);
+  }
 }
 
 // --- connector preflight: a prompt on a connector without supportsPrompt is refused (#315) ------

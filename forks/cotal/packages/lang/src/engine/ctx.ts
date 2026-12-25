@@ -24,10 +24,10 @@ import { arrayMethods, builtins, numberMethods, stringMethods, type Callable, ty
 import type { Journal } from "../journal.js";
 import type { RunPins } from "../pins.js";
 import { NotCrossable, Prng, assertNoCode, assertWritable, born as stampBirth, deepFreeze, setOwn } from "../values.js";
-import type { AgentHandleValue } from "../effects.js";
 import { digest, type ScopeKind } from "../keys.js";
 import { currentFrame, withFrame, type EngineFrame } from "./frame.js";
-import { dispatchPrimitive, freeConstructors, onceBodyNotCallable, option, performScope, runScope, type EffectHost, type Frame as ScopeFrame } from "../perform.js";
+import { agentHandles, freeConstructors, onceBodyNotCallable, option, performScope, runScope, type EffectHost, type Frame as ScopeFrame } from "../perform.js";
+import { dispatchPrimitive } from "../perform-dispatch.js";
 import { PRIMITIVES } from "../primitives.js";
 import type { RunOptions } from "../interpret.js";
 
@@ -259,6 +259,7 @@ function buildCtx(run: EngineRun): CtxWithSteps {
     } as RunOptions,
     ceiling: run.pins.effectCeiling,
     effectCount: run.journal.dispatchedEffects(),
+    kindCounts: new Map(),
   };
 
   // A LOG LINE IS DATA on this engine: a function anywhere inside a logged value is refused HERE, in
@@ -518,7 +519,7 @@ function buildCtx(run: EngineRun): CtxWithSteps {
     // sub-team IS, so editing the member list diverges rather than resuming into a different room.
     const subject = spec.hashesSubject
       ? {
-          members: (first as AgentHandleValue[]).map((m) => m.agent),
+          members: agentHandles(first, "argument 1 of `conclave`").map((m) => m.agent),
           channel: (option(bag, "channel") as string | undefined) ?? null,
         }
       : undefined;
@@ -595,7 +596,8 @@ function buildCtx(run: EngineRun): CtxWithSteps {
   };
 
   const methodOf = (table: Readonly<Record<string, Method>>, receiver: unknown, prop: string, kind: string, asCallee: boolean): Callable => {
-    const m = table[prop];
+    // An own entry only, as in the interpreter: an inherited `constructor` is a host function (#7058).
+    const m = Object.hasOwn(table, prop) ? table[prop] : undefined;
     if (m === undefined) {
       throw new RuntimeFault(
         "L4014",

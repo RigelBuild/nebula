@@ -8,6 +8,7 @@
  * inherited COTAL_* is stripped. COTAL_SKIP_CONNECTOR_SEED is a reconcile skip, not a store fence;
  * the seed store follows XDG_CONFIG_HOME (via globalConfigDir()), not COTAL_HOME.
  *
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  * Leak check (#4091): each one-shot send reads presence and the channel registry once, with no watch
  * consumer, and a channel send reads that channel's policy with a Direct Get. The consumer count on
  * both buckets must be unchanged before and after the sends. The old watch, and the policy read's
@@ -16,6 +17,14 @@
  * agent credential uses manager-mediated presence and has no channel-registry watch. A credential
  * that may not read presence is refused before anything is sent. A post to an unregistered channel
  * reads that channel's retained count once with STREAM.INFO.
+=======
+ * Leak check (#4091): the one-shot sends read presence, and only a channel send reads the channel
+ * registry and policy. The fixture credentials allow Direct Get, so the consumer count on both
+ * buckets is the same before and after the sends. A credential that may not read presence is refused.
+ * `cotal channel` on the operator credential reads the registry with a Direct Get and leaves no
+ * consumer either. A post to an unregistered channel reads its retained count with STREAM.INFO,
+ * which opens no consumer.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
  *
  * Run: pnpm smoke:send
  */
@@ -30,11 +39,15 @@ import { connect, credsAuthenticator } from "@nats-io/transport-node";
 import { jetstreamManager } from "@nats-io/jetstream";
 import {
   channelBucket,
+  chatStream,
   CotalEndpoint,
+  dmStream,
+  taskStream,
   createSpaceAuth,
   credsProblem,
   DEV_OWNER,
   dmDurable,
+  idFromCreds,
   isReachable,
   mintCreds,
   mintLifecycleUid,
@@ -47,14 +60,24 @@ import {
   setupSpaceStreams,
   type CotalMessage,
   type Delivery,
+  type Identity,
+  type ProvisionOpts,
 } from "@cotal-ai/core";
 import { killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal, teardownPathOnSignal } from "@cotal-ai/smoke-kit";
 import { authDir, getCurrent, recordMesh, saveSpaceAuth, setCurrent } from "@cotal-ai/workspace";
 import { pickFreePort } from "../../../packages/core/smoke/_free-port.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { startRosterFixture } from "../../../packages/core/smoke/_roster-service.js";
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const EXPECTED = 85;
+=======
+import { startEnabledPluginSpace } from "../../../packages/core/smoke/fixtures/enabled-plugin-space.js";
+import { execWords } from "../src/lib/exec-words.js";
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const EXPECTED = process.platform === "win32" ? 141 : 143;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 let pass = 0;
 let fail = 0;
 const check = (name: string, cond: boolean, extra?: unknown) => {
@@ -80,7 +103,7 @@ const broker = spawn("nats-server", ["-c", join(storeDir, "server.conf")], { std
 const releaseBroker = teardownOnSignal(broker, storeDir);
 
 const cli = fileURLToPath(new URL("../../../bin/cotal.ts", import.meta.url));
-const tsx = fileURLToPath(import.meta.resolve("tsx"));
+const tsx = import.meta.resolve("tsx");
 
 const home = mkdtempSync(join(tmpdir(), "cotal-send-home-"));
 const releaseHome = teardownPathOnSignal(home);
@@ -103,9 +126,11 @@ const isolatedEnv: NodeJS.ProcessEnv = {
   HOME: home,
   USERPROFILE: home,
   TMPDIR: tmp,
+  ...(process.platform === "win32" ? { APPDATA: home, LOCALAPPDATA: home, TEMP: tmp, TMP: tmp } : {}),
   COTAL_HOME: join(home, ".cotal"),
   XDG_CONFIG_HOME: xdg,
   COTAL_SKIP_CONNECTOR_SEED: "1",
+  DO_NOT_TRACK: "1",
   NO_COLOR: "1",
 };
 async function withCotalHome<T>(action: () => T | Promise<T>): Promise<T> {
@@ -134,20 +159,40 @@ const run = (
     );
   });
 
-let provisioner: CotalEndpoint | undefined;
+const mintProvisionerCreds = () => mintCreds(auth, newIdentity(), "provisioner");
+
+// Keep a one-shot credential only for the operation that needs it, not the duration of the suite.
+async function provisionPeer(identity: Identity, opts: ProvisionOpts): Promise<string> {
+  const endpoint = new CotalEndpoint({
+    space,
+    servers,
+    creds: await mintProvisionerCreds(),
+    card: { name: "send-provisioner", kind: "endpoint" },
+    consume: false,
+    watchPresence: false,
+    registerPresence: false,
+  });
+  try {
+    await endpoint.start();
+    return await provisionAgent(endpoint, auth, identity, opts);
+  } finally {
+    await endpoint.stop();
+  }
+}
+
 let bob: CotalEndpoint | undefined;
 let carol: CotalEndpoint | undefined;
 let dave: CotalEndpoint | undefined;
 let witness: CotalEndpoint | undefined;
 const expectedSender = `${userInfo().username}@${hostname()}`;
-const got: Array<{ route: string; text: string; fromId: string; fromName: string }> = [];
+const got: Array<{ route: string; text: string; fromId: string; fromName: string; replyTo?: string }> = [];
 // Bob's endpoint options and message handler, kept so the same lifecycle can come back later.
 let bobOptions: ConstructorParameters<typeof CotalEndpoint>[0];
 let stopRoster: (() => Promise<void>) | undefined;
 const onBobMessage = (message: CotalMessage, delivery: Delivery) => {
   const text = message.parts.map((part) => (part.kind === "text" ? part.text : "")).join("");
   const route = message.to ? "DM" : message.toService ? `ANY:${message.toService}` : `#${message.channel ?? ""}`;
-  got.push({ route, text, fromId: message.from.id, fromName: message.from.name });
+  got.push({ route, text, fromId: message.from.id, fromName: message.from.name, replyTo: message.replyTo });
   delivery.ack();
 };
 
@@ -161,7 +206,36 @@ try {
   }
   check("the owned broker is ready before any endpoint connects", ready, servers);
 
-  const provisionerCreds = await mintCreds(auth, newIdentity(), "provisioner");
+  const fixture = await startEnabledPluginSpace();
+  try {
+    const { channel, hiddenChannel, chatChannel } = fixture;
+    const sender = await fixture.mintAgent({ post: [channel, chatChannel] });
+    const reader = await fixture.mintAgent({ read: [channel, hiddenChannel, chatChannel] });
+    const viewer = fixture.endpoint({ creds: reader.creds, lifecycleUid: reader.lifecycleUid, channels: [],
+      consume: false, registerPresence: false, watchPresence: false, card: { kind: "agent", name: "reader" } });
+    await viewer.start();
+    const file = join(home, "thread-sender.creds");
+    writeFileSync(file, sender.creds, { mode: 0o600 });
+    const send = async (target: string) => {
+      const r = await run(["send", "-c", target, "test message", "--space", fixture.space, "--server", fixture.servers, "--creds", file, "--json"]);
+      const reply = JSON.parse(r.stdout);
+      const { items: rows } = await viewer.channelHistoryPage(target, { limit: 2 });
+      const stored = r.code === 0 && reply.result?.stored && rows.length === 1 && rows[0].id === reply.result.messageId;
+      return { stored, reply, rows: rows.length, code: r.code };
+    };
+    const plugin = await send(channel);
+    check("a plugin send matches its retained post and carries no ordinary registry policy",
+      plugin.stored && plugin.reply.result.channelPolicy === null && !plugin.reply.warnings.some((w: { code: string }) => w.code === "CHANNEL_UNREGISTERED"), plugin);
+    const ordinary = await send(chatChannel);
+    check("the same credential still posts to ordinary chat with its registry policy",
+      ordinary.stored && ordinary.reply.result.channelPolicy?.registered === true, ordinary);
+    const denied = await send(hiddenChannel);
+    check("a different plugin destination is refused without storing a post or offering a chat mint",
+      denied.code === 2 && denied.reply.error?.code === "PERMISSION_DENIED" && denied.rows === 0 &&
+      !denied.reply.error.remedy?.includes("auth mint"), denied);
+  } finally { await fixture.close(); }
+
+  const provisionerCreds = await mintProvisionerCreds();
   await setupSpaceStreams({ servers, space, creds: provisionerCreds });
   stopRoster = await startRosterFixture(space, servers, auth);
   await seedChannelRegistry({ servers, space, creds: provisionerCreds, file: { channels: { general: {} } } });
@@ -170,6 +244,7 @@ try {
     recordMesh({ space, server: servers, root: meshRoot, mode: "auth", origin: "manual", ts: new Date().toISOString() });
     recordMesh({ space: "decoy", server: servers, root: decoyRoot, mode: "open", origin: "manual", ts: new Date().toISOString() });
     setCurrent(space);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   });
   provisioner = new CotalEndpoint({
     space,
@@ -217,9 +292,28 @@ try {
   );
   await manager.stop();
 
+=======
+  } finally {
+    if (priorCotalHome === undefined) delete process.env.COTAL_HOME;
+    else process.env.COTAL_HOME = priorCotalHome;
+  }
+  const help = await run(["send", "-c", "general", "--help"]);
+  check("ASCII --help prints send help", help.code === 0 && help.stdout.startsWith("cotal send\n") && help.stderr === "", help);
+  const pasted = "\u2014help";
+  const pastedHelp = await run(["send", "-c", "general", pasted]);
+  const emptyHistory = await run(["history", "general", "--json"]);
+  check("pasted help is refused without publishing", pastedHelp.code === 1 && pastedHelp.stdout === ""
+    && pastedHelp.stderr.includes("type the option with hyphens: --help") && emptyHistory.code === 0
+    && JSON.parse(emptyHistory.stdout).result.items.length === 0, { pastedHelp, emptyHistory });
+  const literal = await run(["send", "-c", "general", "--", pasted]);
+  const literalHistory = await run(["history", "general", "--json"]);
+  check("pasted help after -- is the only message in history", literal.code === 0 && literalHistory.code === 0
+    && JSON.stringify(JSON.parse(literalHistory.stdout).result.items.map(({ text }: { text: string }) => text)) === JSON.stringify([pasted]),
+  { literal, literalHistory });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const bobIdentity = newIdentity();
   const bobUid = mintLifecycleUid();
-  const bobCreds = await provisionAgent(provisioner, auth, bobIdentity, {
+  const bobCreds = await provisionPeer(bobIdentity, {
     lifecycleUid: bobUid,
     role: "reviewer",
     subscribe: ["general"],
@@ -302,6 +396,31 @@ try {
   const laterFresh = await run(["send", "-c", fresh, "two", "--json"]);
   const consumersAfterFresh = await watchConsumers();
   await inspector.close();
+  // A reply names the message it answers on a direct or channel send; a role send has no such field.
+  const answered = `answered-${randomUUID().slice(0, 6)}`;
+  const replyTexts = { dm: `reply-u-${randomUUID().slice(0, 6)}`, msg: `reply-m-${randomUUID().slice(0, 6)}`, ask: `reply-a-${randomUUID().slice(0, 6)}` };
+  const [dmReply, msgReply, askReply, askWithoutBody] = await Promise.all([
+    run(["send", "-t", "bob", replyTexts.dm, "--reply-to", answered, "--json"]),
+    run(["send", "-c", "general", replyTexts.msg, "--reply-to", answered, "--json"]),
+    run(["send", "-r", "reviewer", replyTexts.ask, "--reply-to", answered, "--json"]),
+    run(["send", "--role", "reviewer", "--reply-to", answered, "--json"]),
+  ]);
+  await wait(700);
+  const replied = (reply: typeof dmReply, route: string, text: string) =>
+    reply.code === 0 && (JSON.parse(reply.stdout) as { result: { replyTo: string | null } }).result.replyTo === answered &&
+      got.some((m) => m.route === route && m.text === text && m.replyTo === answered);
+  check("`cotal send -t` and `cotal send -c` with --reply-to store the reply relation and report it in the receipt",
+    replied(dmReply, "DM", replyTexts.dm) && replied(msgReply, "#general", replyTexts.msg), { dmReply, msgReply });
+  check("`cotal send -r` refuses --reply-to with or without a body and explains how to fix the destination or option",
+    [askReply, askWithoutBody].every((reply) => {
+      const error = (JSON.parse(reply.stdout) as { error?: { code: string; message: string; remedy?: string } }).error;
+      return reply.code === 1 && error?.code === "USAGE_INVALID" && error.message === "role sends do not take --reply-to"
+        && error.remedy?.includes("remove --reply-to and its value") && error.remedy.includes("--to or --channel")
+        && !error.remedy.includes("cotal send");
+    }) && !got.some((m) => m.text === replyTexts.ask), { askReply, askWithoutBody });
+  const correctedAsk = await run(["send", "-r", "reviewer", replyTexts.ask, "--json"]);
+  check("the corrected role send stores the task and keeps the JSON receipt",
+    correctedAsk.code === 0 && JSON.parse(correctedAsk.stdout).result.stored === true, correctedAsk);
 
   check(
     "static-agent send smoke has no channel-registry watch baseline",
@@ -545,13 +664,34 @@ try {
   check("`cotal send -t` to an absent agent is refused, exit 2", missing.code === 2, missing.code);
   check("`cotal send -t` to an absent agent says TARGET_NOT_FOUND and no matching participant", missing.stderr.includes("TARGET_NOT_FOUND") && missing.stderr.includes("no matching participant"), missing.stderr);
 
+  // Refused names must show their invisible characters, including those outside Bidi_Control.
+  // Both the usage line and a classified report's Name field pass through the shared renderer.
+  for (const [name, invisible, escaped] of [
+    ["zero-width space", "\u200b", "\\u200b"],
+    ["bidi override", "\u202e", "\\u202e"],
+    ["combining grapheme joiner", "\u034f", "\\u034f"],
+    ["astral tag", "\u{e0001}", "\\udb40\\udc01"],
+    ["astral musical format control", "\u{1d173}", "\\ud834\\udd73"],
+  ] as const) {
+    for (const format of [[], ["--plain"]]) {
+      for (const flag of ["-c", "-r", "-t"]) {
+        const result = await run(["send", flag, `a${invisible}b`, "x", ...format]);
+        const target = flag === "-t";
+        check(`${name} is escaped in ${flag} refusals (${format.length ? "plain" : "default"})`,
+          result.code === (target ? 2 : 1) && result.stdout === ""
+            && !result.stderr.includes(invisible) && result.stderr.includes(`a${escaped}b`)
+            && (target ? /Name: +a/.test(result.stderr) && result.stderr.includes("TARGET_NOT_FOUND")
+              : result.stderr.includes(flag === "-c" ? "invalid channel" : "invalid role")), result);
+      }
+    }
+  }
+
   // Two participants sharing a name used to be listed by id alone, with nothing saying which is which.
   // Names match without regard to case, so "twin" and "Twin" are one name and each label shows its own.
-  const twinProvisioner = provisioner;
   const twins = await Promise.all([{ name: "twin", kind: "agent" as const }, { name: "Twin", kind: "endpoint" as const, meta: { sessionKind: "chat" } }].map(async (card) => {
     const identity = newIdentity();
     const lifecycleUid = mintLifecycleUid();
-    const creds = await provisionAgent(twinProvisioner, auth, identity, { lifecycleUid, subscribe: [], allowSubscribe: [] });
+    const creds = await provisionPeer(identity, { lifecycleUid, subscribe: [], allowSubscribe: [] });
     const ep = new CotalEndpoint({ space, servers, creds, lifecycleUid, card: { id: identity.id, ...card }, channels: [], heartbeatMs: 500, ttlMs: 10_000 });
     ep.on("error", () => {});
     await ep.start();
@@ -562,24 +702,52 @@ try {
   const twinRemedy = (() => { try { return (JSON.parse(twin.stdout) as { error?: { remedy?: string } }).error?.remedy ?? ""; } catch { return ""; } })();
   check("a name two participants share in any case refuses with each full identity labelled by its display name, kind and start time",
     twin.code === 2 && twin.stdout.includes('"code":"TARGET_AMBIGUOUS"') && twinRemedy.includes(`${twins[0]!.card.id} ("twin", agent, started `) && twinRemedy.includes(`${twins[1]!.card.id} ("Twin", chat session, started `), twin);
+  const channelPost = ["send", "-c", "general", "shared mention recovery", "--space", space, "--json"];
+  for (const mention of ["TWIN", twins[0]!.card.id]) {
+    const r = await run([...channelPost, "--mention", mention]);
+    const error = JSON.parse(r.stdout).error;
+    check(`an ambiguous mention by ${mention === "TWIN" ? "name" : "identity"} explains how to keep the channel`,
+      r.code === 2 && error?.code === "TARGET_AMBIGUOUS" && error.remedy.includes("remove this --mention and its value") && error.remedy.includes(twins[0]!.card.id), r);
+  }
+  const retry = await run(channelPost);
+  const channelReceipt = JSON.parse(retry.stdout);
+  check("removing the ambiguous mention keeps the channel and space", retry.code === 0 && channelReceipt.target?.space === space && channelReceipt.result?.stored === true && channelReceipt.result.destination === "general", retry);
   for (const ep of twins) await ep.stop();
 
   // A lone `-` used to be published as the text "-": stdin is read only when asked for. An empty
   // quoted body used to be told to choose one body, with a remedy for another destination.
   const dash = await run(["send", "-c", "general", "-", "--json"]);
   check("`cotal send -c general -` is refused, names --stdin and --file -, and suggests the same channel",
-    dash.code === 1 && dash.stdout.includes('"code":"USAGE_INVALID"') && dash.stdout.includes('a lone \\"-\\" is not read as stdin; send stdin with --stdin or --file -') && dash.stdout.includes("run `cotal send -c general --stdin`"), dash);
+    dash.code === 1 && dash.stdout.includes('"code":"USAGE_INVALID"') && dash.stdout.includes('a lone \\"-\\" is not read as stdin; send stdin with --stdin or --file -') && JSON.parse(dash.stdout).error?.remedy === `run \`cotal send -c general --space ${space} --json --stdin\``, dash);
   const empty = await run(["send", "-c", "general", "", "--json"]);
   check("an empty quoted body says the message is empty and suggests the same channel",
-    empty.code === 1 && empty.stdout.includes('"message":"the message is empty"') && empty.stdout.includes('run `cotal send -c general \\"<message>\\"`'), empty);
+    empty.code === 1 && empty.stdout.includes('"message":"the message is empty"') && JSON.parse(empty.stdout).error?.remedy === `run \`cotal send -c general --space ${space} --json "<message>"\``, empty);
+  for (const body of [[], ["--file", "absent-fixture.txt"]]) {
+    const refused = await run(["send", "--to", "@@absent-fix", "--space", space, "--json", ...body]);
+    const remedy = JSON.parse(refused.stdout).error?.remedy ?? "";
+    const command = /run `cotal (send [^`]+)`/.exec(remedy)?.[1];
+    const retry = command ? await run(execWords(command.replace("<message>", "fixture"))) : undefined;
+    const result = retry && JSON.parse(retry.stdout);
+    check(`the ${body.length ? "missing file" : "missing body"} retry looks up the literal @ name in the original space`,
+      retry?.code === 2 && result?.error?.code === "TARGET_NOT_FOUND" && result.target?.name === "@absent-fix" && result.target?.space === space);
+  }
   // An empty recipient used to be told to choose one body, with a `-t` remedy whatever flag was given.
   const blanks = await Promise.all([["-t", ""], ["--to=", null], ["-r", ""], ["-c", "#"]].map(([option, value]) => run(["send", option!, ...(value === null ? [] : [value!]), "x", "--json"])));
   check("an empty --to, --role or --channel value is refused for that flag, with a remedy that keeps it",
-    blanks.every((r) => r.code === 1 && r.stdout.includes('"code":"USAGE_INVALID"') && !r.stdout.includes("exactly one body"))
-      && blanks[0]!.stdout.includes('"message":"--to/-t is empty; name one agent or full instance id"') && blanks[0]!.stdout.includes('run `cotal send -t <agent> \\"<message>\\"`')
+    blanks.every((r) => r.code === 1 && r.stdout.includes('"code":"USAGE_INVALID"') && r.stdout.includes("in the original command and keep the same message body and options"))
+      && blanks[0]!.stdout.includes('"message":"--to/-t is empty; name one agent or full instance id"') && blanks[0]!.stdout.includes('"remedy":"set --to/-t ')
       && blanks[1]!.stdout.includes('"message":"--to/-t is empty;')
-      && blanks[2]!.stdout.includes('"message":"--role/-r is empty; name one role"') && blanks[2]!.stdout.includes('run `cotal send -r <role> \\"<message>\\"`')
-      && blanks[3]!.stdout.includes('"message":"--channel/-c is empty; name one channel"') && blanks[3]!.stdout.includes('run `cotal send -c <channel> \\"<message>\\"`'), blanks);
+      && blanks[2]!.stdout.includes('"message":"--role/-r is empty; name one role"') && blanks[2]!.stdout.includes('"remedy":"set --role/-r ')
+      && blanks[3]!.stdout.includes('"message":"--channel/-c is empty; name one channel"') && blanks[3]!.stdout.includes('"remedy":"set --channel/-c '), blanks);
+  const rosterLabel = "bob/reviewer";
+  for (const body of [[], ["fixture message"]]) {
+    const r = await run(["send", "-t", rosterLabel, ...body, "--json"]);
+    const error = JSON.parse(r.stdout).error;
+    check("a pasted roster label is refused before giving body advice and keeps the roster scope", r.code === 1 && error.code === "USAGE_INVALID" &&
+      error.message === "use an agent name or full instance id, not a roster label" &&
+      error.remedy.includes(`who --all --json --space ${space}\``) && error.remedy.includes("result.items") && error.remedy.includes("use its id") &&
+      !error.remedy.includes(rosterLabel) && !error.remedy.includes("fixture message"));
+  }
   // A channel or role name the subject rules refuse gets their reason; only a wildcard gets the wildcard one.
   const unsafe = await run(["send", "-c", "kanäle", "x", "--json"]);
   check("`cotal send -c` with a name that is not NATS-safe is USAGE_INVALID, exit 1, naming the segment",
@@ -591,6 +759,24 @@ try {
   const mentionDm = await run(["send", "-t", "bob", "--mention", "carol", "x", "--json"]);
   check("`cotal send -t` with --mention is USAGE_INVALID, exit 1, naming the channel-only rule",
     mentionDm.code === 1 && mentionDm.stdout.includes('"code":"USAGE_INVALID"') && mentionDm.stdout.includes("native mention hints belong to channel publications") && mentionDm.stdout.includes("drop --mention, or send to a channel with -c <channel>"), mentionDm);
+  for (const [label, opts, message] of [
+    ["mention on a direct send", ["-t", "bob", "--mention", "carol"], "native mention hints belong to channel publications"],
+    ["invalid channel mention", ["-c", "general", "--mention", "bob/reviewer"], "each --mention names one agent"],
+    ["overlong mention", ["-c", "general", "--mention", "@" + "n".repeat(129)], "each --mention names one agent"],
+    ["empty reply reference", ["-c", "general", "--reply-to="], "--reply-to takes a message identifier"],
+  ] as const) {
+    const r = await run(["send", ...opts, "--json"]);
+    const error = JSON.parse(r.stdout).error;
+    check(`a missing body does not offer a retry with ${label}`, r.code === 1 && error?.code === "USAGE_INVALID"
+      && error.message.includes(message) && !error.remedy?.includes("cotal send"));
+  }
+  const invalidMention = await run(["send", "-c", "general", "--mention", "bad\\name", "hello", "--json"]);
+  check("a reserved backslash in a mention is a local usage error even with a body", invalidMention.code === 1
+    && JSON.parse(invalidMention.stdout).error?.message.includes("each --mention names one agent"));
+  const validMention = await run(["send", "-c", "general", "--mention", "carol", "--json"]);
+  const mentionError = JSON.parse(validMention.stdout).error;
+  check("body recovery still keeps a valid channel mention", validMention.code === 1 && mentionError?.code === "USAGE_INVALID"
+    && mentionError.message.includes("choose exactly one body") && mentionError.remedy?.includes("--mention carol"));
   const badRole = await run(["send", "-r", "bad role!", "x", "--json"]);
   check("`cotal send -r` with a role that is not one NATS-safe token is USAGE_INVALID, exit 1, with the role rule",
     badRole.code === 1 && badRole.stdout.includes('"code":"USAGE_INVALID"') && badRole.stdout.includes('invalid role \\"bad role!\\": must be a single NATS-safe token'), badRole);
@@ -613,11 +799,33 @@ try {
   const notUtf8 = join(storeDir, "not-utf8.txt");
   writeFileSync(notUtf8, Buffer.from([0x6f, 0x6b, 0xff, 0xfe]));
   const [noFile, dirBody, badBody] = await Promise.all([absentFile, dirFile, notUtf8].map((file) => run(["send", "-c", "general", "--file", file])));
+  const unknownFile = await run(["send", "-c", "general", "--space", "not-registered", "--file", absentFile, "--json"]);
+  const fileError = JSON.parse(unknownFile.stdout);
+  check("a local file refusal keeps the explicitly requested unregistered space", unknownFile.code === 2
+    && fileError.error?.code === "TARGET_NOT_FOUND" && fileError.target?.space === "not-registered" && fileError.target.file === absentFile);
+  const localFile = await run(["send", "-c", "general", "--file", absentFile, "--json"]);
+  const fileReceipt = JSON.parse(localFile.stdout);
+  const fileCommand = /or run `cotal (.+)`$/.exec(fileReceipt.error?.remedy ?? "")?.[1];
+  const otherSpace = `${space}-stopped`;
+  if ((await run(["space", "create", otherSpace, "--root", join(tmp, "other-selected")])).code !== 0 || (await run(["use", otherSpace])).code !== 0)
+    throw new Error("could not select the stopped fixture space");
+  try {
+    const bodyCommand = /`cotal (send [^`]+)`/.exec(JSON.parse(empty.stdout).error?.remedy ?? "")?.[1];
+    const bodyRetry = bodyCommand ? await run(execWords(bodyCommand.replace("<message>", "body-retry-fixture"))) : undefined;
+    const bodyReceipt = bodyRetry?.code === 0 ? JSON.parse(bodyRetry.stdout) : undefined;
+    check("the printed empty-body retry stores in the original space after selection changes", bodyReceipt?.target?.space === space && bodyReceipt.result?.stored === true && bodyReceipt.result.destination === "general");
+    const retry = fileCommand ? await run(execWords(fileCommand.replace("<message>", "file-retry-fixture"))) : undefined;
+    const receipt = retry?.stdout.startsWith("{") ? JSON.parse(retry.stdout) : undefined;
+    check("the printed message-file retry still stores in the original space after selection changes", localFile.code === 2 && fileReceipt.target?.space === space && retry?.code === 0 && receipt?.target?.space === space && receipt.result?.stored === true && receipt.result.destination === "general", { retryExit: retry?.code, originalTarget: receipt?.target?.space === space });
+  } finally {
+    if ((await run(["use", space])).code !== 0) throw new Error("could not restore the fixture selection");
+  }
+  const quotedRetry = `or run \`cotal send -c general --space ${space} "<message>"\``;
   // Each block begins with the mesh and ends with a Next that keeps the destination, as a refusal after connecting does.
   check("a missing, directory or non-UTF-8 --file is each refused in one classified block naming the path and the mesh, with a Next and without the usage block",
-    noFile.code === 2 && /Code: +TARGET_NOT_FOUND/.test(noFile.stderr) && noFile.stderr.includes(`"${absentFile}" does not exist`) && noFile.stderr.includes('check the path, or run `cotal send -c general "<message>"`')
-      && dirBody.code === 1 && /Code: +USAGE_INVALID/.test(dirBody.stderr) && dirBody.stderr.includes(`"${dirFile}" is a directory; --file reads one file`) && dirBody.stderr.includes('give --file one file in it, or run `cotal send -c general "<message>"`')
-      && badBody.code === 1 && /Code: +USAGE_INVALID/.test(badBody.stderr) && badBody.stderr.includes(`"${notUtf8}" is not valid UTF-8`) && badBody.stderr.includes('save it as UTF-8 text, or run `cotal send -c general "<message>"`')
+    noFile.code === 2 && /Code: +TARGET_NOT_FOUND/.test(noFile.stderr) && noFile.stderr.includes(`"${absentFile}" does not exist`) && noFile.stderr.includes(`check the path, ${quotedRetry}`)
+      && dirBody.code === 1 && /Code: +USAGE_INVALID/.test(dirBody.stderr) && dirBody.stderr.includes(`"${dirFile}" is a directory; --file reads one file`) && dirBody.stderr.includes(`give --file one file in it, ${quotedRetry}`)
+      && badBody.code === 1 && /Code: +USAGE_INVALID/.test(badBody.stderr) && badBody.stderr.includes(`"${notUtf8}" is not valid UTF-8`) && badBody.stderr.includes(`save it as UTF-8 text, ${quotedRetry}`)
       && [noFile, dirBody, badBody].every((r) => r.stderr.startsWith(`Mesh: ${space}\n`) && r.stderr.includes("Request refused") && /\nNext\n/.test(r.stderr) && !r.stderr.includes("Usage")), { noFile, dirBody, badBody });
 
   // The broker's default limit is 1 MiB. A body over it used to report a possibly stored message.
@@ -643,12 +851,54 @@ try {
       child.stdin!.on("error", () => {});
       feed(child.stdin!);
     });
+  for (const body of ["", " ", "-"]) {
+    const refused = await run(["send", "-c", "general", "--space", space, "--server", servers, "--json", body]);
+    const remedy = JSON.parse(refused.stdout).error?.remedy as string | undefined;
+    const command = /^run `cotal (.+)`$/.exec(remedy ?? "")?.[1];
+    const args = command ? execWords(command.replace("<message>", "corrected body")) : undefined;
+    const retried = args ? (body === "-" ? await piped(args, (stdin) => stdin.end("corrected-stdin")) : await run(args)) : undefined;
+    const receipt = retried?.stdout.startsWith("{") ? JSON.parse(retried.stdout) : undefined;
+    check(`the retry for ${JSON.stringify(body)} keeps the destination and returns a JSON storage receipt`,
+      refused.code === 1 && refused.stderr === "" && retried?.code === 0 && receipt?.outcome === "ok"
+        && receipt.target?.space === space && receipt.result?.destination === "general" && receipt.result?.stored === true
+        && receipt.result.bodySource === (body === "-" ? "stdin" : "argument"), { refused, retried });
+  }
+  const verboseDash = await run(["send", "-c", "general", "--space", space, "--server", servers, "--plain", "--verbose", "-"]);
+  const verboseCommand = /run `(?:pnpm )?cotal (send [^`]+)`/.exec(verboseDash.stderr)?.[1];
+  const verboseRetry = verboseCommand ? await piped(execWords(verboseCommand), (stdin) => stdin.end("verbose-stdin")) : undefined;
+  check("the plain stdin retry stores the message and keeps the verbose sender details",
+    verboseDash.code === 1 && /Code: +USAGE_INVALID/.test(verboseDash.stderr) && verboseRetry?.code === 0
+      && verboseRetry.stdout.includes("Message stored") && /To: +#general/.test(verboseRetry.stdout)
+      && /^ +Sending principal: +\S+/m.test(verboseRetry.stdout) && /^ +Sender kind: +endpoint$/m.test(verboseRetry.stdout), { verboseDash, verboseRetry });
   const late = await piped(["send", "-c", "general", "--stdin", "--json"], (stdin) => {
     stdin.write("first half, ");
     setTimeout(() => stdin.end("second half after a pause"), 5_000);
   });
   check("`cotal send --stdin` waits for a writer that pauses, then stores the message",
     late.code === 0 && late.stdout.includes('"outcome":"ok"') && late.stdout.includes('"bodySource":"stdin"'), late);
+  const guide = readFileSync(new URL("../../../docs/cli-messaging-reference.mdx", import.meta.url), "utf8");
+  const example = guide.match(/^```powershell\r?\n([^`]*?\$text \| cotal send -c updates --stdin)\r?\n```/m)?.[1];
+  const unicode = "café ✓ → ┌ 🙂\r\n";
+  const sendUtf8 = async (): ReturnType<typeof run> => {
+    if (process.platform !== "win32") return piped(["send", "-c", "updates", "--stdin", "--json"], (stdin) => stdin.end(unicode));
+    writeFileSync(join(operatorShell, "cotal.cmd"), `@"${process.execPath}" --import "${tsx}" "${cli}" %*\r\n`);
+    const script = `$env:Path = "$PWD;$env:Path"
+$root = cotal ext root
+if ($LASTEXITCODE -ne 0 -or -not "$root".StartsWith($env:XDG_CONFIG_HOME + '\\')) { exit 1 }
+$text = 'caf' + [char]0x00E9 + ' ' + [char]0x2713 + ' ' + [char]0x2192 + ' ' + [char]0x250C + ' ' + [char]::ConvertFromUtf32(0x1F642)
+${example}
+exit $LASTEXITCODE`;
+    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    return new Promise((resolve) => execFile(powershell,
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+      { cwd: operatorShell, env: isolatedEnv, windowsHide: true, timeout: 30_000 },
+      (err, stdout, stderr) => resolve({ code: err && typeof err.code === "number" ? err.code : err ? 1 : 0, stdout, stderr })));
+  };
+  const utf8Send = example ? await sendUtf8() : undefined;
+  const utf8History = await run(["history", "updates", "--json"]);
+  check("the documented UTF-8 stdin send preserves Unicode and CRLF in retained history",
+    utf8Send?.code === 0 && utf8History.code === 0 && JSON.parse(utf8History.stdout).result.items[0]?.text === unicode,
+    { utf8Send, utf8History });
   const endless = await piped(["send", "-c", "general", "--stdin", "--json"], (stdin) => {
     const chunk = "z".repeat(64 * 1024);
     const more = () => { while (!stdin.destroyed && stdin.write(chunk)); };
@@ -669,7 +919,7 @@ try {
   // read below, and that read must never list it.
   const carolIdentity = newIdentity();
   const carolUid = mintLifecycleUid();
-  const carolCreds = await provisionAgent(provisioner, auth, carolIdentity, {
+  const carolCreds = await provisionPeer(carolIdentity, {
     lifecycleUid: carolUid,
     role: "reviewer",
     subscribe: [],
@@ -700,7 +950,7 @@ try {
   // CLI launch inside whatever window it depends on.
   const daveIdentity = newIdentity();
   const daveUid = mintLifecycleUid();
-  const daveCreds = await provisionAgent(provisioner, auth, daveIdentity, {
+  const daveCreds = await provisionPeer(daveIdentity, {
     lifecycleUid: daveUid,
     role: "holder",
     subscribe: [],
@@ -764,8 +1014,8 @@ try {
   );
   // The warning may wrap at the terminal width, so its words are compared with whitespace collapsed.
   check(
-    "the offline-window `send -t` warns that bob is offline and gets the message when he reconnects",
-    offlineDm.stderr.replace(/\s+/g, " ").includes("! bob is offline. The message is stored and delivered when bob reconnects; a new agent spawned as bob does not receive it."),
+    "the offline-window `send -t` warns that delivery requires the same lifecycle and a surviving inbox",
+    offlineDm.stderr.replace(/\s+/g, " ").includes("! bob is offline. The message is stored, but delivery is not confirmed. Only the same lifecycle can receive it, while its inbox still exists. If the session ended or its inbox was removed, it cannot receive this message. A new session or agent named bob does not receive it."),
     offlineDm.stderr,
   );
   // Bob's held send is read through his exact durable, which does not depend on his card.
@@ -799,7 +1049,7 @@ try {
   // forges dave's card.
   const witnessIdentity = newIdentity();
   const witnessUid = mintLifecycleUid();
-  const witnessCreds = await provisionAgent(provisioner, auth, witnessIdentity, {
+  const witnessCreds = await provisionPeer(witnessIdentity, {
     lifecycleUid: witnessUid,
     role: "witness",
     subscribe: [],
@@ -862,6 +1112,7 @@ try {
   check("`deliver pending` on an absent name exits non-zero", pendingMissing.code !== 0, pendingMissing.code);
   check("`deliver pending` on an absent name says not-found", /not-found/i.test(pendingMissing.stderr), pendingMissing.stderr);
 
+  writeFileSync(explicitCreds, await mintCreds(auth, explicitIdentity, "operator"), { mode: 0o600 });
   const pendingWrongCreds = await run(["deliver", "pending", "bob", "--creds", explicitCreds, "--space", space, "--server", servers]);
   check(
     "`deliver pending bob` with an operator (non-admin) credential is refused, never falls back",
@@ -881,13 +1132,59 @@ try {
     got.some((g) => g.route === "DM" && g.text === offlineText),
     got.filter((g) => g.route === "DM").map((g) => g.text),
   );
+
+  // #6528: absence is per destination. Deleting the chat stream refuses a channel post and leaves
+  // a direct message and a role send stored. Deleting the DM stream then refuses only the direct
+  // message. Recreating the streams stores a channel post again.
+  const teardownCreds = await mintCreds(auth, newIdentity(), "teardown", { lifecycleUid: mintLifecycleUid() });
+  const dropStream = async (name: string) => {
+    const nc = await connect({
+      servers,
+      authenticator: credsAuthenticator(new TextEncoder().encode(teardownCreds)),
+      inboxPrefix: `_INBOX_${idFromCreds(teardownCreds)}`,
+      maxReconnectAttempts: 0,
+    });
+    try {
+      await (await jetstreamManager(nc)).streams.delete(name);
+    } finally {
+      await nc.close();
+    }
+  };
+  const gone = `the streams of ${space} are not on its broker`;
+  const refusedGone = (result: { code: number; stdout: string; stderr: string }) =>
+    result.code === 2 && result.stdout.includes('"code":"TARGET_UNAVAILABLE"') && `${result.stdout}${result.stderr}`.includes(gone);
+  const stored = (result: { code: number; stdout: string; stderr: string }) =>
+    result.code === 0 && !`${result.stdout}${result.stderr}`.includes(gone);
+  await dropStream(chatStream(space));
+  const channelGone = await run(["send", "-c", "general", "chat-gone", "--json"]);
+  check("a channel send refuses TARGET_UNAVAILABLE when only the chat stream is gone", refusedGone(channelGone), channelGone);
+  const dmTextWhileChatGone = `dm-while-chat-gone-${randomUUID().slice(0, 6)}`;
+  const dmWhileChatGone = await run(["send", "-t", "bob", dmTextWhileChatGone]);
+  for (let i = 0; i < 50 && !got.some((g) => g.route === "DM" && g.text === dmTextWhileChatGone); i++) await wait(100);
+  check(
+    "a direct message is stored and delivered while only the chat stream is gone",
+    stored(dmWhileChatGone) && got.some((g) => g.route === "DM" && g.text === dmTextWhileChatGone),
+    { code: dmWhileChatGone.code, stderr: dmWhileChatGone.stderr, got: got.filter((g) => g.route === "DM").map((g) => g.text) },
+  );
+  const roleWhileChatGone = await run(["send", "-r", "planner", "role-while-chat-gone"]);
+  check("a role send is stored while only the chat stream is gone", stored(roleWhileChatGone), roleWhileChatGone);
+  await dropStream(dmStream(space));
+  const dmGone = await run(["send", "-t", "bob", "dm-gone", "--json"]);
+  check("a direct message refuses TARGET_UNAVAILABLE when the DM stream is gone", refusedGone(dmGone), dmGone);
+  const roleWhileDmGone = await run(["send", "-r", "planner", "role-while-dm-gone"]);
+  check("a role send is stored while the DM stream is gone and the task stream remains", stored(roleWhileDmGone), roleWhileDmGone);
+  await dropStream(taskStream(space));
+  const roleGone = await run(["send", "-r", "planner", "role-gone", "--json"]);
+  check("a role send refuses TARGET_UNAVAILABLE when the task stream is gone", refusedGone(roleGone), roleGone);
+  await setupSpaceStreams({ servers, space, creds: await mintProvisionerCreds() });
+  const restored = await run(["send", "-c", "general", `restored-${randomUUID().slice(0, 6)}`]);
+  check("a channel send is stored again after the chat stream is created", stored(restored), restored);
 } finally {
   await stopRoster?.().catch(() => {});
   await bob?.stop().catch(() => {});
   await carol?.stop().catch(() => {});
   await dave?.stop().catch(() => {});
   await witness?.stop().catch(() => {});
-  await provisioner?.stop().catch(() => {});
   await killAndAwaitExit(broker);
   check("the owned broker exits before its JetStream tree is removed", broker.exitCode !== null || broker.signalCode !== null);
   rmSync(storeDir, { recursive: true, force: true });

@@ -1,7 +1,9 @@
 /** Crash/concurrency smoke for update-owned extension mutations (no NATS). */
+import "@cotal-ai/smoke-kit";
+import "./update-isolation.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
@@ -48,7 +50,7 @@ if (globalChildHelperRoot) {
   const mutation = beginGlobalUpdateChild(globalChildHelperRoot, operation);
   const child = spawn(
     process.execPath,
-    ["-e", "const fs=require('node:fs');setInterval(()=>{if(fs.existsSync(process.env.COTAL_CHILD_RELEASE))process.exit(0)},20)"],
+    ["-e", "const fs=require('node:fs');if(process.env.COTAL_CHILD_TIMED==='1')setTimeout(()=>process.exit(0),1500);setInterval(()=>{if(fs.existsSync(process.env.COTAL_CHILD_RELEASE))process.exit(0)},20)"],
     { env: { ...process.env, COTAL_CHILD_RELEASE: releaseFile }, stdio: "ignore" },
   );
   mutation.markLive(child.pid!);
@@ -61,9 +63,16 @@ const globalHelperRoot = process.env.COTAL_UPDATE_GLOBAL_LOCK_HELPER;
 if (globalHelperRoot) {
   const ready = process.env.COTAL_UPDATE_GLOBAL_LOCK_READY!;
   const releaseFile = process.env.COTAL_UPDATE_GLOBAL_LOCK_RELEASE!;
-  const release = claimGlobalNpmUpdateLock(globalHelperRoot);
+  const renew = process.env.COTAL_UPDATE_GLOBAL_LOCK_TIMED === "renew";
+  const release = claimGlobalNpmUpdateLock(globalHelperRoot, { renew });
   writeFileSync(ready, String(process.pid));
-  await waitFor(() => existsSync(releaseFile), "global update lock release");
+  if (renew) {
+    await sleep(5_000);
+    release();
+    process.exit(0);
+  }
+  await waitFor(() => existsSync(releaseFile) || process.env.COTAL_UPDATE_GLOBAL_LOCK_TIMED === "1", "global update lock release");
+  if (process.env.COTAL_UPDATE_GLOBAL_LOCK_TIMED === "1") await sleep(1_000);
   release();
   process.exit(0);
 }
@@ -95,11 +104,67 @@ if (globalHelperRoot) {
       /another cotal-ai update is using npm global root/,
       "a second update parent cannot enter the same npm global root",
     );
+    assert.throws(() => claimGlobalNpmUpdateLock(root, { waitMs: 100, renew: true }), /another cotal-ai update/);
     writeFileSync(releaseFile, "release");
     await waitForExit(holder);
     assert.equal(holder.exitCode, 0);
     const release = claimGlobalNpmUpdateLock(root);
     release();
+  } finally {
+    if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// The command waits for a running updater, while non-update readers keep their immediate refusal.
+{
+  const { updateRuntime } = await import("../src/commands/update.js");
+  const root = mkdtempSync(join(tmpdir(), "cotal-update-global-wait-"));
+  const ready = join(root, "holder-ready");
+  const holder = spawn(process.execPath, [...process.execArgv, import.meta.filename], {
+    env: { ...process.env, COTAL_UPDATE_GLOBAL_LOCK_HELPER: root, COTAL_UPDATE_GLOBAL_LOCK_READY: ready,
+      COTAL_UPDATE_GLOBAL_LOCK_RELEASE: join(root, "release"), COTAL_UPDATE_GLOBAL_LOCK_TIMED: "1" },
+    stdio: "ignore",
+  });
+  try {
+    await waitFor(() => existsSync(ready), "the competing updater");
+    const started = Date.now();
+    let waits = 0;
+    const release = updateRuntime.claimGlobalUpdate(root, () => { waits++; });
+    release();
+    assert.ok(Date.now() - started >= 500, "plain self-update waits for the competing updater to release its reservation");
+    assert.equal(waits, 1, "contention reports its wait once, not once per poll");
+    await waitForExit(holder);
+    assert.equal(holder.exitCode, 0);
+    updateRuntime.claimGlobalUpdate(root, () => { waits++; })();
+    assert.equal(waits, 1, "an uncontended reservation reports no wait");
+  } finally {
+    if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A renewing holder's reservation remains exclusive past the initial wait budget.
+{
+  const root = mkdtempSync(join(tmpdir(), "cotal-update-global-renew-"));
+  const ready = join(root, "holder-ready");
+  const holder = spawn(process.execPath, [...process.execArgv, import.meta.filename], {
+    env: { ...process.env, COTAL_UPDATE_GLOBAL_LOCK_HELPER: root, COTAL_UPDATE_GLOBAL_LOCK_READY: ready,
+      COTAL_UPDATE_GLOBAL_LOCK_RELEASE: join(root, "release"), COTAL_UPDATE_GLOBAL_LOCK_TIMED: "renew" },
+    stdio: "ignore",
+  });
+  try {
+    await waitFor(() => existsSync(ready), "the renewing updater");
+    const lock = join(root, ".cotal-update.lock");
+    const before = statSync(lock).mtimeMs;
+    await waitFor(() => statSync(lock).mtimeMs > before, "the holder's reservation renewal");
+    const started = Date.now();
+    let waits = 0;
+    claimGlobalNpmUpdateLock(root, { waitMs: 2_000, renew: true, onWait: () => { waits++; } })();
+    assert.ok(Date.now() - started > 2_000, "the waiter outlasts its initial budget");
+    assert.equal(waits, 1, "renewal does not repeat the wait notice");
+    await waitForExit(holder);
+    assert.equal(holder.exitCode, 0);
   } finally {
     if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
     rmSync(root, { recursive: true, force: true });
@@ -121,6 +186,44 @@ if (globalHelperRoot) {
   }
 }
 
+// The finished npm leader does not prove its seed prefix is idle while a descendant survives.
+if (process.platform === "linux") {
+  const path = extensionNpmMutationPath();
+  mkdirSync(dirname(path), { recursive: true });
+  const ready = join(dirname(path), "seed-descendant.pid");
+  const mutation = beginExtensionNpmMutation(false, true);
+  const leader = spawn(process.execPath, ["-e", `
+    const { spawn } = require('node:child_process');
+    spawn(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)', process.argv[1]], {stdio: 'ignore'});
+    setInterval(() => {}, 1000);
+  `, ready], { detached: true, stdio: "ignore" });
+  try {
+    assert.ok(leader.pid);
+    mutation.markLive(leader.pid);
+    await waitFor(() => existsSync(ready) && readFileSync(ready, "utf8").length > 0, "a seed npm descendant");
+    leader.kill("SIGKILL");
+    await waitForExit(leader);
+    assert.throws(() => mutation.complete(null, "SIGKILL", "interrupted"), /running process group/);
+    assert.throws(() => claimExtensionMutationLock(), /running process group/);
+    process.kill(Number(readFileSync(ready, "utf8")), "SIGTERM");
+    let release: (() => void) | undefined;
+    await waitFor(() => {
+      try { release = claimExtensionMutationLock(); return true; }
+      catch (error) { if (!/running process group/.test(String(error))) throw error; return false; }
+    }, "the seed npm process group to finish");
+    release?.();
+    assert.equal(existsSync(path), false, "a finished seed group needs no manual marker cleanup");
+  } finally {
+    if (leader.pid && existsSync(path)) {
+      try { process.kill(-leader.pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    await waitForExit(leader);
+    if (existsSync(path)) mutation.clear();
+    rmSync(ready, { force: true });
+  }
+}
+
 // Killing the old update parent cannot orphan either the global npm install or the verified
 // reconcile child behind a stale parent-owned lock. The root-scoped child record is authoritative.
 if (process.platform !== "win32") {
@@ -135,6 +238,7 @@ if (process.platform !== "win32") {
         COTAL_UPDATE_GLOBAL_CHILD_OPERATION: operation,
         COTAL_UPDATE_GLOBAL_CHILD_READY: ready,
         COTAL_UPDATE_GLOBAL_CHILD_RELEASE: releaseFile,
+        COTAL_CHILD_TIMED: "1",
       },
       stdio: "ignore",
     });
@@ -149,10 +253,16 @@ if (process.platform !== "win32") {
         () => claimGlobalNpmUpdateLock(root),
         new RegExp(`global ${operation} is still running`),
       );
-      writeFileSync(releaseFile, "release");
-      await waitFor(() => !pidAlive(childPid!), `${operation} child exit`);
-      const release = claimGlobalNpmUpdateLock(root);
+      const before = readFileSync(join(root, ".cotal-update-child"), "utf8");
+      const started = Date.now();
+      assert.throws(() => claimGlobalNpmUpdateLock(root, { waitMs: 100 }), /is still running/);
+      assert.ok(Date.now() - started >= 90, "a bounded wait expires without allowing overlap");
+      assert.equal(readFileSync(join(root, ".cotal-update-child"), "utf8"), before, "timeout preserves child evidence");
+      const { updateRuntime } = await import("../src/commands/update.js");
+      const release = updateRuntime.claimGlobalUpdate(root);
+      assert.ok(Date.now() - started >= 500, "self-update waits for the identified orphan child");
       release();
+      assert.equal(existsSync(join(root, ".cotal-update-child")), false);
     } finally {
       if (holder.exitCode === null && holder.signalCode === null) holder.kill("SIGKILL");
       if (childPid && pidAlive(childPid)) {
@@ -162,6 +272,24 @@ if (process.platform !== "win32") {
       rmSync(root, { recursive: true, force: true });
     }
   }
+}
+
+// A wait budget does not turn missing child identity or ambiguous completion into permission.
+{
+  const root = mkdtempSync(join(tmpdir(), "cotal-update-global-unresolved-"));
+  try {
+    const mutation = beginGlobalUpdateChild(root, "install");
+    const path = join(root, ".cotal-update-child");
+    const pending = readFileSync(path, "utf8");
+    assert.throws(() => claimGlobalNpmUpdateLock(root, { waitMs: 100 }), /is starting/);
+    assert.equal(readFileSync(path, "utf8"), pending);
+    mutation.markAmbiguous("descendant completion is unproved");
+    const ambiguous = readFileSync(path, "utf8");
+    assert.throws(() => claimGlobalNpmUpdateLock(root, { waitMs: 100 }), /ended ambiguously/);
+    assert.equal(readFileSync(path, "utf8"), ambiguous);
+    mutation.clear();
+    claimGlobalNpmUpdateLock(root)();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 // Marker bytes are a fail-closed boundary. Bad PID/start/nonce types are never interpreted as dead
@@ -247,6 +375,8 @@ if (process.platform !== "win32") {
   const fixture = join(root, "fixture");
   const fakeBin = join(root, "bin");
   const counter = join(root, "npm-count");
+  const probes = join(root, "npm-probes");
+  const unexpected = join(root, "npm-unexpected");
   const ready = join(root, "npm-ready");
   const releaseNpm = join(root, "npm-release");
   const secondStarted = join(root, "npm-second-started");
@@ -267,9 +397,26 @@ if (process.platform !== "win32") {
     const fakeNpm = join(fakeBin, "npm");
     writeFileSync(fakeNpm, `#!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const count = existsSync(process.env.FAKE_NPM_COUNT) ? Number(readFileSync(process.env.FAKE_NPM_COUNT, "utf8")) + 1 : 1;
-writeFileSync(process.env.FAKE_NPM_COUNT, String(count));
-if (count > 1) {
+const bump = (file) => {
+  const next = existsSync(file) ? Number(readFileSync(file, "utf8")) + 1 : 1;
+  writeFileSync(file, String(next));
+  return next;
+};
+const args = process.argv.slice(2);
+const [verb] = args;
+const probe = ["config", "get", "globalconfig", "--cache"];
+if (args.length === 9 && probe.every((word, i) => args[i] === word) &&
+    args.slice(5).join(" ") === "--json=false --logs-max=0 --timing=false --update-notifier=false") {
+  bump(process.env.FAKE_NPM_PROBES);
+  console.log(process.env.FAKE_NPM_GLOBALCONFIG);
+  process.exit(0);
+}
+if (verb !== "install" && verb !== "remove") {
+  writeFileSync(process.env.FAKE_NPM_UNEXPECTED, JSON.stringify(args));
+  console.error("fake npm: unexpected call " + args.join(" "));
+  process.exit(2);
+}
+if (bump(process.env.FAKE_NPM_COUNT) > 1) {
   writeFileSync(process.env.FAKE_NPM_SECOND, String(process.pid));
   process.exit(1);
 }
@@ -282,16 +429,21 @@ const timer = setInterval(() => {
 }, 20);
 `);
     chmodSync(fakeNpm, 0o755);
+    mkdirSync(join(root, "npm-global"));
+    writeFileSync(join(root, "npm-global", "npmrc"), "");
 
     process.env.XDG_CONFIG_HOME = xdg;
     releasePass = claimExtensionUpdatePass();
     const cli = join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts");
     const env = {
-      ...process.env,
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "npm_config_globalconfig")),
       COTAL_SKIP_CONNECTOR_SEED: "1",
       [EXT_UPDATE_PARENT_ENV]: String(process.pid),
       PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}`,
       FAKE_NPM_COUNT: counter,
+      FAKE_NPM_PROBES: probes,
+      FAKE_NPM_UNEXPECTED: unexpected,
+      FAKE_NPM_GLOBALCONFIG: join(root, "npm-global", "npmrc"),
       FAKE_NPM_READY: ready,
       FAKE_NPM_RELEASE: releaseNpm,
       FAKE_NPM_SECOND: secondStarted,
@@ -301,9 +453,14 @@ const timer = setInterval(() => {
       [...process.execArgv, cli, "ext", "__update-add", pkg, fixture],
       { env, stdio: "ignore" },
     );
-    await waitFor(() => existsSync(ready), "the first npm child");
+    await waitFor(() => existsSync(ready), "the first npm child", 60_000);
     npmPid = Number(readFileSync(ready, "utf8"));
     assert.ok(pidAlive(npmPid), "the fake npm mutator is live");
+    assert.equal(readFileSync(counter, "utf8"), "1", "the parked npm is the first mutating call");
+    assert.equal(readFileSync(probes, "utf8"), "1", "one read-only globalconfig probe precedes the install");
+    const journal = (): { phase: string; pid?: number } => JSON.parse(readFileSync(extensionNpmMutationPath(), "utf8"));
+    await waitFor(() => journal().phase !== "pending", "the wrapper to publish its npm child");
+    assert.deepEqual([journal().phase, journal().pid], ["live", npmPid], "the install is journaled live before the wrapper dies");
 
     wrapper.kill("SIGKILL");
     await waitForExit(wrapper);
@@ -312,10 +469,14 @@ const timer = setInterval(() => {
     const second = spawnSync(
       process.execPath,
       [...process.execArgv, cli, "ext", "__update-add", pkg, fixture],
-      { env, encoding: "utf8", timeout: 5_000 },
+      { env, encoding: "utf8", timeout: 60_000 },
     );
     assert.equal(second.status, 1, second.stderr);
+    assert.ok(second.stderr.includes(`extension npm mutation is still running (pid ${npmPid})`), `the replay refuses on the orphan's live journal: ${second.stderr}`);
     assert.equal(existsSync(secondStarted), false, "the next replay must stop before spawning npm");
+    assert.equal(readFileSync(counter, "utf8"), "1", "the replay starts no mutating npm");
+    assert.equal(readFileSync(probes, "utf8"), "1", "the replay refuses before probing npm");
+    assert.equal(existsSync(unexpected), false, "no unexpected npm call ran");
 
     releasePass();
     releasePass = undefined;
@@ -340,6 +501,14 @@ const timer = setInterval(() => {
     if (priorXdg === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = priorXdg;
   }
+}
+
+if (process.platform !== "win32") {
+  const live = spawnSync(process.execPath, [join(import.meta.dirname, "../../../bin/smoke/update-registry-arrival.smoke.mjs"), "orphan"], {
+    encoding: "utf8", timeout: 90_000,
+  });
+  assert.equal(live.status, 0, `${live.stdout}\n${live.stderr}`);
+  assert.match(live.stdout, /"selected":"99\.0\.0"/);
 }
 
 console.log("update-concurrency.smoke: all assertions passed");

@@ -1,15 +1,23 @@
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { type CompletionResult, type FlagSpec, type FlagValues, type ParsedArgs } from "@cotal-ai/core";
 import {
   authDir,
+  brokerUrlKey,
   checkDiscoveryDocument,
   clearCurrent,
   discoveryDocumentUrl,
+  findPreparedSpace,
   getCurrent,
   keepsRegistration,
+  isMeshRegistryError,
+  meshFile,
+  meshesDir,
+  migrateProjectTrust,
   loadMeshes,
-  pinnedFetch,
+  pinnedRegistrationFetch,
   PinnedFetchRefused,
+  recordMesh,
   removeMeshes,
   renderReport,
   type MeshEntry,
@@ -17,6 +25,7 @@ import {
 import { c, stderrLine } from "../ui.js";
 import { pruneStaleMeshes } from "../lib/meshes.js";
 import { completingFlagValue } from "../lib/completion.js";
+import { shellWord } from "../lib/endpoint-errors.js";
 import { liveMeshOwner } from "./clean.js";
 import { readStackJournal } from "../lib/stack-journal.js";
 import {
@@ -25,6 +34,7 @@ import {
   checkEnforcement,
   checkEnforcementAt,
   checkMode,
+  checkOpenSpace,
   checkRoot,
   checkServer,
   checkSpaceName,
@@ -42,7 +52,7 @@ import {
   type UserBundle,
 } from "./meshes-add.js";
 import { addWizard, canPrompt, clackIO } from "./meshes-wizard.js";
-import { handAddedRegistration } from "./space-registration.js";
+import { handAddedRegistration, validateRootFlag } from "./space-registration.js";
 
 /**
  * `cotal meshes` — the registry of meshes this machine can reach, and the two verbs that maintain
@@ -100,6 +110,7 @@ export async function meshes(args: ParsedArgs): Promise<void> {
 async function listMeshes(json: boolean): Promise<void> {
   const sweep = await pruneStaleMeshes();
   const all = loadMeshes();
+  migrateProjectTrust();
   if (all.length === 0) {
     // Zero meshes under --json is zero lines, not a prose line a JSONL reader would choke on.
     if (!json) console.log(c.dim("no meshes registered - `cotal up` starts one here, `cotal meshes add <space> --server <url>` registers one running elsewhere"));
@@ -176,6 +187,7 @@ async function addMesh(positionals: string[], v: Values): Promise<void> {
     process.exit(1);
   }
   if (space !== undefined) take(checkSpaceName(space));
+  validateRootFlag(v.root);
   // THE USER ARM — its own path because everything about it inverts the static flow: the server
   // comes from the supplied bundle rather than --server, trust composes against a pinned exchange
   // rather than on-disk material, and the enforcement PASS is the broker's refusal.
@@ -224,7 +236,10 @@ async function addMesh(positionals: string[], v: Values): Promise<void> {
   // A prepared space, or one this machine started or a catalog lists, is refused here as `space add`
   // refuses it: replacing that registration leaves its running stack with nothing to stop it by.
   const existing = handAddedRegistration(space, Boolean(v.force), { space });
-  if (existing && !v.force) {
+  const checking = !v.force && existing?.unchecked === true && brokerUrlKey(existing.server) === brokerUrlKey(server) &&
+    existing.root === root && existing.mode === mode && (existing.tlsRequired === true) === tlsRequired &&
+    (existing.unencryptedOverlay === true) === Boolean(dial.residual);
+  if (existing && !v.force && !checking) {
     stderrLine("✗ ", `"${space}" is already registered at ${existing.server} (${existing.root}) - \`cotal meshes rm ${space}\` first, or --force to replace it`, c.red);
     process.exit(1);
   }
@@ -239,18 +254,20 @@ async function addMesh(positionals: string[], v: Values): Promise<void> {
     const verified = await verifyTarget(candidateTarget(space, server, root, mode, auth, tlsRequired));
     if (!verified.ok) {
       console.error(c.red(verified.message));
-      console.error(c.dim("nothing was registered - fix the above, or `--force` to record it without verifying (e.g. the mesh is down right now)"));
+      console.error(c.dim(checking ? "the unchecked registration was kept" : "nothing was registered - fix the above, or `--force` to record it without verifying (e.g. the mesh is down right now)"));
       process.exit(1);
     }
+    if (mode === "open") take(await checkOpenSpace(server, space, tlsRequired));
   }
 
-  const result = writeRecord({ space, server, root, mode, origin: "manual", ...(tlsRequired ? { tlsRequired: true } : {}), ...(dial.residual ? { unencryptedOverlay: true } : {}), ts: new Date().toISOString() });
+  if (checking) {
+    recordMesh({ ...existing, unchecked: undefined });
+    console.log(c.green(`✓ verified "${space}"`), c.dim(`${server}  ${mode}  ${root}`));
+    return;
+  }
+  const result = writeRecord({ space, server, root, mode, origin: "manual", ...(tlsRequired ? { tlsRequired: true } : {}), ...(dial.residual ? { unencryptedOverlay: true } : {}), ...(v.force ? { unchecked: true } : {}), ts: new Date().toISOString() });
   console.log(
     c.green(`✓ registered "${space}"`),
-    // "recorded without verifying" describes THIS registration, not a durable property of the
-    // record: verification is point-in-time — a verified record loses it the moment a port is
-    // reused — so it is reported as what just happened rather than persisted as a stored claim
-    // that would quietly decay into a false one.
     c.dim(`${server}  ${mode}  ${root}${v.force ? "  (recorded without verifying)" : ""}`),
   );
   if (result.adoptedCurrent) {
@@ -325,9 +342,7 @@ async function addUserMesh(spaceArg: string | undefined, v: Values): Promise<voi
       process.exit(1);
     }
     try {
-      // The policy refresh re-fetches this document through `pinnedFetch`, so registration must
-      // judge it by the same redirect and timeout rule.
-      const res = await pinnedFetch(disco.toString(), `--from ${disco}`);
+      const res = await pinnedRegistrationFetch(disco.toString(), `--from ${disco}`);
       if (!res.ok) {
         stderrLine("✗ ", `${disco} answered ${res.status} - no discovery document there`, c.red);
         process.exit(1);
@@ -391,7 +406,7 @@ async function addUserMesh(spaceArg: string | undefined, v: Values): Promise<voi
   // design (preflightTarget refuses user targets outright for exactly that reason). Both run even
   // under --force: unlike a static mesh, there is no "register it while it is down" story here —
   // an unverifiable pin set is not a record worth writing.
-  take(await verifyUserExchange(bundle.userAuth.endpoints.url, userExchangeIssuer(bundle.space)));
+  take(await verifyUserExchange(bundle.userAuth.endpoints.url, userExchangeIssuer(bundle.space), "registration"));
   take(await checkEnforcementAt("user", server, space, root, v.server === undefined ? "the bundle's server" : "--server"));
 
   const result = persistRemoteUserEntry(space, server, root, bundle, tlsRequired, Boolean(dial.residual));
@@ -419,13 +434,27 @@ async function rmMeshes(names: string[], v: Values): Promise<void> {
     console.error(c.red("usage: cotal meshes rm <space> [<space> …]"));
     process.exit(1);
   }
-  const byName = new Map(loadMeshes().map((m) => [m.space, m]));
+  let entries: MeshEntry[];
+  try { entries = loadMeshes(); }
+  catch (error) {
+    if (!isMeshRegistryError(error) || error.refusal === "PERMISSION_DENIED") throw error;
+    const own = names.find((name) => error.file === meshFile(name)
+      || !/^space\.[0-9a-f]+$/.test(encodeURIComponent(name)) && error.file === join(meshesDir(), `${encodeURIComponent(name)}.json`));
+    if (!own) throw error;
+    stderrLine("✗ ", `the registration for "${own}" cannot be read - run \`cotal space forget ${own}\` to remove its local records after its stack is stopped; --force does not skip that check`, c.red);
+    process.exit(1);
+  }
+  const byName = new Map(entries.map((m) => [m.space, m]));
   const removed: MeshEntry[] = [];
   let failed = false;
-  for (const space of names) {
+  for (const space of new Set(names)) {
     const m = byName.get(space);
     if (!m) {
-      stderrLine("✗ ", `no mesh named "${space}" is registered - see \`cotal meshes\``, c.red);
+      const prepared = findPreparedSpace(space);
+      const forget = `cotal space forget ${space.startsWith("-") ? "-- " : ""}${shellWord(space)}`;
+      stderrLine("✗ ", prepared
+        ? `${JSON.stringify(space)} is a prepared space, not a registered mesh. Remove its local record with \`${forget}\``
+        : `no mesh named "${space}" is registered - see \`cotal meshes\``, c.red);
       failed = true;
       continue;
     }
@@ -463,7 +492,6 @@ async function rmMeshes(names: string[], v: Values): Promise<void> {
       failed = true;
       continue;
     }
-    byName.delete(space);
     removed.push(m);
   }
   if (removed.length > 0) {

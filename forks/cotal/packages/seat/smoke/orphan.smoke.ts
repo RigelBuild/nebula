@@ -33,9 +33,14 @@
  * Run: `pnpm smoke:seat-orphan`
  */
 import { spawn, spawnSync } from "node:child_process";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { createServer } from "node:net";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+=======
+import { createConnection, createServer } from "node:net";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as seat from "../src/index.js";
@@ -414,8 +419,15 @@ setInterval(() => {}, 1000);
         return { ok: false, why: `listen ${bound}` };
       }
       const exact = existsSync(full);
+      // A client must reach the socket by the same full path: that is what every reader of a seat
+      // record does with its `socket` field.
+      const connected = exact && await new Promise<boolean>((resolve) => {
+        const client = createConnection(full);
+        client.once("connect", () => { client.destroy(); resolve(true); });
+        client.once("error", () => resolve(false));
+      });
       srv.close();
-      return { ok: exact, why: exact ? "exact path created" : "bound, but the exact path is absent: truncated" };
+      return { ok: connected, why: !exact ? "bound, but the exact path is absent: truncated" : connected ? "exact path created and a client connected" : "exact path created, but a client could not connect" };
     };
     const atLimit = typeof MAX === "number" ? await bindsExactly(MAX) : { ok: false, why: "no MAX" };
     const pastLimit = typeof MAX === "number" ? await bindsExactly(MAX + 1) : { ok: false, why: "no MAX" };

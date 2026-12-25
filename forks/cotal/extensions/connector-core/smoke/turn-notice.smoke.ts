@@ -7,12 +7,13 @@
  * seat is offline is a notice the seat really missed. The suite counts the seats' `turn-pending`
  * pulls at the manager it runs.
  *
- *   1. Idle seats pull nothing and open no connection.
+ *   1. Idle seats pull nothing, including when they reconnect.
  *   2. An accepted turn surfaces within 2 s, at the addressed seat only.
  *   3. Queued turns surface one at a time as each yield settles, with no wait.
  *   4. A turn its deadline ends leaves the seat it was shown to.
  *   5. A turn accepted while the seat is offline surfaces after it reconnects.
  *   6. The broker keeps each seat to its own notices: another seat may neither read nor forge them.
+ *   7. Rebinding recovers a deferred pull even if its turn never surfaced.
  *
  * Throughout, each seat's own credential also counts its notices on the broker: they repeat only
  * while a turn waits unpulled, stop once it is pulled or ends, and never reach the other seat.
@@ -91,12 +92,20 @@ writeFileSync(seatScript, [
   "const agent = new MeshAgent(configFromEnv(process.env), process.env);",
   "const out = (o) => process.stdout.write(JSON.stringify({ ...o, at: Date.now() }) + '\\n');",
   "process.on('SIGTERM', () => { agent.stop().finally(() => process.exit(0)); });",
+  "process.on('message', (message) => { if (message === 'reconnect') void agent.reconnect(); });",
+  "agent.on('connection', ({ connected }) => out({ bound: connected }));",
   "await agent.start();",
   "await agent.whenConnected();",
   "out({ armed: true });",
   "const held = new Set();",
+  "let retryArmed = false;",
   // The host's side of the relay, as an adapter runs it: peek, inject, commit, then yield.
   "setInterval(() => {",
+  "  if (agent.turnRetryTimer !== undefined) retryArmed = true;",
+  "  else if (retryArmed) {",
+  "    retryArmed = false;",
+  "    if (!agent.connected && agent.activeTurns.size === 0) out({ retrySpentOffline: true });",
+  "  }",
   "  for (const id of held) if (!agent.activeTurns.has(id)) { held.delete(id); out({ gone: id }); }",
   "  const p = agent.peekPendingTurns();",
   "  if (!p) return;",
@@ -109,9 +118,9 @@ writeFileSync(seatScript, [
   "}, 20);",
 ].join("\n"));
 
-type SeatEvent = { at: number; armed?: boolean; surfaced?: string; hold?: boolean; yielded?: string; ok?: boolean; gone?: string };
+type SeatEvent = { at: number; armed?: boolean; surfaced?: string; hold?: boolean; yielded?: string; ok?: boolean; gone?: string; bound?: boolean; retrySpentOffline?: boolean };
 const events = new Map<string, SeatEvent[]>();
-const procs: ChildProcess[] = [];
+const procs = new Map<string, ChildProcess>();
 const seatCon: Connector = {
   kind: "connector", name: "turn-seat", requires: ["node"],
   buildLaunch: (o: LaunchOpts): LaunchSpec => ({
@@ -128,13 +137,16 @@ const seatCon: Connector = {
 };
 registry.register(seatCon);
 // The pty runtime would own a terminal; these seats only need stdout, so a pipe runtime spawns them.
+// It declares that it streams no terminal: the spawn goal's terminal carries that flag, and an
+// undefined one is not JSON the goal can commit.
 registry.register({
   kind: "runtime", name: "pipe", available: () => true,
   create: () => ({
     kind: "pipe",
+    streamsTerminal: false,
     spawn(name: string, spec: LaunchSpec, cwd: string) {
-      const child = spawnProcess(spec.command, spec.args, { cwd, env: spec.env, stdio: ["ignore", "pipe", "pipe"] });
-      procs.push(child);
+      const child = spawnProcess(spec.command, spec.args, { cwd, env: spec.env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+      procs.set(name, child);
       teardownOnSignal(child);
       const list: SeatEvent[] = [];
       events.set(name, list);
@@ -169,6 +181,12 @@ const until = async (pred: () => boolean, ms: number): Promise<boolean> => {
 };
 const eventOf = (seat: string, key: keyof SeatEvent, goalId?: string) =>
   (events.get(seat) ?? []).find((e) => e[key] !== undefined && (goalId === undefined || e[key] === goalId));
+const reboundAfter = (seat: string, at: number) => until(() => (events.get(seat) ?? []).some(e => e.bound && e.at >= at), 15_000);
+const reconnectSeat = (seat: string): void => {
+  procs.get(seat)!.send("reconnect", (error) => {
+    if (error) console.log(`    ${seat} did not receive the fixture reconnect request`);
+  });
+};
 
 let manager: Manager | undefined;
 let delivery: Awaited<ReturnType<typeof bootDeliveryDaemon>> | undefined;
@@ -208,7 +226,7 @@ try {
       ...(args !== undefined ? { args } : {}),
       ...(opts.target ? { target: { mode: "owner" as const, owner: DEV_OWNER, actor: opts.target.actor, lifecycleUid: opts.target.lifecycleUid } } : {}),
     }, { deadlineMs: 15_000, currentEpoch: async () => 0 }).then((r) => r.reply, asValue);
-  const actx = (manager as unknown as { goalWriter: { ctx: Parameters<typeof readGoalResult>[0] } }).goalWriter.ctx;
+  const actx = (manager as unknown as { goalWriterComponent: { goalWriter: { ctx: Parameters<typeof readGoalResult>[0] }; } }).goalWriterComponent.goalWriter.ctx;
   const resultOf = async (goalId: string, ms: number) => {
     const end = Date.now() + ms;
     for (;;) {
@@ -219,12 +237,14 @@ try {
   };
 
   console.log("0. the manager spawns two seats; each is a real MeshAgent on its minted credential");
+  const spawns: Record<string, unknown> = {};
   for (const name of ["seata", "seatb"]) {
     const goal = `spawn-${name}`.padEnd(43, "s");
     const r = await call("spawn", { name, agent: "turn-seat", cwd: repoRoot, events: false }, { id: goal });
     const fact = await resultOf(goal, 60_000);
-    if ((r as { ok?: boolean }).ok !== true || fact?.state !== "succeeded") console.log(`    spawn ${name}: ${JSON.stringify({ r, fact }).slice(0, 600)}`);
+    if ((r as { ok?: boolean }).ok !== true || fact?.state !== "succeeded") spawns[name] = { r, fact };
   }
+  check("both spawn goals committed succeeded", Object.keys(spawns).length === 0, spawns);
   const armed = await until(() => eventOf("seata", "armed") !== undefined && eventOf("seatb", "armed") !== undefined, 30_000);
   check("both seats started and armed their turn relay", armed, Object.fromEntries(events));
   const seatA = M.agents.get("seata")!, seatB = M.agents.get("seatb")!;
@@ -254,6 +274,11 @@ try {
   console.log(`    after arming ${JSON.stringify(idle0)}, after 20 s idle ${JSON.stringify(idle1)}`);
   check("each seat pulled once when it armed", idle0.a === 1 && idle0.b === 1, idle0);
   check("over 20 s idle neither seat pulled, and no connection was opened", idle1.a === idle0.a && idle1.b === idle0.b && idle1.hop === idle0.hop && idle1.broker === idle0.broker, { idle0, idle1 });
+  const reconnectAt = Date.now();
+  reconnectSeat("seatb");
+  const idleRebound = await reboundAfter("seatb", reconnectAt);
+  await wait(1_000);
+  check("the idle seat rebinds without pulling again", idleRebound && pulls.get(seatB.id) === idle1.b, { idleRebound, before: idle1.b, after: pulls.get(seatB.id) });
 
   console.log("\n2. an accepted turn surfaces within 2 s, at the addressed seat only");
   const g1 = "n1".padEnd(43, "a");
@@ -331,11 +356,38 @@ try {
   console.log(`    B reading A's notices: ${readOutcome}; broker said: ${denials.join(" | ").slice(0, 400)}`);
   check("seat B's credential is refused a subscription to seat A's notices", /permission/i.test(readOutcome) || denials.some((d) => /subscription/i.test(d)), { readOutcome, denials });
   check("seat B's credential is refused publishing a notice as seat A's manager", denials.some((d) => /publish/i.test(d)), denials);
+
+  console.log("\n7. a pull reply lost across a reconnect does not strand the accepted turn");
+  const g6 = "n6".padEnd(43, "f");
+  const observedPull = M.turnPendingFor;
+  let cutAt = 0;
+  M.turnPendingFor = (c) => {
+    const result = observedPull(c) as { turns?: { goalId: string }[] };
+    if (!cutAt && c.actor === seatA.id && result.turns?.some(row => row.goalId === g6)) {
+      // The real Manager has marked the turn pulled. Cut the private seat hop before its reply
+      // arrives and request a full bind on the same seat process.
+      cutAt = Date.now();
+      cutHop();
+      reconnectSeat("seata");
+    }
+    return result;
+  };
+  const a6 = await turn(g6, seatA, "lost pull reply");
+  const spent = await until(() => (events.get("seata") ?? []).some(e => e.retrySpentOffline && e.at >= cutAt), 45_000);
+  const unsurfaced = eventOf("seata", "surfaced", g6) === undefined;
+  check("the lost reply leaves the turn unsurfaced and the pull retry expires offline",
+    (a6 as { ok?: boolean }).ok === true && cutAt > 0 && spent && unsurfaced, { cut: cutAt > 0, spent, unsurfaced });
+  const restored = Date.now();
+  restoreHop();
+  reconnectSeat("seata");
+  const rebound = await reboundAfter("seata", restored);
+  const recovered = await until(() => eventOf("seata", "yielded", g6)?.ok === true, 8_000);
+  check("the rebound seat recovers the pending turn after its retry expired offline", rebound && recovered, { rebound, recovered });
 } finally {
   for (const nc of probes) await nc.close().catch(() => {});
   await runnerNc?.drain().catch(() => runnerNc?.close());
   await manager?.stop({ withAgents: true }).catch(() => {});
-  for (const p of procs) if (p.exitCode === null && p.signalCode === null) p.kill("SIGKILL");
+  for (const p of procs.values()) if (p.exitCode === null && p.signalCode === null) p.kill("SIGKILL");
   for (const s of hopSockets) s.destroy();
   await new Promise<void>((r) => hop.close(() => r()));
   await writer?.stop().catch(() => {});
@@ -344,7 +396,7 @@ try {
   await broker.stop().catch(() => {});
 }
 
-const EXPECTED_CELLS = 16;
+const EXPECTED_CELLS = 20;
 console.log(`\n${fail === 0 && pass === EXPECTED_CELLS ? "TURN NOTICE SMOKE OK ✅" : "TURN NOTICE SMOKE FAILED"}  (${pass} passed, ${fail} failed)`);
 if (pass + fail !== EXPECTED_CELLS) {
   console.log(`SUITE INCOMPLETE — ran ${pass + fail} of ${EXPECTED_CELLS} cells; a partial run is not a pass`);

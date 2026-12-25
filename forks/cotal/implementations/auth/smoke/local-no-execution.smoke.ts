@@ -7,7 +7,7 @@ import { connect as tcpConnect, type AddressInfo } from "node:net";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateKeyPair, exportJWK, SignJWT, decodeJwt } from "jose";
 import { connect } from "@nats-io/transport-node";
@@ -21,12 +21,13 @@ import { authDir, assertUserAuthInfo, loadManagerInstanceIdentity, recordMesh, r
 import { cotalAuthProvider, deriveOwnerForIdpSubject, grantActor, grantManagedActor, loadAuthServiceInfo,
   loadOwnerSecret, newActorToken, runAuthService, saveIdpSession } from "@cotal-ai/auth";
 import { Manager, type ManagerStatus } from "@cotal-ai/manager";
-import { formatSentinel, killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { formatSentinel, killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
 import { writeStamp } from "../../cli/src/seed/authority.js";
 import { pickFreePort } from "./_free-port.js";
 import { bootDeliveryDaemon } from "../../manager/smoke/_boot-delivery.js";
 import { askManager, type ManagerOp } from "@cotal-ai/workspace/control";
 import { cliControl } from "../../cli/src/lib/control.js";
+privateUserHome();
 
 if (process.argv[2] === "auth-service") {
   const primary = process.argv[3] === "primary";
@@ -198,7 +199,7 @@ try {
     const requests: Array<[string, Record<string, unknown> | undefined, EpVerbTarget?]> = [
       ["spawn", { name: "witness", agent: "local-none-witness" }],
       ["launch", { runId: "owned", name: "witness", spec: { apiVersion: "cotal-launch/v1", space, runId: "owned", agents: [{ name: "witness", agent: "local-none-witness", subscribe: [], allowSubscribe: [], allowPublish: [], hash: "owned" }] } }],
-      ["resolve-cwd", { cwd: root }], ["resolve-agent", { name: "witness" }],
+      ["resolve-cwd", { cwd: root }], ["list-dir", { path: root }], ["list-dir", {}], ["resolve-agent", { name: "witness" }],
       ["run-start", { source: "log(1);" }], ["run-resume", { runId: "owned" }],
       ["run-answer", { runId: "owned", stepKey: "pause", value: "owned" }, { mode: "self" }],
       ["run-answer", { runId: "owned", stepKey: "pause", value: "owned", amend: true }, { mode: "self" }],
@@ -261,7 +262,37 @@ try {
     const inventory: Parameters<Manager["resumePreserved"]>[0] = { version: "cotal-manager-resume/v2", space, createdAt: new Date().toISOString(), agents: [{} as never] };
     const resumed = await manager.resumePreserved(inventory);
     check("public retained workload inventory refuses before recovery", !resumed.ok && /execution: none/.test(resumed.error!));
-    check("native and public denials write no launch files goals admissions or consumers", files() === beforeFiles && await resources() === beforeResources && connectorBuilds === 0 && runtimeResolutions === 0);
+    // The auth service may write an evidence pair when it observes the published spawn request, whatever the
+    // Manager answers. This cell allows no new file or that one pair, and checks the row's top-level keys and
+    // caller identity. It does not check the occurrence or ceiling values.
+    const evidenceDir = join(dir, "parent-evidence");
+    const listed = (listing: string) => new Map(JSON.parse(listing) as Array<[string, string]>);
+    const was = listed(beforeFiles), now = listed(files());
+    const added = [...now.keys()].filter(path => !was.has(path));
+    const removed = [...was.keys()].filter(path => !now.has(path));
+    const changed = [...now.keys()].filter(path => was.has(path) && was.get(path) !== now.get(path));
+    const digestOf = (path: string, family: string) => dirname(path) === evidenceDir ? basename(path).match(new RegExp(`^${family}\\.([0-9a-f]{64})\\.json$`))?.[1] : undefined;
+    const marker = added.find(path => digestOf(path, "spawn-seen")), row = added.find(path => digestOf(path, "spawn"));
+    const pairOnly = added.length === 0 || (added.length === 2 && marker !== undefined && row !== undefined && digestOf(marker, "spawn-seen") === digestOf(row, "spawn"));
+    const pairShape = () => {
+      if (added.length === 0) return true;
+      try {
+        const evidence = JSON.parse(readFileSync(row!, "utf8")) as Record<string, unknown>;
+        const keys = Object.keys(evidence).sort().join(",");
+        return readFileSync(marker!, "utf8") === "1" && (keys === "actor,grantOccurrence,lifecycleUid,owner" || keys === "actor,ceiling,grantOccurrence,lifecycleUid,owner")
+          && evidence.owner === caller.owner && evidence.actor === caller.actor && evidence.lifecycleUid === caller.uid;
+      } catch { return false; }
+    };
+    const resourcesAfter = await resources();
+    const denialsClean = removed.length === 0 && changed.length === 0 && pairOnly && pairShape() && resourcesAfter === beforeResources && connectorBuilds === 0 && runtimeResolutions === 0;
+    check("native and public denials write no launch files, goals, admission messages or consumers, and a refused spawn may leave at most the authority's parent evidence pair", denialsClean);
+    if (!denialsClean) {
+      const shown = (paths: string[]) => JSON.stringify(paths.map(path => path.slice(root.length)));
+      process.stdout.write(`denial cell files added=${shown(added)} removed=${shown(removed)} contentChanged=${shown(changed)}\n`);
+      process.stdout.write(`denial cell evidence pairOnly=${pairOnly} pairShape=${pairOnly ? pairShape() : "unchecked"}\n`);
+      process.stdout.write(`denial cell resources before=${beforeResources} after=${resourcesAfter}\n`);
+      process.stdout.write(`denial cell connectorBuilds=${connectorBuilds} runtimeResolutions=${runtimeResolutions}\n`);
+    }
     let mixedRefused = false;
     try { new Manager({ space, workspaceRoot: root, execution: "none", runtime: "local-none-witness" }); } catch (error) { mixedRefused = error instanceof Error && /no runtime option/.test(error.message); }
     check("NONE plus a valid registered Runtime refuses before resolving it", mixedRefused && runtimeResolutions === 0);
@@ -345,7 +376,9 @@ try {
   check("local primary does not add admin to spawn/run scope", reader.status === 200 && JSON.stringify(readerClaims.act.scope) === JSON.stringify(["spawn", "run"]));
   const perms = permissionsFor("manager-caller", space, { owner, actor: "reader", connId: newIdentity().id, lifecycleUid: readerClaims.act.lifecycleUid },
     { capabilities: ["spawn", "run"], managerInstanceId: local.instanceId, lifecycleUid: readerClaims.act.lifecycleUid }) as { pub: { allow: string[] } };
-  check("shipped policy still grants no ps or slots to spawn/run", !perms.pub.allow.some(row => /\.(ps|slots)\./.test(row)));
+  const psRows = perms.pub.allow.filter(row => /\.ps\./.test(row));
+  check("shipped policy grants spawn/run ps only on the pinned instance and no slots",
+    psRows.length > 0 && psRows.every(row => row.includes(`.inst.manager.${local.instanceId}.ps.`)) && !perms.pub.allow.some(row => /\.slots\./.test(row)));
   stage = "local-refusal";
   const identityPath = join(root, ".cotal", spaceSegment(space), "manager-instance.json");
   renameSync(identityPath, identityPath + ".held");
@@ -382,7 +415,7 @@ try {
   await new Promise<void>(r => idp.close(() => r()));
   check("owned child PID/start/cwd generations exited", children.every(x => { try { const now = identity(x.pid); return now.start !== x.start || now.cwd !== x.cwd; } catch (error) { return ["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? ""); } }));
   check("owned broker and listener ports closed", (await Promise.all([port, issuerPort, exchangePort, ...ports].filter(Boolean).map(gone))).every(Boolean));
-  if (checks.every(x => x.ok)) assert.equal(checks.length, 73, "all named NONE, CLI, selection, scope and cleanup cells ran");
+  if (checks.every(x => x.ok)) assert.equal(checks.length, 75, "all named NONE, CLI, selection, scope and cleanup cells ran");
   if (process.env.FIXTURE_OUT) writeFileSync(join(process.env.FIXTURE_OUT, `local-none-custody.${process.pid}.json`), JSON.stringify({ root, fixture: identity(process.pid), children, ports: [port, issuerPort, exchangePort, ...ports].filter(Boolean), managerClosed, stage, checks }, null, 2) + "\n", { mode: 0o600 });
   if (managerClosed && checks.every(x => x.ok) && existsSync(root)) rmSync(root, { recursive: true });
   const failed = checks.filter(x => !x.ok).length;

@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, fstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { DEFAULT_SERVER, openPrivateAppend, writePrivateRecord } from "@cotal-ai/core";
 import { daemonArgv } from "./self-exec.js";
@@ -9,17 +9,23 @@ import { cotalRoot } from "./paths.js";
 import {
   assertManagerCanSpare, armManagerShutdownIntent, assertRecordIdentity, disarmManagerShutdownIntent,
   canonicalLocalProcessPath, commandIsCotalSupervisor, identityRecord, localProcessPath, parsePid, probeLiveness,
-  readPidfile, readProcessCommand, readProcessRecord, reclaimDeadPreUpgradeRecord,
+  readMeshRegistry, readPidfile, readProcessCommand, readProcessRecord, reclaimDeadPreUpgradeRecord,
   MANAGER_DELIVERY_AWARE_MARKER, MANAGER_LOGFILE, MANAGER_PIDFILE, MANAGER_SHUTDOWN_INTENT, MANAGER_SPARE_CAPABILITY,
   type CommandReader, type LivenessProbe, type LocalProcess, type LocalProcessContext, type ManagerSpareSeats, type ProcessIdentityRecord,
-  type ProcessRecord, type ProcessRecordState,
-  parsePositiveIntegerFlag, verifyIdentityPin, writePidPair,
+  type ProcessRecord, type ProcessRecordState, type SeatCap,
+  parsePositiveIntegerFlag, seatCapText, verifyIdentityPin, writePidPair,
 } from "@cotal-ai/workspace";
 import { c } from "../ui.js";
 import { stopLocalProcess } from "./local-process-stop.js";
 import { listManagerSeatsForSpare, printLegacyManagerSpareUncertainty, printSparedAgents, type SpareSeatRow } from "./teardown-spare.js";
+import { reportKeptStopSeatRecords } from "./held-seat-records.js";
 import { seedBeforeLaunch } from "../seed/launch.js";
 import { lastLoggedLine, type LogStart } from "./private-log.js";
+import { withManagerName } from "./up-manager-name.js";
+import { mappedManagerInstallScope } from "./update-manager-install-linux.js";
+import { readSupervisorEnvironment, supervisorStateIsSeparate } from "./update-manager-state-linux.js";
+import { foreignServiceManagerExclusion } from "./update-manager-service-linux.js";
+import { goneStandaloneDaemon } from "./update-manager-daemon-linux.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -143,22 +149,104 @@ export function managerUp(space: string = folderSpace(), root: string = cotalRoo
  *  A supervisor records its pid under whatever folder it was started from, so no one root's record
  *  can rule it out; the process table can. Replacing this install interrupts a supervisor only when
  *  one of its arguments resolves to this process's own CLI entry. A node binary, a loader, and any
- *  other absolute argument are not that entry. A command that names no resolvable entry still counts:
- *  an unreadable path is not proof of another install. One whose argv names no space serves what its
+ *  other absolute argument are not that entry. A foreign user counts only with a proven same entry.
+ *  On Linux, a validated native mapping can identify a renamed installation. An unresolved entry
+ *  with no installation evidence refuses unless the supervisor's state is separate.
+ *  One whose argv names no space serves what its
  *  environment or folder selects: a service unit sets `COTAL_SPACE` and passes no `--space`, so that
  *  variable names the space it serves, and one it reads for another space is not a manager of this one.
  *  A supervisor whose environment cannot be read or names no space counts, and a process table that
  *  cannot be listed proves nothing. */
-export function supervisorMayServe(space: string): boolean {
-  const ps = spawnSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8" });
-  if (ps.error || ps.status !== 0) return true;
-  const entry = thisCliEntry();
-  return ps.stdout.split("\n").some((line) => {
-    const row = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (!row || !commandIsCotalSupervisor(row[2]!)) return false;
-    if (entry !== undefined && !supervisorLoadedEntry(row[2]!, entry)) return false;
-    const named = /(?:^|\s)--space(?:=|\s+)(\S+)/.exec(row[2]!)?.[1] ?? environmentSpace(Number(row[1]));
-    return named === undefined || named === space;
+export function supervisorMayServe(space: string, installedEntry?: string): boolean {
+  if (process.platform === "win32") return windowsSupervisorMayServe(space, installedEntry);
+  let lines: string[];
+  if (process.platform === "linux") {
+    lines = readdirSync("/proc").filter(name => /^\d+$/.test(name)).flatMap(name => {
+      try {
+        const command = readFileSync(`/proc/${name}/cmdline`, "utf8").replaceAll("\0", " ");
+        if (!commandIsCotalSupervisor(command)) return [];
+        return [`${name} ${supervisorProcessUid(Number(name))} ${command}`];
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ESRCH") return [];
+        throw error;
+      }
+    });
+  } else {
+    const ps = spawnSync("ps", ["-A", "-ww", "-o", "pid=,uid=,args="], { encoding: "utf8", windowsHide: true });
+    if (ps.error || ps.status !== 0) throw new Error("local Manager continuity cannot be established: the process table could not be listed; restore process inspection before retrying");
+    lines = ps.stdout.split("\n");
+  }
+  const entry = installedEntry === undefined ? thisCliEntry() : realpathSync(installedEntry);
+  return lines.some((line) => {
+    const row = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!row || !commandIsCotalSupervisor(row[3]!)) return false;
+    const pid = Number(row[1]), uid = Number(row[2]), command = row[3]!;
+    const named = /(?:^|\s)--space(?:=|\s+)(\S+)/.exec(command)?.[1];
+    if (named !== undefined && named !== space) return false;
+    let argv: string | string[] = command;
+    const pin = process.platform === "linux" ? identityRecord(pid) : undefined;
+    if (process.platform === "linux") {
+      // ps flattens argv, so a path containing spaces must come from the kernel's boundaries.
+      try { argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean); }
+      catch { argv = []; }
+    }
+    const scope = supervisorInstallScope(pid, uid, argv, entry);
+    if (scope === "foreign") return false;
+    const selected = named ?? environmentSpace(pid);
+    if (selected !== undefined && selected !== space) return false;
+    if (scope === "unknown" && pin && entry && Array.isArray(argv)) {
+      const mapped = mappedManagerInstallScope(pin, argv, entry);
+      if (mapped !== "unknown") return mapped === "local";
+      try {
+        const registry = readMeshRegistry();
+        const cwd = readlinkSync(`/proc/${pid}/cwd`);
+        const env = readSupervisorEnvironment(pid);
+        if (!registry.unusable.length && supervisorStateIsSeparate(pin, uid, argv, cwd, env, entry, registry.entries.map(row => row.root))) return false;
+        if (!registry.unusable.length && argv.includes("__service-manager") &&
+          foreignServiceManagerExclusion(pin, uid, argv, cwd, env, entry, registry.entries).kind === "excluded") return false;
+        if (!registry.unusable.length && goneStandaloneDaemon(pin, uid, argv, cwd, env, entry).kind === "admit") return false;
+      } catch { /* An incomplete read leaves custody unresolved. */ }
+    }
+    if (scope === "unknown") throw new Error(`local Manager continuity cannot be established: supervise pid ${pid}, user ${uid} has no proven CLI entry for this installation; inspect this process, then stop it through its original host or run \`kill -TERM ${pid}\` as user ${uid} before retrying; no Manager instance was guessed`);
+    return true;
+  });
+}
+
+function windowsSupervisorMayServe(space: string, installedEntry?: string): boolean {
+  const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; " +
+    "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process -Property ProcessId,Name,CommandLine | Select-Object ProcessId,Name,CommandLine)";
+  // Windows PowerShell starts slowly on a busy computer, and an update usually runs on one, so the limit leaves
+  // room for that. The listing itself takes a fraction of a second on an idle computer.
+  const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    encoding: "utf8", timeout: 60_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true,
+  });
+  const inspect = 'Check Windows process inspection with `powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process"`.';
+  const failed = () => new Error(`local Manager continuity cannot be established: Windows process inspection could not list the process table. ${inspect}`);
+  if (result.error || result.status !== 0) throw failed();
+  let rows: { ProcessId: number; Name: string; CommandLine: string | null }[];
+  try { rows = JSON.parse(result.stdout); } catch { throw failed(); }
+  if (!Array.isArray(rows) || !rows.some(row => row?.ProcessId === process.pid && row.CommandLine)) throw failed();
+  const entry = installedEntry === undefined ? thisCliEntry() : realpathSync(installedEntry);
+  return rows.some(row => {
+    const { ProcessId: pid, Name: name, CommandLine: command } = row;
+    if (pid === process.pid) return false;
+    if (typeof command !== "string" || !command) {
+      if (["node.exe", "cotal.exe", basename(process.execPath).toLowerCase()].includes(name.toLowerCase()))
+        throw new Error(`local Manager continuity cannot be established: Windows process ${pid} has no readable command line. ${inspect}`);
+      return false;
+    }
+    const argv = [...command.matchAll(/"([^"]*)"|([^\s"]+)/g)].map(match => match[1] ?? match[2]!);
+    const subcommand = argv.findIndex(word => commandIsCotalSupervisor(word));
+    if (subcommand < 1) return false;
+    const named = argv.slice(subcommand + 1).flatMap((word, index) => word === "--space" ? [argv[subcommand + index + 2]] :
+      word.startsWith("--space=") ? [word.slice("--space=".length)] : []);
+    if (named.length > 0 && named.every(value => value && value !== space)) return false;
+    const scope = supervisorInstallScope(pid, 0, argv.slice(0, subcommand), entry);
+    if (scope === "foreign") return false;
+    if (scope === "unknown") throw new Error(`local Manager continuity cannot be established: Windows process ${pid} has no proven CLI entry. Inspect it and stop it through its original host before retrying.`);
+    return true;
   });
 }
 
@@ -172,11 +260,11 @@ function thisCliEntry(): string | undefined {
   }
 }
 
-/** Whether `command` loaded `entry`. The match is the argument that resolves to that file. A node
- *  binary, a loader, and a relative entry are not another install. Custody stays unless an argument
- *  resolves to a different install's CLI entry, so an identity that cannot be established still counts. */
-function supervisorLoadedEntry(command: string, entry: string): boolean {
-  for (const word of command.trim().split(/\s+/)) {
+/** Attribute a supervisor using its absolute entry, numeric owner and mount namespace.
+ * A different namespace alone cannot exclude a bind-mounted installation. */
+export function supervisorInstallScope(pid: number, uid: number, command: string | readonly string[], entry: string | undefined): "local" | "foreign" | "unknown" {
+  let other = false;
+  for (const word of typeof command === "string" ? command.trim().split(/\s+/) : command) {
     if (!isAbsolute(word)) continue;
     let resolved: string;
     try {
@@ -184,15 +272,30 @@ function supervisorLoadedEntry(command: string, entry: string): boolean {
     } catch {
       continue;
     }
-    if (resolved === entry) return true;
-    if (isCliEntry(resolved)) return false;
+    if (resolved === entry) return "local";
+    if (isCliEntry(resolved)) other = true;
   }
-  return true;
+  // A sudo supervisor can load this user's installation. UID alone cannot exclude that case.
+  if (process.getuid && uid !== process.getuid()) return "foreign";
+  if (other) return "foreign";
+  if (process.platform === "linux") {
+    try {
+      if (readlinkSync(`/proc/${pid}/ns/mnt`) !== readlinkSync("/proc/self/ns/mnt")) return "foreign";
+    } catch { /* An unreadable namespace is not proof of another installation. */ }
+  }
+  return "unknown";
+}
+
+/** The kernel-reported effective UID, unlike proc directory ownership which changes with dumpability. */
+export function supervisorProcessUid(pid: number): number {
+  const value = /^Uid:\s+\d+\s+(\d+)\s+/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1];
+  if (value === undefined) throw new Error(`cannot read numeric user for supervise pid ${pid}`);
+  return Number(value);
 }
 
 /** Whether `path` is a CLI entry file: `cotal.js` under a package declaring that bin, or `cotal.ts`
  *  under the checkout package that ships `bin/cotal.ts`. A node binary and a loader are neither. */
-function isCliEntry(path: string): boolean {
+export function isCliEntry(path: string): boolean {
   const name = basename(path);
   if (name !== "cotal.js" && name !== "cotal.ts") return false;
   for (let dir = dirname(path); ; dir = dirname(dir)) {
@@ -203,7 +306,11 @@ function isCliEntry(path: string): boolean {
       if (dirname(dir) === dir) return false;
       continue;
     }
-    if (name === "cotal.ts") return pkg.name === "cotal-monorepo";
+    if (name === "cotal.ts") {
+      if (pkg.name === "cotal-monorepo" && path === join(dir, "bin", "cotal.ts")) return true;
+      if (dirname(dir) === dir) return false;
+      continue;
+    }
     const bin = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.cotal;
     return typeof bin === "string" && basename(bin) === name;
   }
@@ -265,6 +372,9 @@ export type ManagerStartOpts = {
   wsPort?: number;
   /** Live-session ceiling forwarded as `supervise --max-sessions`. */
   maxSessions?: number;
+  managerName?: string;
+  managerSeatCap?: SeatCap;
+  managerMaxAgents?: number;
 };
 
 export function startManagerDetached(
@@ -311,6 +421,8 @@ export function startManagerDetached(
     // P2 item 6: the broker ws listener port (loopback) for the console session client's wsUrl.
     ...(o.wsPort !== undefined ? ["--ws-port", String(o.wsPort)] : []),
     ...(o.maxSessions !== undefined ? ["--max-sessions", String(o.maxSessions)] : []),
+    ...(o.managerSeatCap !== undefined ? ["--seat-cap", seatCapText(o.managerSeatCap)] : []),
+    ...(o.managerMaxAgents !== undefined ? ["--max-agents", String(o.managerMaxAgents)] : []),
   ];
   // This is an INTERNAL child re-exec: the `up`/`spawn` that reached here already ran the first-run
   // connector seed, so the manager skips it on boot (a direct `cotal supervise` still seeds).
@@ -320,7 +432,7 @@ export function startManagerDetached(
       const info = fstatSync(fd);
       onLogStart({ offset: info.size, dev: info.dev, ino: info.ino });
     }
-    child = spawn(node, args, { detached: true, stdio: ["ignore", fd, fd], env: { ...process.env, COTAL_SKIP_CONNECTOR_SEED: "1" } });
+    child = spawn(node, args, { detached: true, stdio: ["ignore", fd, fd], env: { ...process.env, COTAL_SKIP_CONNECTOR_SEED: "1" }, windowsHide: true });
   } finally { closeSync(fd); }
   child.unref();
   // CANONICAL path, never a pre-upgrade one: a start that kept writing the root-scoped name would
@@ -423,10 +535,12 @@ export async function ensureManager(
   if (state === "alive") return { running: true, started: false };
   assertManagerRecordReplaceable(space, root, seams); // refuses on unknown / unattributable, reports foreign
   await seedBeforeLaunch();
-  let logStart: LogStart | undefined;
-  const pid = startManagerDetached(o, (start) => { logStart = start; });
-  await awaitManagerUp(space, identityRecord(pid), logStart);
-  return { running: true, started: true, pid };
+  return withManagerName({ root, space }, o.managerName, async () => {
+    let logStart: LogStart | undefined;
+    const pid = startManagerDetached(o, (start) => { logStart = start; });
+    await awaitManagerUp(space, identityRecord(pid), logStart);
+    return { running: true, started: true, pid };
+  });
 }
 
 /** A signal, injectable for the same reason the probe is: `EPERM` from `kill` is producible only by
@@ -456,9 +570,11 @@ export const MANAGER_PROCESS = {
  *  component stopped, and every other caller through {@link clearManagerArtifacts}. */
 export async function stopManager(
   space: string = folderSpace(),
-  { withAgents = false, pid, root = cotalRoot() }: { withAgents?: boolean; pid?: number; root?: string } = {},
+  { withAgents = false, pid, root = cotalRoot(), onRetired }: { withAgents?: boolean; pid?: number; root?: string; onRetired?: () => void } = {},
 ): Promise<boolean> {
   const context = { root, space };
+  const seats = withAgents && existsSync(PID_PATH(space, root))
+    ? await listManagerSeatsForSpare(context, true).catch(() => undefined) : undefined;
   let spared: SpareSeatRow[] | undefined;
   let spareSeats: ManagerSpareSeats | undefined;
   let legacyManagerSpareUnverified = false;
@@ -485,6 +601,14 @@ export async function stopManager(
     // Disarmed by the attempt that armed it, inside its reservation: a stop refused the reservation
     // never reaches this, so it cannot remove the intent of the stop that holds it.
     afterFailedSignal: withAgents ? () => disarmManagerShutdownIntent(context) : undefined,
+    afterExit: withAgents ? () => {
+      // The manager claims the intent to select the policy and drops its pid record only after
+      // shutdown succeeds. The CLI's cleanup of a forced or failed stop is not that evidence.
+      if (readPidfile(PID_PATH(space, root)) === undefined && !existsSync(localProcessPath(MANAGER_SHUTDOWN_INTENT, context))) {
+        reportKeptStopSeatRecords(context, seats ?? []);
+        onRetired?.();
+      }
+    } : undefined,
   });
   if (!found) return false;
   if (legacyManagerSpareUnverified) printLegacyManagerSpareUncertainty();

@@ -14,6 +14,7 @@ import {
   constants,
   fchmodSync,
   fstatSync,
+  fsyncSync,
   ftruncateSync,
   linkSync,
   lstatSync,
@@ -22,9 +23,11 @@ import {
   renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
+import { dirname, join, resolve, toNamespacedPath } from "node:path";
 
 const isWin = process.platform === "win32";
 
@@ -40,7 +43,7 @@ function sys32(exe: string): string {
 let cachedSid: string | undefined;
 function ownerSid(): string {
   if (cachedSid) return cachedSid;
-  const out = execFileSync(sys32("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
+  const out = execFileSync(sys32("whoami.exe"), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true });
   const sid = out.trim().split(",").pop()?.replace(/^"|"$/g, "").trim();
   if (!sid || !/^S-1-/.test(sid))
     throw new Error(`could not determine the current user's SID from \`whoami\` (got: ${out.trim()})`);
@@ -64,8 +67,9 @@ const BROAD_SIDS = ["S-1-1-0", "S-1-5-11", "S-1-5-32-545"] as const;
  * the owner SID (`whoami /user`), SYSTEM (`S-1-5-18`), and Administrators (`S-1-5-32-544`). Removing
  * broad grants this way — rather than adding deny ACEs, which can catch the owner through group
  * membership — is the documented-safe pattern. Numeric SIDs are `*`-prefixed; the tools resolve from
- * `%SystemRoot%` and run shell-free. A directory grants `(OI)(CI)` so children inherit the private
- * ACE. FAIL-CLOSED: any `whoami`/`icacls` failure throws.
+ * `%SystemRoot%` and run shell-free. The target uses an absolute extended-length path so native
+ * hardening does not depend on the machine's long-path policy. A directory grants `(OI)(CI)` so
+ * children inherit the private ACE. FAIL-CLOSED: any `whoami`/`icacls` failure throws.
  */
 export function hardenPrivate(path: string, kind: "file" | "dir"): void {
   if (!isWin) {
@@ -73,28 +77,46 @@ export function hardenPrivate(path: string, kind: "file" | "dir"): void {
     else chmodSync(path, 0o700);
     return;
   }
-  const perm = kind === "dir" ? "(OI)(CI)(F)" : "(F)";
-  const removeBroad = BROAD_SIDS.flatMap((sid) => ["/remove:g", `*${sid}`]);
-  const grant = (sid: string): string[] => ["/grant:r", `*${sid}:${perm}`];
   try {
-    execFileSync(
-      sys32("icacls.exe"),
-      [
-        path,
-        "/inheritance:r",
-        ...removeBroad,
-        ...grant(ownerSid()),
-        ...grant("S-1-5-18"),
-        ...grant("S-1-5-32-544"),
-      ],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
+    execFileSync(sys32("icacls.exe"), icaclsPrivateArgs(path, kind), { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   } catch (e) {
-    throw new Error(
-      `failed to harden ${kind} "${path}" to private via icacls: ${(e as Error).message.trim()}. ` +
-        `Cotal will not leave a secret with a permissive ACL - ensure the path is on an NTFS volume and %SystemRoot%\\System32\\icacls.exe is available.`,
-    );
+    throw hardeningFailure(path, kind, e);
   }
+}
+
+/**
+ * {@link hardenPrivate} without blocking the event loop: the same rule, with `icacls` run as a child
+ * the caller awaits. On win32 a run that does not finish within `timeoutMs` is killed and rejects.
+ * FAIL-CLOSED like the synchronous form.
+ */
+export async function hardenPrivateAsync(path: string, kind: "file" | "dir", timeoutMs: number): Promise<void> {
+  if (!isWin) return hardenPrivate(path, kind);
+  const args = icaclsPrivateArgs(path, kind);
+  await new Promise<void>((done, fail) => {
+    execFile(sys32("icacls.exe"), args, { windowsHide: true, timeout: timeoutMs, killSignal: "SIGKILL" },
+      (error) => error ? fail(hardeningFailure(path, kind, error)) : done());
+  });
+}
+
+/** The `icacls` arguments {@link hardenPrivate} documents: owner, SYSTEM and Administrators only. */
+function icaclsPrivateArgs(path: string, kind: "file" | "dir"): string[] {
+  const perm = kind === "dir" ? "(OI)(CI)(F)" : "(F)";
+  const grant = (sid: string): string[] => ["/grant:r", `*${sid}:${perm}`];
+  return [
+    toNamespacedPath(resolve(path)),
+    "/inheritance:r",
+    ...BROAD_SIDS.flatMap((sid) => ["/remove:g", `*${sid}`]),
+    ...grant(ownerSid()),
+    ...grant("S-1-5-18"),
+    ...grant("S-1-5-32-544"),
+  ];
+}
+
+function hardeningFailure(path: string, kind: "file" | "dir", cause: unknown): Error {
+  return new Error(
+    `failed to harden ${kind} "${path}" to private via icacls: ${(cause as Error).message.trim()}. ` +
+      `Cotal will not leave a secret with a permissive ACL - ensure the path is on an NTFS volume and %SystemRoot%\\System32\\icacls.exe is available.`,
+  );
 }
 
 /** A refused private open. The name was left as it was. */
@@ -178,7 +200,8 @@ export function writePrivateRecord(path: string, data: string | Buffer): void {
 /**
  * Create an owner-private record that must not exist yet, under {@link openPrivate}'s rule with
  * `O_EXCL` and without the win32 ACL step: for a temporary that a rename then publishes. On POSIX any
- * existing name, a symlink included, fails with `EEXIST` and is left as it was.
+ * existing name, a symlink included, fails with `EEXIST` and is left as it was. If writing fails
+ * after creation, the new file is best-effort removed before the original error propagates.
  */
 export function createPrivateRecord(path: string, data: string | Buffer): void {
   writeBytes(path, data, true);
@@ -189,11 +212,61 @@ function writeBytes(path: string, data: string | Buffer, exclusive: boolean): vo
   // No O_TRUNC: a name openPrivate refuses keeps its bytes, so truncation waits until it passed.
   const fd = openPrivate(path, constants.O_WRONLY | constants.O_CREAT | (exclusive ? constants.O_EXCL : 0));
   try {
-    ftruncateSync(fd);
-    writeFileSync(fd, data);
-  } finally {
-    closeSync(fd);
+    try {
+      ftruncateSync(fd);
+      writeFileSync(fd, data);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    // Only an exclusive open proves this call created the name. An EEXIST refusal above must
+    // never remove another writer's file, and an in-place write must not delete its destination.
+    if (exclusive) {
+      try { unlinkSync(path); } catch { /* preserve the original write failure */ }
+    }
+    throw e;
   }
+}
+
+/** A private file that is written in pieces and appears under its name only once it is whole. */
+export interface PrivateFileParts {
+  write(bytes: Uint8Array): void;
+  /** Put the file at its name, in place of a private file of this user that is there, which is set to 0600 first.
+   *  Refuses, and leaves the name as it was, for anything else {@link writeSecretFile} would refuse. */
+  publish(): void;
+  /** Remove what was written, as far as the system lets it. Does nothing after {@link publish}. The bytes go even
+   *  when the file's folder was moved meanwhile; an empty file then stays in it. */
+  discard(): void;
+}
+
+/** Begin a private file for `path`, too large to hold in memory: {@link openPrivate}'s rule and the win32 ACL on a
+ *  temporary file beside it, then a rename. A process that dies in between leaves the temporary file. */
+export function createPrivateFileParts(path: string): PrivateFileParts {
+  const tmp = join(dirname(path), `.cotal-part.${process.pid}.${randomBytes(8).toString("hex")}`);
+  const fd = openPrivate(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
+  let state: "open" | "closed" | "done" = "open";
+  const close = () => { if (state === "open") { state = "closed"; closeSync(fd); } };
+  const discard = () => {
+    if (state === "done") return;
+    // Through the descriptor, which still names the file when its path does not.
+    try { if (state === "open") ftruncateSync(fd, 0); } catch { /* it is unlinked below */ }
+    try { close(); } catch { /* it is unlinked below */ }
+    state = "done";
+    try { unlinkSync(tmp); } catch { /* already gone */ }
+  };
+  const orDiscard = (work: () => void) => { try { work(); } catch (e) { discard(); throw e; } };
+  if (isWin) orDiscard(() => hardenPrivate(tmp, "file"));
+  return {
+    write: (bytes) => { for (let at = 0; at < bytes.byteLength;) at += writeSync(fd, bytes, at); },
+    publish: () => orDiscard(() => {
+      try { closeSync(openPrivate(path, constants.O_RDONLY)); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+      close();
+      renameSync(tmp, path);
+      state = "done";
+    }),
+    discard,
+  };
 }
 
 /** The fail-closed write {@link writeSecretFile} documents, with exclusive create as a parameter so
@@ -220,11 +293,20 @@ function writePrivate(path: string, data: string | Buffer, exclusive: boolean): 
  * a crash mid-write leaves the previous file intact. Use this for a read-modify-write of a shared secret
  * file (e.g. the IdP session cache). NB: this closes torn-file/partial-write hazards; a lost update
  * under two truly-concurrent writers to the same file is a rarer residual that would need file locking.
+ *
+ * A crash of this process leaves the previous file whole. Power loss does too, because the temp's bytes
+ * are flushed before the rename. A flush the filesystem reports it cannot do (`EINVAL`, `ENOTSUP`,
+ * `EOPNOTSUPP`, `ENOSYS`) is skipped and the write goes on; any other flush error throws before the rename.
+ * The folder is flushed after the rename and a failure there is ignored, since the new record is already
+ * published: on a filesystem that does not flush folders, or on Windows where this is skipped, the rename
+ * itself may not survive power loss. On macOS Node's `fsync` asks the drive to flush (libuv
+ * `uv__fs_fsync`, `src/unix/fs.c`: `F_FULLFSYNC`, then `F_BARRIERFSYNC`, then `fsync`).
  */
 export function writeSecretFileAtomic(path: string, data: string | Buffer): void {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   try {
     writeSecretFile(tmp, data); // 0o600 at create + win32 ACL harden on the TEMP; the ACL rides the rename
+    flushFile(tmp);
     renameSync(tmp, path);
   } catch (e) {
     try {
@@ -233,6 +315,28 @@ export function writeSecretFileAtomic(path: string, data: string | Buffer): void
       /* ignore — surface the original write/rename error */
     }
     throw e;
+  }
+  if (!isWin) flushFolder(dirname(path));
+}
+
+const NO_FILE_FLUSH = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+
+/** Windows flushes a file only through a handle that can write to it, so the file opens read-write. */
+function flushFile(path: string): void {
+  try {
+    const fd = openSync(path, constants.O_RDWR);
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch (e) {
+    if (!NO_FILE_FLUSH.has((e as NodeJS.ErrnoException).code ?? "")) throw e;
+  }
+}
+
+function flushFolder(dir: string): void {
+  try {
+    const fd = openSync(dir, constants.O_RDONLY);
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch {
+    /* the record is published; only its survival of a power cut is in question */
   }
 }
 

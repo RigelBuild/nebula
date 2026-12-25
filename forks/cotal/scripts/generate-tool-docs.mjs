@@ -17,8 +17,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "..", "docs", "mcp-tools.mdx");
 
 // A representative config: open-mode-ish (no creds ⇒ the capability-gated tools are
-// included and marked below), subscribed to `general` so channel-defaulted arguments render a
-// concrete example. Channels are NOT a default: an agent whose persona lists none joins none, and
+// included and marked below), holding `artifacts` because that one tool has no open-mode exception,
+// subscribed to `general` so channel-defaulted arguments render a concrete example. Channels are NOT a default: an agent whose persona lists none joins none, and
 // its `cotal_send` renders "no default" instead. The preamble below says so.
 const config = {
   space: "main",
@@ -28,6 +28,7 @@ const config = {
   allowSubscribe: ["general"],
   allowPublish: ["general"],
   kind: "agent",
+  capabilities: ["artifacts"],
 };
 
 /** Side-effect + availability annotations, keyed by tool name. Every spec MUST have one. */
@@ -44,6 +45,12 @@ const ANNOTATIONS = {
       "Reads this session's MeshAgent directly. `lastDrainedAt` is omitted until a non-empty inbox drain has successfully committed.",
   },
   cotal_roster: { effect: "read-only", availability: "always" },
+  cotal_overview: {
+    effect: "read-only",
+    availability: "always with an active connection, or for presence only on a gateway with a host viewer",
+    notes:
+      "Shows up to five agents and up to three one-line previews, without internal IDs. For a gateway call, pass this conversation's `connection_id` to include inbox counts. A [gateway host](embedding-remote-clients.mdx#host-contract) with a viewer can answer without a connection and returns presence and activity only.",
+  },
   cotal_docs: {
     effect: "read-only",
     availability: "always",
@@ -54,25 +61,31 @@ const ANNOTATIONS = {
     effect: "clears only the messages it returns (nothing at all when peek is true)",
     availability: "always",
     notes:
-      "One call carries at most a receivable window; what does not fit stays buffered, is named in the reply, and comes back on the next call. A message larger than the window comes back in parts, one per call, and is cleared with its last part. A message with an empty id is tracked as itself, so it is held, named and read in parts like any other. OpenCode, Codex, Hermes, and Pi expose no arguments, and Jcode exposes only `peek`: automatic traffic remains connector-owned, while buffered quiet ambient is what this call returns and clears. In focus mode, normal channel recall is also shown read-only (replay-gated) and is never cleared by the read; an oversized recall message comes back in parts the same way, and later recall waits behind it until its last part goes out.",
+      "One call carries at most a receivable window; what does not fit stays buffered, is named in the reply, and comes back on the next call. A message larger than the window comes back in parts, one per call, and is cleared with its last part. A message with an empty id is tracked as itself, so it is held, named and read in parts like any other. OpenCode, Codex, Hermes, and Pi expose no arguments, and Jcode exposes only `peek`: automatic traffic remains connector-owned, while buffered quiet ambient is what this call returns and clears. In focus mode, normal channel recall is also shown read-only (replay-gated) and is never cleared by the read; an oversized recall message comes back in parts the same way, and later recall waits behind it until its last part goes out. When `reply_to` names a recent message this session sent, the delivery can show an excerpt and the original send time. For a DM, only a DM from the original recipient shows the excerpt.",
   },
   cotal_send: {
     effect: "publishes to a channel",
     availability: "always (the broker enforces your post ACL)",
     notes:
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       "Fails loud when the channel is outside your `allowPublish`. A pattern such as `team.>` is refused before anything is read or sent, and the refusal names the two ways to reach those agents. A name that is not a channel name, such as `team.**`, is refused the same way rather than rewritten onto another channel. With no `channel`, a mesh that enforces ACLs sends to the first channel you read and may post to; with none, the send is refused. An open mesh sends to the first channel you read. An unknown name in `mentions` aborts the whole broadcast. On success the tool answers `Posted to #<channel>. Agents on it see it; mention one to make it act.`, or with mentions `Posted to #<channel> and mentioned @<name>. Age: <age>.`. A channel publish timeout names its NATS subject and reports an unknown storage outcome. The broker may have stored the message without returning an acknowledgement. Check before resending.",
+=======
+      "Fails loud when the channel is outside your `allowPublish`. A pattern such as `team.>` is refused before anything is read or sent, and the refusal names the two ways to reach those agents. A name that is not a channel name, such as `team.**`, is refused the same way rather than rewritten onto another channel. With no `channel`, a mesh that enforces ACLs sends to the first channel you read and may post to, so a read-only channel is never the default; with none, the send is refused. An open mesh sends to the first channel you read. An unknown name in `mentions` aborts the whole broadcast. On success the tool answers `Posted to #<channel>. Agents on it see it; mention one to make it act.`, or with mentions `Posted to #<channel> and mentioned @<name>. Agents on it see it too.` It makes no claim about who woke or how many received the post, since nothing reports that to the sender. A send to a name with no registry entry and no prior traffic still succeeds (ad hoc create is allowed), but the result calls it a new channel, names close matches when it can, and says `Others see it once they join; tell them where it is.` When the channel does not replay history, it says instead that agents who join later won't see the post. When the channel list cannot be read, for example while the connection is coming back after a restart, the post still goes out and the result says whether the channel already existed could not be checked, with the read's error, instead of calling it new. A send made while the connection is down, for example after the space restarts, starts a reconnect attempt at once and waits up to 10 seconds for the connection. When binding failed, send and DM refusals include the recorded connection failure, including a refused first presence write, rather than advising you to start a broker. " +
+      "A channel publish timeout names its NATS subject and reports an unknown storage outcome. The broker may have stored the message without returning an acknowledgement. Check before resending. A successful result includes `message_id: <id>` for the published message.",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   },
   cotal_dm: {
     effect: "publishes a private message to one peer",
     availability: "always",
     notes:
       "A name must match a present peer's name in full (case-insensitive) or its instance id. On a miss nothing is sent, and the refusal lists present names that start with the target so you can choose one; it never picks one for you. Your own name is refused as this session, not as a missing peer. " +
-      "A DM publish timeout names its NATS subject and reports an unknown storage outcome. A timeout is not proof that the message was rejected or not delivered. Check before resending.",
+      "If the broker does not acknowledge the first DM publish in time, the tool retries with the same message ID within the publish deadline. A duplicate acknowledgement confirms that the broker already stored the message. If no acknowledgement arrives, the tool reports unconfirmed delivery and includes `message_id: <id>` so you can check before resending. A DM larger than the broker's message limit, envelope included, is refused with that limit in bytes; nothing was sent, so shorten it or split it across several DMs. A successful result includes `message_id: <id>` for the published message.",
   },
   cotal_anycast: {
-    effect: "queues a request for one holder of a role",
-    availability: "always",
-    notes: "When no holder is online the reply says that the request waits on the role's queue.",
+    effect: "queues a request for one holder of a role; with `seq`, reads or cancels one you sent",
+    availability: "always; a read or cancel by `seq` is refused on an open mesh",
+    notes:
+      "When no holder is online the reply says that the request waits on the role's queue. One call does one thing: a send with `role` and `text`, a status read with `seq`, or a cancel with `seq` and `cancel: true`. A call that mixes them changes nothing.",
   },
   cotal_status: {
     effect: "updates your own presence / attention",
@@ -103,7 +116,7 @@ const ANNOTATIONS = {
     availability:
       "capability-gated: injected only for personas declaring `capabilities: [spawn]` (auth mode); open mode is permissive",
     notes:
-      "Failure modes are distinct: a permission denial names the missing capability; an unreachable manager is reported as such; a lifecycle barrier that already holds the actor (frozen issuance gate, retiring alias) names the blocked op, head state, opId, and the remedy when one exists, rather than a wait-timeout. A started seat's result names it, any `join` channels, and the next move: `Started <name> on #<channel> (<runtime>). Post the brief there, and mention it only when it must act. Despawn it when its job is done.` A once seat is not told to be despawned, since its manager stops it. Without `join`, the result says the seat starts only on the channels its persona lists, which may be none, and names `join`. The result never names a persona's own channels, which the caller may not be allowed to read. A seat waiting at an operator screen, such as Claude's session picker, is reported as not yet on the mesh. A launch that has not joined the mesh within its readiness window returns a pending result instead of an error: it names the allocated agent, its id, and its manager, and says to watch the roster, because spawning again starts a second agent. A launch whose requested `model` pin cannot be read back returns a partial result: the pin read failed or timed out, or the manager answered without reporting a pin. The result names the seat, its id, manager and runtime, says the pin is unaudited, and gives `cotal ps --on <manager>` as the next step; its structured content carries the same facts. Spawning again would start a second agent. A recorded pin that differs from the request, or no recorded pin, is still refused.",
+      "Failure modes are distinct: a permission denial names the missing capability; an unreachable manager is reported as such; a lifecycle barrier that already holds the actor (frozen issuance gate, retiring alias) names the blocked op, head state, opId, and the remedy when one exists, rather than a wait-timeout. A started seat's result names it, any `join` channels, and the next move: `Started <name> on #<channel> (<runtime>). Post the brief there, and mention it only when it must act. Despawn it when its job is done.` A once seat is not told to be despawned, since its manager stops it. Without `join`, the result says the seat starts only on the channels its persona lists, which may be none, and names `join`. The result never names a persona's own channels, which the caller may not be allowed to read. A seat waiting at an operator screen, such as Claude's session picker, is reported as not yet on the mesh. A launch that has not joined the mesh within its readiness window returns a pending result instead of an error: it names the allocated agent, its id, and its manager, and says to watch the roster, because spawning again starts a second agent. A launch whose requested `model` pin cannot be read back returns a partial result: the pin read failed or timed out, or the manager answered without reporting a pin. The result names the seat, its id, manager and runtime, and says the pin is unaudited; its structured content carries the same facts. If the seat has joined, it is running and another spawn would start a second agent. While the seat is still starting, an identical retry in the same session returns the same goal. Inspect the seat with `cotal_invoke` on the manager endpoint instead of spawning with different options. A named inspect requires live presence and caller authorization. A recorded pin that differs from the request, or no recorded pin, is still refused.",
   },
   cotal_feedback: {
     effect: "sends data to an external HTTPS intake (network egress)",
@@ -164,6 +177,18 @@ const ANNOTATIONS = {
     availability: "always",
     notes: "The tool result is authoritative over any prose about the outcome.",
   },
+  cotal_artifact_fetch: {
+    effect: "saves a file in your workspace",
+    availability:
+      "capability-gated: only for personas declaring `capabilities: [artifacts]`, with no open-mode exception, since open mode serves no [artifacts](artifacts.mdx) endpoint. A session started outside a manager has no workspace root, so the tool refuses there. A chat you connect with `cotal_connect` in Claude Code, Codex or OpenCode has the tool when its approved access holds `artifacts`",
+    notes:
+      "The file lands at `<workspace>/.cotal/attachments/<hex>/<name>`, where `<hex>` is the digest without its `sha256:` prefix and `<name>` is the artifact's name reduced to one safe file name. The workspace is the root the manager launched you in, usually your project folder. For a chat it is the Cotal home, `~/.cotal`. The attachments folder carries its own `.gitignore`, so `git add -A` does not pick up fetched files. Fetching the same artifact again writes the same file. An image of up to 2 MiB comes back as an image in Claude Code, Codex, Jcode and pi; other hosts, and larger images, give only the path.",
+  },
+  cotal_artifact_send: {
+    effect: "uploads a file and posts one attachment reference",
+    availability: "requires the `artifacts` capability, a workspace root, and permission to post to the named chat channel. A chat you connect with `cotal_connect` in Claude Code, Codex or OpenCode has the tool when its approved access holds `artifacts`",
+    notes: "Paths that resolve outside the workspace and the folder the agent was started in are refused, including symlink escapes. So is a file in a `.cotal` folder, except in `.cotal/attachments` of the workspace, where fetched attachments are saved. A chat's workspace is the folder it works in. A chat can also send an attachment it fetched, by its saved path, and nothing else from the Cotal home. If the upload fails, no post is attempted. If the post has no receipt, check the channel before sending again; the upload expires if it is never attached. If confirmation fails after the post, the reply includes its sequence and the error. The tool does not post again in either case.",
+  },
 };
 
 /** Unwrap a zod type to { type, optional, description } without depending on private API names. */
@@ -213,7 +238,7 @@ for (const n of Object.keys(ANNOTATIONS)) if (!specNames.has(n)) throw new Error
 
 const lines = [];
 lines.push(
-  "The tools are defined once, platform-neutrally, in `@cotal-ai/connector-core` and rendered onto each host's native tool API (an MCP server for [Claude Code](connect-claude.md), [Codex](connect-codex.md) and [Jcode](connect-jcode.md), native plugin tools for [OpenCode](connect-opencode.md), [Hermes](connect-hermes.md), and [pi](connect-pi.md)), so the surface cannot drift across connectors. Argument defaults shown below are rendered for an agent subscribed to `general`; an agent reads only the channels its persona lists, so one that lists none has no default channel at all and `cotal_send` requires an explicit `channel`. Channel-scoped calls are bounded by your ACLs ([channels & permissions](channels-and-permissions.md)).",
+  "The tools are defined once, platform-neutrally, in `@cotal-ai/connector-core` and rendered onto each host's native tool API (an MCP server for [Claude Code](connect-claude.mdx), [Codex](connect-codex.mdx) and [Jcode](connect-jcode.mdx), native plugin tools for [OpenCode](connect-opencode.mdx), [Hermes](connect-hermes.mdx), and [pi](connect-pi.mdx)), so the surface cannot drift across connectors. Argument defaults shown below are rendered for an agent subscribed to `general`; an agent reads only the channels its persona lists, so one that lists none has no default channel at all and `cotal_send` requires an explicit `channel`. Channel-scoped calls are bounded by your ACLs ([channels & permissions](channels-and-permissions.mdx)).",
 );
 lines.push("");
 lines.push(
@@ -221,11 +246,27 @@ lines.push(
 );
 lines.push("");
 lines.push(
-  "`cotal_orientation` is the entry point. The card it returns reflects the same gated tool list the connector exposes; it never claims a tool the agent can't call. In auth mode the manager-op tools (`cotal_spawn`, `cotal_persona`, `cotal_personas`) are injected only for personas declaring `capabilities: [spawn]`, and `cotal_run` only for `capabilities: [run]` ([identity & auth](identity-and-auth.md)).",
+  "The conversation MCP gateway, including the personal Codex plugin, declares `openWorldHint: false` for every tool it lists. The annotations below apply when the gateway offers the tool.",
+  "",
+  "| Tools | `readOnlyHint` | `destructiveHint` |",
+  "|---|---|---|",
+  "| `cotal_orientation`, `cotal_connection_status`, `cotal_roster`, `cotal_overview`, `cotal_docs`, `cotal_channel_info`, `cotal_channels`, `cotal_personas` | `true` | `false` |",
+  "| `cotal_connect`, `cotal_join`, `cotal_reconnect` | `false` | `false` |",
+  "| `cotal_disconnect`, `cotal_wait`, `cotal_inbox`, `cotal_send`, `cotal_dm`, `cotal_anycast`, `cotal_status`, `cotal_channel_mode`, `cotal_leave`, `cotal_spawn`, `cotal_persona`, `cotal_despawn`, `cotal_run`, `cotal_turn_participate`, `cotal_yield` | `false` | `true` |",
+  "",
+  "With default Codex MCP approval mode (`auto`), the last group requires a Codex prompt unless an approval already applies. Channel posts and direct messages cannot be unsent, and spawning starts a process on the person's behalf. A signed-in space still asks the person to approve its Cotal connection separately.",
+);
+lines.push("");
+lines.push(
+  "`cotal_orientation` is the entry point. The card it returns reflects the same gated tool list the connector exposes; it never claims a tool the agent can't call. In auth mode the manager-op tools (`cotal_spawn`, `cotal_persona`, `cotal_personas`) are injected only for personas declaring `capabilities: [spawn]`, and `cotal_run` only for `capabilities: [run]` ([identity & auth](identity-authority.mdx)).",
 );
 lines.push("");
 lines.push(
   "**Arguments are closed.** Every tool accepts only the arguments listed for it and REFUSES any other key, including tools that take no arguments at all. An unlisted key is an error. A call that supplies an identity (`owner`, `actor`, `caller`) is turned away before anything runs. The identity a tool acts under comes from the connector's own credential and can never be supplied as an argument. Every refusal names the offending keys, but its shape depends on who refuses: where the host validates the published schema (Claude Code, Codex, pi) you get that host's own schema error, and where it does not (OpenCode, Hermes) the connector refuses at its own dispatch and additionally lists the arguments the tool does accept, or says it takes none. In both cases the call did not run.",
+);
+lines.push("");
+lines.push(
+  "A manager on another Cotal release can refuse an argument its contract does not declare. A manager-op tool then names the argument and this connector's version, and asks the bound manager for its version. When the manager is older, it names `cotal update --self` on the manager's host and then `cotal manager restart`, or, for an argument you set, calling again without it. When this connector is older, it names `cotal update --self` here and a new session. A request no manager was bound for is treated as an older manager.",
 );
 lines.push("");
 lines.push("| Tool | Does | Side-effect |");
@@ -274,13 +315,23 @@ for (const s of specs) {
   }
   if (s.name === "cotal_dm") {
     lines.push(
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       "On success the tool answers `Published a DM for <name>.`, appending ` duplicate publication.` when the publish was a duplicate. The broker acknowledged publication; nothing confirms the recipient received or read the DM. When the roster reports `working` or `waiting`, the answer warns that delivery is not confirmed. If presence was not checked or came from the last-known roster, the answer explains why the online state is unknown and says delivery is not confirmed. When the recipient was `offline`, the answer says the DM is stored until that same recipient reconnects, and a new agent spawned as <name> does not get it. The DM durable belongs to the recipient's lifecycle ([SPEC §8](../SPEC.md#8-nats--jetstream-binding)), so the same session receives the DM when it comes back, and a new spawn under that name starts after it. When `to` names a peer with no roster row that sent you a DM or anycast, such as a one-shot [`cotal send`](cli.md#send), the DM goes to that sender's id and the answer says it has no roster row. The space's DM history keeps the DM, so an operator's DM view shows it, but it may never reach an inbox. A name that two such senders share is refused with their ids.",
+=======
+      "On success the tool answers `Sent to <name>. Other agents can't read it. If others could use it, post it on the task's channel.`, appending ` duplicate publication.` when the publish was a duplicate. The broker stored the DM. The answer does not confirm delivery. When the recipient was `offline`, the answer says so and explains that only the original lifecycle can receive the message, and only if its inbox still exists. A new session with the same name does not inherit that inbox ([SPEC §8](../SPEC.md#8-nats--jetstream-binding)). When `to` names a peer with no roster row that sent you a DM or anycast, such as a one-shot [`cotal send`](cli-messaging.mdx#cotal-send), the DM goes to that sender's id and the answer says it has no roster row. The space's DM history keeps the DM, so an operator's DM view shows it, but it may never reach an inbox. A name that two such senders share is refused with their ids.",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     );
     lines.push("");
   }
   if (s.name === "cotal_anycast") {
     lines.push(
-      "On success the tool answers `Request stored as seq <N> on the @<role> queue (<k> holders online at send; delivery not confirmed).`, appending ` duplicate publication.` when the publish was a duplicate. The sequence proves the broker stored the request on the role's work queue. A role is one `[A-Za-z0-9_-]` token, and any other spelling, `*` included, is refused before anything is sent. The count is the roster's live seats holding that role a moment before the publish, you included when you hold that role, since your own task consumer can take the request like any other holder's. While the presence view is not current the count reads `holders unknown at send: the presence view was not current`, because a partial roster cannot show that no holder exists. Neither the sequence nor the count proves a holder took the request.",
+      "On success a send answers `Request stored as seq <N> on the @<role> queue (<holders>; delivery not confirmed).`, appending ` duplicate publication.` when the publish was a duplicate. The sequence proves the broker stored the request on the role's work queue. A role is one `[A-Za-z0-9_-]` token, and any other spelling, `*` included, is refused before anything is sent. `<holders>` names the roster's live seats holding that role a moment before the publish, by name and id, the first eight and then a count of the rest. You are among them when you hold that role, since your own task consumer can take the request like any other holder's. While the presence view is not current the holders read as unknown, because a partial roster cannot show that no holder exists. Neither the sequence nor the holders prove a holder took the request.",
+      "",
+      "Except on an open mesh, the answer adds `You get a notice naming the holder that takes it. Read its status with seq <N>, or cancel it with seq <N> and cancel: true while it waits.` A holder's connector records its take with the delivery daemon just before it shows the request to its agent, and it takes only the requests it is about to show, so one still waiting in a holder's buffer behind other mail reads waiting and can be cancelled. The daemon then sends you a notice: `<name> (<id>) took your @<role> request (seq <N>).` If that holder does not confirm the request before its ack wait runs out and another holder takes it, a second notice names both. A notice comes from the delivery daemon and needs no reply.",
+      "",
+      "Give `seq` alone to read the request's status: waiting on the queue, taken (by whom and when), cancelled, or unknown. Add `cancel: true` to cancel it. A cancel succeeds only while the request waits; once a holder took it, the answer names the taker and points you to that holder or to `cotal_run`. Taken means that holder's connector was about to show the request to its agent, and says nothing about whether the work was done. A seq reads only your own requests. When this session sent two requests under one seq, because the role queue was recreated between them, the seq is refused as ambiguous. A session that restarted no longer knows which requests it sent, so a seq then reads whichever of your requests the queue stores at that seq now. Anycast does not follow the work to its end; use [`cotal_run`](#cotal_run) for work you need followed ([SPEC §8.1](../SPEC.md#81-anycast-request-status)).",
+      "",
+      "A restore of the space from a backup brings back the requests the role queues held when the backup was made and recreates their consumers, so delivery counts start over. A request a holder had taken and not yet acked by then is on its queue again, even if that holder finished it afterwards. The broker delivers it again at delivery count 1, as it redelivers any unacked request, so any holder of the role may take it and do the work again, and its status reads waiting until that take.",
     );
     lines.push("");
   }
@@ -289,7 +340,7 @@ for (const s of specs) {
 lines.push("---");
 lines.push("");
 lines.push(
-  "Messages arrive in an agent's context as `<channel source=\"cotal\" from=\"<name>\" role=\"<role>\" kind=\"dm|channel|anycast\" channel=\"<name>\">…</channel>`; each meta key is a tag attribute usable for routing. How and when they interrupt a session is the connector's delivery policy ([Connect Claude](connect-claude.md#how-messages-reach-the-session)).",
+  "Messages arrive in an agent's context as `<channel source=\"cotal\" from=\"<name>\" role=\"<role>\" kind=\"dm|channel|anycast\" channel=\"<name>\">…</channel>`; each meta key is a tag attribute usable for routing. How and when they interrupt a session is the connector's delivery policy ([Claude Code message delivery](claude-connector-reference.mdx#message-delivery)).",
 );
 lines.push("");
 

@@ -1,7 +1,16 @@
 import { resolve } from "node:path";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { credsClaims, dlvStream, dmStream, principalKey, resolveAuthProvider, spacePrefix, verifyStaticUserCredential, type FlagSpec, type FlagValues, type ParsedArgs, type UserAuthStatus } from "@cotal-ai/core";
 import { authDir, brokerAddressForDisplay, recordOperationSpace, CLI_USER_ACTOR, CommandFailure, findMesh, getSpaceAuth, hasUserAuthState, isMeshRegistryError, isWorkspaceTargetError, jsonFlag, loadSpaceAuth, MeshTargetError, plainFlag, presentationOf, readCredsFile, recordedRevocation, resolveMeshTarget, serverFlag, spaceFlag, spaceInCreds, userAuthStateDir, workspaceSecretStore, writeResult, type Cell, type OutputWarning, type Presentation, type Report, type Section } from "@cotal-ai/workspace";
+=======
+import { credsClaims, dlvStream, dmStream, principalKey, resolveAuthProvider, type FlagSpec, type FlagValues, type ParsedArgs, type UserAuthStatus } from "@cotal-ai/core";
+import { authDir, brokerAddressForDisplay, brokerUrlKey, codeSpan, recordOperationSpace, CLI_USER_ACTOR, CommandFailure, findMesh, hasUserAuthState, isMeshRegistryError, isWorkspaceTargetError, jsonFlag, loadSpaceAuth, MeshTargetError, plainFlag, presentationOf, readCredsFile, recordedRevocation, reportedChannelGrants, resolveMeshTarget, serverFlag, spaceFlag, spaceInCreds, userAuthStateDir, workspaceErrorParts, workspaceSecretStore, writeResult, type Cell, type OutputWarning, type Presentation, type Report, type Section } from "@cotal-ai/workspace";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { registryFailure } from "../lib/registry-errors.js";
+import { targetWords } from "../lib/confirmation-required.js";
+import { displayCmd, displayRemedy } from "../lib/self-exec.js";
+import { showSpaceCommand } from "../lib/space-show-command.js";
+import { recordTelemetryError } from "../telemetry.js";
 
 const credsFlag = { name: "creds", type: "string", value: "<file>", description: "report this credential's claims and its profile only when verified against registered issuer pins; no broker is contacted" } as const satisfies FlagSpec;
 
@@ -88,31 +97,34 @@ export async function whoami(args: ParsedArgs): Promise<void> {
     return await whoamiCredential(v.creds, presentation);
   }
   let t: ReturnType<typeof resolveMeshTarget>;
-  try { t = resolveMeshTarget(process.cwd(), { server: v.server, space: v.space }); }
+  try { t = resolveMeshTarget(process.cwd(), { server: v.server, space: v.space, reportUnverifiedFolderPrecedence: true }); }
   catch (error) {
     if (isMeshRegistryError(error)) throw registryFailure(error);
-    const prepared = isWorkspaceTargetError(error) && error.code === "not-started" && v.server === undefined && !error.details.rootMissing ? error.details : undefined;
-    if (prepared?.space === undefined || prepared.root === undefined || hasUserAuthState(prepared.root, prepared.space, { readOnly: true })) throw error;
-    return writePrepared(presentation, prepared.space, prepared.root);
+    if (!isWorkspaceTargetError(error) || error.code !== "not-started" || v.server !== undefined) throw error;
+    const { space, root, rootMissing, stopped, unsettled } = error.details;
+    if (space === undefined || root === undefined || rootMissing || hasUserAuthState(root, space, { readOnly: true })) throw error;
+    const hint = stopped || unsettled ? workspaceErrorParts({ kind: "target", error }) : undefined;
+    return writePrepared(presentation, space, root, hint?.remedy ? `${hint.message} - ${hint.remedy}` : hint?.message,
+      stopped !== undefined && unsettled === undefined);
   }
-  // A folder whose records name no space was given the held default only to report on it, so the
-  // target names the folder and the space it assumed.
-  const assumed = t.namesNoSpace === true;
-  const target = assumed ? { root: t.root, assumed: t.space } : { space: t.space };
+  // A folder whose records name no space is refused by the resolver, so it is never reported as the
+  // held default.
+  const target = { space: t.space };
   recordOperationSpace(t.space);
   const warnings: OutputWarning[] = [];
   const server = brokerAddressForDisplay(t.server);
   if (server === undefined) throw new CommandFailure("refused", v.server === undefined ? "SCHEMA_INVALID" : "USAGE_INVALID", "the server address cannot be parsed safely; the raw value was not printed", { target });
   const entry = findMesh(t.space);
-  const base = { kind: "identity" as const, space: t.space, server, mode: t.mode, modeChecked: !(entry?.unchecked === true && entry.server === t.server) };
+  const base = { kind: "identity" as const, space: t.space, server, mode: t.mode, modeChecked: !(entry?.unchecked === true && brokerUrlKey(entry.server) === brokerUrlKey(t.server)) };
   let result: WhoamiResult;
   // A `--server` this space is not registered at says nothing about the broker there, and whoami does
   // not contact it. The folder's trust for the space does not reach an address nothing records.
   const registered = v.server === undefined ? undefined : findMesh(t.space);
-  if (v.server !== undefined && registered?.server !== t.server) {
+  if (v.server !== undefined && (registered === undefined || brokerUrlKey(registered.server) !== brokerUrlKey(t.server))) {
     const message = t.mode === "open" && !t.auth
       ? `${server} is not registered here and this folder holds no trust for it; whoami does not contact the broker, so whether it authenticates, and what this identity may do there, is unknown`
       : `${server} is not where ${t.space} is registered here; whoami does not contact the broker, so whether it serves ${t.space}, and what this identity may do there, is unknown`;
+    recordTelemetryError("the selected space is not registered at the requested broker address");
     warnings.push({ code: "BROKER_NOT_PROBED", target: { ...target, server }, message });
     result = { ...base, mode: null, modeChecked: null, identity: { kind: "unknown", ...none }, read: null, post: null, dms: null, capabilities: null };
   } else if (t.mode === "open") {
@@ -166,8 +178,11 @@ export async function whoami(args: ParsedArgs): Promise<void> {
     }
   }
   // A mode `space add --force` recorded is what the operator gave, so what it implies is not stated as fact.
-  if (result.modeChecked === false)
+  if (result.modeChecked === false) {
+    recordTelemetryError("the registered identity mode was not checked against the broker");
     warnings.push({ code: "MODE_NOT_CHECKED", target, message: `${t.space} was added with --force, so its ${t.mode} mode was not checked against the broker; whoami does not contact the broker, so whether it enforces that mode, and what this identity may do there, is unknown` });
+  }
+  const registeredRead = codeSpan(`cotal whoami${targetWords({ space: t.space })}${presentation === "rich" ? "" : ` --${presentation}`}`);
   writeResult(
     presentation,
     {
@@ -177,28 +192,13 @@ export async function whoami(args: ParsedArgs): Promise<void> {
       completeness: warnings.length ? "partial" : "complete",
       warnings,
       ...(warnings.length ? { partial: result.identity.kind === "unknown"
-        ? { message: "whoami could not tell what this identity may do at that address; the warning names why", remedy: registered ? `run \`cotal whoami --space ${t.space}\` without --server to read it at the address it is registered at` : "add the space with `cotal space add <name> --server <url> --root <dir>`, which checks the broker, then run `cotal whoami --space <name>`" }
+        ? { message: "whoami could not tell what this identity may do at that address; the warning names why", remedy: registered ? `run ${registeredRead} without --server to read it at the address it is registered at` : "add the space with `cotal space add <name> --server <url> --root <dir>`, which checks the broker, then run `cotal whoami --space <name>`" }
         : result.modeChecked === false
-          ? { message: "whoami could not tell whether the broker enforces the registered mode; the warning names why", remedy: `check it by adding it again without --force: \`cotal space forget ${t.space}\`, then \`cotal space add ${t.space} --server ${server} --root ${t.root}\`` }
+          ? { message: "whoami could not tell whether the broker enforces the registered mode; the warning names why", remedy: `run ${showSpaceCommand(t.space, presentation, displayCmd({ fromAnyFolder: true }))} to check the broker without removing its registration` }
           : { message: "whoami could not read this identity's grant; the warning names why", remedy: "run `cotal whoami` on the machine that hosts the space's auth service" } } : {}),
     },
-    (r) => whoamiView(r, assumed),
+    (r) => whoamiView(r),
   );
-}
-
-/** The channels a credential's allowed subjects reach on the space's chat plane: `all` for the whole
- *  plane, else the channel of each `chat.<owner>.<actor>.<channel>` row. */
-function chatChannels(rows: readonly string[], space: string): Grant {
-  const chat = `${spacePrefix(space)}.chat.`;
-  const channels: string[] = [];
-  for (const row of rows) {
-    if (!row.startsWith(chat)) continue;
-    const parts = row.slice(chat.length).split(".");
-    const channel = parts.slice(2).join(".");
-    if (parts.slice(0, 2).includes(">") || channel === ">") return "all";
-    if (channel) channels.push(channel);
-  }
-  return [...new Set(channels)];
 }
 
 /** {@link WhoamiCredentialResult} for one credential file, read as every `--creds` file is read. */
@@ -223,7 +223,13 @@ async function whoamiCredential(path: string, presentation: Presentation): Promi
     } catch { /* damaged registry, untrusted credentials or unavailable pins cannot classify claims */ }
   }
   const owner = tag("owner"), actor = tag("actor");
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const pub = nats.pub?.allow ?? [], sub = nats.sub?.allow ?? [];
+=======
+  const pub = nats.pub?.allow ?? [];
+  const space = spaceInCreds(creds) ?? null;
+  const grants = space === null ? undefined : reportedChannelGrants(nats, space, owner, actor);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   let lifecycleUid: string | null = null;
   if (space !== null && owner !== undefined && actor !== undefined) {
     let name: string | undefined;
@@ -252,8 +258,8 @@ async function whoamiCredential(path: string, presentation: Presentation): Promi
     expiresAt: iso(claims.exp),
     expired: typeof claims.exp === "number" && claims.exp * 1000 <= Date.now(),
     revokedAt: iso(revokedAt),
-    read: space === null ? null : chatChannels(sub, space),
-    post: space === null ? null : chatChannels(pub, space),
+    read: grants?.read ?? null,
+    post: grants?.post ?? null,
     dms,
   };
   if (space !== null) recordOperationSpace(space);
@@ -288,17 +294,17 @@ function credentialView(r: WhoamiCredentialResult): Report {
     ["issued", r.issuedAt ?? unknown],
     ["expires", r.expiresAt === null ? "never: it has no expiry" : r.expired ? { text: `${r.expiresAt} (expired)`, tone: "waiting" } : r.expiresAt],
     ...(r.revokedAt === null ? [] : [["revoked", { text: `${r.revokedAt} with auth revoke-credential; the broker refuses this key once the stack starts after that`, tone: "waiting" }] as const]),
-    ["read", grantText(r.read, "no channels")],
-    ["post", grantText(r.post, "no channels")],
+    ["read", grantText(r.read, "no channels", "all chat")],
+    ["post", grantText(r.post, "no channels", "all chat")],
     ["dm history", r.dms === null ? unknown : DMS_TEXT[r.dms]],
   ];
   const hint: Cell = { text: "Permissions, principal tags, lifecycle and name are decoded from the file's claims, not verified. The profile marker is shown only when its signature verifies against this machine's registered pins; no broker is contacted.", tone: "hint" };
   return { sections: [{ title: "Credential", blocks: [{ kind: "fields", rows }, { kind: "lines", lines: [hint] }] }] };
 }
 
-/** A prepared space no `up` has started has no broker and no mode yet, so whoami reports the identity
- *  its folder's trust gives it: the space signer when the root holds it, else none. */
-function writePrepared(presentation: Presentation, space: string, root: string): void {
+/** Without a running registration, report the identity this folder's trust gives it: the space
+ *  signer when the root holds it, else none. */
+function writePrepared(presentation: Presentation, space: string, root: string, hint = `this space is prepared and not started; start it with \`cotal up\` in ${root}`, stopped = false): void {
   recordOperationSpace(space);
   let signer: boolean;
   try { signer = loadSpaceAuth(authDir(root), space) !== undefined; }
@@ -307,11 +313,11 @@ function writePrepared(presentation: Presentation, space: string, root: string):
   const result: WhoamiResult = signer
     ? { ...base, identity: { kind: "space-signer", ...none }, read: "all", post: "all", dms: true, capabilities: "all" }
     : { ...base, identity: { kind: "no-credential", ...none }, read: [], post: [], dms: false, capabilities: [] };
-  writeResult(presentation, { command: "whoami", target: { space, root }, result }, (r) => whoamiView(r, false, root));
+  writeResult(presentation, { command: "whoami", target: { space, root }, result }, (r) => whoamiView(r, hint, stopped));
 }
 
-const grantText = (g: Grant | null, empty: string): Cell =>
-  g === null ? { text: "unknown", tone: "waiting" } : g === "all" ? "all" : g.length ? g.map((x) => (x === ">" ? "all" : x)).join(", ") : { text: empty, tone: "hint" };
+const grantText = (g: Grant | null, empty: string, wildcard = "all"): Cell =>
+  g === null ? { text: "unknown", tone: "waiting" } : g === "all" ? wildcard : g.length ? g.map((x) => (x === ">" ? wildcard : x)).join(", ") : { text: empty, tone: "hint" };
 
 const KIND_TEXT: Record<WhoamiResult["identity"]["kind"], string> = {
   open: "none: the broker authenticates nothing",
@@ -321,11 +327,11 @@ const KIND_TEXT: Record<WhoamiResult["identity"]["kind"], string> = {
   unknown: "unknown: this address is not registered here, and whoami does not contact the broker",
 };
 
-function whoamiView(r: WhoamiResult, assumed: boolean, preparedRoot?: string): Report {
+function whoamiView(r: WhoamiResult, startupHint?: string, stopped = false): Report {
   const id = r.identity;
   const rows: (readonly [string, Cell])[] = [
     ["space", { text: r.space, tone: "selected" }],
-    ["server", r.server ?? { text: "not started", tone: "waiting" }],
+    ["server", r.server ?? { text: stopped ? "stopped" : "not started", tone: "waiting" }],
     ["identity", id.kind === "user" && !id.subject ? "not signed in" : r.modeChecked === false ? { text: `${KIND_TEXT[id.kind]}, if the broker is ${r.mode} as registered; that was not checked`, tone: "waiting" } : KIND_TEXT[id.kind]],
   ];
   if (id.kind === "user") {
@@ -336,10 +342,8 @@ function whoamiView(r: WhoamiResult, assumed: boolean, preparedRoot?: string): R
   const hints: Cell[] = [];
   if (id.kind === "user" && !id.subject) hints.push({ text: "sign in with `cotal login`", tone: "hint" });
   else if (id.grant === "not-granted") hints.push({ text: "the space's operator grants this identity with `cotal actor grant cli`", tone: "hint" });
-  if (preparedRoot !== undefined) hints.push({ text: `this space is prepared and not started; start it with \`cotal up\` in ${preparedRoot}`, tone: "hint" });
+  if (startupHint !== undefined) hints.push({ text: displayRemedy(startupHint), tone: "hint" });
   else if (id.kind === "no-credential") hints.push({ text: "commands against this space need `--creds <file>`", tone: "hint" });
   const identity: Section = { title: "Identity and access", blocks: [{ kind: "fields", rows }, ...(hints.length ? [{ kind: "lines" as const, lines: hints }] : [])] };
-  // The heading names the space the folder was given; the line under it says it was only assumed.
-  if (!assumed) return { sections: [identity] };
-  return { space: r.space, sections: [{ blocks: [{ kind: "lines", lines: [{ text: `this folder names no space; the held default ${r.space} was assumed`, tone: "hint" }] }] }, identity] };
+  return { sections: [identity] };
 }

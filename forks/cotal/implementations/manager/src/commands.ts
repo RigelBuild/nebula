@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { ApplicationPathRead } from "./connector-inventory.js";
+import { SERVICE_SESSION_ANCHORS_FIELD, drainAndClose } from "@cotal-ai/core";
 import { existsSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { Kvm } from "@nats-io/kv";
@@ -16,7 +18,6 @@ import {
   standaloneConnectOpts,
   DEFAULT_SERVER,
   DEFAULT_SPACE,
-  DEV_OWNER,
   isAuthRejection,
   registry,
   parseCommandArgs,
@@ -26,40 +27,54 @@ import {
   type FlagSpec,
   type ParsedArgs,
   type RemoteManagerMaintenanceRequest,
+  type CommandExample,
   rejectionText,
 } from "@cotal-ai/core";
 import {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   assertManagerName, authDir, canonicalLocalProcessPath, canonicalRoot, claimServicePid, consumeManagerShutdownIntent, findCotalRoot, getSpaceAuth, hasUserAuthState, isWorkspaceTargetError, listenForLocalStop, loadManagerInstanceIdentity, loadSpaceAccountAuth, parsePositiveIntegerFlag, parseSeatCapFlag, publishManagerSpareCapability, readManagerName, readManagerSeatCap, reclaimDeadPreUpgradeRecord, recordManagerName, recordManagerSeatCap, removePidPair, resolveControlTarget, resolveMeshTarget, soleSpaceOf, userAuthStateDir, workspaceSecretStore, writePidPair,
+=======
+  accountInventory, assertManagerName, authDir, canonicalLocalProcessPath, canonicalRoot, claimServicePid, consumeManagerShutdownIntent, findCotalRoot, getSpaceAuth, hasUserAuthState, isWorkspaceTargetError, listenForLocalStop, loadManagerInstanceIdentity, loadSpaceAccountAuth, parsePositiveIntegerFlag, parseSeatCapFlag, publishManagerSpareCapability, readManagerName, readManagerSeatCap, reclaimDeadPreUpgradeRecord, recordManagerName, recordManagerSeatCap, removePidPair, resolveMeshTarget, userAuthStateDir, workspaceSecretStore, writePidPair,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   c, MANAGER_DELIVERY_AWARE_MARKER, MANAGER_PIDFILE, stderrLines, UNTRUSTED_CERTIFICATE, untilInputEnds,
   brokerAddressForDisplay, brokerUrlCredentialRefusal, brokerUrlHasUserinfo, CommandFailure, exitCode, inputDisabledByFlag, isCommandFailure, jsonFlag, plainFlag, presentationOf, renderReport, resolveNativeServiceTarget, writeResult, type Report,
-  refreshRegistrationPolicy, publishServiceStartup, serviceStartupPath, publishServiceStopReceipt, publishServedContract, protectedCredentialReference, readLocalRecordSource, type NativeServiceStopRequest,
+  refreshRegistrationPolicy, publishServiceIdleExit, publishServiceStartup, serviceStartupPath, publishServiceStopReceipt, publishServedContract, protectedCredentialReference, readLocalRecordSource, type NativeServiceStopRequest,
   ConfirmationRequired, findMesh, folderSpace, folderSpaceHeld, getCurrent, targetErrorCode, targetErrorSpace, workspaceErrorParts, type MeshEntry, type MeshTargetError, type SeatCap,
-  deprecatedDaemonEntry, DEPRECATED_MANAGER_ENTRY,
+  deprecatedDaemonEntry, DEPRECATED_MANAGER_ENTRY, loadRoster, migrateProjectTrust,
+  managerMaxAgentsFlag, parseManagerMaxAgentsFlag, inspectManagerMaxAgents, recordManagerMaxAgents,
+  brokerRevocationForDaemonEndpoint, DAEMON_ENDPOINT_BOOTSTRAPS,
 } from "@cotal-ai/workspace";
 import { askManager } from "@cotal-ai/workspace/control";
 import type { SeatRecord } from "./resume.js";
 import { Manager } from "./manager.js";
+import { parentGenerationHandler } from "./parent-generation.js";
+import { preservationOf } from "./preservation.js";
+import { managerSetCommand } from "./manager-set-command.js";
+import { answerConnectorQuestion } from "./hosted-connector-observation.js";
 import { acceptManagerServiceStop, armManagerServiceObserver, bindManagerServiceIdentity, managerServiceChild, managerServiceStopRequested, type ManagerServiceChild } from "./service-child.js";
 import { MANAGER_ENDPOINT } from "./manager-service-contract.js";
 import { makeManagerEndpointHolderEvictor } from "./endpoint-evict.js";
 import { makeManagerHolderLivenessProbe } from "./holder-liveness.js";
 import { GateReconcileRefused, reconcileEndpointGate } from "./reconcile-gate.js";
 import { endpointDeregisterAction } from "./operator-deregister.js";
-import { loadRoster } from "./roster.js";
 import { loadLaunchSpec, materializePersona, launchAgentToStartOpts } from "./launch.js";
 import { exportSeatRecords, type SeatRecordExportResult } from "./seat-record-export.js";
 import { type RuntimeMode } from "./runtime/index.js";
 import { custodyRoot } from "./runtime/custodial-pty.js";
+import { runStopHeld, validateSeatsFlags } from "./seats-stop-held.js";
 import { drainSeats } from "@cotal-ai/seat";
-import { currentRegistrationProof, loadOrCreateRemoteManagerIdentity, materialCredential, remoteStandingBundleRenewal, remoteManagedAgentEnrollmentMaterial, remoteManagedAgentEnrollmentRequest, remoteManagedAgentPrepareRetirementRequest, remoteManagedAgentRetirementPrepared, remoteManagerAdminAuthorizationRequest, remoteManagerAdminAuthorized, remoteManagerParticipationAuthorizationRequest, remoteManagerParticipationAuthorized, remoteManagerAuthorityRequest, remoteManagerGoalIndexEntries, remoteManagerGoalIndexScanRequest, remoteManagerMaintenanceRequest, remoteManagerMaintenanceResult, remoteRetainedAgentValidationRequest, retainedAgentAuthority, remoteRunHosting } from "./remote-authority.js";
+import { readLocalManagerStatuses, seatsOutsideCustodyLines } from "@cotal-ai/workspace/control";
+import { currentRegistrationProof, loadOrCreateRemoteManagerIdentity, materialCredential, remoteStandingBundleRenewal, remoteManagedAgentEnrollmentMaterial, remoteManagedAgentEnrollmentRequest, remoteManagedAgentPrepareRetirementRequest, remoteManagedAgentRetirementPrepared, remoteManagerAdminAuthorizationRequest, remoteManagerAdminAuthorized, remoteManagerParticipationAuthorizationRequest, remoteManagerParticipationAuthorized, remoteManagerAuthorityRequest, remoteManagerGoalIndexEntries, remoteManagerGoalIndexScanRequest, remoteManagerMaintenanceRequest, remoteManagerMaintenanceResult, remotePresenceKeeperAuthority, remoteRetainedAgentValidationRequest, retainedAgentAuthority, remoteRunHosting } from "./remote-authority.js";
 import { registerRemoteManagerAuthority } from "./remote-register.js";
 import { managerClusterArtifacts } from "./manager-service-contract.js";
+import { ManagerSessionSigner } from "./session-signer.js";
+import { stampConsole } from "./stamp-console.js";
 
 type Values = Record<string, string | undefined>;
 
 /** Read the resume commit token from its protected handoff file once, check it against the
  *  digest named on argv, then unlink it. Errors name the field only; the value is never echoed. */
-export function readResumeCommitFile(path: string, sha256: string): string {
+function readResumeCommitFile(path: string, sha256: string): string {
   if (!path.startsWith("/") || path.length > 4096 || /[\u0000-\u001f\u007f]/u.test(path) || !/^[0-9a-f]{64}$/.test(sha256)) throw new CommandFailure("refused", "USAGE_INVALID", "--resume-commit-file needs an absolute protected path and --resume-commit-sha256 its full digest");
   protectedCredentialReference(path);
   const bytes = readLocalRecordSource(path, 128, true);
@@ -136,7 +151,18 @@ export function recordManagerPid(root: string, space: string): () => void {
 /** The space to operate on: explicit `--space`, else this folder's `.cotal/auth` space, else the
  *  default — so a manually-run manager matches the folder's mesh instead of assuming the default. */
 function spaceFor(v: Values, root = findCotalRoot()): string {
-  return v.space ?? soleSpaceOf(authDir(root)) ?? DEFAULT_SPACE;
+  if (v.space !== undefined) return v.space;
+  const dir = authDir(root);
+  const { spaces, corrupt } = accountInventory(dir);
+  if (corrupt.length)
+    throw new CommandFailure("refused", "DEPENDENCY_UNAVAILABLE", `the account records under ${dir} cannot all be read`, {
+      target: { root }, remedy: "restore the unreadable account records from backup, or name a space with `--space <name>`",
+    });
+  if (spaces.length > 1)
+    throw new CommandFailure("refused", "TARGET_AMBIGUOUS", `the broker in ${root} holds multiple space accounts`, {
+      target: { root, spaces }, remedy: "name one of this folder's spaces with `--space <name>`",
+    });
+  return spaces[0] ?? DEFAULT_SPACE;
 }
 
 /** The space and root a `supervise` runs for. `--space` or `COTAL_SPACE` names the space, and the
@@ -236,21 +262,6 @@ export function superviseTarget(v: Values, root = findCotalRoot()): { space: str
   }
 }
 
-// The supervisor's output IS `.cotal/manager.<key>.log` when detached (manager-proc.ts opens that
-// file and redirects this process's stdio onto it), and a log whose only temporal information is
-// line order cannot say when a seat was reaped without opening every seat's private connector log
-// (#1423). Stamping here, once, covers every `console.log`/`console.error` call in this daemon
-// process, including the 100+ sites in manager.ts that already run through the global console. A
-// multi-line message (the `manager up` banner) stamps its first line only, since that is where the
-// event is. No environment switch, no TTY check, no flag: a foreground `cotal supervise` prints the
-// same stamps, and that is fine.
-function stampConsole(): void {
-  const originalLog = console.log.bind(console);
-  const originalError = console.error.bind(console);
-  console.log = (...args: unknown[]) => originalLog(new Date().toISOString(), ...args);
-  console.error = (...args: unknown[]) => originalError(new Date().toISOString(), ...args);
-}
-
 function superviseExecution(v: Values): "runtime" | "none" {
   if (v.execution !== undefined && v.execution !== "runtime" && v.execution !== "none")
     throw new CommandFailure("refused", "USAGE_INVALID", '--execution must be "runtime" or "none"');
@@ -334,7 +345,79 @@ function unconfirmedStart(cause: unknown, message = "the native manager child di
 // `--runtime` forces the manager runtime; honored only on the `supervise` path (default
 // pty). `cmux` gives each teammate its own cmux tab — `cotal supervise --runtime cmux` is
 // the cmux-tab manager.
-async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service?: ManagerServiceChild): Promise<void> {
+/** Leave the idle-exit receipt once the idle stop completed. A failed write is reported, never turned
+ *  into a failed stop: the stop itself completed. */
+function recordIdleExit(service: ManagerServiceChild): void {
+  try { publishServiceIdleExit(service.context, service.idleExitSeconds!); }
+  catch (e) { console.error(c.yellow(`! the idle-exit receipt was not written, so status shows this exit with no recorded stop: ${rejectionText(e)}`)); }
+}
+
+/** The machine daemon's parent-channel question: is this Manager's serve connection up? */
+function answerConnectionQuestion(frame: { kind?: unknown; attemptId?: unknown }, mgr: { serveBound(): boolean }, send: (frame: object) => void): boolean {
+  if (frame.kind !== "machine-connection" || typeof frame.attemptId !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(frame.attemptId)) return false;
+  send({ kind: "machine-connection-result", attemptId: frame.attemptId, ok: true, bound: mgr.serveBound() });
+  return true;
+}
+
+/** Answer only on the owning daemon's private parent channel. */
+function serveParentGeneration(mgr: Manager, control: MachineManagerControl): void {
+  const generation = parentGenerationHandler(mgr, control.send);
+  control.receive((raw: unknown) => {
+    if (!raw || typeof raw !== "object") return;
+    const frame = raw as { kind?: unknown; attemptId?: unknown; op?: unknown };
+    if (frame.kind === "machine-agents" && typeof frame.attemptId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(frame.attemptId)) {
+      try { control.send({ kind: "machine-agents-result", attemptId: frame.attemptId, ok: true, agents: mgr.hostedAgents() }); }
+      catch { control.send({ kind: "machine-agents-result", attemptId: frame.attemptId, ok: false }); }
+      return;
+    }
+    if (answerConnectionQuestion(frame, mgr, control.send) || answerConnectorQuestion(frame, mgr, control.send)) return;
+    void generation(frame);
+  });
+}
+
+export interface MachineManagerControl {
+  readonly readAgentApps?: import("./manager.js").ManagerOptions["readAgentApps"];
+  readonly send: (frame: object) => void;
+  readonly receive: (handler: (frame: unknown) => void) => void;
+  readonly localWithdrawal?: () => boolean;
+  readonly beforeIdentityCreate?: () => void;
+}
+
+/** The machine daemon's private composition path can supply its same-user PATH reader. */
+export function runMachineManager(args: ParsedArgs, readApplicationPath: () => Promise<ApplicationPathRead>, control: MachineManagerControl): Promise<void> {
+  return runManager(args, "auto", undefined, readApplicationPath, control);
+}
+
+function recordManagerStartSettings(context: { root: string; space: string }, flags: Values, name: string | undefined, seatCap: SeatCap | undefined): void {
+  if (flags.name !== undefined && name !== undefined) {
+    try { if (readManagerName(context) !== name) recordManagerName(context, name); }
+    catch (e) { console.error(c.yellow(`! the manager name was not recorded, so the next start does not keep it: ${(e as Error).message}`)); }
+  }
+  if (flags["seat-cap"] !== undefined && seatCap !== undefined) {
+    try { if (readManagerSeatCap(context) !== seatCap) recordManagerSeatCap(context, seatCap); }
+    catch (e) { console.error(c.yellow(`! the manager seat cap was not recorded, so the next start does not keep it: ${(e as Error).message}`)); }
+  }
+}
+
+function managerStartLimit(context: { root: string; space: string }, raw: string | undefined) {
+  const record = inspectManagerMaxAgents(context);
+  const requested = parseManagerMaxAgentsFlag(raw);
+  const maxAgentsWarning = requested === undefined ? record.warning : undefined;
+  if (maxAgentsWarning) console.error(c.yellow(`! ${maxAgentsWarning}`));
+  return { requested, record, maxAgents: requested ?? record.recorded, maxAgentsWarning };
+}
+
+function saveManagerStartLimit(mgr: Manager, context: { root: string; space: string }, limit: ReturnType<typeof managerStartLimit>): void {
+  if (limit.requested === undefined || limit.requested === limit.record.recorded) return;
+  try { recordManagerMaxAgents(context, limit.requested); }
+  catch (error) {
+    const warning = `The Manager could not save the slot limit at ${limit.record.path}: ${rejectionText(error)}. Start with \`cotal up --max-agents <n>\` to retry the write.`;
+    mgr.reportMaxAgentsWriteWarning(warning);
+    console.error(c.yellow(`! ${warning}`));
+  }
+}
+
+async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service?: ManagerServiceChild, readApplicationPath?: () => Promise<ApplicationPathRead>, control?: MachineManagerControl): Promise<void> {
   stampConsole();
   const { values: v, root: managerRoot } = service ? { values: args.values as Values, root: service.root } : superviseSelection(args.values as Values);
   const execution = superviseExecution(v);
@@ -357,6 +440,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   const { space, server } = target;
   const foreign = service || target.remoteUser ? undefined : foreignHostRefusal(space, managerRoot, server);
   if (foreign) throw foreign;
+  if (execution !== "none") migrateProjectTrust();
   // Claim before hosted registration/issuance or local endpoint initialization. Starting
   // custody proves only this process; no startup/serving phase exists and no contender is adopted.
   const releaseStartingCustody = service ? claimServicePid({ root: managerRoot, space }, MANAGER_PIDFILE) : undefined;
@@ -364,11 +448,13 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   if (target.remoteUser) {
     try {
       const root = managerRoot;
-      const state = loadOrCreateRemoteManagerIdentity(root, space);
+      const state = loadOrCreateRemoteManagerIdentity(root, space, control?.beforeIdentityCreate);
       const provider = resolveAuthProvider();
       // Every provider call shares this one context: a call that resolved the root again could land on
       // a different `.cotal/` than the one the identity above was loaded from.
       const providerCall = { store: workspaceSecretStore(root), dir: userAuthStateDir(root, space) };
+      // For the requests up to activation only. Renewals and everything the running Manager asks use providerCall.
+      const startCall = { ...providerCall, starting: true };
       if (!provider.managerServiceAuthority)
         throw new Error(`the registered auth provider "${provider.name}" does not implement the typed manager-service authority protocol`);
       if (!provider.maintainRemoteManager)
@@ -385,27 +471,45 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
       const agentBearerExchangeUrl = target.agentBearerExchangeUrl;
       if (typeof agentBearerExchangeUrl !== "string" || !agentBearerExchangeUrl)
         throw new Error(`registered space "${space}" has no pinned public exchange URL for retained managed agents`);
-      const material = await provider.managerServiceAuthority({ ...providerCall, request });
+      console.error(`manager startup: requesting remote authority for ${state.instanceId}`);
+      let material = await provider.managerServiceAuthority({ ...startCall, request });
       const actors = remoteManagerActors(state.instanceId);
       if (material.owner.length === 0 || material.instanceId !== state.instanceId || material.lifecycleUid !== state.lifecycleUid ||
           JSON.stringify(material.actors) !== JSON.stringify(actors))
         throw new Error("the host returned manager-service material for different lifecycle coordinates");
       const maintain = async (operation: RemoteManagerMaintenanceRequest["operation"], targetInstanceId: string, principals?: string[]) => {
         const maintenanceRequest = remoteManagerMaintenanceRequest(state, "cli", operation, targetInstanceId, principals);
-        const response = await provider.maintainRemoteManager!({ ...providerCall, request: maintenanceRequest });
+        const response = await provider.maintainRemoteManager!({ ...startCall, request: maintenanceRequest });
         return remoteManagerMaintenanceResult(response, maintenanceRequest, material.owner);
       };
+      // The session signing key exists before registration, so the first status a verifier can
+      // read at this epoch already names its anchor.
+      const sessionSigner = new ManagerSessionSigner(state.identities.sessionLedger.id);
+      const firstAnchors = sessionSigner.anchors();
       const registered = await registerRemoteManagerAuthority({
         space,
         server,
         owner: material.owner,
         instanceId: state.instanceId,
         serveActor: actors.serve,
+        status: { [SERVICE_SESSION_ANCHORS_FIELD]: firstAnchors },
         prepareCreds: materialCredential(material, "executor", state.identities.executor),
-        tlsRequired: target.tlsRequired,
+        refreshPrepareCreds: async () => {
+          const refreshed = await provider.managerServiceAuthority!({
+            ...startCall, request: remoteManagerAuthorityRequest(state, "cli", "prepare"),
+          });
+          if (refreshed.owner !== material.owner || refreshed.instanceId !== state.instanceId ||
+              refreshed.lifecycleUid !== state.lifecycleUid || JSON.stringify(refreshed.actors) !== JSON.stringify(actors))
+            throw new Error("the host returned manager-service material for different lifecycle coordinates");
+          const creds = materialCredential(refreshed, "executor", state.identities.executor);
+          material = refreshed;
+          return creds;
+        },
+        tlsRequired: target.tlsRequired, onBrokerUnavailable: control && (async () => { control.send({ kind: "manager-start-failure", code: "space-unavailable" }); }),
         evict: async (principals) => (await maintain("evict-family-principal", state.instanceId, [...principals])).evictions!.map((e) => e.verifiedGone),
         reconcileForeignRegistration: async (instanceId) => { await maintain("reconcile-registration", instanceId); },
       });
+      sessionSigner.notePublished(firstAnchors);
       const artifacts = managerClusterArtifacts();
       // Registration already published every command-schema artifact through the scoped executor.
       // Activation carries only the canonical cluster document and its closure manifest: these are
@@ -413,8 +517,9 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
       // schema closure here exceeded the typed protocol's 64-artifact cap as the command set grew.
       const contractArtifacts = [artifacts.document, artifacts.manifest];
       const registrationProof = remoteManagerRegistrationProof(material.owner, state, contractArtifacts);
+      console.error(`manager startup: activating registered instance ${state.instanceId}`);
       const activate = await provider.managerServiceAuthority({
-        ...providerCall,
+        ...startCall,
         request: remoteManagerAuthorityRequest(state, "cli", "activate", { registrationProof, contractArtifacts }),
       });
       const retainedRegistrationProof = currentRegistrationProof(activate);
@@ -426,8 +531,14 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
         state, owner: material.owner, registrationProof: retainedRegistrationProof, supervisorCreds,
         call: (renewalRequest) => provider.managerServiceAuthority!({ ...providerCall, request: renewalRequest }),
       });
+      const keeperAuthority = remotePresenceKeeperAuthority({
+        state, owner: material.owner,
+        call: (keeperRequest) => provider.managerServiceAuthority!({ ...providerCall, request: keeperRequest }),
+        maintain: (maintenanceRequest) => provider.maintainRemoteManager!({ ...providerCall, request: maintenanceRequest }),
+      });
       remoteAuthority = {
         ...standing,
+        ...keeperAuthority,
         owner: material.owner,
         actors,
         instanceId: state.instanceId,
@@ -445,6 +556,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
         serveCreds: materialCredential(activate, "serve", state.identities.serve),
         goalWriterCreds: materialCredential(activate, "goalWriter", state.identities.goalWriter),
         sessionLedgerCreds: materialCredential(activate, "sessionLedger", state.identities.sessionLedger),
+        sessionSigner,
         runHosting: remoteRunHosting({
           state, owner: material.owner, registrationProof: retainedRegistrationProof,
           accountPublicKey: standing.accountPublicKey, processEpoch: registered.processEpoch,
@@ -518,7 +630,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
         // the host knows nothing about.
         ...(provider.enrollRemoteManagedAgent
           ? {
-              enrollManagedAgent: async ({ target, spawn }) => {
+              enrollManagedAgent: async ({ target, spawn, requestId }) => {
                 const request = remoteManagedAgentEnrollmentRequest(
                   state,
                   "cli",
@@ -526,6 +638,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
                   registered.processEpoch,
                   target,
                   spawn,
+                  requestId,
                 );
                 const result = await provider.enrollRemoteManagedAgent!({ ...providerCall, request });
                 return remoteManagedAgentEnrollmentMaterial(result, request);
@@ -626,8 +739,11 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   // pre-policy manual entry learns it from its pinned exchange, and a refusal there must never
   // pre-empt the `--server` mismatch or the missing-login sentence the operator can act on.
   let eventsRequired = target.eventsRequired;
+  let eventPayloadsWithheld = target.policy?.eventPayloads === "withheld";
   try {
-    eventsRequired = (await refreshRegistrationPolicy(target))?.events === "required";
+    const policy = await refreshRegistrationPolicy(target);
+    eventsRequired = policy?.events === "required";
+    eventPayloadsWithheld = policy?.eventPayloads === "withheld";
   } catch (e) {
     if (service) throw unconfirmedStart(e);
     console.error(c.red(`✗ ${rejectionText(e)}`));
@@ -662,7 +778,8 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
     seatCap = parseSeatCapFlag("--seat-cap", v["seat-cap"]) ?? readManagerSeatCap({ root: managerRoot, space });
   } catch (e) {
     if (service) throw unconfirmedStart(e);
-    console.error(c.red(`✗ ${rejectionText(e)}`));
+    const next = isCommandFailure(e) && e.remedy ? `\n  Next: ${e.remedy}` : "";
+    console.error(c.red(`✗ ${rejectionText(e)}`) + next);
     process.exit(1);
   }
   // A name given here is recorded for this root's manager once it is up, so a restart keeps it.
@@ -679,6 +796,8 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   // pty runtime under Bun. Render that as one actionable line, not a raw stack (this also lands in
   // `.cotal/manager.log` for a detached `cotal up` daemon).
   let mgr: Manager;
+  const managerLimit = managerStartLimit({ root: managerRoot, space }, v["max-agents"]);
+  let maxAgentsReady = false;
   try {
     // The published-binary supervisor resolves connectors from the operator manifest (seeded +
     // `ext add`ed), NOT from static imports — `bin/cotal.ts` no longer registers any. A direct
@@ -687,6 +806,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
       space,
       servers: server,
       eventsRequired,
+      eventPayloadsWithheld,
       runtime,
       execution,
       consolePort,
@@ -694,12 +814,20 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
       attachHost,
       maxSessions,
       ...(seatCap !== undefined ? { seatCap } : {}),
+      maxAgents: managerLimit.maxAgents, maxAgentsWarning: managerLimit.maxAgentsWarning, maxAgentsReady: () => maxAgentsReady,
       ...(name !== undefined ? { name } : {}),
+      ...(service?.idleExitSeconds !== undefined ? { idleExit: { afterMs: service.idleExitSeconds * 1000, onStop: () => shutdown("idle") } } : {}),
       installedExtensions: true,
+      ...(readApplicationPath ? { readApplicationPath } : {}),
+      ...(control?.readAgentApps ? { readAgentApps: control.readAgentApps } : {}),
+      ...(control ? { machineSetupCommand: v["machine-setup-command"] } : {}),
+      ...(typeof v["expected-connector-generation"] === "string" ? { expectedConnectorGeneration: v["expected-connector-generation"] } : {}),
       resumeAttemptId: v["resume-attempt"],
       resumeDurableCommitToken,
       spawnAllowlist: v["spawn-allowlist"],
       remoteAuthority,
+      // Only the daemon's own unit launch sets this: a Manager in a unit of its own, whose stop ends that unit.
+      ...(control && args.values["hosted-custody"] === true ? { hostedCustody: true } : {}),
       // The root resolved above holds the manager's identity, records and signer. For a registered
       // or selected space that is its registered root, whichever folder the run started from.
       workspaceRoot: managerRoot,
@@ -710,6 +838,7 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
     console.error(c.red(`✗ ${rejectionText(e)}`));
     process.exit(1);
   }
+  if (control) serveParentGeneration(mgr, control);
   const managerContext = { root: managerRoot, space };
   // Until the settled record exists, a release only drops a managed child's exact starting slot.
   // A failed start or a stop that wins the start leaves no settled legacy record behind.
@@ -723,11 +852,14 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
   let startFailed = false;
   let stopped: Promise<void> | undefined;
   let disposeObserver: (() => void) | undefined;
-  const shutdown = (signal?: NodeJS.Signals) => {
+  const shutdown = (signal?: NodeJS.Signals | "idle") => {
     if (shuttingDown) return;
     let request: NativeServiceStopRequest | undefined;
     let withAgents: boolean;
-    if (service && signal === "SIGTERM" && !managerServiceStopRequested(service)) {
+    if (signal === "idle") {
+      console.error(`• manager: no agents for ${service?.idleExitSeconds} s; stopping (space ${space})`);
+      withAgents = false;
+    } else if (service && signal === "SIGTERM" && !managerServiceStopRequested(service)) {
       // A SIGTERM from kill, a systemd stop or a system shutdown carries no request, so it runs the
       // sparing stop and leaves no stop receipt. A SIGINT without one is still ignored below: Ctrl-C
       // reaches this child together with the CLI that publishes the request.
@@ -742,12 +874,17 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
       withAgents = decision.withAgents;
     }
     shuttingDown = true;
+    preservationOf(mgr)?.stopReleasedAdoptionRetry();
     disposeObserver?.();
-    stopped = mgr.stop({ withAgents })
+    let local = false;
+    try { local = control?.localWithdrawal?.() === true; }
+    catch { local = true; } // An unreadable withdrawal cannot authorize remote retirement.
+    stopped = mgr.stop({ withAgents, local })
     .then(() => {
       publishManagerSpareCapability(managerContext, false);
       releasePidRecord();
       if (service && request) publishServiceStopReceipt(service.context, request, "completed");
+      if (service && signal === "idle") recordIdleExit(service);
       if (!startFailed) process.exit(0);
     })
     .catch((e) => {
@@ -783,22 +920,26 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
     startFailed = true;
     await stopped;
     throw !service && isAuthRejection(error) ? await refusedManagerCredential(error as Error, space, managerRoot, server, target.remoteUser) : error;
+  } finally {
+    // Closure delegation is for machine-hosted startup, not the Manager's serving lifetime.
+    if (args.values["machine-parent"] === true && process.env.COTAL_UPDATE_CLOSURE_TRANSACTION === "1") {
+      delete process.env.COTAL_UPDATE_CLOSURE_OWNER;
+      delete process.env.COTAL_UPDATE_CLOSURE_NONCE;
+      delete process.env.COTAL_UPDATE_CLOSURE_START;
+      delete process.env.COTAL_UPDATE_CLOSURE_TRANSACTION;
+    }
   }
   // A stop that arrived during start owns the exit; this process never announces itself ready.
   if (shuttingDown) return;
+  saveManagerStartLimit(mgr, managerContext, managerLimit);
+  maxAgentsReady = true;
   // The control capability precedes the pid record, so a stop cannot observe a ready manager
   // before its cooperative endpoint exists. A failed start still publishes no pid record. A
   // managed child already owns its exact starting PID slot; it settles that same process here.
   releaseSettledRecord = recordManagerPid(managerRoot, space);
   publishManagerSpareCapability(managerContext, mgr.spareSeats);
-  if (v.name !== undefined && name !== undefined) {
-    try { if (readManagerName(managerContext) !== name) recordManagerName(managerContext, name); }
-    catch (e) { console.error(c.yellow(`! the manager name was not recorded, so the next start does not keep it: ${(e as Error).message}`)); }
-  }
-  if (v["seat-cap"] !== undefined && seatCap !== undefined) {
-    try { if (readManagerSeatCap(managerContext) !== seatCap) recordManagerSeatCap(managerContext, seatCap); }
-    catch (e) { console.error(c.yellow(`! the manager seat cap was not recorded, so the next start does not keep it: ${(e as Error).message}`)); }
-  }
+  if (remoteAuthority) control?.send({ kind: "manager-ready", instanceId: remoteAuthority.instanceId });
+  recordManagerStartSettings(managerContext, v, name, seatCap);
   if (!service) console.log(
     c.green("✓ manager up") +
       c.dim(` (space ${space} · ${name !== undefined ? `${name} · ` : ""}${mgr.runtimeKind})`) +
@@ -878,8 +1019,13 @@ async function runManager(args: ParsedArgs, defaultRuntime: RuntimeMode, service
 function validateMaintenanceArguments(args: ParsedArgs, mode: "reconcile" | "seats" | "export-records"): void {
   presentationOf(args.values);
   if (args.positionals.length) throw new CommandFailure("refused", "USAGE_INVALID", `manager ${mode} takes named options, not additional positional targets`);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   if (mode === "seats" && !args.values.drain && (args.values.yes !== undefined || args.values["dry-run"] !== undefined)) throw new CommandFailure("refused", "USAGE_INVALID", "manager seats --yes and --dry-run require --drain");
   for (const key of mode === "reconcile" || mode === "export-records" ? ["endpoint", "instance"] : []) {
+=======
+  if (mode === "seats") validateSeatsFlags(args);
+  for (const key of mode === "reconcile" ? ["endpoint", "instance"] : []) {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     const value = args.values[key];
     if (value !== undefined && (typeof value !== "string" || !value || value.length > 200 || token(value) !== value)) throw new CommandFailure("refused", "USAGE_INVALID", `--${key} needs one full native token; prefixes and normalized replacements are not used`);
   }
@@ -941,6 +1087,11 @@ async function runReconcileGate(args: ParsedArgs): Promise<void> {
       kv, space, endpoint, instanceId, recordsKv,
       probeHolder: makeManagerHolderLivenessProbe({ space, servers: selected.server, tlsRequired: selected.tlsRequired, auth, log: () => {} }),
       evictHolders: makeManagerEndpointHolderEvictor({ space, servers: selected.server, tlsRequired: selected.tlsRequired, auth, log: () => {} }),
+      // A delivery-daemon endpoint's registrations revoke at the broker (SPEC 13.1); its repair runs the same
+      // step, and refuses with the step's reason when it cannot. Every other endpoint repairs as before.
+      ...(Object.hasOwn(DAEMON_ENDPOINT_BOOTSTRAPS, endpoint)
+        ? await brokerRevocationForDaemonEndpoint({ space, servers: selected.server, tls: selected.tlsRequired, auth, log: (line) => console.error(line) }, workspaceSecretStore(root), endpoint)
+        : {}),
       log: () => {},
     });
     const result = { kind: "manager-gate-repair", opId: native.opId, freezeToken: native.freezeToken, holderPrincipal: native.holderPrincipal, liveness: native.liveness.state, before: native.before, after: native.after, familyRows: native.familyRows, revokedCredentialIds: native.revoked, holdersVerifiedBeforeAttempt: native.holdersVerifiedBeforeAttempt, holdersVerifiedThisAttempt: native.holdersVerifiedThisAttempt, holdersRemaining: native.holdersRemaining, reopenedAtGeneration: native.reopenedAtGeneration, repairCursorCleanup: native.repairCursorCleanup, managerStarted: false };
@@ -953,25 +1104,45 @@ async function runReconcileGate(args: ParsedArgs): Promise<void> {
     if (nothing) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", `${error.condition === "not-frozen" ? `the ${endpoint} gate for instance ${instanceId} is open` : `there is no ${endpoint} gate for instance ${instanceId}`}, so there is nothing to repair`, { target: { ...target, condition: error.condition }, native: { code: error.condition, detail: error.message }, remedy: "nothing to do; if you meant another gate, name it with --endpoint and --instance" });
     // The guard's own sentence names the freeze-holder and the next step for this condition.
     if (beforeEffects) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", `the native gate-repair guard refused (${error.condition}); the repair did not pass its pre-effect guard`, { target: { ...target, condition: error.condition }, native: { code: error.condition, detail: error.message }, remedy: "inspect the selected gate and the delivery liveness oracle; a timeout is not proof that its holder is gone" });
+    if (error instanceof GateReconcileRefused && error.condition === "broker-revocation-refused")
+      throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", `the ${endpoint} gate stays frozen: its superseded credentials could not be revoked at the broker, so the gate was not reopened (${error.message})`, { target: { ...target, condition: error.condition }, native: { code: error.condition, detail: error.message }, remedy: "clear the cause named above, then run the repair again; or restart the stack with `cotal down` then `cotal up`, which re-runs the registration with the same step" });
     throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the native gate repair did not confirm completion; revocation, eviction or reopen work may have occurred. No mutation was retried", { target: { ...target, ...(error instanceof GateReconcileRefused ? { condition: error.condition } : {}) }, remedy: "re-observe this gate and its operation-bound native repair cursor before another explicit repair" });
-  } finally { await nc.drain().catch(() => nc.close()); }
+  } finally { await drainAndClose(nc); }
 }
 
 /** List local custodian records; drain only through the native creation-identity guards. */
 async function runSeats(args: ParsedArgs): Promise<void> {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+  validateMaintenanceArguments(args, "seats");
+  if (args.values["stop-held"] !== undefined) return runStopHeld(args, custodyRoot(), confirmMaintenance);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const root = custodyRoot(), presentation = presentationOf(args.values), drain = args.values.drain === true;
   const target = { scope: "local-custody-store", root };
-  const view = (result: { entries: Array<{ id: string; name: string | null; state: string; custodianPid: number | null; childPid: number | null }>; preview: boolean }): Report => ({ sections: [
-    { title: result.preview ? "Review local seat drain" : "Retained local seats", blocks: result.entries.length ? [{ kind: "table", columns: [{ key: "name", label: "Agent" }, { key: "state", label: "Observed state" }, { key: "id", label: "Full seat identity" }, { key: "custodian", label: "Custodian PID" }, { key: "child", label: "Child PID" }], rows: result.entries.map((entry) => ({ name: entry.name ?? "not reported", state: { text: entry.state, tone: entry.state === "refused" ? "failed" : entry.state === "childless" ? "waiting" : "label" }, id: entry.id, custodian: entry.custodianPid === null ? "not reported" : String(entry.custodianPid), child: entry.childPid === null ? "not reported" : String(entry.childPid) })) }] : [{ kind: "lines", lines: ["No retained seat records were found in this local store."] }] },
+  const view = (result: { entries: Array<{ id: string; name: string | null; state: string; custodianPid: number | null; childPid: number | null; detail?: string }>; preview: boolean; outsideCustody?: readonly string[] }): Report => ({ sections: [
+    { title: result.preview ? "Review local seat drain" : "Retained local seats", blocks: result.entries.length ? [{ kind: "table", columns: [{ key: "name", label: "Agent" }, { key: "state", label: "Observed state" }, { key: "id", label: "Full seat identity" }, { key: "custodian", label: "Custodian PID" }, { key: "child", label: "Child PID" }, ...(result.entries.some((entry) => entry.detail) ? [{ key: "detail", label: "Held or ended" }] : [])], rows: result.entries.map((entry) => ({ ...(entry.detail ? { detail: entry.detail } : {}), name: entry.name ?? "not reported", state: { text: entry.state, tone: entry.state === "refused" ? "failed" : entry.state === "childless" ? "waiting" : "label" }, id: entry.id, custodian: entry.custodianPid === null ? "not reported" : String(entry.custodianPid), child: entry.childPid === null ? "not reported" : String(entry.childPid) })) }] : [{ kind: "lines", lines: ["No retained seat records were found in this local store."] }] },
+    ...(result.outsideCustody?.length ? [{ title: "Seats outside custody", blocks: [{ kind: "lines" as const, lines: [...result.outsideCustody] }] }] : []),
     { blocks: [{ kind: "fields", rows: [["Store", root], ["Scope", "all safely childless records in this store when the native drain runs"], ["Live children", "kept"], ["Native diagnostic bodies", "omitted"]] }, { kind: "lines", lines: ["A custody record is not agent progress or mesh membership. The native drain re-reads creation identities; the review is not a reservation. A refused drain can include an unconfirmed custodian effect."] }] },
   ] });
-  const project = (entries: Awaited<ReturnType<typeof drainSeats>>) => entries.map((entry) => ({ id: entry.id, name: entry.name ?? null, state: entry.state, custodianPid: entry.custodianPid ?? null, childPid: entry.childPid ?? null }));
+  const project = (entries: Awaited<ReturnType<typeof drainSeats>>) => entries.map((entry) => ({ id: entry.id, name: entry.name ?? null, state: entry.state, custodianPid: entry.custodianPid ?? null, childPid: entry.childPid ?? null, ...(entry.state === "held" || entry.state === "ended" ? { instanceId: entry.instanceId, lifecycleUid: entry.lifecycleUid, releasedAt: entry.releasedAt, detail: drain && entry.state === "held" ? `${entry.detail}; --drain skips it` : entry.detail } : {}) }));
   let before: ReturnType<typeof project>;
   try { before = project(await drainSeats(root)); }
-  catch { throw new CommandFailure("refused", process.platform === "linux" ? "DEPENDENCY_UNAVAILABLE" : "UNSUPPORTED", "the native local custody inventory could not be read; no drain was submitted", { target }); }
+  catch (error) {
+    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+    throw new CommandFailure("refused", process.platform === "linux" ? "DEPENDENCY_UNAVAILABLE" : "UNSUPPORTED", `the native local custody inventory at ${JSON.stringify(root)} could not be read${drain ? "; no drain was submitted" : ""}`, {
+      target,
+      cause: error,
+      native: { ...(code === undefined ? {} : { code }), detail: rejectionText(error) },
+      remedy: process.platform === "linux"
+        ? "check that COTAL_SEAT_ROOT names the intended readable directory and that its parent directories can be entered, then retry"
+        : "run this command on the Linux host that owns the local custody store",
+    });
+  }
   const refused = before.some((entry) => entry.state === "refused");
   if (!drain || args.values["dry-run"] || refused) {
-    writeResult(presentation, { command: "manager", target, result: { kind: drain ? "manager-seat-drain-preview" : "manager-seat-census", entries: before, preview: drain, drainSubmitted: false }, ...(refused ? { completeness: "partial" as const, ...(drain ? { failure: new CommandFailure("refused", "LIFECYCLE_BLOCKED", "some native custody records are unresolved; no drain was submitted", { target, remedy: "inspect those full seat IDs before requesting a drain" }) } : { partial: { message: "Some native custody records are unresolved; this is an incomplete local observation, not proof that those seats are gone." } }) } : {}) }, view);
+    // A census also names each seat a local Manager's next stop ends, which has no custody record here.
+    const outsideCustody = drain ? undefined : seatsOutsideCustodyLines(await readLocalManagerStatuses());
+    writeResult(presentation, { command: "manager", target, result: { kind: drain ? "manager-seat-drain-preview" : "manager-seat-census", entries: before, preview: drain, drainSubmitted: false, ...(outsideCustody ? { outsideCustody } : {}) }, ...(refused ? { completeness: "partial" as const, ...(drain ? { failure: new CommandFailure("refused", "LIFECYCLE_BLOCKED", "some native custody records are unresolved; no drain was submitted", { target, remedy: "inspect those full seat IDs before requesting a drain" }) } : { partial: { message: "Some native custody records are unresolved; this is an incomplete local observation, not proof that those seats are gone." } }) } : {}) }, view);
     return;
   }
   if (!before.some((entry) => entry.state === "childless")) {
@@ -1076,6 +1247,8 @@ const managerCommands: Command[] = [
       { name: "ws-port", type: "string", description: "the prepared broker websocket port" },
       { name: "max-sessions", type: "string", description: "explicit positive native session ceiling" },
       { name: "seat-cap", type: "string", description: "explicit native per-owner seat ceiling, or unlimited" },
+      managerMaxAgentsFlag,
+      { name: "idle-exit", type: "string", description: "stop once the manager has held no agents for this many seconds" },
       { name: "launch", type: "string", description: "private native launch spec for this selected space" },
       { name: "launch-sha256", type: "string", description: "full digest pinned by the saved service definition" },
       { name: "roster", type: "string", description: "absolute roster file whose agents start at launch" },
@@ -1120,6 +1293,7 @@ const managerCommands: Command[] = [
       { name: "ws-port", type: "string", value: "<n>", description: "broker ws listener port for the console session client" },
       { name: "max-sessions", type: "string", value: "<n>", description: "live-session ceiling (default 64; one session per console pane, so size for agents × panes)" },
       { name: "seat-cap", type: "string", value: "<n|unlimited>", description: "live seats this manager admits per owner (default unlimited); kept for later starts in this root" },
+      managerMaxAgentsFlag,
       { name: "name", type: "string", value: "<name>", description: "the name who --all, the manager choice and --on use for this manager; kept for later starts in this root" },
       { name: "spawn-allowlist", type: "string", value: "<path>", description: "JSON file of the exact names this manager may spawn (default: no allowlist)" },
       { name: "roster", type: "string", value: "<file>", description: "declarative roster to boot at startup" },
@@ -1132,6 +1306,7 @@ const managerCommands: Command[] = [
     ],
     validate: (args) => {
       superviseExecution(args.values as Values);
+      parseManagerMaxAgentsFlag(args.values["max-agents"] as string | undefined);
       // COTAL_SERVER stands in for --server (see superviseTarget), so it is refused as the flag is.
       const server = process.env.COTAL_SERVER;
       if (args.values.server === undefined && server !== undefined && brokerUrlHasUserinfo(server)) throw brokerUrlCredentialRefusal("COTAL_SERVER");
@@ -1172,7 +1347,7 @@ const managerCommands: Command[] = [
       { name: "endpoint", type: "string", value: "<e>", description: `endpoint the instance serves (default: ${MANAGER_ENDPOINT})` },
       { name: "instance", type: "string", value: "<id>", description: "instance id to deregister, the whole id as `cotal ps` prints it (default: this folder's persisted manager instance)" },
     ],
-    validate: () => { throw new CommandFailure("refused", "USAGE_INVALID", "the legacy deregistration spelling no longer executes", { remedy: "use cotal endpoint deregister <class> <full-instance-id> [--space <space>] [--yes|--dry-run], which needs a static space's signing authority; an open or user-auth space has no command that removes a registration", selfContained: true }); },
+    validate: () => { throw new CommandFailure("refused", "USAGE_INVALID", "the legacy deregistration spelling no longer executes", { remedy: "use cotal endpoint deregister <class> <full-instance-id> [--space <space>] [--yes|--dry-run], which needs a static space's signing authority or the user-auth space's governing removal authority; an open space has no native registration authority", selfContained: true }); },
     run: async () => { throw new CommandFailure("refused", "USAGE_INVALID", "use `cotal endpoint deregister <class> <full-instance-id>` instead"); },
   },
   {
@@ -1184,7 +1359,12 @@ const managerCommands: Command[] = [
     reads: true,
     prepareMeshTarget: false,
     flags: [...maintenanceOutputFlags,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       { name: "drain", type: "boolean", description: "ask custodians to stop exited seats; this command has no contained cgroup proof and reports childless seats as refused (retained)" },
+=======
+      { name: "drain", type: "boolean", description: "retire safely childless records in this local store; live children stay" },
+      { name: "stop-held", type: "string", description: "end one held seat by its full seat identity; anything that is not a held seat is refused" },
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     ],
     validate: (args) => validateMaintenanceArguments(args, "seats"),
     run: runSeats,
@@ -1205,16 +1385,21 @@ const managerCommands: Command[] = [
   },
 ];
 
-const maintenance = [
+const localMaintenance: { name: string; source: string; summary: string; examples: readonly CommandExample[] }[] = [
   { name: "reconcile", source: "reconcile-gate", summary: "repair an owned manager issuance gate from its mesh root", examples: [{ command: "cotal manager reconcile --dry-run", note: "show whether its issuance gate needs repair" }, { command: "cotal manager reconcile --yes", note: "repair it" }] },
   { name: "seats", source: "seats", summary: "inspect retained local seats; --drain removes only childless records", examples: [{ command: "cotal manager seats", note: "list the seats an earlier manager left" }, { command: "cotal manager seats --drain --dry-run", note: "preview draining the finished seats" }] },
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   { name: "export-records", source: "export-records", summary: "backfill missing local seat records from the manager's preservation inventory", examples: [{ command: "cotal manager export-records", note: "write missing records without stopping seats" }] },
 ].map((mode) => {
+=======
+];
+const maintenance = localMaintenance.map((mode) => {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const source = managerCommands.find((command) => command.name === mode.source);
   if (!source) throw new Error(`manager command ${mode.source} is not registered`);
   const command: Command = { ...source, flags: source.flags?.map((flag) => flag.name === "space" ? { ...flag, short: "s" } : flag) };
   return { ...mode, command };
-});
+}).concat({ name: "set", source: managerSetCommand.name, summary: managerSetCommand.summary, examples: managerSetCommand.examples ?? [], command: managerSetCommand });
 const maintenanceFlags = new Map<string, FlagSpec>();
 for (const mode of maintenance) for (const flag of mode.command.flags ?? []) {
   const shared = maintenanceOutputFlags.some((common) => common.name === flag.name);
@@ -1223,12 +1408,12 @@ for (const mode of maintenance) for (const flag of mode.command.flags ?? []) {
 
 /** The manager's lifecycle, which the CLI runs as `service <verb> manager` before this group parses. */
 const lifecycle = [
-  { name: "start", summary: "start the manager for this folder's or the selected space; pty runtime and its registered broker by default", examples: [{ command: "cotal manager start", note: "start it with the pty runtime" }, { command: "cotal manager start --foreground", note: "keep it in this terminal" }, { command: "cotal manager start --name <name>", note: "name it, so commands can pick it with --on" }], usage: "cotal manager start [--runtime <name>] [--roster <file>] [--name <name>] [--foreground|--dry-run] [--space <s>]" },
+  { name: "start", summary: "start the manager for this folder's or the selected space; pty runtime and its registered broker by default", examples: [{ command: "cotal manager start", note: "start it with the pty runtime" }, { command: "cotal manager start --foreground", note: "keep it in this terminal" }, { command: "cotal manager start --name <name>", note: "select by name with --on only on user-auth spaces" }], usage: "cotal manager start [--runtime <name>] [--roster <file>] [--name <name>] [--idle-exit <seconds>] [--foreground] [--dry-run] [--space <s>]" },
   { name: "stop", summary: "stop it; its agents follow the runtime's default unless --with-agents", examples: [{ command: "cotal manager stop", note: "stop the manager" }, { command: "cotal manager stop --with-agents", note: "stop it and every agent it runs" }], usage: "cotal manager stop [--with-agents] [--yes|--dry-run] [--space <s>]" },
   { name: "restart", summary: "stop it, then start it again", examples: [{ command: "cotal manager restart", note: "stop the manager, then start it again" }], usage: "cotal manager restart [--with-agents] [--yes|--dry-run] [--space <s>]" },
   { name: "status", summary: "show whether it runs, and its process and endpoint", examples: [{ command: "cotal manager status", note: "show whether it runs, its process and endpoint" }], usage: "cotal manager status [--space <s>]" },
   { name: "logs", summary: "read what it logged", examples: [{ command: "cotal manager logs", note: "read what the manager logged" }, { command: "cotal manager logs --follow", note: "keep following it" }], usage: "cotal manager logs [--tail <n>] [--follow] [--space <s>]" },
-  { name: "install", summary: "start it at login with a systemd user unit", examples: [{ command: "cotal manager install", note: "start it at login with a systemd user unit" }, { command: "cotal manager install --dry-run", note: "show the unit it would install" }], usage: "cotal manager install [--dry-run] [--space <s>]" },
+  { name: "install", summary: "installing a manager unit is not supported. Use `cotal manager start --foreground` in a unit you write.", examples: [], usage: "cotal manager install [--space <s>]" },
   { name: "uninstall", summary: "remove that unit", examples: [{ command: "cotal manager uninstall", note: "remove its login unit" }], usage: "cotal manager uninstall [--yes|--dry-run] [--space <s>]" },
 ] as const;
 
@@ -1254,14 +1439,24 @@ const managerGroup: Command = {
   aliases: ["mgr"],
   group: "Services",
   summary: "start, stop and check the manager that runs your agents",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   usage: "cotal manager [start | stop | restart | status | logs | install | uninstall | reconcile | seats | export-records] [options]",
   examples: [{ command: "cotal manager start", note: "start the manager that runs your agents" }, { command: "cotal manager status", note: "check whether it runs" }, { command: "cotal manager logs --follow", note: "follow what it logs" }],
   positionals: "[start | stop | restart | status | logs | install | uninstall | reconcile | seats | export-records]",
+=======
+  usage: "cotal manager [start | stop | restart | status | logs | install | uninstall | reconcile | seats | set] [options]",
+  examples: [{ command: "cotal manager start", note: "start the manager that runs your agents" }, { command: "cotal manager status", note: "check whether it runs" }, { command: "cotal manager logs --follow", note: "follow what it logs" }],
+  positionals: "[start | stop | restart | status | logs | install | uninstall | reconcile | seats | set]",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   outputs: ["json", "plain"],
   flags: [...maintenanceFlags.values()],
   subcommands: [
     ...lifecycle.map((mode) => ({ name: mode.name, summary: mode.summary, usage: mode.usage, examples: mode.examples, flagNames: ["json", "plain"], outputs: mode.name === "logs" ? ["json", "ndjson", "plain"] as const : ["json", "plain"] as const })),
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     ...maintenance.map((mode) => ({ name: mode.name, summary: mode.summary, examples: mode.examples, flagNames: mode.command.flags?.map((flag) => flag.name), outputs: mode.command.outputs, usage: mode.name === "seats" ? "cotal manager seats [--drain [--yes|--dry-run]] [--json|--plain]" : mode.name === "export-records" ? "cotal manager export-records [--space <space>] [--server <url>] [--instance <id>] [--json|--plain]" : "cotal manager reconcile [--space <space>] [--server <url>] [--instance <id>] [--yes|--dry-run] [--json|--plain]" })),
+=======
+    ...maintenance.map((mode) => ({ name: mode.name, summary: mode.summary, examples: mode.examples, flagNames: mode.command.flags?.map((flag) => flag.name), outputs: mode.command.outputs, usage: mode.name === "set" ? managerSetCommand.usage : mode.name === "seats" ? "cotal manager seats [--drain [--yes|--dry-run]] [--json|--plain]" : "cotal manager reconcile [--space <space>] [--server <url>] [--instance <id>] [--yes|--dry-run] [--json|--plain]" })),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   ],
   reads: true,
   prepareMeshTarget: false,

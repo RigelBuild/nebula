@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { DEFAULT_SERVER, DEV_OWNER, LAUNCH_MATERIAL_ENV, brokerUrlHasUserinfo, discardLaunchMaterial, assertLifecycleToken, assertValidChannel, assertValidKind, channelInAllow, credsClaims, eventChannel, idFromCreds, isConcreteChannel, loadAgentFile, parseJoinLink, resolveReadAcl, type AgentDef, type EndpointKind } from "@cotal-ai/core";
+import { DEFAULT_SERVER, DEV_OWNER, LAUNCH_MATERIAL_ENV, MODEL_POLICY_ENV, assertValidName, brokerUrlHasUserinfo, discardLaunchMaterial, assertLifecycleToken, assertValidChannel, assertValidKind, channelInAllow, credsClaims, eventChannel, hasPinnedBaselineTurnPendingRoute, idFromCreds, isConcreteChannel, loadAgentFile, parseJoinLink, parsePersonaEndpoints, resolveReadAcl, type AgentDef, type EndpointKind, type FixedOptions, type PersonaEndpoint } from "@cotal-ai/core";
 import { readMaterial } from "./session-env.js";
 
 /** Keyed beta intake — used when a `COTAL_FEEDBACK_KEY` is configured. */
@@ -35,18 +35,34 @@ export interface AgentConfig {
   acceptedToken?: string;
   /** Manager selected by the launcher. User-mode control calls request authority for this instance. */
   managerInstanceId?: string;
+  /** The loaded static credential carries the launcher-pinned baseline self routes. Absent and false
+   *  keep class-only credentials on their existing route. */
+  staticManagerInstancePinned?: boolean;
   /** USER-MODE launch (a spawned agent on a user-auth mesh): the agent's owner+actor principal,
    *  the sentinel creds content it presents alongside its bearers, and the argv it EXECS for a
    *  fresh bearer (initial connect + every refresh — the exchange protocol stays behind that
    *  command). All four env vars come from the spawner together; mutually exclusive with creds.
-   *  A host that runs agents in its own process passes `bearer` instead of `bearerCmd`: a function
-   *  returning a fresh bearer. Such an agent has no manager-call bearer, so manager operations
-   *  (spawn, despawn, persona, run) refuse. */
+   *  A host that runs agents in its own process passes `bearer` instead of `bearerCmd`. On that
+   *  path manager operations require a separate `managerBearer` source. */
   userAuth?: { owner: string; actor: string; sentinelCreds: string } & (
-    | { bearerCmd: string[]; bearer?: undefined }
-    | { bearer: () => Promise<string>; bearerCmd?: undefined }
+    | { bearerCmd: string[]; bearer?: undefined; managerBearer?: undefined }
+    | {
+        bearer: () => Promise<string>;
+        bearerCmd?: undefined;
+        /** Obtain a fresh `manager-caller` bearer for this agent and the requested instance.
+         *  With no instance, let the issuer select a manager or refuse with its candidates.
+         *  Honor cancellation and keep secrets out of errors, which reach the caller. */
+        managerBearer?: (opts: { managerInstanceId?: string; signal?: AbortSignal }) => Promise<string>;
+      }
   );
   name: string;
+  /** The display name the card starts with, when it differs from `name`: the name `set-name` last
+   *  gave this seat, which its launcher restores on a restart (`COTAL_DISPLAY_NAME`). `name` stays
+   *  the launch name, which in user mode is also the actor. */
+  displayName?: string;
+  /** Name the seat from its first message (`COTAL_AUTO_NAME`, SPEC 13.22). Off when the launcher
+   *  restored a display name (`COTAL_DISPLAY_NAME`): the seat keeps the name it last showed. */
+  autoName?: boolean;
   role?: string;
   description?: string;
   tags?: string[];
@@ -60,6 +76,11 @@ export interface AgentConfig {
    *  so the gate is permissive there. Same file the manager minted creds from, so the tool gate
    *  mirrors the wire grant exactly. */
   capabilities?: string[];
+  /** The endpoint commands this session was handed at launch. A launcher always writes
+   *  `COTAL_ENDPOINTS`, `[]` included; only a session started with no such variable reads the agent
+   *  file's `endpoints:`. Launch metadata, not a reading of the credential: `cotal_endpoints` lists
+   *  what the credential's grants cover. */
+  endpoints?: PersonaEndpoint[];
   servers: string;
   /** The *active* read set — channels this agent actually subscribes to (read). May include
    *  wildcard subtrees (`team.>`). Maps to the endpoint's live filter. ⊆ {@link allowSubscribe}. */
@@ -77,6 +98,15 @@ export interface AgentConfig {
   turnRelay?: false;
   /** The trusted registration requires this session's event plane. */
   eventsRequired?: boolean;
+  /** Trusted or explicit local decision to retain status without tool payloads. */
+  eventPayloadsWithheld?: boolean;
+  /** The launcher asked the harness to ask before it uses a tool (launch material only). */
+  askPermissions?: boolean;
+  /** The launcher asked for the model's reasoning on the event plane (launch material only). */
+  reasoningEvents?: boolean;
+  /** What the launcher allows the owner to choose for each widening setting (launch material only,
+   *  SPEC 13.22 Settings). A setting it does not name stays as launched. See `widenRefusal` in core. */
+  fixedOptions?: FixedOptions;
   /** Per-channel attention DEFAULTS (operator, one-way from the agent file): channels to receive but
    *  never wake on ({@link quiet}) / to drop on receive ({@link muted}). Seeds {@link MeshAgent}'s
    *  runtime map; the runtime never writes them back. Concrete channels within {@link allowSubscribe}.
@@ -102,6 +132,9 @@ export interface AgentConfig {
   /** Connector-defined model variant (for example reasoning effort), from `COTAL_VARIANT`, set the
    *  same way as {@link model}. Display-only discovery metadata. */
   variant?: string;
+  /** The role whose `modelPolicy` this agent launched under, from `COTAL_MODEL_POLICY`
+   *  ({@link MODEL_POLICY_ENV}). The policy is judged at launch, so the agent refuses `set-model`. */
+  modelPolicy?: string;
   token?: string;
   user?: string;
   pass?: string;
@@ -148,6 +181,19 @@ function splitList(v: string | undefined): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+/** `COTAL_ENDPOINTS`, the JSON list the launcher wrote, read under the persona field's own rule. A
+ *  value that is not a list, empty or `null` included, is refused rather than read as absent. */
+function endpointsEnv(v: string): PersonaEndpoint[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(v);
+  } catch {
+    raw = undefined;
+  }
+  if (!Array.isArray(raw)) throw new Error("COTAL_ENDPOINTS: expected the JSON list the launcher writes");
+  return parsePersonaEndpoints(raw, "COTAL_ENDPOINTS")!;
 }
 
 /** A launcher-resolved list: `undefined` only when the variable is unset. A set but empty one is a
@@ -203,6 +249,33 @@ export function scrubLaunchMaterial(env: NodeJS.ProcessEnv = process.env): void 
   if (path) discardLaunchMaterial(path);
 }
 
+/** The launcher's `COTAL_BACKFILL_FLOOR`, a non-negative stream sequence, or undefined when it set
+ *  none. Anything else is a broken launcher and throws. */
+function backfillFloorFromEnv(env: NodeJS.ProcessEnv): number | undefined {
+  const backfillFloorRaw = env.COTAL_BACKFILL_FLOOR?.trim() || undefined;
+  let backfillFloor: number | undefined;
+  if (backfillFloorRaw !== undefined) {
+    const n = Number(backfillFloorRaw);
+    if (!Number.isInteger(n) || n < 0)
+      throw new Error(`COTAL config: COTAL_BACKFILL_FLOOR must be a non-negative integer stream sequence, got "${backfillFloorRaw}" (a broken launcher, not a mode)`);
+    backfillFloor = n;
+  }
+  return backfillFloor;
+}
+
+/** Read the launcher address and choose routing from the credential's claims. The broker's verified
+ * rows remain the authority: this bit only chooses an attempted route, never authorizes or retries it. */
+function staticManagerRouteFromEnv(
+  env: NodeJS.ProcessEnv,
+  initialCreds: string | undefined,
+): Pick<AgentConfig, "managerInstanceId" | "staticManagerInstancePinned"> {
+  const managerInstanceId = env.COTAL_MANAGER_INSTANCE?.trim() || undefined;
+  if (managerInstanceId !== undefined) assertLifecycleToken(managerInstanceId, "COTAL_MANAGER_INSTANCE");
+  const rows = initialCreds === undefined ? [] : credsClaims(initialCreds).nats?.pub?.allow ?? [];
+  const pinned = managerInstanceId !== undefined && hasPinnedBaselineTurnPendingRoute(rows, managerInstanceId);
+  return { managerInstanceId, ...(pinned ? { staticManagerInstancePinned: true } : {}) };
+}
+
 /** Build an {@link AgentConfig} from `COTAL_*` environment variables. Two refs
  *  fill many fields at once: `COTAL_LINK` (cotal://token@host/space) supplies the
  *  *where* (server, auth, space); `COTAL_AGENT_FILE` (.cotal/agents/<name>.md)
@@ -217,6 +290,14 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AgentConfig
   const name = env.COTAL_NAME?.trim() || def?.name || (link ? userInfo().username : undefined);
   if (!name)
     throw new Error("COTAL_NAME, COTAL_AGENT_FILE or COTAL_LINK is required — a Cotal session needs an explicit identity from its launcher");
+  const displayName = env.COTAL_DISPLAY_NAME || undefined;
+  if (displayName !== undefined) {
+    try {
+      assertValidName(displayName);
+    } catch (e) {
+      throw new Error(`COTAL config: COTAL_DISPLAY_NAME: ${(e as Error).message}`);
+    }
+  }
   // Read set: env > persona file > join link. No implicit channel at the end of that chain — a
   // session whose launcher, persona and link all name none joins none (DM-reachable, not on `general`).
   const resolvedSubscribe = envList(env.COTAL_SUBSCRIBE) ?? def?.subscribe ?? link?.channels ?? [];
@@ -294,17 +375,11 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AgentConfig
   // only die later at the endpoint's fail-before-presence gate with a worse operator signal.
   // Open mode stays uid-less here (the endpoint self-mints its per-session identity).
   const lifecycleUid = env.COTAL_LIFECYCLE_UID?.trim() || undefined;
-  const backfillFloorRaw = env.COTAL_BACKFILL_FLOOR?.trim() || undefined;
-  let backfillFloor: number | undefined;
-  if (backfillFloorRaw !== undefined) {
-    const n = Number(backfillFloorRaw);
-    if (!Number.isInteger(n) || n < 0)
-      throw new Error(`COTAL config: COTAL_BACKFILL_FLOOR must be a non-negative integer stream sequence, got "${backfillFloorRaw}" (a broken launcher, not a mode)`);
-    backfillFloor = n;
-  }
+  const backfillFloor = backfillFloorFromEnv(env);
   const acceptedToken = env.COTAL_ACCEPTED_TOKEN?.trim() || undefined;
-  const managerInstanceId = env.COTAL_MANAGER_INSTANCE?.trim() || undefined;
-  if (managerInstanceId !== undefined) assertLifecycleToken(managerInstanceId, "COTAL_MANAGER_INSTANCE");
+  // The credential, not the environment variable, selects the static seat's route. The broker still
+  // enforces its signed rows; refusal stays on that route and never falls back to the class rail.
+  const { managerInstanceId, staticManagerInstancePinned } = staticManagerRouteFromEnv(env, initialCreds);
   if (acceptedToken && !credsPath)
     throw new Error("COTAL config: COTAL_ACCEPTED_TOKEN names a static issuance and needs COTAL_CREDS beside it (a broken launcher, not a mode)");
   if ((credsPath || userSet === 4) && !lifecycleUid)
@@ -351,18 +426,27 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AgentConfig
     backfillFloor,
     acceptedToken,
     managerInstanceId,
+    ...(staticManagerInstancePinned ? { staticManagerInstancePinned: true } : {}),
     creds: boundedCreds ? async () => readFileSync(credsPath!, "utf8") : initialCreds,
     userAuth,
     name,
+    ...(displayName !== undefined && displayName !== name ? { displayName } : {}),
+    ...(envFlag(env, "COTAL_AUTO_NAME") === true && displayName === undefined ? { autoName: true } : {}),
     // Untrimmed: a role is an address, so the endpoint refuses a padded one rather than routing it.
     role: env.COTAL_ROLE || def?.role || undefined,
     description: def?.description,
     tags: def?.tags,
     meta: def?.meta,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     // Defined-but-empty is the launcher's "none" and must not fall back to the persona's list.
     capabilities: env.COTAL_CAPABILITIES !== undefined ? splitList(env.COTAL_CAPABILITIES) : def?.capabilities,
+=======
+    capabilities: splitList(env.COTAL_CAPABILITIES).length ? splitList(env.COTAL_CAPABILITIES) : def?.capabilities,
+    endpoints: env.COTAL_ENDPOINTS !== undefined ? endpointsEnv(env.COTAL_ENDPOINTS) : def?.endpoints,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     model: env.COTAL_MODEL?.trim() || undefined,
     variant: env.COTAL_VARIANT?.trim() || undefined,
+    modelPolicy: env[MODEL_POLICY_ENV] || undefined,
     servers: material?.servers || env.COTAL_SERVERS?.trim() || link?.servers || DEFAULT_SERVER,
     subscribe: resolvedSubscribe,
     allowSubscribe: resolvedAllowSub,
@@ -370,6 +454,9 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): AgentConfig
     // enforces it under auth; in open mode posting is unrestricted regardless.
     allowPublish: resolvedAllowPub,
     eventsRequired,
+    eventPayloadsWithheld: material?.eventPayloadsWithheld === true || envFlag(env, "COTAL_EVENT_PAYLOADS") === false,
+    askPermissions: material?.askPermissions === true, reasoningEvents: material?.reasoningEvents === true,
+    ...(material?.fixedOptions !== undefined ? { fixedOptions: material.fixedOptions } : {}),
     quiet: resolvedQuiet,
     muted: resolvedMuted,
     kind: assertValidKind(env.COTAL_KIND?.trim() || def?.kind || "agent"),

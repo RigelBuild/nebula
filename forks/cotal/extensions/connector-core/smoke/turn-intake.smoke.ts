@@ -175,6 +175,15 @@ const row = (goalId: string, context: string, acceptedAt = Date.now()): PendingT
     (invokes.find((i) => i.command === "turn-yield")?.opts as { target?: { mode?: string } })?.target?.mode === "self",
     JSON.stringify(invokes.find((i) => i.command === "turn-yield")?.opts));
   check("the boundary sends no pull: the manager's notice for the yield brings the next turn", !invokes.slice(invokesBefore).some((i) => i.command === "turn-pending"));
+  // A worker that yields after its session turn ended, as one does after a reminder, is told the
+  // turn already settled as done rather than that it never held one.
+  const yieldTool = cotalToolSpecs(cfg, "smoke").find((s) => s.name === "cotal_yield")!;
+  const late = await yieldTool.run(a, cfg, { status: "done", note: "claim", turn: "g3" });
+  const lateBare = await yieldTool.run(a, cfg, { status: "done", note: "claim" });
+  check("a yield after the turn end yielded done says the turn already settled, by id and without one",
+    late.isError === true && late.text === 'Couldn\'t yield: turn "g3" was already yielded done by this seat (ending a session turn yields done), so this yield was not recorded'
+      && lateBare.text === late.text && state.yields.filter((y) => y.goalId === "g3").length === 1,
+    { late: late.text, lateBare: lateBare.text, yields: state.yields });
   check("waiting is not a boundary: a blocked seat yields nothing", await (async () => {
     state.pending = [row("g3b", "more")];
     await poll();
@@ -306,6 +315,30 @@ for (const status of ["blocked", "handoff"] as const) {
   check("the turn re-surfaces on the next frame instead", a.peekPendingTurns()?.goalIds[0] === "g4");
 }
 
+// ── 4b) a refused dispatch hands its turns back ────────────────────────────────────────────────
+// Jcode acknowledges a send before it refuses it as busy. The acknowledgement committed the surface,
+// so the seat yielded `done` at its next boundary for a turn the model never saw (#5918).
+{
+  console.log("4b — unsurfacing a refused dispatch offers its turns again and arms no done");
+  const { a, state, poll } = rig();
+  state.pending = [row("g4b", "work the refusal dropped")];
+  await poll();
+  a.commitSurfacedTurns(["g4b"]);
+  a.unsurfaceTurns(["g4b"]);
+  check("the handed-back turn wakes the seat and is offered on the next frame",
+    a.pendingWake() === 1 && a.peekPendingTurns()?.goalIds[0] === "g4b", a.pendingWake());
+  await a.setStatus("working");
+  await a.setStatus("idle");
+  await tick();
+  check("the boundary yields nothing for the handed-back turn", state.yields.length === 0, JSON.stringify(state.yields));
+  a.commitSurfacedTurns(["g4b"]);
+  await a.setStatus("working");
+  await a.setStatus("idle");
+  await tick();
+  check("once a later dispatch surfaces it, its boundary yields done",
+    state.yields.length === 1 && state.yields[0]?.goalId === "g4b" && state.yields[0]?.status === "done", JSON.stringify(state.yields));
+}
+
 // ── 5) explicit yields: selection, handoff validation, refusal handling ───────────────────────
 {
   console.log("5 — yieldTurn selects the oldest surfaced turn, validates handoffs, and survives a refusal");
@@ -388,6 +421,36 @@ for (const status of ["blocked", "handoff"] as const) {
   check("the schema, when the checkpoint carries one, is shown as the record wanted", text.includes("approved: boolean"), text.slice(0, 400));
   check("the escalation answer command is the hosted form too, with no caller-chosen `--by`",
     text.includes("cotal run answer r1 /checkpoint:approve#0 --value") && !text.includes("--by"), text.slice(0, 400));
+}
+
+// ── 6c) a plain turn is never told to answer an ask ─────────────────────────────────────────
+//
+// The footer named the ask route under every block. A user's seat given `turn(seat, { name: "ask" })`
+// read it as its own turn, reported the question, schema and route missing, and answered nothing.
+{
+  console.log("6c — the footer mentions the ask route only when a block above carries one");
+  const plain = rig();
+  plain.state.pending = [{
+    goalId: "g9", acceptedAt: Date.now(), deadlineAt: Date.now() + 60_000,
+    payload: JSON.stringify({ run: "r1", step: "/turn:ask#0", context: "the run context", noticeIds: [] }),
+  }];
+  await plain.poll();
+  const text = plain.a.peekPendingTurns()?.text ?? "";
+  check("a plain turn named `ask` gets the ordinary-turn footer and no ask sentence",
+    text.includes("the run context") && text.includes("For ordinary turns") && !text.includes("An ask must be answered"), text);
+  const mixed = rig();
+  const deadlineAt = Date.now() + 60_000;
+  mixed.state.pending = [
+    { goalId: "g10", acceptedAt: Date.now(), deadlineAt, payload: JSON.stringify({ run: "r1", step: "/turn:build#0", context: "the run context", noticeIds: [] }) },
+    {
+      goalId: "g11", acceptedAt: Date.now() + 1, deadlineAt,
+      payload: JSON.stringify({ run: "r1", step: "/ask:size#0", context: "the run context", noticeIds: [], ask: { token: "g11", schema: { estimate: "number" }, attempt: 1, attempts: 1, deadlineAt } }),
+    },
+  ];
+  await mixed.poll();
+  const both = mixed.a.peekPendingTurns()?.text ?? "";
+  check("a surface holding an ask beside a plain turn keeps the ask sentence",
+    both.includes("This turn is an ask") && both.includes("An ask must be answered through its native route above"), both);
 }
 
 // ── a pull that stops answering is SAID, once ────────────────────────────────────────────────
@@ -588,7 +651,7 @@ for (const status of ["blocked", "handoff"] as const) {
       allowPublish: [],
     };
     unpinnedAgent = new MeshAgent(unpinnedCfg);
-    (unpinnedAgent as unknown as { ep: { connId: string } }).ep.connId = unpinnedId.id;
+    (unpinnedAgent as unknown as { ep: { identity: { connId: string } } }).ep.identity.connId = unpinnedId.id;
     await unpinnedAgent.start(100);
     await unpinnedAgent.whenConnected();
     await advancePollIntervals(unpinnedAgent, 3);
@@ -632,7 +695,7 @@ for (const status of ["blocked", "handoff"] as const) {
       allowPublish: [],
     };
     pinnedAgent = new MeshAgent(pinnedCfg);
-    (pinnedAgent as unknown as { ep: { connId: string } }).ep.connId = pinnedId.id;
+    (pinnedAgent as unknown as { ep: { identity: { connId: string } } }).ep.identity.connId = pinnedId.id;
     const pinnedTroubleLines: string[] = [];
     (pinnedAgent as unknown as { log(m: string): void }).log = (m: string) => { if (m.includes("the run-turn pull is not answering")) pinnedTroubleLines.push(m); };
     await pinnedAgent.start(100);
@@ -663,6 +726,33 @@ for (const status of ["blocked", "handoff"] as const) {
         pinnedTroubleLines[0]!.includes("the seat pulls again on its next turn notice or reconnect"),
       { lines: pinnedTroubleLines },
     );
+
+    const relayConfig: AgentConfig = { ...pinnedCfg, id: pinnedId.id, creds: async () => "not-used", staticManagerInstancePinned: true };
+    delete relayConfig.userAuth;
+    const relayAgent = new MeshAgent(relayConfig);
+    const dispatched: Array<{ command: string; instanceId?: string }> = [];
+    (relayAgent as unknown as { invokeEndpointRaw(endpoint: string, command: string, args: unknown, opts: { instanceId?: string }): Promise<unknown> }).invokeEndpointRaw = async (_endpoint, command, _args, opts) => {
+      dispatched.push({ command, instanceId: opts.instanceId });
+      return { reply: { v: 1, id: "turn-relay-smoke", ok: true, data: { turns: [], notices: true } }, responder: { endpoint: "manager", instanceId: pinnedInstanceId, epoch: 1 } };
+    };
+    type RelayInvoke = (command: string, args: Record<string, unknown> | undefined, opts: { target?: { mode: "self" }; instanceId?: string }) => Promise<{ ok: boolean; error?: string }>;
+    const relay = relayAgent as unknown as { _connected: boolean; managerInvoke: RelayInvoke; pollTurns(): Promise<void> };
+    relay._connected = true;
+    const originalInvoke = relay.managerInvoke.bind(relay);
+    const selections = [undefined, pinnedInstanceId, "b".repeat(26)];
+    const inputs: Array<string | undefined> = [];
+    relay.managerInvoke = (command, args, opts) => {
+      const instanceId = selections[inputs.length];
+      inputs.push(instanceId);
+      return originalInvoke(command, args, { ...opts, ...(instanceId !== undefined ? { instanceId } : {}) });
+    };
+    await relay.pollTurns();
+    await relay.pollTurns();
+    await relay.pollTurns();
+    check("T2b: agent-turns sends omitted, matching and conflicting instance inputs through the pinned turn-relay path",
+      inputs.length === 3 && inputs[0] === undefined && inputs[1] === pinnedInstanceId && inputs[2] === "b".repeat(26) &&
+        dispatched.length === 2 && dispatched.every((call) => call.command === "turn-pending" && call.instanceId === pinnedInstanceId),
+      { inputs, dispatched });
 
     // N3: TURN_PULL_RETRY_MS is exported from turn-poll.ts and is not exposed on @cotal-ai/connector-core root
     check(
@@ -724,7 +814,7 @@ const sentinelCreds = process.env.PROBE_SENTINEL_CREDS!;
 
 const pDir = mkdtempSync(join(tmpdir(), "mgr-del-"));
 process.env.COTAL_HOME = join(pDir, "home");
-mkdirSync(process.env.COTAL_HOME, { recursive: true });
+mkdirSync(process.env.COTAL_HOME, { recursive: true, mode: 0o700 });
 const ws = join(pDir, "ws");
 mkdirSync(join(ws, ".cotal", "agents"), { recursive: true });
 writeFileSync(join(ws, ".cotal", "agents", delegatedActor + ".md"), ["---", "name: " + delegatedActor, "role: worker", "---", ""].join(String.fromCharCode(10)));
@@ -783,7 +873,7 @@ CotalEndpoint.prototype.stop = async function () {};
 const stubPostLeaseBoot = (m: unknown) => {
   const internal = m as Record<string, unknown>;
   internal.registerManagerService = async () => {
-    internal.staticReconcileStopping = true;
+    (internal.staticLifecycle as { staticReconcileStopping: boolean }).staticReconcileStopping = true;
   };
 };
 
@@ -841,12 +931,12 @@ const mgr = new Manager({
 
 stubPostLeaseBoot(mgr);
 await mgr.start();
-(mgr as unknown as { staticReconcileStopping: boolean }).staticReconcileStopping = false;
+(mgr as unknown as { staticLifecycle: { staticReconcileStopping: boolean } }).staticLifecycle.staticReconcileStopping = false;
 if ((mgr as unknown as { credRenewTimer?: ReturnType<typeof setInterval> }).credRenewTimer) {
   clearInterval((mgr as unknown as { credRenewTimer?: ReturnType<typeof setInterval> }).credRenewTimer);
 }
-if ((mgr as unknown as { leaseTimer?: ReturnType<typeof setInterval> }).leaseTimer) {
-  clearInterval((mgr as unknown as { leaseTimer?: ReturnType<typeof setInterval> }).leaseTimer);
+if ((mgr as unknown as { lease: { leaseTimer?: ReturnType<typeof setInterval> } }).lease.leaseTimer) {
+  clearInterval((mgr as unknown as { lease: { leaseTimer?: ReturnType<typeof setInterval> } }).lease.leaseTimer);
 }
 
 let capturedLaunch: unknown;
@@ -919,9 +1009,9 @@ const localMgr = new Manager({
 });
 stubPostLeaseBoot(localMgr);
 await localMgr.start();
-(localMgr as unknown as { staticReconcileStopping: boolean }).staticReconcileStopping = false;
-if ((localMgr as unknown as { leaseTimer?: ReturnType<typeof setInterval> }).leaseTimer) {
-  clearInterval((localMgr as unknown as { leaseTimer?: ReturnType<typeof setInterval> }).leaseTimer);
+(localMgr as unknown as { staticLifecycle: { staticReconcileStopping: boolean } }).staticLifecycle.staticReconcileStopping = false;
+if ((localMgr as unknown as { lease: { leaseTimer?: ReturnType<typeof setInterval> } }).lease.leaseTimer) {
+  clearInterval((localMgr as unknown as { lease: { leaseTimer?: ReturnType<typeof setInterval> } }).lease.leaseTimer);
 }
 
 const localSpecs: Array<{ name: string; env?: Record<string, string | undefined> }> = [];
@@ -950,7 +1040,11 @@ const makeCrashHandle = (name: string) => {
       for (const fn of [...exits]) fn();
     },
     waitForExit: async () => {},
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     waitForWorkExit: async () => { if (running) throw new Error("work is still running"); },
+=======
+    waitForWorkExit: async () => {},
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     interrupt: () => {},
     attach: () => session,
     crash: () => {
@@ -967,7 +1061,11 @@ let rosterTick = 1;
 const localAgents = (localMgr as unknown as { agents: Map<string, { id: string; name: string; lifecycleUid: string; restart?: { recovering: boolean } }> }).agents;
 (localMgr as unknown as { runtime: unknown }).runtime = {
   kind: "pty",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   supportsWorkClosure: true,
+=======
+  supportsWorkClosure: true, // Inert unit runtime; it launches no process or tool.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   spawn: (name: string, spec: { env?: Record<string, string | undefined> }) => {
     localSpecs.push({ name, env: spec.env ? { ...spec.env } : undefined });
     return makeCrashHandle(name);
@@ -1224,7 +1322,7 @@ const spawnArgs = JSON.parse(process.env.PROBE_DELEGATED_ARGS!) as string[];
 
 const cDir = mkdtempSync(join(tmpdir(), "cli-handoff-"));
 process.env.COTAL_HOME = join(cDir, "home");
-mkdirSync(process.env.COTAL_HOME, { recursive: true });
+mkdirSync(process.env.COTAL_HOME, { recursive: true, mode: 0o700 });
 const cWs = join(cDir, "ws");
 mkdirSync(join(cWs, ".cotal", "agents"), { recursive: true });
 const bearerOk = join(cDir, "bearer-ok.mjs");
@@ -1403,7 +1501,7 @@ process.exit(0);
       : baseSeatEnv;
     const delegatedCfg = configFromEnv(delegatedEnvForAgent);
     delegatedAgent = new MeshAgent(delegatedCfg);
-    (delegatedAgent as unknown as { ep: { connId: string } }).ep.connId = delegatedId.id;
+    (delegatedAgent as unknown as { ep: { identity: { connId: string } } }).ep.identity.connId = delegatedId.id;
     await delegatedAgent.start(100);
     await delegatedAgent.whenConnected();
     await advancePollIntervals(delegatedAgent, 3);
@@ -1533,7 +1631,11 @@ await spawn(
   }
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const EXPECTED_CELLS = 62;
+=======
+const EXPECTED_CELLS = 66;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 const ran = pass + fail;
 console.log(`\nturn-intake.smoke: ${pass} passed, ${fail} failed`);
 if (ran !== EXPECTED_CELLS) {

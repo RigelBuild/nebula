@@ -3,7 +3,8 @@ import { accountRevocations, credsClaims, isReachable, isUserNkey, revokeAccount
 import {
   boundedValue, codeSpan, CommandFailure, ConfirmationRequired, folderSpaceHeld, getCurrent, getSpaceAuth, hasUserAuthState, isCommandFailure, isWorkspaceTargetError, oneLine,
   presentationOf, protectedCredentialReference, putSpaceAuth, readLocalRecordSource, readMaintenanceJournal, releaseMaintenanceLock,
-  resolveMeshTarget, shellPath, SHOWN_VALUE_MAX, targetErrorCode, workspaceErrorParts, workspaceSecretStore, writeResult, type Report,
+  replaceSpaceAccountAuth, spaceAccountKey, withAccountClaimLock,
+  resolveMeshTarget, retainedLegacyBroker, shellPath, SHOWN_VALUE_MAX, targetErrorCode, workspaceSecretStore, writeResult, type Report,
 } from "@cotal-ai/workspace";
 import * as prompts from "../lib/prompts.js";
 import { acquireStackOperationLock, readStackJournal } from "../lib/stack-journal.js";
@@ -22,9 +23,12 @@ function revokeTarget(values: { space?: string }): RevokeTarget {
   try { const target = resolveMeshTarget(process.cwd(), { ...values, readOnly: true }); return { root: target.root, space: target.space, registered: true }; }
   catch (error) {
     if (!isWorkspaceTargetError(error)) throw error;
-    if (error.code === "not-started" && error.details.root && error.details.space) return { root: error.details.root, space: error.details.space, registered: false };
-    const remedy = error.code === "no-meshes" ? "run it in the space's project folder, or name the space with --space" : workspaceErrorParts({ kind: "target", error }).remedy;
-    throw new CommandFailure("refused", targetErrorCode(error.code), "the selected space's local authority root could not be resolved; nothing was revoked", remedy === undefined ? {} : { remedy });
+    if (error.code === "not-started") {
+      const { root, space, lastRun, stackSpace } = error.details;
+      const name = space ?? (lastRun && stackSpace === values.space ? stackSpace : undefined);
+      if (root && name) return { root, space: name, registered: false };
+    }
+    throw new CommandFailure("refused", targetErrorCode(error.code), "the selected space's local authority root could not be resolved; nothing was revoked", { remedy: "run it in the issuing space's project folder with the broker stopped, or check the name with `cotal space`" });
   }
 }
 
@@ -36,7 +40,7 @@ async function assertStopped(target: RevokeTarget, subject: string): Promise<voi
   if (maintenance)
     throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", `this root retains a maintenance attempt in state ${maintenance.state}; nothing was revoked`, { target: where, remedy: "finish it, or recover it with its recorded restore recovery or fallback cleanup, first" });
   const running = liveMeshProcesses(root, space, true);
-  const server = readStackJournal(root)?.journal.server;
+  const server = readStackJournal(root)?.journal.server ?? retainedLegacyBroker(root)?.server;
   if (target.registered || running.length || (server !== undefined && await isReachable(server)))
     throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "the space is running, and its broker loads a revocation only when it starts; nothing was revoked", { target: { ...where, ...(running.length ? { processes: running } : {}) }, remedy: route });
 }
@@ -86,8 +90,11 @@ export async function revokeCredential(args: ParsedArgs): Promise<void> {
   if (already === undefined) {
     await assertStopped(target, path ?? key);
     if (!yes) {
-      if (!canPrompt() || presentation === "json")
-        throw new ConfirmationRequired("auth revoke-credential needs a terminal confirmation or --yes", { target: named, remedy: `run ${codeSpan(`cotal auth revoke-credential ${shellPath(path ?? key)} --yes`)}` });
+      if (!canPrompt() || presentation === "json") {
+        const scope = typeof args.values.space === "string" ? ` --space ${shellPath(space)}` : "";
+        const format = args.values.json ? " --json" : args.values.plain ? " --plain" : "";
+        throw new ConfirmationRequired("auth revoke-credential needs a terminal confirmation or --yes", { target: named, remedy: `run ${codeSpan(`cotal auth revoke-credential ${shellPath(path ?? key)}${scope}${format} --yes`)}` });
+      }
       const answer = await prompts.confirm({ message: `Revoke ${key} in ${oneLine(space)}? The broker refuses it from the next up.`, initialValue: false });
       if (prompts.isCancel(answer) || !answer) {
         writeResult(presentation, { command: "auth revoke-credential", target: named, result: { kind: "credential-revoked", confirmed: false }, noOp: true }, (): Report => ({ sections: [{ title: "Credential kept", blocks: [{ kind: "lines", lines: ["Nothing was revoked."] }] }] }));
@@ -100,13 +107,19 @@ export async function revokeCredential(args: ParsedArgs): Promise<void> {
     const lock = acquireStackOperationLock(root);
     try {
       await assertStopped(target, path ?? key);
-      const current = await getSpaceAuth(store, space);
-      if (!current || current.account.pub !== auth.account.pub)
-        throw new CommandFailure("refused", "CONFLICT", "the space's trust record changed while it was read; nothing was revoked", { target: where });
-      revokedAt = accountRevocations(current.account.jwt)[key] ?? Math.floor(Date.now() / 1000);
-      const revoked = await revokeAccountUser(current, key, revokedAt);
-      try { await putSpaceAuth(store, revoked); }
-      catch { throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the space's trust record could not be confirmed written; run the command again, which reports a key already revoked", { target: named }); }
+      // The claim lock every writer of this space's account claim takes, inside the stack lock (SPEC 13.1).
+      revokedAt = await withAccountClaimLock(store, space, async () => {
+        const current = await getSpaceAuth(store, space);
+        if (!current || current.account.pub !== auth.account.pub)
+          throw new CommandFailure("refused", "CONFLICT", "the space's trust record changed while it was read; nothing was revoked", { target: where });
+        const at = accountRevocations(current.account.jwt)[key] ?? Math.floor(Date.now() / 1000);
+        const revoked = await revokeAccountUser(current, key, at);
+        // Only this space's account record is written; a root that predates split records keeps its one record.
+        const split = (await store.get(spaceAccountKey(space))) !== undefined;
+        try { await (split ? replaceSpaceAccountAuth(store, { space, account: revoked.account }) : putSpaceAuth(store, revoked)); }
+        catch { throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the space's trust record could not be confirmed written; run the command again, which reports a key already revoked", { target: named }); }
+        return at;
+      });
     } finally { releaseMaintenanceLock(lock); }
   }
   const result = { kind: "credential-revoked" as const, space, root, publicKey: key, source: path ? "creds-file" as const : "public-key" as const, path: path ?? null, revokedAt, alreadyRevoked: already !== undefined, takesEffect: "next-up" as const };

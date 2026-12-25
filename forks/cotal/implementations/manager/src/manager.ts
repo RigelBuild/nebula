@@ -1,3 +1,4 @@
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { createHash, randomUUID, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { credsAuthenticator, RequestError } from "@nats-io/transport-node";
@@ -164,75 +165,73 @@ import {
   parseLedgerRow,
   type CredentialLedgerRow,
 } from "@cotal-ai/core";
+=======
+import { UserProvision, userProvisionDeps, type ProvisionUserAgentOpts, type ProvisionedUserAgent, type UserAgentRefusal } from "./user-provision.js";
+import { TurnRelay, goalKey, TURN_ANSWER_RETENTION_MS, type PendingTurn, type OnceRetire, type OnceStopper, type TurnAcceptance } from "./turn-relay.js";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { CotalEndpoint, accountFromCreds, DEFAULT_SERVER, DEV_OWNER, injectedSecretStoreIdentity, type DeprovisionResourceAccounting, type IssuedBinding, type IssuedStore, mintLifecycleUid, parsePrincipalKey, principalKey, probeConnect, resolveAuthProvider } from "@cotal-ai/core";
+import { agentSecretKeyForFile, DEFAULT_SEAT_CAP, findCotalRoot, loadManagerInstanceIdentity, spaceKey, userAuthStateDir, workspaceSecretStore, type ManagerInstanceIdentity, type SeatCap } from "@cotal-ai/workspace";
+import type { PersonaEndpoint, RunAdmission, FixedOptions, LaunchModes, ControlReply, EpCaller, LaunchSpec, Presence, RuntimeReference, SecretStore, SpaceAuth, StartupOutcome } from "@cotal-ai/core";
+import { createRuntime, isCustodialRuntime, materializeSeatRuntime, requireRuntimeAdopt, type AgentHandle, type ExecutionRuntime, type Runtime, type RuntimeMode } from "./runtime/index.js";
+import { Retirement, retirementDeps, type TeardownTarget } from "./retirement.js";
+import type { ManagedAgent, SpawnHooks, StartAgentOpts } from "./seat-types.js";
+export type { ManagedAgent, SpawnAcceptance, SpawnHooks, StartAgentOpts } from "./seat-types.js";
+import { ServePlane, servePlaneDeps } from "./serve-plane.js";
+import { NamesCapacity, namesCapacityDeps, type Occupancy } from "./names-capacity.js";
+import { AttachEndpoint } from "./attach-endpoint.js";
+import { ManagedStaticLifecycle, managedStaticLifecycleDeps, STATIC_RECONCILE_RETRY_DELAYS_MS } from "./managed-static-lifecycle.js";
+export { STATIC_RECONCILE_RETRY_DELAYS_MS } from "./managed-static-lifecycle.js";
+export { credRenewIntervalMs } from "./credential-renewal.js";
+import { LeaseKeeper, leaseKeeperDeps } from "./lease-keeper.js";
+export { ManagerInstanceLeaseHeld } from "./lease-keeper.js";
+import { SessionRecovery, sessionRecoveryDeps } from "./session-recovery.js";
+import { SeatCustody, seatCustodyDeps, watchConnectorHolder } from "./seat-custody.js";
+import { GoalWriter, goalWriterDeps } from "./goal-writer.js";
+import { SeatStop, seatStopDeps } from "./seat-stop.js";
+import { CommandDispatch, commandDispatchDeps, participantKey } from "./command-dispatch.js";
+import { SpawnGoal, spawnGoalDeps } from "./spawn-goal.js";
+import { PersonaCatalog, personaCatalogDeps } from "./persona-catalog.js";
+import { TerminalInput, terminalInputDeps } from "./terminal-input.js";
+import { StatusAndModels, statusAndModelsDeps, MANAGER_VERSION } from "./status-and-models.js";
+import { ReadinessWait, readinessWaitDeps } from "./readiness-wait.js";
+import { BrokerTransport, brokerTransportDeps } from "./broker-transport.js";
+import { StartDoors, startDoorsDeps } from "./start-doors.js";
+import { HarnessResolution, harnessResolutionDeps } from "./harness-resolution.js";
+import { ConnectorInventory, type ApplicationPathRead } from "./connector-inventory.js";
+import type { ManagerParts } from "./manager-parts.js";
+import type { ManagerStartState } from "./manager-start-state.js";
+import { Preservation, preservationDeps } from "./preservation.js";
+import { PreservedResume, preservedResumeDeps } from "./preserved-resume.js";
+export { PASTE_END, PASTE_START, RUNTIME_NO_TERMINAL_DETAIL } from "./terminal-input.js";
+import { CredentialRenewal, credentialRenewalDeps, REMOTE_STANDING_STOP_WAIT_MS } from "./credential-renewal.js";
+import { SeatLaunch, seatLaunchDeps, type SpawnRun, type StaticSpawnBound } from "./seat-launch.js";
+import { ManagerSleep, type SleepCaller } from "./sleep.js";
+import { ManagerBoot, bootDeps } from "./boot.js";
+import { withTimeout } from "./manager-timeout.js";
+import { inlineSnapshotPath } from "./launch.js";
+import { authorizeNamedControl } from "./authorize.js";
+import { RunHosting } from "./run-hosting.js";
+import { IdleExit, type IdleExitOptions } from "./idle-exit.js";
+import { rejectionText, attemptCleanup, type CleanupFailure } from "@cotal-ai/core";
+import { readReleasedSeatReference, type SeatRecord } from "./resume.js";
+import { TranscriptReceiver } from "./transcript-receive.js";
+// The static §13.1 lifecycle executor: the shared grammar/stores from core plus the
+// manager-side adapter (transport + slot orchestration + the terminal) — see static-lifecycle.ts.
+import { type LifecycleStateTransport, type StaticManagedSlotRow } from "@cotal-ai/core";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 // The manager's ONE §13.6 session plane — offer mint + one-use redeem + PTY-bridge
 // standup for `attach`, over a dedicated standing session-LEDGER connection (the byte rails ride
 // per-session credentials on their own short-lived connections).
-import { ManagerSessionPlane, openSessionLedgerKv, type SessionServing } from "./session/index.js";
 // The manager as an ordinary v0.4 `service` endpoint — the §13.1
 // endpoint-serve credential subsystem (gate provisioning, registration barrier, mint fence) plus
 // the register/authorize/serve seams, all driven over a scoped one-shot executor connection.
-import {
-  provisionEndpointGateOpen,
-  endpointRegistrationBarrier,
-  serveIssuanceGateKv,
-  commitSiblingIssuance,
-  markLedgerRowRevoked,
-  epcredRowKey,
-  epgateKey,
-  parseEndpointGate,
-  readEndpointGateGeneration,
-  registerServingInstance,
-  deregisterServiceInstance,
-  type ServiceDeregistration,
-  serveEndpoint,
-  type EpIssuanceGate,
-  bindGoal,
-  createGoal,
-  transitionGoal,
-  commitGoalResult,
-  requestGoalCancel,
-  goalAlreadyTerminal,
-  type GoalResultFact,
-  settleGoalUncertain,
-  readGoalResult,
-  readGoalStatus,
-  readGoalSpec,
-  recordGoalIndex,
-  readGoalIndex,
-  clearGoalIndex,
-  listGoalIndex,
-  mintCheckpoint,
-  MAX_SCHEDULE_MS,
-  resumeCheckpoint,
-  readCheckpointSettle,
-  readCheckpointSpec,
-  expireCheckpoint,
-  type CheckpointSettleFact,
-  type GoalIndexEntry,
-  GOAL_TERMINAL_STATES,
-  goalRefOf,
-  goalProgressTopic,
-  turnNoticeSubject,
-  epeSubject,
-  submissionFingerprint,
-  EpEnvelopeError,
-  lifecycleBlocked,
-  seatCapRefused,
-  lifecycleBlockedFrom,
-  renderLifecycleBlocked,
-  controlReplyFromThrown,
-  type EpCommandDef,
-  type EpServeContext,
-  type EpServeGrant,
-  type EpServeHandle,
-  type GoalRef,
-  type Identity,
-  type ServiceNameAuthority,
-} from "@cotal-ai/core";
-import { MANAGER_ENDPOINT, managerClusterArtifacts, managerCommandDefs, managerContractArtifactValues, type ManagerConnectorStatus, type ManagerStaticReconciliationFailure, type ManagerStaticReconciliationStatus, type ManagerStaticReconciliationSweep, type ManagerStatus, type ManagerStopImpact } from "./manager-service-contract.js";
-import { measureManagerVitals } from "./vitals.js";
+import { readEndpointGateGeneration, deregisterServiceInstance, type ServiceDeregistration, type GoalIndexEntry, turnNoticeSubject, EpEnvelopeError, type EpServeContext, type EpServeGrant, type EpServeHandle, type GoalRef, type Identity } from "@cotal-ai/core";
+import { MANAGER_ENDPOINT, type ManagerStaticReconciliationStatus, type ManagerStopImpact } from "./manager-service-contract.js";
 import type { NatsConnection } from "@nats-io/transport-node";
 import type { KV } from "@nats-io/kv";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import {
   staticLifecycleTransport,
   activateStaticLifecycle,
@@ -259,38 +258,19 @@ import {
   CHAT_ALIAS_PREFIX, CHAT_EXPIRY_CONCURRENCY, ChatSessionExpiry, chatOpenLists, chatRetireRefusal, drawChatAlias, isChatAlias, readChatOpenInput, readChatRetireInput,
   sealChatAdmission, type ExpiringChatSession,
 } from "./chat-session.js";
+=======
+import { normalizeManagerMaxAgents, type ManagerConfig } from "./manager-config.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-// Capture the loaded package version before an installation can replace its files.
-const MANAGER_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
-
-/** Minimum slot lifetime for rate-flooring (P4c). A slot freed (by despawn OR natural exit/reap)
- *  before living this long leaves a cooling stamp that still counts toward the ceiling until it
- *  expires — so churn (spawn↔despawn or spawn↔fast-exit) can't outrun the concurrency bound. */
-const MIN_LIFETIME = 10_000;
-/** What holds the spawn ceiling's slots, as {@link Manager.occupancy} counts it (#906). */
-type Occupancy = { managed: number; reserved: number; cooling: number; launching: number; used: number; nextCoolingMs?: number };
-/** Cadence of the turn-deadline sweep while turns are pending: the poll that turns an elapsed
- *  hold's fire into its expired settle and commits the deadline terminal. Deadlines are
- *  minutes-scale; a few seconds of lateness on the commit is invisible to the run. */
-const TURN_SWEEP_MS = 5_000;
-/** How long a settled turn's answer is kept so a RETRIED yield hears it instead of `not-found`.
- *  The window a lost reply is retried in is seconds; five minutes is generous for that and short
- *  enough that the map drains between bursts rather than growing for the process lifetime. */
-const TURN_ANSWER_RETENTION_MS = 5 * 60_000;
-/** A `once` spawn's task deadline when the caller names none: one hour from the spawn's accept. */
-const ONCE_DEFAULT_DEADLINE_MS = 60 * 60_000;
 /** The bound on one {@link Connector.retireAfterExit} call. An expired bound is not proof: the debt
  *  stays and the turn sweep asks again. */
 const ONCE_RETIRE_MS = 60_000;
-/** The goal index's bound on a relay note (core `GOAL_INDEX_NOTE_MAX`). A once task's note must
- *  fit it, and is refused at admission when it cannot. */
-const TURN_NOTE_MAX = 65536;
 /** Backstop for the detached-launch readiness race (#159 B1). `startAgent` waits on two REAL outcomes —
  *  the assigned id joining the mesh (presence) = started, the child process exiting = failed — NOT a
  *  liveness-inferring timer. This is only the last-resort bound for "neither happened in time": the launch
  *  is then reported UNCERTAIN (a non-success reply that does NOT deprovision — it may still be booting, or
  *  stuck before connector startup). Generous, since a real cold agent join can take several seconds. Held
- *  as an instance field ({@link Manager.readinessTimeoutMs}) so a test can shorten it. Exported so the
+ *  on the Manager's config ({@link ManagerConfig.readinessTimeoutMs}) so a test can shorten it. Exported so the
  *  launch-parity smoke can assert every launch client's request timeout OUTLIVES this window — the tier
  *  rule forbids the clients importing it directly. */
 export const READINESS_TIMEOUT_MS = 30_000;
@@ -298,42 +278,6 @@ export const READINESS_TIMEOUT_MS = 30_000;
  *  from its launch: the watch's 15s for the confirm prompt and 15s for its notice, plus 5s for the
  *  last read. The readiness window applies when it is longer. */
 const STARTUP_OUTCOME_MS = 35_000;
-/** The cancel reason of an inherited once task whose spawn has no succeeded terminal. */
-const NEVER_SERVED = "never served: the manager restarted before the spawn's readiness verdict";
-/** Said by every settle of an inherited once task whose seat this manager does not hold. */
-const UNHELD_SEAT = "the manager does not hold the seat; it may still be running";
-/** How often the readiness race asks a runtime that streams no exit whether its child has exited, and
- *  how long it waits past the window for the proof of its last read. An operator waits on this reply,
- *  so it asks more often than the exit watch that outlives readiness. */
-const READINESS_EXIT_POLL_MS = 1_000;
-/** How often a resumed seat whose readiness was uncertain is checked for a join its predecessor's
- *  presence row hides (see {@link Manager.watchResumeAdoption}). The wait has no end of its own, so
- *  it asks less often than the readiness fence's 50 ms poll. */
-const LATE_JOIN_POLL_MS = 1_000;
-/** How long the process of a launch that waits for the operator ({@link Connector.waitsForOperator})
- *  must run without exiting before it is ready: long enough that a harness refusing its arguments
- *  exits first and is reported as failed. */
-const OPERATOR_READINESS_MS = 3_000;
-/** Managed same-session crash recovery follows the Codex host precedent: three restarts are allowed
- * inside a rolling two-minute window; the fourth crash is a loop and retires the seat loud. */
-const SESSION_RESTART_LIMIT = 3;
-const SESSION_RESTART_WINDOW_MS = 120_000;
-const RESTART_WORK_EXIT_MS = 10_000;
-/** Upper bound on a detached agent-exit deprovision (#159 B2). A wedged broker must not leave the
- *  fire-and-forget teardown pending forever with no log — past this it rejects into freeSlot's fail-loud
- *  `.catch`. Generous over the helper's 5s connect timeout to allow the two consumer-deletes + ACL purge
- *  + drain on a healthy-but-slow broker. */
-const DEPROVISION_TIMEOUT_MS = 15_000;
-/** How long a clean stop keeps trying to release its liveness lease when the broker does not answer
- *  (#3916). The client redials a lost broker every 2 s, so a connection dropped by an outage of up to
- *  about 3 s is back inside this budget. A longer outage is left to the row's TTL: the stop's other
- *  steps also wait on the broker, and the whole stop must still finish inside the 15 s a CLI stop
- *  waits before it sends SIGKILL. */
-const LEASE_RELEASE_BUDGET_MS = 5_000;
-/** The pause between lease release attempts that got no answer. An attempt that waits for its own
- *  deadline already spaces the retries; this only keeps one that fails at once, on a closed
- *  connection, from spinning. */
-const LEASE_RELEASE_RETRY_MS = 250;
 /** At most this many retirements run at once (#4965). A retirement dials up to four fresh broker
  *  connections in turn and queues an eviction and an inventory on the delivery daemon's admin rail,
  *  each against a fixed deadline. A stop that started all 50 seats' retirements together lost most of
@@ -343,14 +287,10 @@ const LEASE_RELEASE_RETRY_MS = 250;
  *  1.9 s, near the 2 s limit), none at 8 with the shortest total (3.7 s, against 4.8 s at 4). At 8,
  *  one manager queues at most 8 evictions on the daemon, about 3 s of its work at that load. */
 const RETIREMENT_CONCURRENCY = 8;
-/** The delivery-admin `reloadCreds` request bound — STRICTLY GREATER than the daemon's internal
- * per-component preflight bound (4s each, run in parallel) so a slow or refused proof returns the
- * daemon's STRUCTURED per-component failure, never a client-side timeout that the catch below would
- * misrecord as "no delivery-admin responder" (a false negative while the daemon is mid-proof). */
-const DELIVERY_ADMIN_RELOAD_TIMEOUT_MS = 15_000;
 /** A hard preservation stop should settle quickly. The manager still waits and reports a partial
  * cut rather than pretending a child is gone. Held in ManagerOptions so fake runtimes can shorten it. */
 const PRESERVE_STOP_TIMEOUT_MS = 10_000;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** How long a resume waits for a reaped orphan's principal to leave presence. Presence rows age
  * out after their 6s TTL, so three TTLs covers a killed seat that never published its leave. */
 const ORPHAN_PRESENCE_CLEAR_MS = 20_000;
@@ -517,6 +457,8 @@ function ownLists<T extends { subscribe?: readonly string[]; allowSubscribe?: re
     ...(form.shareTools && { shareTools: [...form.shareTools] }),
   };
 }
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** One runtime launch attempt admitted under the spawn allowlist. `settled` resolves once the
  *  attempt's handle is installed in its ManagedAgent row or no process from it can be alive. */
@@ -530,6 +472,9 @@ interface LaunchToken {
 }
 export interface ManagerOptions {
   space: string;
+  /** Assert the embedding generation matches this Manager. Installed first-party connectors
+   *  always use the Manager's captured generation, even when this assertion is omitted. */
+  expectedConnectorGeneration?: string;
   /** Hosted pooled control requires signerless authority and either an explicit non-custodial
    * runtime or explicit execution: none. It never borrows local signing authority. */
   pooled?: boolean;
@@ -541,12 +486,17 @@ export interface ManagerOptions {
   name?: string;
   /** Spawn backend. `auto` (default) → pty; external runtimes are explicit-only. */
   runtime?: RuntimeMode;
+  /** On Linux with remote authority, start pty seats under custodians in systemd user scopes. An embedder
+   *  may set it; it needs a running user service manager, and without one seats run in this process. */
+  hostedCustody?: boolean;
   workspaceRoot?: string;
   /** Trusted embedding hook after native identity selection, before endpoint construction.
    *  It receives no key, credential or readiness claim. A rejection aborts this start. */
   onServiceIdentity?: (identity: ManagerServiceIdentity) => void | Promise<void>;
   /** The selected registration requires every launched connector session to publish events. */
   eventsRequired?: boolean;
+  /** Trusted registration policy withholds tool payloads for every seat. */
+  eventPayloadsWithheld?: boolean;
   /** Port for the console + attach HTTP/WS endpoint. 0 → ephemeral. */
   consolePort?: number;
   /** The broker's WebSocket listener port (loopback), allocated by `cotal up`. When set,
@@ -561,6 +511,10 @@ export interface ManagerOptions {
   attachHost?: string;
   /** Internal/test override for the preservation child-exit deadline. */
   preserveStopTimeoutMs?: number;
+  /** Internal/test override for the sleep child-exit deadline. */
+  sleepStopTimeoutMs?: number;
+  /** Optional cap on the time a user-auth seat can sleep. Defaults to its retained root bound. */
+  sleepMaxDurationMs?: number;
   /** Internal/test override for the endpoint registration executor lifetime. */
   endpointServeExecutorExpiresInSeconds?: number;
   /** Restore attempt this fresh manager will accept for the admin resumePreserved control op. */
@@ -571,6 +525,12 @@ export interface ManagerOptions {
    *  as the published binary does. A library composition leaves this off and resolves only what its
    *  composition root imported — a direct `new Manager()` never implicitly reads the machine manifest. */
   installedExtensions?: boolean;
+  /** The machine daemon's command for repairing host setup. Absent outside daemon hosting. */
+  machineSetupCommand?: string;
+  /** Only the machine service can answer for the applications on this computer. */
+  readAgentApps?: (space: string, instanceId: string) => Promise<unknown>;
+  /** Optional, same-user application PATH reader supplied by the hosted composition root. */
+  readApplicationPath?: () => Promise<ApplicationPathRead>;
   /** The {@link SecretStore} for EVERY secret this manager touches — the daemon-cred renewal write side
    *  (`remintDaemonCreds`) AND the per-agent standing-secret kinds (static creds / actor tokens /
    *  sentinel creds). ONE store, so a hosted composition (KMS/Vault) can never end up with the manager
@@ -593,6 +553,7 @@ export interface ManagerOptions {
    *  `cotal up --max-sessions` (recorded on the mesh so a repair does not silently drop to 64).
    *  {@link ManagerSessionPlaneDeps.maxSessions} carries the per-caller-scoping residual. */
   maxSessions?: number;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Optional JSON file containing the exact admitted spawn names. */
   spawnAllowlist?: string;
   /** The ceiling on live seats this manager supervises for ONE owner. Defaults to
@@ -604,11 +565,20 @@ export interface ManagerOptions {
    *
    *  It is deliberately NOT the global ceiling in another spelling: {@link MAX_AGENTS} bounds the
    *  host, this bounds one tenant's share of it, and the two refusals name different remedies. */
+=======
+  /** Total managed, reserved and cooling slots. Defaults to 50. */
+  maxAgents?: number; maxAgentsWarning?: string; maxAgentsReady?: () => boolean;
+  /** Live seats for one owner, independent of the host ceiling. Defaults to unlimited. */
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   seatCap?: SeatCap;
+  /** Stop once the manager has been idle for `afterMs`: it holds no seat, no spawn or control call
+   *  is in flight, it drives no hosted workflow run, and no preservation or resume is open. The
+   *  clock starts when `start()` returns and restarts whenever any of those appears. Off when absent. */
+  idleExit?: IdleExitOptions;
   /** Remote manager-service prepare material. The participant owns every private seed; the host
    * returned only scoped JWTs. When present, local signer/static trust is forbidden and the
    * manager follows the remote authority path. */
-  remoteAuthority?: {
+  remoteAuthority?: import("./session-signer.js").RemoteSessionSigner & {
     owner: string;
     actors: import("@cotal-ai/core").RemoteManagerActors;
     instanceId: string;
@@ -635,6 +605,14 @@ export interface ManagerOptions {
     sessionLedgerCreds: string;
     serveGrant: EpServeGrant;
     mintSessionServing: (args: { identity: Identity; endpoint: string; sessionId: string; epoch: number; exp: number }) => Promise<string>;
+    /** Issue a host-ledgered `presenceKeeper` credential for one sleeping seat. */
+    keepPresence?: (args: {
+      identity: Identity;
+      target: { owner: string; actor: string; lifecycleUid: string };
+      serveEpoch: number;
+    }) => Promise<{ creds: string; credentialId: string; holderPrincipal: string; exp: number }>;
+    /** Verify-evict one host-ledgered `presenceKeeper` holder principal from the broker. */
+    evictPresenceKeeper?: (holderPrincipal: string) => Promise<boolean>;
     /** One host-issued transfer reader over this instance's own transfer bucket, for one
      *  `transcript-receive` or sweep (docs/design/resume-transfer.md section 6). Absent: this
      *  manager refuses `transcript-receive`. */
@@ -659,6 +637,8 @@ export interface ManagerOptions {
      * composition with no hosted storage: a signerless manager then refuses a user-mode spawn rather
      * than authoring a local grant the host knows nothing about. */
     enrollManagedAgent?: (args: {
+      /** Stable across retries of an unlaunched enrollment, including a later spawn. */
+      requestId?: string;
       target: {
         actor: string;
         tokenHash: string;
@@ -723,24 +703,8 @@ export interface ManagerStopOptions {
    *  is recorded, so the next manager on this workspace adopts it, or retires it once its runtime
    *  proves it gone. A detachable seat that already exited is retired by this stop. */
   withAgents?: boolean;
-}
-
-/** `start()`'s refusal when this manager instance's lease is held (#3915): by another live process
- *  on this workspace root, or by a holder on another root. A restart whose predecessor on this root
- *  is dead, this process's own earlier start included, waits the key out instead (#4092). The
- *  message is the operator copy; `held` and `sameRoot` are the data, so no caller parses it. A
- *  lease that could not be read or written is a plain `Error`. */
-export class ManagerInstanceLeaseHeld extends Error {
-  override readonly name = "ManagerInstanceLeaseHeld";
-  constructor(
-    message: string,
-    readonly instanceId: string,
-    readonly space: string,
-    readonly held: ManagerLeaseInfo,
-    readonly sameRoot: boolean,
-  ) {
-    super(message);
-  }
+  /** Quit on this computer without retiring broker-side authority. */
+  local?: boolean;
 }
 
 /** Public identity selected by this manager before constructing its endpoint. Not a grant. */
@@ -758,14 +722,13 @@ export interface ManagerServiceObservation {
 
 export type ManagerMaintenanceState = "active" | "preserving" | "preserved";
 
-
 /** A manager-initiated stop: WHICH door stopped the seat, and — where a door had one — the
  *  authenticated wire principal that asked for it (`callerOf(ctx)` or the `caller` the door already
  *  resolved, never a name taken from the request payload). The stop family carries its principal
  *  inside the cause so the reap line can say who asked, not just that a stop happened: on a shared
  *  host several principals hold stop authority, and `u_alice.actor`'s despawn must not read
  *  identically to `u_bob.actor`'s. */
-export type FreeSlotStopCause =
+type FreeSlotStopCause =
   | { kind: "stopped-requested"; requester: string }
   | { kind: "stopped-self" }
   | { kind: "stopped-reap"; parent: string }
@@ -784,6 +747,7 @@ export type FreeSlotCause =
   | "supervise-crash-loop"
   | "supervise-recovery-failed"
   | "session-bind-failed"
+  | "idle-wake-unavailable"
   | "resume-session-rebind-failed"
   | "carried-fork-refused"
   | "resume-custody-unrecorded"
@@ -791,6 +755,7 @@ export type FreeSlotCause =
   | "supervise-record-failed"
   | "inline-snapshot-changed";
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** Operator-facing phrasing per cause. Kept beside the union so adding a member without a sentence
  *  is a type error rather than a blank in the log. The stop family's sentences carry the principal
  *  from the cause, so they render through {@link STOP_CAUSE_TEXT} under the same exhaustive-Record
@@ -839,6 +804,8 @@ function onceStopReason(cause: FreeSlotStopCause): string {
   }
 }
 
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 export type ManagerResumeIdentity =
   // lifecycleUid is the agent's ORIGINAL incarnation uid (its durables are keyed by it): the resume
   // must recover it, not mint a fresh one, or a later teardown would orphan the real durables. It is
@@ -869,10 +836,12 @@ export interface ForkProvenance {
 export interface ManagerResumeAgent {
   space: string;
   name: string;
+  /** The display name `set-name` last gave the seat; a relaunch restores it. Absent: `name`. */
+  displayName?: string;
   role?: string;
   identity: ManagerResumeIdentity;
   launch: {
-    connector: string;
+    connector: string; staticManagerInstanceRoutes?: true;
     runtime: string;
     cwd: string;
     source:
@@ -882,13 +851,19 @@ export interface ManagerResumeAgent {
       | { kind: "manifest"; runId?: string; requested: string; hash: string; configPath: string; configSha256: string; manifestSha256?: string };
     model?: string;
     variant?: string;
+    modes?: LaunchModes;
     /** Kickoff prompt from the persona/manifest launch form; a stale-restart re-submits it. */
     prompt?: string;
     subscribe?: string[];
     allowSubscribe: string[];
     allowPublish?: string[];
     capabilities?: string[];
+    endpoints?: PersonaEndpoint[];
     events: boolean;
+    eventPayloads?: boolean;
+    askPermissions?: true;
+    reasoningEvents?: true;
+    fixedOptions?: FixedOptions;
     shareTools?: readonly string[];
     /** Original connector fork source, not a captured id for the currently running host session. */
     forkSource?: string;
@@ -919,17 +894,18 @@ export interface ManagerResumeAgent {
 
 /** A crash restart of a supervised seat (#4094): its policy, the deaths counted against it including
  *  this one, and the roster timestamp a new heartbeat must pass to count as its readiness. */
-interface SupervisedRestart {
+export interface SupervisedRestart {
   policy: { restarts: number; windowMs: number };
   crashes: number[];
   joinedAfter: number;
 }
 
 export interface ManagerResumeInventory {
-  version: "cotal-manager-resume/v2";
+  version: "cotal-manager-resume/v2" | "cotal-manager-resume/v3";
   space: string;
   createdAt: string;
-  agents: ManagerResumeAgent[];
+  /** Only the v3 transfer reader accepts an agent ID. A parsed ID is not a verified link. */
+  agents: Array<ManagerResumeAgent & { agentUid?: string }>;
 }
 
 export interface ManagerPreserveFailure {
@@ -966,6 +942,7 @@ export interface ManagerResumeResult {
   error?: string;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** A spawn request, typed. The control-plane `start` op parses one of these out of an
  *  untyped request; roster boot constructs them directly. Both funnel into {@link Manager.startAgent}. */
 export interface StartAgentOpts {
@@ -1407,6 +1384,8 @@ export interface SpawnHooks {
    *  the spawn. */
   onOnce?: (task: { seat: { name: string; owner: string; actor: string; uid: string }; prompt: string; spawner: string; deadlineMs: number | undefined; readinessDeadlineMs: number; retire?: string }) => Promise<{ ref: GoalRef; deadlineAt?: number }>;
 }
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 const TURN_PARTICIPATION_TTL_MS = 5 * 60_000;
 
@@ -1420,211 +1399,46 @@ interface PersonalTurnParticipant {
   expiresAt: number;
 }
 
-function participantKey(owner: string, actor: string, uid: string): string {
-  return `${owner}.${actor}.${uid}`;
+/** The refusal a control instance with `execution: none` gives every launch, hosting, model and write door. */
+const EXECUTION_NONE_REFUSAL = "execution: none forbids seat launch, workflow hosting, model inspection and caller-driven writes on this control instance; select the participant Manager with an instance-pinned manager-caller view";
+
+/** The sha256 hex digest of a file's bytes. */
+function fileDigest(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** The spawn-as-action acceptance floor: the ALLOCATED agent identity (name + the
- *  addressing triple) plus the goal coordinates (goalId = the request id) and
- *  the executor coordinate (the manager incarnation its terminal fences on). Carries NO secret
- *  material; it names what was actually allocated, never a requested-but-unallocated name. */
-export interface SpawnAcceptance {
-  name: string;
-  owner: string;
-  actor: string;
-  uid: string;
-  goalId: string;
-  fingerprint: string;
-  /** The connector-selected readiness budget persisted on this goal. A synchronous follower must
-   *  outlive it; otherwise it can time out while the manager is still legitimately waiting. */
-  readinessDeadlineMs: number;
-  executor: { lifecycleUid: string; epoch: number };
+/** The wire PRINCIPAL dot-form a managed agent's presence/control identity carries: user-mode
+ *  entries already store it in `id`; static mints store the raw nkey there (the durable/teardown
+ *  key), so the wire form derives under DEV_OWNER. Every comparison against an AUTHENTICATED wire
+ *  id (presence card.id, control from.id) must go through this, never raw `a.id`. */
+function managedPrincipal(a: { id: string; userOwner?: string }): string {
+  return a.userOwner ? a.id : principalKey(DEV_OWNER, a.id).key;
 }
 
-/** The `turn` acceptance floor: the resolved seat incarnation the payload is addressed to, the
- *  goal coordinates the caller follows to the terminal, and the ABSOLUTE deadline the goal-bound
- *  hold is armed at — a follower bounds its wait on `deadlineAt`, never a relative window. */
-export interface TurnAcceptance {
-  name: string;
-  owner: string;
-  actor: string;
-  uid: string;
-  goalId: string;
-  fingerprint: string;
-  /** Absent only on a `once` task with no deadline. */
-  deadlineAt?: number;
-  executor: { lifecycleUid: string; epoch: number };
-}
-
-/** One relayed turn awaiting its seat's yield. `holdEpoch` is the ACCEPT-time serve epoch: the
- *  acceptance floor reports it as the executor epoch, so a restarted manager (whose current epoch
- *  moved on) carries it here — and in the index entry's note — to serve the same floor again. */
-interface PendingTurn {
-  ref: GoalRef;
-  goalId: string;
-  seat: { name: string; owner: string; actor: string; uid: string };
-  payload: string;
-  acceptedAt: number;
-  /** Absent only on a `once` task with no deadline: it never expires, and it has no hold. */
-  deadlineAt?: number;
-  holdToken?: string;
-  holdEpoch: number;
-  /** Set on the task of a `once` seat. It is not served before the spawn's readiness verdict, and
-   *  its terminal stops the seat. */
-  once?: { deliverable: boolean };
-  /** The goal-chain link the caller declared (lang §5.3), mirrored into every terminal's data. */
-  handoffFrom?: string;
-  /** When the seat's `turn-pending` first served this turn. Until then the turn sweep repeats the
-   *  seat's notice, because a seat that was offline when it went out never heard it. */
-  pulledAt?: number;
-  /** When the addressed seat incarnation was reaped, if it died before yielding. A dead target
-   *  has NO early goal ending (a completion must prove the executor's LIVE currency, and the
-   *  hold is only owner-expirable once due — SPEC 13.6 item 7), so the entry rides to its
-   *  deadline; this stamp makes the deadline terminal say what actually happened. */
-  seatDiedAt?: number;
-}
-
-/** The turn relay's durable half of a pending entry, riding the goal-index `note` (opaque to
- *  core): what a successor incarnation needs beyond the acceptance floor to rebuild the relay. */
-interface TurnNote {
-  payload: string;
-  /** Absent only when `once` is set and the task has no deadline. */
-  deadlineAt?: number;
-  holdEpoch: number;
-  /** The deadline hold's token. A note written before it was recorded has none: that hold's token
-   *  was derived from the goal id alone, and adoption must find the hold actually minted. */
-  holdToken?: string;
-  handoffFrom?: string;
-  /** The task of a `once` seat. Its index entry outlives the terminal until the seat's exit is
-   *  proved, because a seat that may still be running the task is a debt a successor must settle. */
-  once?: true;
-  /** The connector whose {@link Connector.retireAfterExit} must prove a once seat's launched
-   *  processes gone before its debt clears. */
-  retire?: string;
-  /** A once task's spawn goal id, under the task's own caller and endpoint. The task is served only
-   *  after that goal's succeeded terminal is written, so a successor reads the terminal as whether
-   *  it was. A note without it is treated as a task never served. */
-  spawn?: string;
-}
-
-function parseTurnNote(raw: string): TurnNote | undefined {
-  let o: unknown;
-  try { o = JSON.parse(raw); } catch { return undefined; }
-  if (o === null || typeof o !== "object") return undefined;
-  const n = o as Record<string, unknown>;
-  if (n.once !== undefined && n.once !== true) return undefined;
-  if (typeof n.payload !== "string" || typeof n.holdEpoch !== "number") return undefined;
-  if (typeof n.deadlineAt !== "number" && !(n.once === true && n.deadlineAt === undefined)) return undefined;
-  if (n.holdToken !== undefined && typeof n.holdToken !== "string") return undefined;
-  if (n.handoffFrom !== undefined && typeof n.handoffFrom !== "string") return undefined;
-  if (n.retire !== undefined && (n.once !== true || typeof n.retire !== "string")) return undefined;
-  if (n.spawn !== undefined && (n.once !== true || typeof n.spawn !== "string")) return undefined;
-  return {
-    payload: n.payload, holdEpoch: n.holdEpoch,
-    ...(typeof n.deadlineAt === "number" ? { deadlineAt: n.deadlineAt } : {}),
-    ...(typeof n.holdToken === "string" ? { holdToken: n.holdToken } : {}),
-    ...(typeof n.handoffFrom === "string" ? { handoffFrom: n.handoffFrom } : {}),
-    ...(n.once === true ? { once: true as const } : {}),
-    ...(typeof n.retire === "string" ? { retire: n.retire } : {}),
-    ...(typeof n.spawn === "string" ? { spawn: n.spawn } : {}),
-  };
-}
-
-/** The seat whose launched processes a connector must prove gone before a once task's debt clears. */
-interface OnceRetire {
-  connector: string;
-  name: string;
-  uid: string;
-}
-
-function retireOf(d: { seat: { name: string; uid: string }; retire?: string }): OnceRetire | undefined {
-  return d.retire === undefined ? undefined : { connector: d.retire, name: d.seat.name, uid: d.seat.uid };
-}
-
-/** The relay record of a `once` task. The prompt is only ever the string value of `context`, so a
- *  prompt shaped like a run payload stays text and cannot add an `ask` or a `checkpoint`; the
- *  `once` block is the manager's, rendered by the seat beside the prompt. */
-function onceTurnNote(o: { prompt: string; spawner: string; deadlineAt?: number; holdEpoch: number; holdToken?: string; retire?: string; spawn: string }): { payload: string; note: string } {
-  const payload = JSON.stringify({ context: o.prompt, once: { spawner: o.spawner, ...(o.deadlineAt !== undefined ? { deadlineAt: o.deadlineAt } : {}) } });
-  const note = JSON.stringify({
-    payload, holdEpoch: o.holdEpoch,
-    ...(o.deadlineAt !== undefined ? { deadlineAt: o.deadlineAt } : {}),
-    ...(o.holdToken !== undefined ? { holdToken: o.holdToken } : {}),
-    once: true,
-    ...(o.retire !== undefined ? { retire: o.retire } : {}),
-    spawn: o.spawn,
-  } satisfies TurnNote);
-  return { payload, note };
-}
-
-/** A goal's key in the manager's maps: the caller triple and goal id the goal plane stores the
- *  goal under, because a goal id is the caller's own (SPEC 13.6 item 1) and two callers may pick
- *  the same one. Every part is a subject token, so the dotted join is unambiguous. */
-function goalKey(ref: GoalRef): string {
-  return `${ref.caller.owner}.${ref.caller.actor}.${ref.caller.uid}.${ref.goalId}`;
-}
-
-/** A turn hold's token, DERIVED from the relay key, so two callers' turns under one goal id never
- *  share a hold. */
-function turnHoldToken(key: string): string {
-  return digestIdToken(`${key}:turn-deadline`);
-}
-
-/**
- * Event channels in `channels` that do NOT belong to `{owner, actor}`.
- *
- * ONE HELPER FOR EVERY SEAM THAT ARMS AN ACL, and that is the whole design. The rule first existed
- * only at the spawn accept seam, and a security review found the hole that shape guarantees: resume
- * re-arms a managed row straight from the inventory document, and `renewManagedStaticCred` re-mints
- * the JWT from that row, so an admin-supplied inventory could carry a foreign concrete event channel
- * past a fence that only ever looked at spawns. A rule with one call site is a rule that covers one
- * door.
- *
- * IT COMPARES PRINCIPALS, NOT STRINGS. `eventChannelPrincipal` decodes the channel back to the
- * `{owner, actor}` it names, so this is mode-independent: static keys the actor on the allocated
- * nkey and user mode keys it on the alias, and neither needs its own branch here.
- *
- * STATED LIMIT, unchanged and asserted by a cell: the decode refuses anything that is not exactly
- * two principal tokens, so a WILDCARD is not an event channel to it. `events.<owner>.>` and
- * `events.>` pass untouched and are governed by ordinary ACL authority. This closes the concrete
- * form, which is what a caller writes when it knows which agent it wants to read, and not the
- * wildcard form, which is what an operator writes deliberately for an observer.
- */
-function foreignEventChannels(channels: readonly string[], owner: string, actor: string): string[] {
-  return channels.filter((ch) => {
-    const p = eventChannelPrincipal(ch);
-    return p !== null && !(p.owner === owner && p.actor === actor);
-  });
-}
-
-/** One connector's declared harness binaries resolved on PATH now. The refusal sentence is built only
- *  here, so the boot row and the check for a connector registered after boot can never word it apart. */
-function resolveHarness(name: string, requires: readonly string[]): { binaries: Record<string, string>; reason?: string } {
-  const binaries: Record<string, string> = {};
-  const missing: string[] = [];
-  for (const bin of requires) {
-    const path = resolveOnPath(bin);
-    if (path) binaries[bin] = path;
-    else missing.push(bin);
+/** How a once seat's startup watch ended, waited for until {@link STARTUP_OUTCOME_MS} after its
+ *  launch or the readiness window, whichever is longer. A watch that has not ended by then, or a
+ *  seat being stopped, answers what the handle reports at that moment. */
+async function awaitStartupOutcome(a: ManagedAgent, launchedAt: number, readinessTimeoutMs: number, stopping: () => boolean): Promise<StartupOutcome> {
+  const until = launchedAt + Math.max(readinessTimeoutMs, STARTUP_OUTCOME_MS);
+  for (;;) {
+    const outcome = a.handle.startupOutcome?.() ?? "pending";
+    if (outcome !== "pending" || a.terminalizing || stopping() || Date.now() >= until) return outcome;
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return missing.length ? { binaries, reason: `${name} harness needs ${missing.join(", ")} on PATH - not found` } : { binaries };
 }
 
-type LeaseState = "held" | "held-unrenewed" | "gone" | "unknown";
+/** A ManagerConfig the constructor may fill in. Only the Manager's constructor holds one. */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
-/** True only when the delivery-admin rail has no bound responder. A timeout is a hung rail, not absence. */
-function isAbsentDeliveryAdmin(error: unknown): boolean {
-  return error instanceof RequestError && error.isNoResponders();
+/** The config members known before the Manager's constructor body runs. */
+type ManagerConfigSeed = Pick<ManagerConfig, "managerLifecycleUid" | "startedAtMs" | "shutdownReadiness" | "readinessTimeoutMs" | "staticReconcileRetryDelaysMs" | "goalAcceptanceRetentionMs">;
+
+/** The seed, typed as the whole config. The parts are built from field initializers that run before
+ *  the constructor body, so they receive the object while it holds only the seed; the constructor
+ *  assigns every other member before it returns, and no part reads one during construction. */
+function seededConfig(seed: ManagerConfigSeed): ManagerConfig {
+  return seed as ManagerConfig;
 }
-
-/** The store challenge went UNANSWERED while a delivery daemon exists: the rail timed out, or it had
- *  no responder while the lease row names a holder. Both are what a daemon that is starting or
- *  re-acquiring its lease looks like, so manager boot waits them out (#871); a renewal pass still
- *  refuses on the first one. A reply that does not decode was answered and is never this. */
-class DeliveryAdminUnanswered extends Error {}
-
-/** How long one store challenge waits for the delivery daemon's answer. */
-const STORE_CHALLENGE_TIMEOUT_MS = 5_000;
 
 /**
  * The agent supervisor: a long-lived mesh node that owns agent process lifecycle.
@@ -1633,36 +1447,28 @@ const STORE_CHALLENGE_TIMEOUT_MS = 5_000;
  * mesh traffic — terminal I/O streams over its own attach endpoint instead.
  */
 export class Manager {
-  private readonly space: string;
-  private readonly servers: string | undefined;
-  /** The broker ws listener port (loopback) `cotal up` allocated, for the console session
-   *  client's wsUrl. Undefined ⇒ no console session client (POST /session 503s). */
-  private readonly wsPort?: number;
-  private readonly name: string;
-  private readonly workspaceRoot: string;
-  private readonly eventsRequired: boolean;
-  /** The operator-set global live-session ceiling (see {@link ManagerOptions.maxSessions}). */
-  private readonly maxSessions?: number;
-  /** The operator-set per-owner seat ceiling (see {@link ManagerOptions.seatCap}). */
-  private readonly seatCap: SeatCap;
-  /** The ONE secret store for every kind this manager touches (daemon-cred remint + agent kinds).
-   *  See {@link ManagerOptions.secretStore}. */
-  private readonly secrets: SecretStore;
-  /** Named identity of {@link secrets}: the same coordinate the delivery daemon must reload from.
-   *  Set at construction for an injected store; the workspace store is named on first challenge. */
-  private secretStoreIdentity?: SecretStoreIdentity;
+  /** The parts, filled at the end of the constructor once every part exists. Parts read a peer from it at use. */
+  private readonly parts = {} as ManagerParts;
+  /** The Manager's identity, operator settings and timing (see {@link ManagerConfig}). Declared ahead of
+   *  the parts so each part built below receives this object; the constructor fills the rest in. */
+  protected readonly config = seededConfig({
+    managerLifecycleUid: mintLifecycleUid(),
+    startedAtMs: Date.now(),
+    shutdownReadiness: new AbortController(),
+    readinessTimeoutMs: READINESS_TIMEOUT_MS,
+    staticReconcileRetryDelaysMs: STATIC_RECONCILE_RETRY_DELAYS_MS,
+    goalAcceptanceRetentionMs: TURN_ANSWER_RETENTION_MS,
+  });
+
   /** See {@link ManagerOptions.installedExtensions}. */
-  private readonly installedExtensions: boolean;
-  private readonly executionState: { kind: "none" } | { kind: "runtime" };
+  protected readonly installedExtensions: boolean;
   // Declared only: no own Runtime slot exists in the none arm.
   declare private readonly runtime: Runtime;
   /** One backend per kind a seat has asked for, beside {@link runtime}. The manager's own runtime
    *  stays the default and is never replaced by a later seat's choice. */
-  private readonly runtimes = new Map<string, Runtime>();
-  /** Hosted pooled control, recorded so a later seat cannot add a custodial runtime the constructor
-   *  already refused for the manager's own. */
-  private readonly pooled: boolean;
+  private readonly runtimes = new Map<string, ExecutionRuntime>();
   /** Internal test seam. Production leaves this undefined and uses the scoped delivery-admin evictor. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private staticLifecycleEvict?: (principal: string) => Promise<import("@cotal-ai/core").EvictionResult>;
   private readonly preserveStopTimeoutMs: number;
   private readonly endpointServeExecutorExpiresInSeconds?: number;
@@ -1748,56 +1554,20 @@ export class Manager {
    *  a reader of that name could not tell the two apart (#382). Never pruned in-process: one string
    *  per numbered spawn. */
   private readonly issuedNumberedNames = new Set<string>();
+=======
+  protected staticLifecycleEvict?: (principal: string) => Promise<import("@cotal-ai/core").EvictionResult>;
+  protected readonly agents = new Map<string, ManagedAgent>();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   /** Lifecycle UIDs already handed to `Runtime.spawnDelegated`: a lifecycle is handed off at most
    *  once, so a lost create acknowledgement can never become a second create. */
-  private readonly delegatedLaunched = new Set<string>();
-  /** Expiry stamps (`startedAt + MIN_LIFETIME`) for slots that freed while still young — a
-   *  count-only, lazily-pruned recycle floor (P4c). Pruned + summed into the ceiling gate. */
-  private cooling: number[] = [];
-  /** Names RESERVED PENDING RETIREMENT: a despawned agent's name stays held until
-   *  the auth plane confirms its lifecycle's retirement TERMINAL over the auth-admin rail — the
-   *  alias-reuse gate that closes the same-name despawn→respawn race at its root. An UNCERTAIN
-   *  outcome (rail down, timeout) keeps the hold with the last attempt's copy; a same-name spawn
-   *  refuses legibly AND re-fires the request. In-memory: across a manager restart the durable
-   *  truth is the auth-side lifecycle head itself (an unretired head refuses issuance — the
-   *  named residual this belt narrows, not replaces). */
-  private retiring = new Map<string, RetirementHold>();
-  /** Exact predecessor incarnations whose full hosted retirement reached a terminal answer. Presence
-   *  is advisory and can retain that old lifecycle briefly after its process exits. Resume may ignore
-   *  only this exact (alias, principal, lifecycleUid) row when adopting a different lifecycle; every
-   *  unknown, current, or differently identified live row still refuses. A later retirement of the
-   *  same alias replaces its prior predecessor coordinate. */
-  private readonly confirmedRetiredPredecessors = new Map<string, { principal: string; lifecycleUid: string }>();
-  /** SINGLE-FLIGHT guard for {@link requestRetirement} (audit #1): one in-flight rail round-trip per
-   *  (name, lifecycleUid). The detached `deprovision` call and every same-name-spawn nudge for THAT
-   *  lifecycle JOIN the same promise instead of stacking independent requests that dual-enter the
-   *  barrier; a fresh trigger after it settles re-drives. Keyed by (name, uid) — NOT name alone — so a
-   *  same-name SUCCESSOR (which can spawn after the hold clears but before this flight's `nc.close`
-   *  yield settles) never joins the predecessor's rail request and skips its own retirement. */
-  private retiringFlight = new Map<string, Promise<void>>();
-  /** Wire principals of RETIRED static incarnations: populated at every completed
-   *  static terminal and from the boot sweep's retired slot rows, so a copied credential of a
-   *  retired incarnation is refused at the control surface even across a manager restart. The
-   *  durable truth is the slot row + principal-keyed head; this set is the in-memory index of it
-   *  (one string per retired incarnation — bounded by lifecycle count, never pruned in-process). */
-  private readonly retiredPrincipals = new Set<string>();
-  /** This manager process's own incarnation uid (SPEC 13.1; minted once per supervisor process,
-   *  never reused across restarts) — the endpoint's presence key AND the `managerInstance` audit
-   *  coordinate every static activation records. */
-  private readonly managerLifecycleUid = mintLifecycleUid();
-  /** The persisted LOGICAL instance id (SPEC 13.6 item 7): STABLE across restart, so a
-   *  restart re-registers the SAME id with an ADVANCED epoch through the §13.1 gate (the successor
-   *  fences the predecessor's epoch — the (i) fence bites on a real restart). It is the registration
-   *  instanceId, the served-status id, the goal spec's executor.instanceId, the epe route, and the
-   *  resolveExecutorEpoch key — DISTINCT from {@link managerLifecycleUid} (per-process: the presence
-   *  node uid + the managerInstance audit coordinate every static activation records). Set in start(). */
-  private managerInstanceId!: string;
+  protected readonly delegatedLaunched = new Set<string>();
   /** The persisted serve nkey identity: reusing the SAME principal across restart keeps
    *  {@link provisionEndpointGateOpen} idempotent (no core barrier change) and gives verified
    *  eviction a stable target (the predecessor's connections under this principal). Set in start(). */
-  private managerServeIdentity!: Identity;
+  protected managerServeIdentity!: Identity;
   /** The local instance identity {@link admitExecutionState} already resolved. The ordinary start
    *  adopts it instead of reading the same record again. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private admittedLocalIdentity?: ManagerInstanceIdentity;
   private readonly onServiceIdentity?: ManagerOptions["onServiceIdentity"];
   /** The manager's v0.4 service-endpoint serve state — the serve handle +
@@ -1810,110 +1580,51 @@ export class Manager {
   private managerRosterReader?: RosterReader;
   private managerEndpointConnection?: NatsConnection;
   private managerEndpointTransportConnected = false;
+=======
+  protected admittedLocalIdentity?: ManagerInstanceIdentity;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   /** #1577: dedicated connections (serve, goal-writer, session-ledger) whose transport is down while
-   *  the client reconnects them, tracked by {@link trackTransport}. Such a connection is open
+   *  the client reconnects them, tracked by {@link BrokerTransport.trackTransport}. Such a connection is open
    *  (`isClosed()` is false under unbounded reconnects) yet the broker holds none of its rails, so
    *  the liveness responder must not grade the serve connection `bound`, and a stop closes rather
    *  than drains it ({@link retireConnection}). Keyed by the connection, so a re-dial that swaps in a
    *  fresh one starts from its own state. */
-  private readonly transportDown = new WeakSet<NatsConnection>();
-  /** The spawn-as-action SELF-MEDIATED goal-writer connection + ActionContext — a
-   *  standing connection DISJOINT from the serve credential, scoped to exactly this endpoint's
-   *  goal bind/terminal facts + goal-record writes ({@link goalWriterGrants}). Auth mode mints the
-   *  `goal-writer` cred; an open mesh uses a bare connection (no credential system to mint from).
-   *  `gate` (auth mode) is the own-issuance-gate READER for the own-gate currency belt — the
-   *  manager reads its OWN `epgate.<e>.<iid>` epoch over this connection before a terminal commit
-   *  and skips a superseded commit (the fast-fail belt paired with the (b) barrier-revoke fence). */
-  private goalWriter?: { nc: NatsConnection; ctx: ActionContext; creds?: string; identity: Identity; gate?: EpIssuanceGate };
+  protected readonly transportDown = new WeakSet<NatsConnection>();
   /** The workflow-run host (SPEC 14.3): the drives this incarnation holds, each on its own
    *  per-run credential and connection. Absent under a remote authority, which mints no driver
    *  credentials, so the `run-*` family refuses there rather than connecting on a weaker identity. */
-  private runHosting?: RunHosting;
-  /** The STABLE goal-writer identity (auth mode) — minted once at
-   *  registration alongside the serve identity; a renewal re-mints the SAME nkey with a fresh
-   *  bounded exp and re-stages its distinct credId into the §13.1 revocation family. The current
-   *  goal-writer credential is minted INSIDE {@link registerManagerService}'s run block (fence
-   *  live) and stashed here for {@link startGoalWriter} to build the standing connection from. */
-  private goalWriterIdentity?: Identity;
-  private goalWriterCreds?: string;
-  /** The manager's ONE §13.6 session plane — offer mint + one-use redeem + PTY-bridge
-   *  standup for `attach`. The face's establisher and the CLI attach handler both call THIS one
-   *  plane; the manager never constructs a second. Undefined until {@link startSessionPlane}. */
-  private sessionPlane?: ManagerSessionPlane;
-  /** The standing session-LEDGER connection + its mutable creds holder (the authenticator
-   *  presents the refreshed cred on the next reconnect after a half-TTL renewal — the goal-writer
-   *  precedent). Auth mode only; an open mesh runs the plane over a bare connection. */
-  private sessionLedgerConn?: { nc: NatsConnection; creds?: string };
-  /** Renews the session signing key long before its window closes. A key that expires unattended
-   *  takes the whole session plane down until the manager is restarted, which kills live sessions. */
-  private sessionKeyRenewTimer?: ReturnType<typeof setInterval>;
-  /** Maps credentialId → the nkey that credential was minted for, for the live per-session
-   *  SERVING credentials. The §13.1 ledger row records the holder principal, and the row is written
-   *  at stage time (after the mint), so the two steps need this one hop. Entries are dropped at
-   *  revoke; a session that never staged drops its entry when the manager exits. */
-  private readonly sessionServingKeys = new Map<string, string>();
-  /** The STABLE session-LEDGER identity (auth mode) — minted once at registration
-   *  alongside the serve + goal-writer identities; a renewal re-mints the SAME nkey with a fresh
-   *  bounded exp and re-stages its distinct credId into the §13.1 revocation family. The current
-   *  credential is minted INSIDE {@link registerManagerService}'s run block and stashed here. */
-  private sessionLedgerIdentity?: Identity;
-  private sessionLedgerCreds?: string;
-  /** The acceptance replied for each goal this incarnation accepted, by {@link goalKey}, so an
-   *  idempotent same-goalId retry serves the IDENTICAL acceptance (same allocated name/triple)
-   *  without a second spawn. An entry lives while its goal is in flight and for
-   *  {@link goalAcceptanceRetentionMs} after its terminal commits; a later retry, or one at another
-   *  incarnation, is answered from the goal index while the goal runs and from its committed
-   *  result fact once it has ended. */
-  private goalAcceptances = new Map<string, SpawnAcceptance>();
-  /** How long a terminal goal's acceptance stays in {@link goalAcceptances}: the retry window its
-   *  turn twin keeps a settled answer for. An instance field so a test can shorten it. */
-  private goalAcceptanceRetentionMs = TURN_ANSWER_RETENTION_MS;
-  /** The boot reconcile of the durable goal index runs ONCE at start (a
-   *  fresh incarnation inherits the endpoint's accepted-but-unterminal goals from any predecessor).
-   *  Spawn-as-action REFUSES to accept until it completes, so the sweep never races a live goal's
-   *  acceptance (settling one mid-flight would steal its real terminal). */
-  private goalReconcileDone = false;
+  protected runHosting?: RunHosting;
   /** The live spawn goal ref for each managed agent name, so a despawn MID-GOAL
    *  drives the cancel path (transition -> cancel terminal). Cleared when the goal terminalizes. */
-  private agentGoals = new Map<string, GoalRef>();
-  /**
-   * The turn relay's same-incarnation idempotency map ({@link goalAcceptances}'s twin), by
-   * {@link goalKey}: a same-goal retry serves the identical acceptance; cross-incarnation retries
-   * rebuild from the goal-index entry (its acceptance floor + note).
-   *
-   * One entry per turn this incarnation accepted: the acceptance a duplicate submission is served
-   * from, and — once the turn settles — the answer a RETRIED yield is served from.
-   *
-   * A yield's reply can be lost, and the retry used to find the pending turn already deleted and
-   * hear `not-found`, which a seat reads as "drop it": failure reported for work that committed.
-   * The settled answer lives here for a bounded window instead, and the sweep drops it after,
-   * which is also what keeps this map from being one entry per turn for the process lifetime.
-   *
-   * `ref` is the goal coordinates the durable terminal is published under. A late yield that
-   * arrives after pendingTurns is gone and before `settled` is remembered (or after a concurrent
-   * sweep dropped the settled field) still has to name that terminal, never `not-found`. The
-   * index entry is not that answer: it is cleared at commit, and the yield path never consults it.
-   *
-   * `leftoverSince` is when the pending latch dropped. An unsettled leftover ages off that stamp,
-   * never off `acceptance.deadlineAt`: a turn that expired after a long outage would otherwise be
-   * pruned on the first sweep tick, taking the GoalRef with it, and a late yield in the retry
-   * window would hear `not-found` again.
-   */
-  private turnAcceptances = new Map<string, { acceptance: TurnAcceptance; ref?: GoalRef; leftoverSince?: number; settled?: { state: string; at: number } }>();
-  private readonly participants = new Map<string, PersonalTurnParticipant>();
-  /** Every relayed turn awaiting its seat's yield, by {@link goalKey}. The seat's `turn-pending` pull
-   *  scans it; the deadline sweep drives expiry; a seat reap stamps its entries `seatDiedAt`, which
-   *  the deadline terminal carries as `agentDownAt` so the run reads that death as L4002.
-   *  Rebuilt at boot from goal-index entries carrying a turn note. */
-  private pendingTurns = new Map<string, PendingTurn>();
-  /** The deadline sweep behind {@link pendingTurns}: takes the hold's fire into an expired
-   *  settle and commits the deadline terminal. Unref'd; idle when no turn is pending. */
-  private turnSweepTimer?: ReturnType<typeof setInterval>;
-  /** Once tasks whose ending is owed, by {@link goalKey}: the task can no longer run (its seat's
-   *  exit is proved, or it was never served), so it is cancelled if it has no terminal and its index
-   *  entry is dropped. A settle that fails stays here and the turn sweep retries it. */
-  private readonly onceSettles = new Map<string, { ref: GoalRef; reason: string; retire?: OnceRetire; flight?: Promise<void> }>();
+  protected agentGoals = new Map<string, GoalRef>();
+  private turnRelayInstance?: TurnRelay;
+  protected get turnRelay(): TurnRelay {
+    return this.turnRelayInstance ??= new TurnRelay({
+      goalWriter: () => this.goalWriterComponent.goalWriter,
+      serviceServe: () => this.servePlane.serviceServe,
+      space: this.config.space,
+      managerInstanceId: () => this.managerInstanceId,
+      execution: this.execution,
+      executionRefusal: this.executionRefusal(),
+      goalReconcileDone: () => this.goalWriterComponent.goalReconcileDone,
+      readinessTimeoutMs: () => this.config.readinessTimeoutMs,
+      adoptsSeats: () => this.auth !== undefined && !this.userMode,
+      onceSeatReconciling: (uid) => this.staticLifecycle.pendingLifecycle(uid),
+      assertGoalWriterEpochCurrent: (epoch) => this.assertGoalWriterEpochCurrent(epoch),
+      emitGoalProgress: (ref, epoch, event) => this.emitGoalProgress(ref, epoch, event),
+      noticeSeatTurns: (seat) => this.noticeSeatTurns(seat),
+      turnExecutorEpoch: (name, owner, actor, uid) => this.turnExecutorEpoch(name, owner, actor, uid),
+      endOnceSeat: (pending, reason) => this.endOnceSeat(pending, reason),
+      findManagedByTarget: (target) => this.findManagedByTarget(target),
+      stopOnceSeat: (agent, reason) => this.stopOnceSeat(agent, reason),
+      watchOnceExit: (agent) => this.watchOnceExit(agent),
+      retireOnceSeat: (seat) => this.retireOnceSeat(seat),
+      forgetOnceWatch: (key) => { this.onceWatched.delete(key); },
+    });
+  }
+  protected readonly participants = new Map<string, PersonalTurnParticipant>();
   /** Once tasks whose seat's exit is watched: that exit, not the spawn's outcome, settles the debt. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private readonly onceWatched = new Set<string>();
   /** Once tasks a predecessor accepted, by seat uid, until this incarnation binds the seat or
    *  proves it gone. `readinessMs` bounds how long a seat no reconcile here can account for is
@@ -1950,6 +1661,99 @@ export class Manager {
   private deferredRecheck?: Promise<void>;
   private staticReconcileLastSweep?: ManagerStaticReconciliationSweep;
   public staticReconcileLastSweepResources?: {
+=======
+  protected readonly onceWatched = new Set<string>();
+  /** The complete boot task. stop() joins it after fencing static reconciliation, so a registration
+   * already past an earlier shutdown check cannot finish after stop() returns. */
+  private startTask?: Promise<void>;
+  /** This instance's side of a carried resume transcript (#1499); absent where it has no transfer reader. */
+  protected transcripts?: TranscriptReceiver;
+  /** The one stop this manager runs, with the agent policy it was asked for. A stop takes seats out
+   *  of `agents` before they have exited, so a second teardown would find none and report success
+   *  while the first still waits on a live seat. */
+  private stopTask?: { withAgents: boolean; local: boolean; done: Promise<void> };
+  /** Retirements holding one of the {@link RETIREMENT_CONCURRENCY} slots. */
+  private retirementsRunning = 0;
+  /** Retirements waiting for a slot, oldest first. */
+  private readonly retirementQueue: Array<() => void> = [];
+  protected readonly attach: AttachEndpoint;
+  protected ep!: CotalEndpoint;
+  /** Written by ManagerBoot.start; declared ahead of the parts so each one built below receives it. */
+  private readonly startState: ManagerStartState = { userMode: false };
+  /** {@link ManagerStartState.auth}. */
+  protected get auth(): SpaceAuth | undefined { return this.startState.auth; }
+  protected set auth(value: SpaceAuth | undefined) { this.startState.auth = value; }
+  /** {@link ManagerStartState.userMode}. */
+  protected get userMode(): boolean { return this.startState.userMode; }
+  protected set userMode(value: boolean) { this.startState.userMode = value; }
+  /** The persisted LOGICAL instance id (SPEC 13.6 item 7): STABLE across restart, so a
+   *  restart re-registers the SAME id with an ADVANCED epoch through the §13.1 gate (the successor
+   *  fences the predecessor's epoch — the (i) fence bites on a real restart). It is the registration
+   *  instanceId, the served-status id, the goal spec's executor.instanceId, the epe route, and the
+   *  resolveExecutorEpoch key — DISTINCT from {@link ManagerConfig.managerLifecycleUid} (per-process: the presence
+   *  node uid + the managerInstance audit coordinate every static activation records). Set in start(); undefined before. */
+  protected get managerInstanceId(): string { return this.startState.managerInstanceId!; }
+  protected set managerInstanceId(value: string) { this.startState.managerInstanceId = value; }
+  protected readonly namesCapacity = new NamesCapacity(this.config, namesCapacityDeps(this), this.startState, this.parts);
+  private readonly servePlane = new ServePlane(this.config, servePlaneDeps(this), this.parts, this.startState);
+
+  protected resolveServeTarget(t: { owner: string; actor: string }): { lifecycleUid: string; mappingRevision: number } | undefined {
+          if (this.config.remoteAuthority) {
+            const key = principalKey(t.owner, t.actor).key;
+            for (const a of this.agents.values()) if (a.id === key) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
+            const asleep = this.sleepComponent.findAsleepByActor(t);
+            if (asleep) return { lifecycleUid: asleep.record.agent.identity.lifecycleUid, mappingRevision: 0 };
+            const participant = [...this.participants.values()].find((p) =>
+              p.owner === t.owner && p.actor === t.actor && this.currentParticipant(p.owner, p.actor, p.uid) === p);
+            return participant ? { lifecycleUid: participant.uid, mappingRevision: 0 } : undefined;
+          }
+          if (t.owner === DEV_OWNER) {
+            for (const a of this.agents.values()) if (!a.userOwner && a.id === t.actor) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
+            const asleep = this.sleepComponent.findAsleepByActor(t);
+            if (asleep) return { lifecycleUid: asleep.record.agent.identity.lifecycleUid, mappingRevision: 0 };
+            return undefined;
+          }
+          const key = principalKey(t.owner, t.actor).key;
+          for (const a of this.agents.values()) if (a.userOwner && a.id === key) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
+          const asleep = this.sleepComponent.findAsleepByActor(t);
+          if (asleep) return { lifecycleUid: asleep.record.agent.identity.lifecycleUid, mappingRevision: 0 };
+          return undefined;
+
+  }
+  protected readonly retirement = new Retirement(this.config, retirementDeps(this), this.startState);
+  private readonly lease = new LeaseKeeper(this.config, leaseKeeperDeps(this), this.startState);
+  /** Set at the top of `stop()`. `renewLease` returns at once once this is set, and its `gone` arm
+   *  does not re-acquire: a manager that is stopping never puts its own key back. It also closes the
+   *  lifecycle fence ({@link beginLifecycle}), so no spawn can launch a seat the stop never sees. */
+  protected leaseStopping = false;
+  /** The class-2 renewal owner's half-TTL schedule; armed only on auth meshes. */
+  protected credRenewTimer?: ReturnType<typeof setInterval>;
+  protected resumeCredRenewal?: () => void;
+  protected daemonRenewalLeaseTimer?: ReturnType<typeof setInterval>;
+  protected maintenanceState: ManagerMaintenanceState = "active";
+  private serviceAdmissionHeld: false | string = false;
+  protected lifecycleInFlight = 0;
+  private readonly idleExit: IdleExit | undefined;
+  private lifecycleDrainWaiters: Array<() => void> = [];
+  protected preservationGeneration = 0;
+  protected preservationAttemptId?: string;
+  protected unverifiedStops: Array<{ name: string; id: string; handle: AgentHandle; authoritative?: boolean; error?: string }> = [];
+  protected preservationInventory?: ManagerResumeInventory;
+  protected resumeRequired = false;
+  protected resumeDurableCommitToken?: string;
+
+  /** {@link BrokerTransport.dial}. */
+  protected dial(...args: Parameters<BrokerTransport["dial"]>): ReturnType<BrokerTransport["dial"]> { return this.brokerTransportComponent.dial(...args); }
+
+  /** {@link BrokerTransport.dialRemoteStanding}. */
+  protected dialRemoteStanding(...args: Parameters<BrokerTransport["dialRemoteStanding"]>): ReturnType<BrokerTransport["dialRemoteStanding"]> { return this.brokerTransportComponent.dialRemoteStanding(...args); }
+
+  protected readonly seatCustody = new SeatCustody(this.config, seatCustodyDeps(this), this.startState);
+
+  protected readonly sessionRecovery = new SessionRecovery(this.config, sessionRecoveryDeps(this), this.startState, this.parts);
+
+  get staticReconcileLastSweepResources(): {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     slots: {
       examined: number;
       retired: number;
@@ -1960,6 +1764,7 @@ export class Manager {
       failed: number;
     };
     deprovision?: DeprovisionResourceAccounting;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   };
   private staticReconcileSweepsInFlight = 0;
   private staticReconcileDrainWaiters: Array<() => void> = [];
@@ -2070,20 +1875,86 @@ export class Manager {
   /** A refused or failed standing candidate is cleanup debt, never a silent loss: the last-good
    * family stays live and this records what the host may have signed but the manager never adopted. */
   private remoteRenewalDebt?: { at: number; processEpoch: number; reason: string; unadoptedSubjects: string[] };
+=======
+  } | undefined { return this.staticLifecycle.resources(); }
+  set staticReconcileLastSweepResources(value: {
+    slots: {
+      examined: number;
+      retired: number;
+      preservedForeign: number;
+      preservedAdopted: number;
+      deferred: number;
+      terminalized: number;
+      failed: number;
+    };
+    deprovision?: DeprovisionResourceAccounting;
+  } | undefined) { this.staticLifecycle.setResources(value); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  /** Every broker dial this manager makes, through ONE transport decision.
-   *
-   *  `this.servers` is whatever the mesh record held (`cotal supervise` reads it from there), so it
-   *  can be a `ws://`/`wss://` broker published through an HTTPS edge. The raw node transport
-   *  refuses such a URL instead of dialing it, so the scheme picks the dialer here rather than at
-   *  thirteen call sites. `dialerFor` also owns the websocket transport's options, which is why
-   *  callers below still pass their own auth options unchanged. */
-  private dial(opts: Parameters<ReturnType<typeof dialerFor>>[0]): Promise<NatsConnection> {
-    const servers = this.servers ?? DEFAULT_SERVER;
-    return dialerFor(servers)({ ...opts, servers });
-  }
+  protected readonly staticLifecycle = new ManagedStaticLifecycle(this.config, managedStaticLifecycleDeps(this), this.startState, this.parts);
+
+  /** User-mode provisioning owns no manager state: each dependency reads through at its use. */
+  protected readonly userProvision = new UserProvision(this.config, userProvisionDeps(this), this.startState);
+
+  /** Seat stop, exit, recursive reap and named despawn. Every dependency reads through at its use. */
+  private readonly seatStopComponent = new SeatStop(this.config, seatStopDeps(this), this.parts, this.startState);
+
+  /** The typed command table and its admission. Every dependency reads through at its use. */
+  private readonly commandDispatch = new CommandDispatch(this.config, commandDispatchDeps(this), this.parts, this.startState);
+
+  /** The spawn and launch goal path. Every dependency reads through at its use. */
+  private readonly spawnGoalComponent = new SpawnGoal(this.config, spawnGoalDeps(this), this.parts, this.startState);
+
+  /** The persona catalog doors. Every dependency reads through at its use. */
+  private readonly personaCatalogComponent = new PersonaCatalog(this.config, personaCatalogDeps(this), this.startState, this.parts);
+
+  /** Seat terminal input and attach sessions. Every dependency reads through at its use. */
+  private readonly terminalInputComponent = new TerminalInput(this.config, terminalInputDeps(this), this.parts, this.startState);
+
+  /** Status, seat list and model catalog reads. Every dependency reads through at its use. */
+  private readonly statusAndModelsComponent = new StatusAndModels(this.config, statusAndModelsDeps(this), this.parts, this.startState);
+
+  /** The launch readiness race and exit watch. Every dependency reads through at its use. */
+  private readonly readinessWaitComponent = new ReadinessWait(this.config, readinessWaitDeps(this));
+
+  /** Broker dials and scoped executor connections. Every dependency reads through at its use. */
+  private readonly brokerTransportComponent = new BrokerTransport(this.config, brokerTransportDeps(this), this.parts, this.startState);
+
+  /** The start and launch control doors. Every dependency reads through at its use. */
+  private readonly startDoorsComponent = new StartDoors(this.config, startDoorsDeps(this), this.startState);
+
+  /** Connector and harness resolution for a launch. Every dependency reads through at its use. */
+  private readonly harnessResolutionComponent = new HarnessResolution(this.config, harnessResolutionDeps(this), this.parts);
+
+  /** The connector inventory. It owns the connector rows and the boot notes. */
+  private readonly connectorInventory: ConnectorInventory;
+
+
+  /** Manager preservation and released-seat adoption. Every dependency reads through at its use. */
+  private readonly preservationComponent = new Preservation(this.config, preservationDeps(this), this.startState, this.parts);
+
+  /** Preserved-manager resume and its control doors. Every dependency reads through at its use. */
+  private readonly preservedResumeComponent = new PreservedResume(this.config, preservedResumeDeps(this), this.parts, this.startState);
+
+  /** The goal-writer connection and the goal index it reconciles. Every dependency reads through at its use. */
+  private readonly goalWriterComponent = new GoalWriter(this.config, goalWriterDeps(this), this.parts, this.startState);
+
+  /** Renewal of the manager's standing credentials. Every dependency reads through at its use. */
+  private readonly credentialRenewal = new CredentialRenewal(this.config, credentialRenewalDeps(this), this.parts, this.startState);
+
+  /** The launch pipeline's leaf steps. Every dependency reads through at its use. */
+  private readonly seatLaunch = new SeatLaunch(this.config, seatLaunchDeps(this), this.parts, this.startState);
+
+  /** Manager boot: execution admission, connect, registration and lease. Every dependency reads through at its use. */
+  private readonly bootComponent = new ManagerBoot(this.config, bootDeps(this), this.parts, this.startState);
+
+  /** Seat sleep, presence-keeper lifecycle, and wake relaunch. */
+  protected readonly sleepComponent = new ManagerSleep(this, this.config, this.startState, this.parts);
 
   constructor(opts: ManagerOptions) {
+    const config: Mutable<ManagerConfig> = this.config;
+    if (opts.expectedConnectorGeneration !== undefined && opts.expectedConnectorGeneration !== MANAGER_VERSION)
+      throw new Error(`expected connector generation ${opts.expectedConnectorGeneration} differs from this Manager's loaded generation ${MANAGER_VERSION}; restart from the installed CLI`);
     if (opts.onServiceIdentity !== undefined && typeof opts.onServiceIdentity !== "function") throw new Error("manager onServiceIdentity must be a trusted embedding callback");
     if (opts.execution !== undefined && opts.execution !== "runtime" && opts.execution !== "none")
       throw new Error(`unknown manager execution capability ${JSON.stringify(opts.execution)}`);
@@ -2099,6 +1970,7 @@ export class Manager {
       throw new Error("pooled control requires signerless remote authority and an explicit non-PTY runtime; local custodial execution is forbidden");
     if (opts.pooled && !opts.remoteAuthority?.renewStandingBundle)
       throw new Error("pooled control requires a closed host-issued all-duty renewal callback before construction");
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     this.space = opts.space;
     this.servers = opts.servers;
     this.name = opts.name ?? "manager";
@@ -2119,44 +1991,68 @@ export class Manager {
     this.remoteAuthority = opts.remoteAuthority;
     this.remoteExecutorCreds = opts.remoteAuthority?.executorCreds;
     this.remoteSupervisorCreds = opts.remoteAuthority?.supervisorCreds;
+=======
+    config.space = opts.space;
+    config.servers = opts.servers;
+    config.name = opts.name ?? "manager";
+    config.workspaceRoot = opts.workspaceRoot ?? findCotalRoot();
+    config.onServiceIdentity = opts.onServiceIdentity;
+    config.eventsRequired = opts.eventsRequired === true;
+    config.eventPayloadsWithheld = opts.eventPayloadsWithheld === true;
+    config.maxSessions = opts.maxSessions;
+    config.seatCap = opts.seatCap ?? DEFAULT_SEAT_CAP;
+    config.maxAgents = normalizeManagerMaxAgents(opts.maxAgents); config.maxAgentsWarning = opts.maxAgentsWarning; config.maxAgentsReady = opts.maxAgentsReady;
+    this.idleExit = opts.idleExit && new IdleExit(opts.idleExit, () => this.agents.size === 0 && !this.sleepComponent.hasAny() && Object.values(this.pendingWork()).every((n) => n === 0) &&
+      this.maintenanceState === "active" && !this.resumeRequired && !this.leaseStopping && !this.runHosting?.liveRunId, () => this.stop());
+    config.remoteAuthority = opts.remoteAuthority;
+    this.credentialRenewal.remoteExecutorCreds = opts.remoteAuthority?.executorCreds;
+    this.credentialRenewal.remoteSupervisorCreds = opts.remoteAuthority?.supervisorCreds;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     if (opts.pooled && (!opts.remoteAuthority?.accountPublicKey ||
         accountFromCreds(opts.remoteAuthority.supervisorCreds) !== opts.remoteAuthority.accountPublicKey))
       throw new Error("pooled control requires a proved assigned account for its initial supervisor credential");
-    if (opts.remoteAuthority) this.managerLifecycleUid = opts.remoteAuthority.lifecycleUid;
-    this.secrets = opts.secretStore ?? workspaceSecretStore(this.workspaceRoot);
-    if (opts.secretStore) this.secretStoreIdentity = injectedSecretStoreIdentity(opts.secretStore);
+    if (opts.remoteAuthority) config.managerLifecycleUid = opts.remoteAuthority.lifecycleUid;
+    config.secrets = opts.secretStore ?? workspaceSecretStore(this.config.workspaceRoot);
+    if (opts.secretStore) this.credentialRenewal.secretStoreIdentity = injectedSecretStoreIdentity(opts.secretStore);
     this.installedExtensions = opts.installedExtensions ?? false;
-    this.pooled = opts.pooled === true;
-    this.executionState = opts.execution === "none" ? { kind: "none" } : { kind: "runtime" };
-    if (!this.remoteAuthority) {
+    config.expectedConnectorGeneration = MANAGER_VERSION;
+    config.machineSetupCommand = opts.machineSetupCommand;
+    config.readAgentApps = opts.readAgentApps;
+    config.pooled = opts.pooled === true;
+    config.execution = opts.execution === "none" ? "none" : "runtime";
+    if (!this.config.remoteAuthority) {
       // A fresh root has no execution record, so construction does not read the identity. Records
       // survive identity retirement; only the currently stored identity's record can be claimed.
-      const prefix = `manager-execution.${spaceKey(this.space)}.`;
-      const dir = join(this.workspaceRoot, ".cotal");
+      const prefix = `manager-execution.${spaceKey(this.config.space)}.`;
+      const dir = join(this.config.workspaceRoot, ".cotal");
       const hasRecord = existsSync(dir) && readdirSync(dir).some((name) => name.startsWith(prefix) && name.endsWith(".json"));
       if (hasRecord) {
-        const local = loadManagerInstanceIdentity(this.workspaceRoot, this.space);
+        const local = loadManagerInstanceIdentity(this.config.workspaceRoot, this.config.space);
         if (local && existsSync(this.executionRecordPath(local.instanceId))) {
-          this.claimExecutionRecord(local.instanceId);
+          this.bootComponent.claimExecutionRecord(local.instanceId);
           this.admittedLocalIdentity = local;
         }
       }
     }
-    if (this.executionState.kind === "runtime") this.runtime = createRuntime(opts.runtime ?? "auto", `cotal-${this.space}`);
-    if (opts.pooled && this.executionState.kind === "runtime" && isCustodialRuntime(this.requiredRuntime))
+    if (this.config.execution === "runtime") this.runtime = createRuntime(opts.runtime ?? "auto", `cotal-${this.config.space}`, opts.hostedCustody && opts.remoteAuthority && !opts.pooled ? { space: this.config.space, managerInstanceId: opts.remoteAuthority.instanceId } : undefined);
+    if (opts.pooled && this.config.execution === "runtime" && isCustodialRuntime(this.requiredRuntime))
       throw new Error(`pooled control refuses custodial runtime "${this.requiredRuntime.kind}" before starting agents`);
-    this.preserveStopTimeoutMs = opts.preserveStopTimeoutMs ?? PRESERVE_STOP_TIMEOUT_MS;
-    this.endpointServeExecutorExpiresInSeconds = opts.endpointServeExecutorExpiresInSeconds;
+    config.preserveStopTimeoutMs = opts.preserveStopTimeoutMs ?? PRESERVE_STOP_TIMEOUT_MS;
+    config.sleepStopTimeoutMs = opts.sleepStopTimeoutMs;
+    if (opts.sleepMaxDurationMs !== undefined && (!Number.isSafeInteger(opts.sleepMaxDurationMs) || opts.sleepMaxDurationMs < 5 * 60_000))
+      throw new Error("sleepMaxDurationMs must be a whole number of milliseconds, at least five minutes");
+    config.sleepMaxDurationMs = opts.sleepMaxDurationMs ?? Infinity;
+    config.endpointServeExecutorExpiresInSeconds = opts.endpointServeExecutorExpiresInSeconds;
     if (opts.resumeAttemptId && !/^[A-Za-z0-9_-]{1,128}$/.test(opts.resumeAttemptId))
       throw new Error("resumeAttemptId must be a safe token (letters, digits, _, -; max 128)");
     if (opts.resumeDurableCommitToken && !/^[a-f0-9]{64}$/.test(opts.resumeDurableCommitToken))
       throw new Error("resumeDurableCommitToken must be a lowercase 32-byte token");
     if (opts.resumeDurableCommitToken && !opts.resumeAttemptId)
       throw new Error("resumeDurableCommitToken requires resumeAttemptId");
-    this.resumeAttemptId = opts.resumeAttemptId;
+    config.resumeAttemptId = opts.resumeAttemptId;
     this.resumeRequired = opts.resumeAttemptId !== undefined;
     this.resumeDurableCommitToken = opts.resumeDurableCommitToken;
-    this.wsPort = opts.wsPort;
+    config.wsPort = opts.wsPort;
     this.attach = new AttachEndpoint(
       () => this.list(),
       // Initial /feed replay for a connecting console: the current peer roster.
@@ -2173,46 +2069,60 @@ export class Manager {
       // keeps the loopback-only console it always had.
       opts.attachHost ?? "127.0.0.1",
     );
+    this.connectorInventory = new ConnectorInventory(
+      { execution: this.execution, installedExtensions: this.installedExtensions, machineSetupCommand: this.config.machineSetupCommand, expectedConnectorGeneration: this.config.expectedConnectorGeneration, readApplicationPath: opts.readApplicationPath },
+      this.parts,
+      (resumeOperation) => this.beginLifecycle(resumeOperation),
+    );
+    Object.assign(this.parts, {
+      brokerTransport: this.brokerTransportComponent,
+      connectorInventory: this.connectorInventory,
+      credentialRenewal: this.credentialRenewal,
+      goalWriter: this.goalWriterComponent,
+      harnessResolution: this.harnessResolutionComponent,
+      lease: this.lease,
+      namesCapacity: this.namesCapacity,
+      personaCatalog: this.personaCatalogComponent,
+      preservation: this.preservationComponent,
+      seatLaunch: this.seatLaunch,
+      seatStop: this.seatStopComponent,
+      servePlane: this.servePlane,
+      spawnGoal: this.spawnGoalComponent,
+    } satisfies ManagerParts);
   }
 
   get runtimeKind(): string {
-    return this.executionState.kind === "none" ? "none" : this.requiredRuntime.kind;
+    return this.config.execution === "none" ? "none" : this.requiredRuntime.kind;
   }
+  /** @internal Report failure to persist the startup limit without changing admission. */
+  reportMaxAgentsWriteWarning(warning: string): void { (this.config as Mutable<ManagerConfig>).maxAgentsWarning = warning; }
 
   /** Whether this manager's runtime opens a terminal stream on the seats it spawns, so a caller
    *  knows before it asks whether `attach` can open one here. A control instance with no execution
    *  spawns no seat, so it streams no terminal either. */
   get streamsTerminal(): boolean {
-    return this.executionState.kind !== "none" && this.requiredRuntime.streamsTerminal;
+    return this.config.execution !== "none" && this.requiredRuntime.streamsTerminal;
   }
 
   get execution(): "runtime" | "none" {
-    return this.executionState.kind;
+    return this.config.execution;
   }
 
-  private executionRefusal(): string {
-    return "execution: none forbids seat launch, workflow hosting, model inspection and caller-driven writes on this control instance; select the participant Manager with an instance-pinned manager-caller view";
+  protected executionRefusal(): string {
+    return EXECUTION_NONE_REFUSAL;
   }
 
   /** A defensive last barrier, not a substitute Runtime. Entry admission runs before effects. */
-  private get requiredRuntime(): Runtime {
-    if (this.executionState.kind === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
+  protected get requiredRuntime(): Runtime {
+    if (this.config.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     return this.runtime;
   }
 
-  /** Import the installed extension that provides a seat's runtime before {@link runtimeFor}
-   *  resolves it, as {@link resolveConnector} does for a connector. On the published binary the
-   *  manager process imports only its own runtime, so a seat that names another installed runtime
-   *  found nothing in the registry and was refused as unknown. The manifest is consulted first, so a
-   *  live `cotal ext remove` refuses the next launch even while an earlier import keeps the provider
-   *  registered; seats already on that runtime keep their cached backend. A library composition
-   *  resolves only what its root imported. The refusal names an official runtime's package. */
-  private async loadSeatRuntime(kind: string | undefined): Promise<void> {
+  /** Check installed runtime membership before resolving a backend for a new seat. */
+  protected async loadSeatRuntime(kind: string | undefined, localLaunch = false): Promise<void> {
     const asked = kind?.trim();
-    if (!this.installedExtensions || this.executionState.kind === "none" || !asked || asked === "auto" || asked === "pty" || asked === this.runtime.kind) return;
-    if (!manifestExtensionNames("runtime").includes(asked)) throw new Error(runtimeInstallHint(asked));
-    if (registry.all<RuntimeProvider>("runtime").some((provider) => provider.name === asked)) return;
-    await materializeFromManifest<RuntimeProvider>({ kind: "runtime", name: asked }, { hint: (ref) => runtimeInstallHint(ref.name) });
+    if (!this.installedExtensions || this.execution === "none" || !asked || asked === "auto" || asked === "pty" || asked === this.runtime.kind) return;
+    await materializeSeatRuntime(asked, this.config.expectedConnectorGeneration, localLaunch);
   }
 
   /** The backend one seat launches, restarts, and is reaped through. An omitted or blank choice is
@@ -2220,8 +2130,8 @@ export class Manager {
    *  for every later seat of that kind. The manager's own runtime is never replaced. An unknown or
    *  unreachable runtime throws, and pooled control refuses a custodial one by the same rule the
    *  constructor applied to the manager's own. */
-  private runtimeFor(kind: string | undefined): Runtime {
-    if (this.executionState.kind === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
+  protected runtimeFor(kind: string | undefined): ExecutionRuntime {
+    if (this.config.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     const asked = kind?.trim();
     if (!asked) return this.runtime;
     if (asked === "auto")
@@ -2229,8 +2139,8 @@ export class Manager {
     if (asked === this.runtime.kind) return this.runtime;
     const cached = this.runtimes.get(asked);
     if (cached) return cached;
-    const runtime = createRuntime(asked, `cotal-${this.space}`);
-    if (this.pooled && isCustodialRuntime(runtime))
+    const runtime = createRuntime(asked, `cotal-${this.config.space}`);
+    if (this.config.pooled && isCustodialRuntime(runtime))
       throw new Error(`pooled control refuses custodial runtime "${runtime.kind}" before starting agents`);
     this.runtimes.set(runtime.kind, runtime);
     return runtime;
@@ -2255,12 +2165,11 @@ export class Manager {
    *  response, registration-leader read or authorization for another process to act. Wire callers
    *  still use status through its fresh owner/admin visibility gate. No credential or URL leaves. */
   localServiceObservation(): ManagerServiceObservation | undefined {
-    const state = this.serviceServe;
+    const state = this.servePlane.serviceServe;
     if (!state) return undefined;
     const identity = this.serviceIdentityObservation();
     if (state.grant.endpoint !== identity.endpoint || state.grant.instanceId !== identity.instanceId || state.grant.owner !== identity.principal.owner) throw new Error("the manager's local service observation does not match its owned serve incarnation");
-    const stopImpact = this.managerStatusData(undefined).stopImpact;
-    if (!stopImpact) throw new Error("the manager did not expose its own native stop policy");
+    const stopImpact = this.statusAndModelsComponent.stopImpactData(undefined);
     // The local receipt keeps its revision-32 shape: an older controller's closed reader refuses an
     // extra key. The preserved-exit check reads the binding through `localPreservation` instead.
     const { preservation: _preservation, ...ordinary } = stopImpact;
@@ -2270,14 +2179,14 @@ export class Manager {
   /** The attempt and inventory digest this embedding holds while maintenance is not `active`, for
    *  its own native child only. Absent when active or before an inventory exists. */
   localPreservation(): { attemptId: string; inventorySha256: string } | undefined {
-    return this.managerStatusData(undefined).stopImpact?.preservation;
+    return this.statusAndModelsComponent.stopImpactData(undefined).preservation;
   }
 
-  private serviceIdentityObservation(): ManagerServiceIdentity {
+  protected serviceIdentityObservation(): ManagerServiceIdentity {
     if (!this.managerInstanceId || !this.managerServeIdentity) throw new Error("manager native service identity has not been selected");
-    const principal: EpCaller = this.remoteAuthority
-      ? { owner: this.remoteAuthority.owner, actor: this.remoteAuthority.actors.serve, uid: this.managerLifecycleUid }
-      : { owner: DEV_OWNER, actor: this.managerServeIdentity.id, uid: this.managerLifecycleUid };
+    const principal: EpCaller = this.config.remoteAuthority
+      ? { owner: this.config.remoteAuthority.owner, actor: this.config.remoteAuthority.actors.serve, uid: this.config.managerLifecycleUid }
+      : { owner: DEV_OWNER, actor: this.managerServeIdentity.id, uid: this.config.managerLifecycleUid };
     return Object.freeze({ endpoint: MANAGER_ENDPOINT, instanceId: this.managerInstanceId, principal: Object.freeze(principal) });
   }
 
@@ -2294,8 +2203,8 @@ export class Manager {
    * reads `--allow-subscribe` only for the agent profile while the observer arm of `permissionsFor`
    * hardcodes `chat.>`: an operator narrowing a reader to one event plane was handed a reader of every
    * channel in the space. The user half named a bare `cotal actor grant`, and an omitted flag there is
-   * not "leave it alone" but the WIDE default (`>` read, `>` post, `spawn,role:default` scope), so the same
-   * sentence handed out a full-mesh reader-writer with spawn. The static half was found by RUNNING
+   * not "leave it alone" but the WIDE default (`>` read, `>` post, `spawn,run,tags,role:default` scope), so the same
+   * sentence handed out a full-mesh reader-writer with spawn and workflow scope. The static half was found by RUNNING
    * the printed command and decoding what it produced; the user half was found by READING it against
    * `runActor`'s defaults. Neither is the only way in, and a remedy string is not proved by either
    * one alone.
@@ -2322,51 +2231,27 @@ export class Manager {
    * "two arms" into "three arms". Switching on `meshMode` gives a fourth mesh mode nowhere to fall
    * silently, since `switch` has no default arm to catch it.
    */
-  private get meshMode(): "open" | "static" | "user" {
+  protected get meshMode(): "open" | "static" | "user" {
     if (this.userMode) return "user";
     if (this.auth !== undefined) return "static";
     return "open";
   }
 
-  /** The CHAT stream frontier at a preservation cut (issue #545), read through whichever local
-   *  authority this mesh mode holds: open mode's own endpoint already has `$JS.API.STREAM.INFO`
-   *  on the CHAT stream ({@link supervisorPermissions} grants it there); static/user mode's own
-   *  supervisor credential does NOT (it holds that grant only on the manager/presence/delivery
-   *  buckets), so those modes borrow the same ephemeral `provisioner` profile the manager already
-   *  mints per spawn, which DOES hold it under space auth. A remote-authority manager (`this.auth`
-   *  undefined in static/user mode) has no local space authority to mint that provisioner with, so
-   *  it prints one line and returns no floor — the inventory then carries none and resumed seats
-   *  behave exactly as before this fix, not a silent partial degrade. */
-  private async chatFrontierForPreservation(): Promise<number | undefined> {
-    switch (this.meshMode) {
-      case "open":
-        return this.ep.chatFrontier();
-      case "static":
-      case "user":
-        if (!this.auth) {
-          console.error(
-            "! preservation: this manager holds no local space authority to read the chat frontier; retained seats replay their channel windows on resume",
-          );
-          return undefined;
-        }
-        return this.withProvisioner((prov) => prov.chatFrontier());
-    }
-  }
 
-  private readerRemedy(owner: string, channel: string): string {
+  protected readerRemedy(owner: string, channel: string): string {
     switch (this.meshMode) {
       case "user":
         return (
           `\`cotal actor grant <reader> --owner ${owner} --scope '' --allow-subscribe '${channel}' ` +
           `--allow-publish ''\`, with every field spelled out: \`actor grant\` is an upsert of the ` +
-          `WHOLE row, and an omitted flag is refused, or with \`--full\` is the WIDE default (\`>\` read, \`>\` post, \`spawn,role:default\` ` +
+          `WHOLE row, and an omitted flag is refused, or with \`--full\` is the WIDE default (\`>\` read, \`>\` post, \`spawn,run,tags,role:default\` ` +
           `scope).`
         );
       case "static":
         return (
-          `\`cotal mint <reader> --profile agent --allow-subscribe ${channel} --provision\`, where there ` +
+          `\`cotal auth mint <reader> --profile agent --allow-subscribe ${channel} --provision\`, where there ` +
           `is no actor ledger for \`actor grant\` to write to. The AGENT profile, not the observer ` +
-          `one: \`mint\` reads --allow-subscribe only for that profile, so an observer mint is ` +
+          `one: \`auth mint\` reads --allow-subscribe only for that profile, so an observer mint is ` +
           `refused outright and writes no creds file.`
         );
       case "open":
@@ -2382,7 +2267,10 @@ export class Manager {
 
   start(): Promise<void> {
     if (this.startTask) return this.startTask;
-    const task = this.runStart();
+    const task = this.bootComponent.runStart().then(() => this.idleExit?.arm()).catch(async error => {
+      await this.connectorInventory.stopConfiguredHost();
+      throw error;
+    });
     let wrapped!: Promise<void>;
     wrapped = task.finally(() => {
       if (this.startTask === wrapped) this.startTask = undefined;
@@ -2391,10 +2279,11 @@ export class Manager {
     return wrapped;
   }
 
-  private executionRecordPath(instanceId: string): string {
-    return join(this.workspaceRoot, ".cotal", `manager-execution.${spaceKey(this.space)}.${instanceId}.json`);
+  protected executionRecordPath(instanceId: string): string {
+    return join(this.config.workspaceRoot, ".cotal", `manager-execution.${spaceKey(this.config.space)}.${instanceId}.json`);
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private claimExecutionRecord(instanceId: string): void {
     const record = claimIdentityRecord(this.executionRecordPath(instanceId), "manager execution capability", (raw) => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -2790,12 +2679,19 @@ export class Manager {
     // manager records each agent's read ACL at spawn (`commitAcl`, in provisionAgent) so the daemon can
     // re-authorize it; that is the only Plane-3 state the manager touches, and it rides minting.
   }
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** The delivery shard whose lease names the process that reloads the standing credentials.
    *  Delivery is single-shard today and the endpoint's own responder reads row 0; naming it here
    *  keeps the manager's binding check and that reply arguing about the same row. */
-  private static readonly DELIVERY_SHARD = 0;
+  static readonly DELIVERY_SHARD = 0;
+  /** {@link CredentialRenewal.absentByLeaseRow}. */
+  absentByLeaseRow(...args: Parameters<CredentialRenewal["absentByLeaseRow"]>): ReturnType<CredentialRenewal["absentByLeaseRow"]> { return this.credentialRenewal.absentByLeaseRow(...args); }
+  /** {@link CredentialRenewal.claimDaemonRenewalOwnership}. */
+  protected claimDaemonRenewalOwnership(...args: Parameters<CredentialRenewal["claimDaemonRenewalOwnership"]>): ReturnType<CredentialRenewal["claimDaemonRenewalOwnership"]> { return this.credentialRenewal.claimDaemonRenewalOwnership(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Proof that this manager remints into the store the delivery daemon reloads from.
    *  Fingerprint-only `reloadCreds` is safe only after this. Two named, different stores
    *  refuse the pass. A daemon that is not bound yet is not a named store: start and
@@ -3305,11 +3201,23 @@ export class Manager {
         );
     }
   }
+=======
+  /** {@link CredentialRenewal.boundedReconnect}. */
+  protected boundedReconnect(...args: Parameters<CredentialRenewal["boundedReconnect"]>): ReturnType<CredentialRenewal["boundedReconnect"]> { return this.credentialRenewal.boundedReconnect(...args); }
+  /** {@link CredentialRenewal.renewDaemonCreds}. */
+  protected renewDaemonCreds(...args: Parameters<CredentialRenewal["renewDaemonCreds"]>): ReturnType<CredentialRenewal["renewDaemonCreds"]> { return this.credentialRenewal.renewDaemonCreds(...args); }
+  /** {@link CredentialRenewal.renewRemoteExecutor}. */
+  protected renewRemoteExecutor(...args: Parameters<CredentialRenewal["renewRemoteExecutor"]>): ReturnType<CredentialRenewal["renewRemoteExecutor"]> { return this.credentialRenewal.renewRemoteExecutor(...args); }
+  /** {@link CredentialRenewal.renewRemoteStandingBundle}. */
+  protected renewRemoteStandingBundle(...args: Parameters<CredentialRenewal["renewRemoteStandingBundle"]>): ReturnType<CredentialRenewal["renewRemoteStandingBundle"]> { return this.credentialRenewal.renewRemoteStandingBundle(...args); }
+  /** {@link CredentialRenewal.renewRemoteBeforeRedial}. */
+  protected renewRemoteBeforeRedial(...args: Parameters<CredentialRenewal["renewRemoteBeforeRedial"]>): ReturnType<CredentialRenewal["renewRemoteBeforeRedial"]> { return this.credentialRenewal.renewRemoteBeforeRedial(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** Admit one lifecycle/control operation while active. The synchronous increment is the fence:
    * preserveState and stop close it before their first await, so work is either counted or rejected. */
-  private beginLifecycle(resumeOperation = false): (() => void) | undefined {
-    if (this.leaseStopping || this.maintenanceState !== "active" || (this.resumeRequired && !resumeOperation)) return undefined;
+  protected beginLifecycle(resumeOperation = false): (() => void) | undefined {
+    if (this.leaseStopping || this.serviceAdmissionHeld || this.maintenanceState !== "active" || (this.resumeRequired && !resumeOperation)) return undefined;
     this.lifecycleInFlight++;
     let released = false;
     return () => {
@@ -3319,14 +3227,16 @@ export class Manager {
     };
   }
 
-  private releaseLifecycle(): void {
+  protected releaseLifecycle(): void {
     this.lifecycleInFlight--;
     if (this.lifecycleInFlight !== 0) return;
     const waiters = this.lifecycleDrainWaiters;
     this.lifecycleDrainWaiters = [];
     for (const wake of waiters) wake();
   }
+  protected trackDeprovision(a: TeardownTarget, context = ""): void { this.retirement.trackDeprovision(a, context); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** A cleanup spawned by accepted active-mode work is part of that work for maintenance draining,
    * even where the ordinary control reply remains fire-and-forget. */
   private trackDeprovision(a: TeardownTarget, context = "", launchToken?: LaunchToken): void {
@@ -3334,145 +3244,39 @@ export class Manager {
     void this.deprovision(a)
       .catch((e) => console.error(`deprovision${context ? ` ${context}` : ""} ${a.name} (${a.id}): ${rejectionText(e)}`))
       .finally(() => { this.finishLaunch(launchToken); this.releaseLifecycle(); });
+=======
+  /** The work a stop would cut short, as `status` reports it in `stopImpact`. `cotal manager stop`
+   *  refuses while any is pending, and the idle clock does not run. */
+  protected pendingWork() {
+    return { lifecycleInFlight: this.lifecycleInFlight, reservedLaunches: this.namesCapacity.reservedCount, retirementsPending: this.retirement.pendingCount, deprovisioningInFlight: this.retirement.inFlightCount, staticReconciliationInFlight: this.staticLifecycle.sweepsInFlight };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
-  private async awaitLifecycleDrain(): Promise<void> {
+  protected async awaitLifecycleDrain(): Promise<void> {
     if (this.lifecycleInFlight === 0) return;
     await new Promise<void>((resolve) => this.lifecycleDrainWaiters.push(resolve));
   }
 
-  private maintenanceError(): string {
+  protected maintenanceError(): string {
     if (this.leaseStopping) return "manager is stopping; new lifecycle/control work is fenced";
-    if (this.resumeRequired) return `manager is waiting for resume attempt ${this.resumeAttemptId}; ordinary lifecycle/control work is fenced`;
+    if (this.serviceAdmissionHeld) return this.serviceAdmissionHeld;
+    if (this.resumeRequired) return `manager is waiting for resume attempt ${this.config.resumeAttemptId}; ordinary lifecycle/control work is fenced`;
     return `manager is in ${this.maintenanceState} mode; new lifecycle/control work is fenced`;
   }
 
-  /** Fence and build the inventory without stopping a child. The coordinator must durably persist
-   * this exact plan before calling commitPreservation with the same attempt id. */
-  preparePreservation(attemptId: string): Promise<ManagerPreservationPlan> {
-    if (this.execution === "none") return Promise.reject(new EpEnvelopeError("unimplemented", this.executionRefusal()));
-    if (!attemptId.trim()) return Promise.reject(new Error("preservation attemptId is required"));
-    if (this.preservationAttemptId && this.preservationAttemptId !== attemptId)
-      return Promise.reject(new Error(`manager is fenced for preservation attempt ${this.preservationAttemptId}; refusing different attempt ${attemptId}`));
-    if (this.maintenanceState === "preserved" && this.preservationInventory)
-      return Promise.resolve({ ok: true, attemptId, state: "preserved", inventory: this.preservationInventory, failures: [] });
-    if (this.preparationTask) return this.preparationTask;
-    if (this.maintenanceState === "active") {
-      // The fence lands before any await. Accepted work has already incremented lifecycleInFlight.
-      this.maintenanceState = "preserving";
-      this.preservationAttemptId = attemptId;
-      this.preservationGeneration++;
-      if (this.credRenewTimer) {
-        clearInterval(this.credRenewTimer);
-        this.credRenewTimer = undefined;
-      }
-    }
-    const generation = this.preservationGeneration;
-    const task = this.runPreparation(attemptId, generation);
-    let wrapped!: Promise<ManagerPreservationPlan>;
-    wrapped = task.finally(() => {
-      if (this.preservationGeneration === generation && this.preparationTask === wrapped)
-        this.preparationTask = undefined;
-    });
-    this.preparationTask = wrapped;
-    return wrapped;
-  }
+  /** {@link Preservation.preparePreservation}. */
+  preparePreservation(...args: Parameters<Preservation["preparePreservation"]>): ReturnType<Preservation["preparePreservation"]> { return this.preservationComponent.preparePreservation(...args); }
 
-  private assertPreservationGeneration(attemptId: string, generation: number): void {
-    if (this.preservationAttemptId !== attemptId || this.preservationGeneration !== generation)
-      throw new Error(`preservation attempt ${attemptId} was abandoned before preparation completed`);
-  }
+  /** {@link Preservation.runPreparation}. */
+  runPreparation(...args: Parameters<Preservation["runPreparation"]>): ReturnType<Preservation["runPreparation"]> { return this.preservationComponent.runPreparation(...args); }
 
-  private async runPreparation(attemptId: string, generation: number): Promise<ManagerPreservationPlan> {
-    await this.awaitLifecycleDrain();
-    this.assertPreservationGeneration(attemptId, generation);
-    // Read the chat frontier BEFORE any child stops (issue #545): a message posted between this
-    // read and the child's stop is delivered live now and again as `historical` on resume, a
-    // duplicate bounded to the cut window that the seat's own id dedup on `durable` channels
-    // absorbs, whereas a read taken after the stops would instead skip messages the seat never
-    // actually saw.
-    const backfillFloor = await this.chatFrontierForPreservation();
-    const inventory = this.preservationInventory ?? {
-      version: "cotal-manager-resume/v2",
-      space: this.space,
-      createdAt: new Date().toISOString(),
-      agents: [...this.agents.values()].map((a) => this.resumeEntry(a, backfillFloor)),
-    } satisfies ManagerResumeInventory;
-    const failures: ManagerPreserveFailure[] = [];
-    for (const entry of inventory.agents) {
-      const error = this.inventoryReferenceError(entry);
-      if (error) failures.push({
-        name: entry.name,
-        id: entry.identity.mode === "user" ? principalKey(entry.identity.owner, entry.identity.actor).key : entry.identity.id,
-        error,
-      });
-    }
-    // A later manager does not resume a delegated seat, and its close runs only inside its
-    // retirement, so a cut that holds one is refused before any child stops. A carried resume seat's
-    // private home is removed when its slot is freed, so a later manager would find nothing to fork.
-    for (const a of this.agents.values()) {
-      if (a.handedOff) failures.push({ name: a.name, id: a.id, error: "a delegated seat is not resumed by a later manager; stop it before preserving" });
-      if (a.seatHome) failures.push({ name: a.name, id: a.id, error: "a carried resume seat's private home is not kept for a later manager; stop it before preserving" });
-      if (a.once) failures.push({ name: a.name, id: a.id, error: "a once seat runs its one task in this process, and a later manager would start it again; let its task end or stop it before preserving" });
-    }
-    const unverifiedStops = this.unverifiedStops.filter((stopped) => {
-      try {
-        if (!stopped.authoritative && stopped.handle.status() === "exited") return false;
-      } catch { /* fail closed below */ }
-      failures.push({
-        name: stopped.name,
-        id: stopped.id,
-        error: stopped.error ?? `an earlier stop on runtime "${stopped.handle.kind}" cannot prove the child is gone`,
-      });
-      return true;
-    });
-    this.assertPreservationGeneration(attemptId, generation);
-    // The prepared inventory must round-trip through the EXACT resume control parser (schema and
-    // byte cap) NOW, before any child stops: a cut that cannot resume must fail at prepare time,
-    // never after listener exposure.
-    try {
-      parseResumeControlArgs({ attemptId, inventory });
-    } catch (e) {
-      failures.push({ name: "<inventory>", id: attemptId, error: `prepared inventory would be rejected at resume: ${rejectionText(e)}` });
-    }
-    this.preservationInventory = inventory;
-    this.preservationFailures = failures;
-    this.unverifiedStops = unverifiedStops;
-    return {
-      ok: failures.length === 0,
-      attemptId,
-      state: "prepared",
-      inventory,
-      failures: [...failures],
-    };
-  }
+  /** {@link Preservation.commitPreservation}. */
+  commitPreservation(...args: Parameters<Preservation["commitPreservation"]>): ReturnType<Preservation["commitPreservation"]> { return this.preservationComponent.commitPreservation(...args); }
 
-  /** Stop children only after the coordinator has persisted the prepared inventory. Same-attempt
-   * retries are idempotent; a different attempt is refused. */
-  commitPreservation(attemptId: string): Promise<ManagerPreserveResult> {
-    if (this.execution === "none") return Promise.reject(new EpEnvelopeError("unimplemented", this.executionRefusal()));
-    if (!this.preservationAttemptId || this.preservationAttemptId !== attemptId)
-      return Promise.reject(new Error(`preservation attempt ${attemptId} was not prepared by this manager`));
-    if (!this.preservationInventory)
-      return Promise.reject(new Error(`preservation attempt ${attemptId} has no prepared inventory`));
-    if (this.preservationFailures.length)
-      return Promise.resolve({
-        ok: false,
-        attemptId,
-        state: "preserving",
-        inventory: this.preservationInventory,
-        failures: [...this.preservationFailures],
-      });
-    if (this.maintenanceState === "preserved")
-      return Promise.resolve({ ok: true, attemptId, state: "preserved", inventory: this.preservationInventory, failures: [] });
-    if (this.preservationTask) return this.preservationTask;
-    this.preservationStarted = true;
-    this.preservationTask = this.runPreservation(attemptId).finally(() => {
-      this.preservationTask = undefined;
-    });
-    return this.preservationTask;
-  }
+  /** {@link Preservation.abortPreservation}. */
+  abortPreservation(...args: Parameters<Preservation["abortPreservation"]>): ReturnType<Preservation["abortPreservation"]> { return this.preservationComponent.abortPreservation(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Recover an abandoned prepare before any child stop. Once commit begins, preservation is
    * irreversible and remains fenced until the coordinator records failure/recourse. */
   abortPreservation(attemptId: string): void {
@@ -3500,409 +3304,42 @@ export class Manager {
       } catch { /* status unavailable - the exit watcher fires again on real exit */ }
     }
   }
+=======
+  /** {@link Preservation.preserveState}. */
+  preserveState(...args: Parameters<Preservation["preserveState"]>): ReturnType<Preservation["preserveState"]> { return this.preservationComponent.preserveState(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  /** In-process convenience that preserves the crash barrier by awaiting durable persistence between
-   * prepare and commit. Wire callers use the explicit two-phase admin operations. */
-  async preserveState(opts: ManagerPreserveOptions): Promise<ManagerPreserveResult> {
-    const plan = await this.preparePreservation(opts.attemptId);
-    if (!plan.ok)
-      return { ok: false, attemptId: opts.attemptId, state: "preserving", inventory: plan.inventory, failures: plan.failures };
-    await opts.persistInventory(plan.inventory);
-    return this.commitPreservation(opts.attemptId);
-  }
+  /** {@link Preservation.awaitHandleExit}. */
+  protected awaitHandleExit(...args: Parameters<Preservation["awaitHandleExit"]>): ReturnType<Preservation["awaitHandleExit"]> { return this.preservationComponent.awaitHandleExit(...args); }
 
-  private async runPreservation(attemptId: string): Promise<ManagerPreserveResult> {
-    const failures: ManagerPreserveFailure[] = [];
-    for (const a of [...this.agents.values()]) a.suppressCleanup = true;
-    await Promise.all(
-      [...this.agents.values()].map(async (a) => {
-        try {
-          // A preservation cut must not run the connector's logical leave/cleanup hooks.
-          a.handle.stop({ graceful: false });
-        } catch (e) {
-          failures.push({ name: a.name, id: a.id, error: `stop failed: ${rejectionText(e)}` });
-          return;
-        }
-        try {
-          await this.awaitHandleExit(a.handle);
-          if (this.agents.get(a.name) === a) this.agents.delete(a.name);
-        } catch (e) {
-          failures.push({ name: a.name, id: a.id, error: rejectionText(e) });
-        }
-      }),
-    );
+  /** {@link Preservation.inventoryReferenceError}. */
+  protected inventoryReferenceError(...args: Parameters<Preservation["inventoryReferenceError"]>): ReturnType<Preservation["inventoryReferenceError"]> { return this.preservationComponent.inventoryReferenceError(...args); }
 
-    if (failures.length === 0) this.maintenanceState = "preserved";
-    return {
-      ok: failures.length === 0,
-      attemptId,
-      state: this.maintenanceState === "preserved" ? "preserved" : "preserving",
-      inventory: this.preservationInventory!,
-      failures,
-    };
-  }
+  protected fileDigest(path: string): string { return fileDigest(path); }
 
-  private async awaitHandleExit(handle: AgentHandle): Promise<void> {
-    if (!handle.waitForExit)
-      throw new Error(`runtime "${handle.kind}" cannot prove child exit (AgentHandle.waitForExit is not implemented)`);
-    await withTimeout(
-      handle.waitForExit(),
-      this.preserveStopTimeoutMs,
-      `child did not exit within ${this.preserveStopTimeoutMs}ms`,
-    );
-    if (handle.status() !== "exited")
-      throw new Error(`runtime "${handle.kind}" reported exit completion but status is still running`);
-  }
 
-  private inventoryReferenceError(entry: ManagerResumeAgent): string | undefined {
-    if (entry.launch.source.kind === "manifest" && !entry.launch.source.runId)
-      return "resolved manifest launch has no retained runId";
-    if (entry.launch.unresolvedLaunchOptionKeys?.length)
-      return `imperative launch options have no non-secret durable source (${entry.launch.unresolvedLaunchOptionKeys.join(", ")})`;
-    if (!entry.dependencies.some((path) => resolve(path) === resolve(entry.launch.source.configPath)))
-      return `launch config is not declared as a retained dependency: ${entry.launch.source.configPath}`;
-    if (entry.launch.source.kind === "inline" && resolve(entry.launch.source.configPath) !== resolve(inlineSnapshotPath(this.workspaceRoot, entry.identity.lifecycleUid)))
-      return `inline persona snapshot ${entry.launch.source.configPath} is not this lifecycle's snapshot path`;
-    if (entry.launch.source.kind === "manifest" && entry.launch.source.runId) {
-      const specPath = join(this.workspaceRoot, ".cotal", "run", `${entry.launch.source.runId}.json`);
-      if (!entry.dependencies.some((path) => resolve(path) === resolve(specPath)))
-        return `manifest source is not declared as a retained dependency: ${specPath}`;
-    }
-    const required = [...entry.dependencies];
-    if (entry.identity.mode === "static") required.push(entry.identity.credential.path);
-    if (entry.identity.mode === "user") {
-      required.push(entry.identity.actorToken.path, entry.identity.sentinelCredential.path);
-    }
-    for (const path of required) {
-      try {
-        const st = lstatSync(path);
-        if (!st.isFile() || st.isSymbolicLink()) return `retained reference is not a regular non-symlink file: ${path}`;
-      } catch (e) {
-        return `retained reference unavailable: ${path} (${rejectionText(e)})`;
-      }
-    }
-    if (process.platform !== "win32") {
-      const secrets = entry.identity.mode === "static"
-        ? [entry.identity.credential.path]
-        : entry.identity.mode === "user"
-          ? [entry.identity.actorToken.path, entry.identity.sentinelCredential.path]
-          : [];
-      for (const path of secrets)
-        if ((lstatSync(path).mode & 0o077) !== 0) return `retained identity file is not private (expected 0600): ${path}`;
-    }
-    try {
-      if (this.fileDigest(entry.launch.source.configPath) !== entry.launch.source.configSha256)
-        return `launch config changed since it became effective: ${entry.launch.source.configPath}`;
-      if (entry.identity.mode === "static" && this.fileDigest(entry.identity.credential.path) !== entry.identity.credential.sha256)
-        return `retained credential changed after the cut: ${entry.identity.credential.path}`;
-      if (entry.identity.mode === "user" &&
-          (this.fileDigest(entry.identity.actorToken.path) !== entry.identity.actorToken.sha256 ||
-           this.fileDigest(entry.identity.sentinelCredential.path) !== entry.identity.sentinelCredential.sha256))
-        return `retained user identity files changed after the cut for ${entry.name}`;
-      if (entry.launch.source.kind === "manifest" && entry.launch.source.runId) {
-        const specPath = join(this.workspaceRoot, ".cotal", "run", `${entry.launch.source.runId}.json`);
-        if (!entry.launch.source.manifestSha256 || this.fileDigest(specPath) !== entry.launch.source.manifestSha256)
-          return `manifest source changed since it became effective: ${specPath}`;
-      }
-    } catch (e) {
-      return `retained reference cannot be hashed: ${rejectionText(e)}`;
-    }
-    return undefined;
-  }
+  /** {@link PreservedResume.resumeEntry}. */
+  protected resumeEntry(...args: Parameters<PreservedResume["resumeEntry"]>): ReturnType<PreservedResume["resumeEntry"]> { return this.preservedResumeComponent.resumeEntry(...args); }
 
-  private fileDigest(path: string): string {
-    return createHash("sha256").update(readFileSync(path)).digest("hex");
-  }
+  /** {@link PreservedResume.resumeEntryOf}. */
+  protected resumeEntryOf(...args: Parameters<PreservedResume["resumeEntryOf"]>): ReturnType<PreservedResume["resumeEntryOf"]> { return this.preservedResumeComponent.resumeEntryOf(...args); }
 
-  private fileDigestOrEmpty(path: string): string {
-    try { return this.fileDigest(path); } catch { return ""; }
-  }
+  /** {@link Preservation.teardownManagedAgents}. */
+  private teardownManagedAgents(...args: Parameters<Preservation["teardownManagedAgents"]>): ReturnType<Preservation["teardownManagedAgents"]> { return this.preservationComponent.teardownManagedAgents(...args); }
 
-  private resumeEntry(a: ManagedAgent, backfillFloor?: number): ManagerResumeAgent {
-    // A preservation cut is a stop boundary too, so a manifest launch after it reopens what a resume would.
-    this.recordContinuityAtStop(a, "preservation");
-    return this.resumeEntryOf(a, backfillFloor);
-  }
+  /** {@link Preservation.isProcessBoundSeat}. */
+  protected isProcessBoundSeat(...args: Parameters<Preservation["isProcessBoundSeat"]>): ReturnType<Preservation["isProcessBoundSeat"]> { return this.preservationComponent.isProcessBoundSeat(...args); }
 
-  /** The resume entry of one live seat, with no side effect: a preservation cut and a supervised
-   *  seat's record both build it. The entry is its own copy, so a caller's write to the plan it was
-   *  handed cannot change the launch the manager keeps supervising (#3241). */
-  private resumeEntryOf(a: ManagedAgent, backfillFloor?: number): ManagerResumeAgent {
-    const principal = a.userOwner
-      ? parsePrincipalKey(a.id)
-      : { owner: DEV_OWNER, actor: a.id };
-    if (!principal) throw new Error(`managed agent ${a.name} has an invalid principal ${a.id}`);
-    // The RECORDED secret-family paths (set at spawn or adoption) — never a re-derivation by name:
-    // under mixed generations (a name-keyed pre-split incarnation adopted by this manager) the
-    // recorded path is the only truth, and re-deriving would preserve a family that isn't there.
-    const files = a.secretPaths;
-    const identity: ManagerResumeIdentity = a.userOwner
-      ? (() => {
-          if (!files?.actorToken || !files.sentinelCreds || !files.health)
-            throw new Error(`managed agent ${a.name} is user-mode but its secret-family paths were not recorded`);
-          return {
-            mode: "user" as const,
-            owner: principal.owner,
-            actor: principal.actor,
-            lifecycleUid: a.lifecycleUid,
-            actorToken: { kind: "file" as const, path: files.actorToken, sha256: this.fileDigestOrEmpty(files.actorToken) },
-            sentinelCredential: { kind: "file" as const, path: files.sentinelCreds, sha256: this.fileDigestOrEmpty(files.sentinelCreds) },
-            health: { kind: "file" as const, path: files.health },
-          };
-        })()
-      : this.auth
-        ? (() => {
-            if (!files?.creds)
-              throw new Error(`managed agent ${a.name} is static-auth but its credential path was not recorded`);
-            return { mode: "static" as const, id: principal.actor, lifecycleUid: a.lifecycleUid, credential: { kind: "file" as const, path: files.creds, sha256: this.fileDigestOrEmpty(files.creds) }, ...(a.issued ? { issued: a.issued } : {}) };
-          })()
-        : { mode: "open", id: principal.actor, lifecycleUid: a.lifecycleUid };
-    const dependencies = [a.launch.source.configPath];
-    if (a.launch.source.kind === "manifest" && a.launch.source.runId)
-      dependencies.unshift(join(this.workspaceRoot, ".cotal", "run", `${a.launch.source.runId}.json`));
-    return structuredClone({
-      space: this.space,
-      name: a.name,
-      role: a.role,
-      identity,
-      launch: {
-        connector: a.agent,
-        runtime: a.handle.kind,
-        cwd: a.launch.cwd,
-        source: a.launch.source,
-        model: a.launch.model,
-        variant: a.launch.variant,
-        subscribe: a.launch.subscribe,
-        allowSubscribe: a.launch.allowSubscribe,
-        allowPublish: a.launch.allowPublish,
-        capabilities: a.launch.capabilities,
-        events: a.launch.events,
-        shareTools: a.launch.shareTools,
-        forkSource: a.launch.forkSource,
-        ...(this.forkProvenance(a) ? { resumed: this.forkProvenance(a) } : {}),
-        // A supervised seat whose connector keeps no session state is armed with no state file to read.
-        sessionId: a.restart?.armed && a.restart.sessionStatePath ? this.readManagedSession(a) : a.launch.sessionId,
-        // Additive and only when the connector supplied one. A seat with no pointer records no
-        // field, which is what keeps an older inventory and a fresh one the same document shape.
-        ...(a.restart?.sessionStatePath ? { sessionStatePath: a.restart.sessionStatePath } : {}),
-        unresolvedLaunchOptionKeys: a.launch.unresolvedLaunchOptionKeys,
-      },
-      dependencies,
-      spawner: a.spawner,
-      authorityParent: a.authorityParent,
-      startedAt: new Date(a.startedAt).toISOString(),
-      ...(backfillFloor !== undefined ? { backfillFloor } : {}),
-    });
-  }
 
-  /** Tear down every managed agent's footprint on an explicit destructive {@link stop}, or only the
-   *  in-process seats a default stop cannot detach. A manager exit is
-   *  a mass agent-exit, and without this its agents' footprints (creds files + `dm_`/`dlv_` durables + ACL
-   *  rows) would orphan exactly as the per-agent exit path prevents. Hard-stop each child (an exit has no
-   *  time for the graceful grace window) and AWAIT its deprovision — bounded per agent (`withTimeout`) and
-   *  best-effort (`allSettled` + a loud log), so one slow/failed teardown can neither hang nor abort exit.
-   *  The creds file is dropped even if the broker teardown fails (see {@link deprovision}). Deliberately
-   *  touches NEITHER the lease NOR the endpoints — the caller owns those. */
-  private async teardownManagedAgents(managed = [...this.agents.values()]): Promise<void> {
-    const failures: string[] = [];
-    const stopped: ManagedAgent[] = [];
-    for (const a of managed) {
-      // Free the slot + hard-stop each; `stopHandle` is best-effort (never throws — see it), so one bad
-      // stop can't strand the rest, and every snapshot entry is deprovisioned below regardless.
-      this.recordContinuityAtStop(a, "shutdown");
-      this.agents.delete(a.name);
-      this.dropSeatRecord(a);
-      const refused = this.stopHandle(a, false);
-      if (refused === undefined) stopped.push(a);
-      else failures.push(`${a.name}: stop failed: ${refused}`);
-    }
-    // A runtime stop request is not exit proof. Do not release the manager lease or registration
-    // while any seat may still hold this instance's broker rails: that creates the exact orphan
-    // window where a successor sees a dead manager but live predecessor authority. Every shipped
-    // runtime now supplies waitForExit; absence or timeout is a failed shutdown, never a clean one.
-    // The slot delete above bypasses freeSlot, which is where the reap line lives, so say it
-    // here once this shutdown has proved the seat exited. A seat whose stop was refused, or
-    // whose exit wait did not prove it gone, is named only by the shutdown error below (#1423, #3404).
-    await Promise.all(stopped.map(async (a) => {
-      try {
-        await this.awaitHandleExit(a.handle);
-        this.logSeatReaped(a, { kind: "stopped-shutdown" });
-      } catch (e) {
-        failures.push(`${a.name}: ${rejectionText(e)}`);
-      }
-    }));
-    // Deprovision EVERY snapshot entry regardless of whether its stop failed (allSettled + a loud log).
-    await Promise.allSettled(
-      managed.filter((a) => !a.suppressCleanup).map((a) => {
-        // Retired here on every mesh, the open mesh included, which runs no teardown of its own.
-        const settled = a.launch.source.kind !== "inline" || this.dropInlineSnapshot(a.name, a.lifecycleUid);
-        return this.deprovision({ ...this.teardownTarget(a), ...(settled ? { snapshotSettled: true as const } : {}) }).catch((e) => console.error(`deprovision ${a.name} (${a.id}) on shutdown: ${rejectionText(e)}`));
-      }),
-    );
-    if (failures.length)
-      throw new Error(`manager shutdown could not prove every seat exited: ${failures.join("; ")}`);
-  }
 
-  private isProcessBoundSeat(agent: ManagedAgent): boolean {
-    return agent.handle.kind === "pty" && typeof agent.handle.release !== "function";
-  }
-
-  /** Drop local custody of every seat that can outlive this process, and leave it running. A seat
-   *  with a runtime reference is recorded first, so the next manager on this workspace adopts it, or
-   *  retires it once its runtime proves it gone. The stopping manager keeps no watch on a released
-   *  seat: its endpoint is closing, and a retirement it drove afterwards would run over a dead
-   *  connection and race the next manager's. `stop` is every seat left for the caller to stop and
-   *  retire now: an in-process seat, a seat the runtime already reports gone, and a seat whose record
-   *  could not be written, because a released seat nobody can find again is the leak this stop must
-   *  not create. */
-  private releaseManagedAgents(): { failures: string[]; stop: ManagedAgent[] } {
-    const failures: string[] = [];
-    const stop: ManagedAgent[] = [];
-    for (const a of [...this.agents.values()]) {
-      if (this.isProcessBoundSeat(a)) {
-        stop.push(a);
-        continue;
-      }
-      let exited = false;
-      try {
-        exited = a.handle.status() === "exited";
-      } catch {
-        // Status is not proof either way; the seat is released as any running seat is.
-      }
-      if (exited) {
-        stop.push(a);
-        continue;
-      }
-      const reference = a.handle.reference;
-      if (reference) {
-        try {
-          // A static manager records an adoptable seat at launch and keeps that record current. A
-          // user-mode manager records nothing until here.
-          if (this.userMode)
-            writeSeatRecord(this.workspaceRoot, { version: "cotal-seat-record/v1", instanceId: this.managerInstanceId, crashes: a.restart?.crashes ?? [], agent: this.resumeEntryOf(a) });
-          writeReleasedSeatReference(this.workspaceRoot, this.space, a.name, { version: "cotal-released-seat/v1", lifecycleUid: a.lifecycleUid, kind: reference.kind, id: reference.id });
-        } catch (e) {
-          console.error(`! ${a.name}: the released seat could not be recorded (${rejectionText(e)}); this stop retires it instead`);
-          stop.push(a);
-          continue;
-        }
-      }
-      try {
-        a.handle.release?.();
-        a.suppressCleanup = true;
-        this.agents.delete(a.name);
-      } catch (e) {
-        failures.push(`${a.name}: ${rejectionText(e)}`);
-      }
-    }
-    return { failures, stop };
-  }
-
-  /** Take back user-mode seats a previous manager released while they were still running. A seat
-   *  the runtime adopts is watched, and retired when that watch proves it gone. A seat the runtime
-   *  has already reaped is retired now. Anything the runtime cannot prove is left recorded. */
-  private async adoptReleasedSeats(): Promise<void> {
-    const dir = join(this.workspaceRoot, ".cotal", "seat-records", this.space);
-    if (!existsSync(dir)) return;
-    for (const file of readdirSync(dir)) {
-      if (!file.endsWith(".runtime-ref")) continue;
-      const name = file.slice(0, -".runtime-ref".length);
-      try {
-        await this.adoptReleasedSeat(name);
-      } catch (e) {
-        console.error(`! ${name}: the released seat was not adopted: ${rejectionText(e)}`);
-      }
-    }
-  }
-
-  private async adoptReleasedSeat(name: string): Promise<void> {
-    const reference = readReleasedSeatReference(this.workspaceRoot, this.space, name);
-    const record = reference ? readSeatRecord(this.workspaceRoot, this.space, name) : undefined;
-    const identity = record?.agent.identity;
-    if (!reference || !record || identity?.mode !== "user" || identity.lifecycleUid !== reference.lifecycleUid) return;
-    try {
-      await this.validateRetainedAuthority(record.agent);
-    } catch (e) {
-      console.error(`! ${name}: the released seat's record was not adopted: ${rejectionText(e)}`);
-      return;
-    }
-    const held = this.agents.get(name);
-    if (held?.lifecycleUid === reference.lifecycleUid) return;
-    if (held) return;
-    const runtime = this.runtimeFor(reference.kind);
-    if (typeof runtime.adopt !== "function" || reference.kind !== runtime.kind) return;
-    let handle: AgentHandle;
-    try {
-      handle = runtime.adopt(reference);
-    } catch (e) {
-      const reap = (runtime as { reap?: (reference: { kind: string; id: string }) => Promise<{ outcome?: string }> }).reap;
-      if (typeof reap !== "function") return;
-      let outcome: string | undefined;
-      try {
-        outcome = (await reap.call(runtime, reference)).outcome;
-      } catch {
-        // The runtime could not prove the seat gone. Leave the record for a later start.
-        return;
-      }
-      if (outcome !== "reaped") return;
-      console.error(`! ${name}: the released seat is gone (${rejectionText(e)}); retiring its lifecycle`);
-      handle = {
-        name,
-        kind: runtime.kind,
-        reference: { kind: runtime.kind, id: reference.id },
-        status: () => "exited",
-        stop: () => {},
-        interrupt: () => {},
-        waitForExit: () => Promise.resolve(),
-        attach: () => { throw new Error(`released seat ${name} has exited`); },
-      };
-    }
-    const launch = record.agent.launch;
-    const agent: ManagedAgent = {
-      name,
-      role: record.agent.role,
-      agent: launch.connector,
-      id: principalKey(identity.owner, identity.actor).key,
-      lifecycleUid: identity.lifecycleUid,
-      userOwner: identity.owner,
-      secretPaths: {
-        actorToken: identity.actorToken.path,
-        sentinelCreds: identity.sentinelCredential.path,
-        health: identity.health.path,
-      },
-      spawner: record.agent.spawner,
-      authorityParent: record.agent.authorityParent,
-      startedAt: Date.parse(record.agent.startedAt) || Date.now(),
-      handle,
-      launch: {
-        source: launch.source,
-        runtime: launch.runtime,
-        cwd: launch.cwd,
-        model: launch.model,
-        variant: launch.variant,
-        subscribe: launch.subscribe,
-        allowSubscribe: launch.allowSubscribe,
-        allowPublish: launch.allowPublish,
-        capabilities: launch.capabilities,
-        events: launch.events,
-        shareTools: launch.shareTools,
-        forkSource: launch.forkSource,
-        sessionId: launch.sessionId,
-        unresolvedLaunchOptionKeys: launch.unresolvedLaunchOptionKeys,
-      },
-    };
-    this.agents.set(name, agent);
-    this.watchExit(agent);
-  }
-
-  private async stopRetainedAgentsOnExit(): Promise<void> {
+  private async stopRetainedAgentsOnExit(local = false): Promise<void> {
     const managed = [...this.agents.values()];
     for (const a of managed) a.suppressCleanup = true;
     const failures: string[] = [];
     await Promise.all(managed.map(async (a) => {
       try {
         // No cut holds a delegated seat (runPreparation refuses one), so stopping it is its retirement.
-        if (a.handedOff) await this.deprovision(this.teardownTarget(a));
+        if (a.handedOff && !local) await this.deprovision(this.seatStopComponent.teardownTarget(a));
         else a.handle.stop({ graceful: false });
       } catch (e) {
         failures.push(`${a.name}: stop failed: ${rejectionText(e)}`);
@@ -3922,112 +3359,61 @@ export class Manager {
       throw new Error(`manager preservation shutdown incomplete: ${failures.join("; ")}`);
   }
 
-  /** Create THIS instance's lease key, waiting out a dead predecessor's row first (#4092).
-   *
-   *  A manager SIGKILLed on this host cannot release its key, so a restart inside the key's TTL
-   *  loses the create. When the row names this workspace root and a pid that is not running here
-   *  (or is this process's own pid, which a live predecessor cannot hold), the holder is dead and
-   *  the restart waits for the bucket TTL to remove the row, then creates again. It never writes
-   *  over the row: a live holder renews it inside the TTL, and the wait then refuses on that write.
-   *  Any other conflict refuses at once, as before. */
-  private async acquireInstanceLease(info: Omit<ManagerLeaseInfo, "since">): Promise<number> {
-    const refuse = (held: ManagerLeaseInfo | undefined, e: unknown): Error => {
-      if (!held) return new Error(`could not acquire the manager lease for space "${this.space}": ${rejectionText(e)}`);
-      const sameRoot = held.root === info.root;
-      return new ManagerInstanceLeaseHeld(
-        `manager instance ${this.managerInstanceId} already serves space "${this.space}" from ${sameRoot ? "this" : "another"} workspace root (${held.runtime}, pid ${held.pid}, root ${held.root}) - stop it first before restarting the same instance`,
-        this.managerInstanceId,
-        this.space,
-        held,
-        sameRoot,
-      );
-    };
-    try {
-      return await this.ep.acquireManagerLease(info);
-    } catch (e) {
-      // Our OWN instance id already holds a live key ⇒ refuse. Anything else (e.g. a KV/JS error) is a
-      // real failure to surface, not a silent "held" — keep the cause so it isn't misread as a conflict.
-      const held = await this.ep.readOwnManagerLease(this.managerInstanceId).catch(() => undefined);
-      if (!held || held.info.root !== info.root || (held.info.pid !== process.pid && probeLiveness(held.info.pid) !== "dead"))
-        throw refuse(held?.info, e);
-      console.error(
-        `• manager instance ${this.managerInstanceId}: its lease is still held by pid ${held.info.pid}, which is not running on this host; ` +
-          `waiting ${Math.ceil(leaseRemainingMs(held.created, MANAGER_LEASE_TTL_MS) / 1000)}s for the lease to expire`,
-      );
-      const waited = await awaitLeaseExpiry({
-        read: async () => {
-          const row = await this.ep.readOwnManagerLease(this.managerInstanceId);
-          return row && { revision: row.revision, created: row.created };
-        },
-        revision: held.revision,
-        created: held.created,
-        ttlMs: MANAGER_LEASE_TTL_MS,
-        aborted: () => this.leaseStopping,
-      });
-      if (waited === "rewritten")
-        throw new Error(
-          `manager instance ${this.managerInstanceId}: its lease was written again while waiting for pid ${held.info.pid}'s lease to expire, so a live process holds it - stop it first before restarting the same instance`,
-        );
-      if (waited !== "expired") throw refuse(held.info, e);
-      try {
-        return await this.ep.acquireManagerLease(info);
-      } catch (again) {
-        throw refuse((await this.ep.readOwnManagerLease(this.managerInstanceId).catch(() => undefined))?.info, again);
-      }
-    }
-  }
-
-  /** Every call joins the first stop and settles with it. A call that asks for a different
-   *  `withAgents` is refused, since the running stop has already applied its own policy. */
+  /** Calls with the same policy join the first stop. */
   stop(options: ManagerStopOptions = {}): Promise<void> {
     const withAgents = options.withAgents === true;
-    this.stopTask ??= { withAgents, done: this.stopOnce(withAgents) };
-    if (this.stopTask.withAgents === withAgents) return this.stopTask.done;
-    return Promise.reject(new Error(`manager is already stopping ${this.stopTask.withAgents ? "with" : "without"} its agents`));
+    const local = options.local === true;
+    this.stopTask ??= { withAgents, local, done: this.stopOnce(withAgents, local) };
+    if (this.stopTask.withAgents === withAgents && this.stopTask.local === local) return this.stopTask.done;
+    return Promise.reject(new Error(this.stopTask.local !== local ? "manager is already stopping with a different authority policy" : `manager is already stopping ${this.stopTask.withAgents ? "with" : "without"} its agents`));
   }
 
-  private async stopOnce(withAgents: boolean): Promise<void> {
+  private async stopOnce(withAgents: boolean, local: boolean): Promise<void> {
     this.leaseStopping = true;
+    this.idleExit?.disarm();
+    this.config.shutdownReadiness.abort();
+    this.credentialRenewal.stopRetries();
     this.transcripts?.stop();
-    this.staticReconcileStopping = true;
-    this.chatExpiry.stop();
+    this.staticLifecycle.stop();
     const starting = this.startTask;
-    for (const item of this.staticReconcileItems.values()) {
-      if (item.timer) clearTimeout(item.timer);
-      item.timer = undefined;
-      item.nextRetryAt = undefined;
-    }
-    await this.awaitStaticReconcileDrain();
+    await this.staticLifecycle.awaitStaticReconcileDrain();
     await starting?.catch(() => {});
-    if (this.leaseTimer) clearInterval(this.leaseTimer);
+    if (this.lease.leaseTimer) clearInterval(this.lease.leaseTimer);
     if (this.credRenewTimer) clearInterval(this.credRenewTimer);
-    if (this.endpointServeRenewalTimer) clearTimeout(this.endpointServeRenewalTimer);
+    if (this.credentialRenewal.endpointServeRenewalTimer) clearTimeout(this.credentialRenewal.endpointServeRenewalTimer);
     if (this.daemonRenewalLeaseTimer) clearInterval(this.daemonRenewalLeaseTimer);
-    if (this.sessionKeyRenewTimer) clearInterval(this.sessionKeyRenewTimer);
+    if (this.servePlane.sessionKeyRenewTimer) clearInterval(this.servePlane.sessionKeyRenewTimer);
     // A renew already in flight when the timer was cleared above must be awaited, not raced: it can
     // still move the key's revision after we clear the timer, and releasing against a cached
     // revision it has since moved is a CAS the broker correctly refuses, silently, forever.
-    await this.leaseRenewTask?.catch(() => {});
-    // An already accepted host issuance must finish before standing transports close. The
-    // epoch/stop fence refuses adoption, but does not cancel the issuer's in-flight request.
-    await this.remoteBundleRenewal?.catch(() => {});
+    await this.lease.leaseRenewTask?.catch(() => {});
+    // Join the bounded Manager renewal. Its stop/deadline fence refuses late adoption, but the
+    // host still owns any submitted issuance and its outcome can remain unknown after timeout.
+    await withTimeout(Promise.resolve(this.credentialRenewal.remoteBundleRenewal), REMOTE_STANDING_STOP_WAIT_MS, "standing renewal still in flight").catch(() => {});
     // A spawn admitted before the fence closed may still be launching. Its seat must be in the
     // snapshot below, or it would outlive a stop that reported success.
     await this.awaitLifecycleDrain();
     let releaseFailures: string[] = [];
     let seatFailure: string | undefined;
     try {
-      if (this.maintenanceState === "active" && !this.resumeRequired) {
-        if (withAgents) await this.teardownManagedAgents();
-        else {
+      if (local) {
+        await this.sleepComponent.stopKeepersForShutdown(false);
+        await this.stopRetainedAgentsOnExit(true);
+      } else if (this.maintenanceState === "active" && !this.resumeRequired) {
+        if (withAgents) {
+          await this.sleepComponent.stopKeepersForShutdown(true);
+          await this.teardownManagedAgents();
+        } else {
+          await this.sleepComponent.stopKeepersForShutdown(false);
           // An in-process seat cannot be detached from the process that is exiting, and a released
           // seat that already exited cannot come back, so the default stop stops and deprovisions
           // both as `withAgents` does instead of orphaning their footprints.
-          const detached = this.releaseManagedAgents();
+          const detached = await this.preservationComponent.releaseManagedAgents();
           releaseFailures = detached.failures;
           await this.teardownManagedAgents(detached.stop);
         }
       } else {
+        await this.sleepComponent.stopKeepersForShutdown(false);
         // A signal after a partial preservation must never fall back into destructive teardown.
         await this.stopRetainedAgentsOnExit();
       }
@@ -4047,12 +3433,12 @@ export class Manager {
     // The expiry that would end a chat session stops with this process, and nothing can adopt one,
     // so an active stop retires every session this process admitted, under either agent policy, as
     // it does an in-process seat. A preserving stop leaves them to the next start's sweep.
-    if (this.maintenanceState === "active" && !this.resumeRequired) await step("retire chat sessions", () => this.retireChatSessionsOnStop());
-    else this.reportChatSessionsLeftAtStop(this.resumeRequired ? "this manager is waiting for a resume" : "this manager is preserving its state");
+    if (!local && this.maintenanceState === "active" && !this.resumeRequired) await step("retire chat sessions", () => this.staticLifecycle.retireChatSessionsOnStop());
+    else this.staticLifecycle.reportChatSessionsLeftAtStop(this.resumeRequired ? "this manager is waiting for a resume" : "this manager is preserving its state");
     // A seat that may still be alive keeps this instance's leases and registration (see
     // teardownManagedAgents): they lapse on their TTL instead of being handed to a successor.
-    if (seatFailure === undefined) {
-      await step("release manager lease", () => this.releaseOwnManagerLease());
+    if (!local && seatFailure === undefined) {
+      await step("release manager lease", () => this.lease.releaseOwnManagerLease());
       // #1634: hand the renewal lease back on a clean stop so a sibling picks it up on its next pass
       // rather than waiting out the bucket TTL. A non-owner holds no revision and this is a no-op.
       await step("release renewal lease", () => this.ep.releaseDaemonRenewalLease());
@@ -4061,17 +3447,18 @@ export class Manager {
     // being asked here is "which registration did this process write", which only the state
     // before teardown can answer. Deregistration runs AFTER the serve loop has drained, so no
     // in-flight command can write a status back onto the record it just removed.
-    const registrationRevision = this.serviceServe?.grant.registrationRevision;
+    const registrationRevision = this.servePlane.serviceServe?.grant.registrationRevision;
     await step("stop service serve", () => this.stopServiceServe());
     await step("stop roster reader", async () => { if (this.rosterReader) await (await this.rosterReader).close(); });
     // The drives AFTER the serve loop (no new `run-start` can land) and BEFORE deregistration: a
     // released run's status write is the last thing this incarnation says about it.
-    await step("stop run hosting", () => this.runHosting?.stop());
+    if (!local) await step("stop run hosting", () => this.runHosting?.stop());
     this.runHosting = undefined;
-    if (registrationRevision !== undefined && seatFailure === undefined)
+    if (!local && registrationRevision !== undefined && seatFailure === undefined)
       await step("deregister service", () => this.deregisterServiceOnStop(registrationRevision));
-    await step("stop goal writer", () => this.stopGoalWriter());
-    await step("stop session plane", () => this.stopSessionPlane());
+    await step("stop goal writer", () => this.goalWriterComponent.stopGoalWriter());
+    if (!local) await step("stop session plane", () => this.servePlane.stopSessionPlane());
+    await step("stop connector host", () => this.connectorInventory.stopConfiguredHost());
     await step("stop endpoint", () => this.ep.stop());
     await step("stop attach endpoint", () => this.attach.stop());
     const also = failures.length ? `; teardown also failed: ${failures.join("; ")}` : "";
@@ -4079,35 +3466,6 @@ export class Manager {
     if (releaseFailures.length)
       throw new Error(`manager shutdown could not release every detachable seat: ${releaseFailures.join("; ")}${also}`);
     if (failures.length) throw new Error(`manager shutdown incomplete: ${failures.join("; ")}`);
-  }
-
-  /** Release this instance's liveness lease key on a clean stop, at the broker's own revision
-   *  rather than a cached one that a renew still in flight moments ago may have already moved past.
-   *  Re-reads the row and releases only what is PROVABLY this process's (absent, or another pid's,
-   *  is left alone — the same test {@link reconcileLease} uses).
-   *
-   *  A read or delete that gets no answer, as during a reconnect, is tried again until the delete is
-   *  acknowledged or {@link LEASE_RELEASE_BUDGET_MS} has passed (#3916). Nothing here throws: a stop
-   *  must complete either way, and a row that could not be released is left for the bucket TTL, with
-   *  one line of warning so the cost (a same-root restart waiting out the TTL) is not silent. */
-  private async releaseOwnManagerLease(): Promise<void> {
-    const deadline = Date.now() + LEASE_RELEASE_BUDGET_MS;
-    for (;;) {
-      let why: string;
-      try {
-        const own = await this.ep.readOwnManagerLease(this.managerInstanceId);
-        if (own === undefined || own.info.pid !== process.pid) return;
-        await this.ep.releaseManagerLease(this.managerInstanceId, own.revision);
-        return;
-      } catch (e) {
-        why = rejectionText(e);
-      }
-      if (Date.now() >= deadline) {
-        console.error(`! manager instance ${this.managerInstanceId} could not release its liveness lease (space "${this.space}"): ${why}; a same-root restart inside the bucket TTL will be refused`);
-        return;
-      }
-      await new Promise((r) => setTimeout(r, LEASE_RELEASE_RETRY_MS));
-    }
   }
 
   /**
@@ -4138,7 +3496,7 @@ export class Manager {
         observeGeneration: () => readEndpointGateGeneration(authKv, { endpoint: MANAGER_ENDPOINT, instanceId: iid, read }),
       });
     try {
-      const outcome = await ((this.auth || this.remoteAuthority)
+      const outcome = await ((this.auth || this.config.remoteAuthority)
         ? this.withEndpointServeExecutor(dereg)
         : this.withOpenServeConnection(dereg));
       if (outcome.removed)
@@ -4151,7 +3509,7 @@ export class Manager {
     } catch (e) {
       console.error(
         `! could not deregister manager instance ${iid}: ${rejectionText(e)}\n` +
-          `  Its registration now outlives this process and will be frozen into every class scatter in space "${this.space}", each paying the full deadline.\n` +
+          `  Its registration now outlives this process and will be frozen into every class scatter in space "${this.config.space}", each paying the full deadline.\n` +
           `  NEXT: once this process is gone, start this manager again and stop it cleanly; on a static space \`cotal endpoint deregister manager ${iid} --yes\` from the space's own root also removes it.`,
       );
     }
@@ -4161,159 +3519,27 @@ export class Manager {
    *  and drop its dedicated connection, or only close the connection while its transport is down.
    *  Best-effort so a graceful stop completes its remaining teardown even when the broker is gone. */
   private async stopServiceServe(): Promise<void> {
-    const s = this.serviceServe;
+    const s = this.servePlane.serviceServe;
     if (!s) return;
-    this.serviceServe = undefined;
+    this.servePlane.serviceServe = undefined;
     await this.retireConnection(s.nc, () => s.handle.stop());
   }
 
-  /** Retire a dedicated connection on stop: drain it while its transport is up, close it while the
-   *  client is reconnecting it. A drain on a reconnecting connection does not fail, it waits for the
-   *  reconnect, so the stop would last as long as the outage; a broker this connection cannot reach
-   *  has nothing left to flush. `flush` (the serve loop's own drain) runs only while the transport is
-   *  up. Best-effort, so a graceful stop completes its remaining teardown even when the broker is gone. */
-  private async retireConnection(nc: NatsConnection, flush?: () => Promise<unknown>): Promise<void> {
-    if (this.transportDown.has(nc)) {
-      try { await nc.close(); } catch { /* best effort */ }
-      return;
-    }
-    if (flush) try { await flush(); } catch { /* best effort */ }
-    try { await nc.drain(); } catch { try { await nc.close(); } catch { /* best effort */ } }
-  }
+  /** {@link BrokerTransport.retireConnection}. */
+  protected retireConnection(...args: Parameters<BrokerTransport["retireConnection"]>): ReturnType<BrokerTransport["retireConnection"]> { return this.brokerTransportComponent.retireConnection(...args); }
 
-  /** Track a dedicated connection's transport into {@link transportDown} from the first moment:
-   *  nats.js reports `disconnect` when the socket drops and `reconnect` only after it has re-sent the
-   *  connection's subscriptions. If the status stream itself fails, the transport can no longer be
-   *  observed, so it counts as down. */
-  private trackTransport(nc: NatsConnection): void {
-    void (async () => {
-      for await (const st of nc.status()) {
-        if (st.type === "disconnect") this.transportDown.add(nc);
-        else if (st.type === "reconnect") this.transportDown.delete(nc);
-      }
-    })().catch(() => this.transportDown.add(nc));
-  }
 
-  /** Keep this instance's liveness key fresh, and end the process only when another process holds it.
-   *
-   *  A renew that throws is a question, not a verdict: the request may have timed out with the write
-   *  landed and only its acknowledgement lost, the key may have expired during a stall, or a same-id
-   *  process may hold it. The verdict comes from RE-READING the key ({@link reconcileLease}), and each
-   *  answer has one response:
-   *  - `held`: adopt the broker's revision and carry on.
-   *  - `gone`: the key expired or was released while this process was still here, so put it back. The
-   *    create is atomic, so a same-id process that got there first shows up as `taken` next tick.
-   *  - `taken`: a different process holds this instance's key, so it took this instance over while
-   *    this one stalled. This process is the superseded one and stops serving by exiting (SPEC 13.1).
-   *    An open mesh has no barrier that would evict its serve connection, so nothing else stops it.
-   *  - `unknown`: the broker could not be asked. Keep serving and ask again next tick, for as long as it
-   *    takes. A manager that cannot reach its broker gains nothing by ending itself, and the seats it
-   *    holds lose everything (a pty child dies with its parent).
-   *
-   *  This replaces a fail-close that ended the process one tick past the lease TTL with no answer, which
-   *  on a live mesh turned a ten-second broker or KV outage into a manager outage that lasted until an
-   *  operator noticed. */
-  private async renewLease(): Promise<void> {
-    // A manager that is stopping never puts its own key back: a stop already fenced this loop, and
-    // any tick or explicit call landing after that must be a no-op, not a fresh acquire attempt.
-    if (this.leaseStopping) return;
-    // A renew that runs long must not be overlapped by the next tick: both would CAS against the same
-    // cached revision, so whichever lands second is refused over a sequence the first legitimately
-    // moved, a conflict this instance manufactured itself.
-    if (this.leaseRenewInFlight) return;
-    this.leaseRenewInFlight = true;
-    const task = this.renewLeaseAttempt();
-    this.leaseRenewTask = task;
-    return task;
-  }
 
-  /** The renew attempt itself, split out from {@link renewLease} only so `stop()` can hold the
-   *  promise a renew already in flight is running ({@link leaseRenewTask}) and await it before
-   *  releasing the key: releasing against a cached revision a live renew has since moved is a CAS
-   *  the broker correctly refuses, silently, forever. */
-  private async renewLeaseAttempt(): Promise<void> {
-    try {
-      if (!this.leaseInfo || this.leaseRevision === undefined) return;
-      try {
-        this.leaseRevision = await this.ep.renewManagerLease(this.leaseInfo, this.leaseRevision);
-        this.noteLease("held", `renews its liveness lease again (revision ${this.leaseRevision})`);
-        return;
-      } catch (renewError) {
-        const why = rejectionText(renewError);
-        const verdict = await this.reconcileLease();
-        switch (verdict.kind) {
-          case "held":
-            // The re-read is the broker's truth about the revision: adopt it, whether our write landed
-            // with its acknowledgement lost (revision moved) or never landed (revision unchanged).
-            this.leaseRevision = verdict.revision;
-            this.noteLease("held-unrenewed", `could not renew its liveness lease (${why}) but the key is still its own at revision ${verdict.revision}; serving, retrying`);
-            return;
-          case "gone": {
-            // A stop that began while this renew was already in flight fences it here too: the
-            // await above can cross the point where `stop()` set the flag, and a re-acquire past
-            // that point would put a stopping process's key straight back.
-            if (this.leaseStopping) return;
-            // The key being gone is a fact before the re-acquire is attempted, so a successful
-            // re-acquire is a change of state (gone to held) and prints, every time it happens.
-            const before = this.leaseState;
-            this.leaseState = "gone";
-            try {
-              this.leaseRevision = await this.ep.acquireManagerLease(this.leaseInfo);
-              this.noteLease("held", `found its liveness lease key gone (renew: ${why}) and re-acquired it at revision ${this.leaseRevision}`);
-            } catch (e) {
-              this.leaseState = before;
-              this.noteLease("gone", `found its liveness lease key gone (renew: ${why}) and could not re-acquire it yet (${rejectionText(e)}); serving, retrying`);
-            }
-            return;
-          }
-          case "taken":
-            // No `stop()` on the way out: its deregistration deletes the instance's current
-            // registration, which is the other process's now. That process took over on the premise
-            // that this one was gone, so this exit leaves what a crash would, and seats a custodian or
-            // multiplexer owns outlive it the same way.
-            console.error(`! manager instance ${this.managerInstanceId} finds its liveness lease key held by ${verdict.by}, not by this process (renew: ${why}); that process serves this instance now, so this one stops serving and exits (space "${this.space}")`);
-            process.exit(1);
-          case "unknown":
-            this.noteLease("unknown", `could not renew its liveness lease (${why}) or re-read it (${verdict.why}); serving, retrying until the broker answers`);
-            return;
-        }
-      }
-    } finally {
-      this.leaseRenewInFlight = false;
-    }
-  }
+  /** {@link PreservedResume.opFinalizeResume}. */
+  protected opFinalizeResume(...args: Parameters<PreservedResume["opFinalizeResume"]>): ReturnType<PreservedResume["opFinalizeResume"]> { return this.preservedResumeComponent.opFinalizeResume(...args); }
 
-  /** Print `what` only when the lease state CHANGES. The renew ticks every few seconds, so a long
-   *  outage would otherwise print the same line thousands of times; an operator needs the line going
-   *  in and the line coming out, with the instance and the space on both. */
-  private noteLease(state: LeaseState, what: string): void {
-    if (state === this.leaseState) return;
-    this.leaseState = state;
-    console.error(`${state === "held" ? "✓" : "!"} manager instance ${this.managerInstanceId} ${what} (space "${this.space}")`);
-  }
+  /** {@link PreservedResume.opCommitResume}. */
+  protected opCommitResume(...args: Parameters<PreservedResume["opCommitResume"]>): ReturnType<PreservedResume["opCommitResume"]> { return this.preservedResumeComponent.opCommitResume(...args); }
 
-  /** What the broker actually says about THIS instance's lease key, right now. `unknown` is a first-class
-   *  answer and never collapses into `gone`: not being able to look is not the same fact as looking and
-   *  finding nothing. */
-  private async reconcileLease(): Promise<
-    | { kind: "held"; revision: number }
-    | { kind: "gone" }
-    | { kind: "taken"; by: string }
-    | { kind: "unknown"; why: string }
-  > {
-    let current: Awaited<ReturnType<CotalEndpoint["readOwnManagerLease"]>>;
-    try {
-      current = await this.ep.readOwnManagerLease(this.managerInstanceId);
-    } catch (e) {
-      return { kind: "unknown", why: rejectionText(e) };
-    }
-    if (current === undefined) return { kind: "gone" };
-    // The pid is what distinguishes US from a same-id restart: the logical instance id and the serve
-    // identity both PERSIST across restart by design, so neither can tell the two processes apart.
-    if (current.info.pid !== process.pid) return { kind: "taken", by: `pid ${current.info.pid} (${current.info.runtime}, root ${current.info.root})` };
-    return { kind: "held", revision: current.revision };
-  }
+  /** {@link PreservedResume.opResumePreserved}. */
+  protected opResumePreserved(...args: Parameters<PreservedResume["opResumePreserved"]>): ReturnType<PreservedResume["opResumePreserved"]> { return this.preservedResumeComponent.opResumePreserved(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private async opFinalizeResume(rawArgs: unknown): Promise<ControlReply> {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     {
@@ -4354,124 +3580,19 @@ export class Manager {
       return { ok: true, data: { attemptId: args.attemptId, state: "active" } };
     }
   }
+=======
+  /** {@link PreservedResume.opPreservationCtl}. */
+  protected opPreservationCtl(...args: Parameters<PreservedResume["opPreservationCtl"]>): ReturnType<PreservedResume["opPreservationCtl"]> { return this.preservedResumeComponent.opPreservationCtl(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  private async opCommitResume(rawArgs: unknown): Promise<ControlReply> {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    {
-      let attemptId: string;
-      try {
-        attemptId = parseResumeCommitArgs(rawArgs).attemptId;
-      } catch (e) {
-        return { ok: false, error: rejectionText(e) };
-      }
-      if (!this.resumeAttemptId || this.resumeAttemptId !== attemptId)
-        return { ok: false, error: `manager expects resume attempt ${this.resumeAttemptId ?? "<none>"}, not ${attemptId}` };
-      if (this.resumeCommitted)
-        return {
-          ok: true,
-          data: {
-            attemptId,
-            state: this.resumeFinalized ? "active" : "awaitingFinalize",
-            durableCommitToken: this.resumeDurableCommitToken,
-          },
-        };
-      if (this.resumeCommitTask) return this.resumeCommitTask;
-      const task = this.commitResumeActivation(attemptId);
-      this.resumeCommitTask = task;
-      try {
-        return await task;
-      } finally {
-        if (this.resumeCommitTask === task) this.resumeCommitTask = undefined;
-      }
-    }
-  }
-
-  private async opResumePreserved(rawArgs: unknown): Promise<ControlReply> {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    {
-      try {
-        const args = parseResumeControlArgs(rawArgs);
-        const inventoryDigest = createHash("sha256").update(JSON.stringify(args.inventory)).digest("hex");
-        if (!this.resumeAttemptId)
-          return { ok: false, error: "resumePreserved requires a manager started with --resume-attempt" };
-        if (this.resumeAttemptId !== args.attemptId)
-          return { ok: false, error: `manager expects resume attempt ${this.resumeAttemptId}, not ${args.attemptId}` };
-        if (this.resumeInventoryDigest && this.resumeInventoryDigest !== inventoryDigest)
-          return { ok: false, error: `resume attempt ${args.attemptId} is already bound to a different inventory` };
-        if (!this.resumeInventoryDigest) {
-          this.resumeInventoryDigest = inventoryDigest;
-          this.resumeInventory = args.inventory;
-        }
-        if (!this.resumeTask && !this.resumeResult) {
-          this.resumeTask = this.resumePreserved(args.inventory).then((result) => {
-            if (result.ok || this.resumedAgentNames.size > 0) this.resumeResult = result;
-            return result;
-          }).finally(() => {
-            this.resumeTask = undefined;
-          });
-        }
-        const result = this.resumeResult ?? await this.resumeTask!;
-        const data = { attemptId: args.attemptId, state: result.ok ? "awaitingCommit" : "degraded", ...result };
-        return result.ok
-          ? { ok: true, data }
-          : { ok: false, data, error: result.error ?? "retained-agent resume failed" };
-      } catch (e) {
-        return { ok: false, error: rejectionText(e) };
-      }
-    }
-  }
-
-  private async opPreservationCtl(op: string, rawArgs: unknown): Promise<ControlReply> {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    if (this.resumeRequired) return { ok: false, error: this.maintenanceError() };
-    const attemptId = String((rawArgs as Record<string, unknown> | undefined)?.attemptId ?? "").trim();
-    if (!attemptId) return { ok: false, error: `${op} requires attemptId` };
-    try {
-      if (op === "abortPreservation") {
-        this.abortPreservation(attemptId);
-        return { ok: true, data: { attemptId, state: "active" } };
-      }
-      const result = op === "preparePreservation"
-        ? await this.preparePreservation(attemptId)
-        : await this.commitPreservation(attemptId);
-      return result.ok
-        ? { ok: true, data: result }
-        : {
-            ok: false,
-            data: result,
-            error: `preservation incomplete: ${result.failures.map((f) => `${f.name}: ${f.error}`).join("; ")}`,
-          };
-    } catch (e) {
-      return { ok: false, error: rejectionText(e) };
-    }
-  }
-
-  /** The ONE shared control-admission chokepoint BOTH dispatch doors
-   *  run — the v0.3 `ctl` door ({@link handle}) and the v0.4 `ep` service handlers
-   *  ({@link serveGated}): the maintenance/resume fence (`beginLifecycle`: a resume-pending or
-   *  non-active manager accepts no ordinary control work) and then the membership gate
-   *  ({@link lifecycleMembershipRefusal}: a retiring/terminalizing/retired managed incarnation's
-   *  AUTHENTICATED principal holds no control authority even with a valid JWT). Refusal carries
-   *  WHICH fence refused so the ep door can map onto the §13.3 catalog; admission returns the
-   *  accepted-work release. Never re-implemented per door — a fence on one door is a bypass. */
-  private admitControl(caller: string):
-    | { refusal: string; fence: "maintenance" | "membership"; release?: undefined }
-    | { refusal?: undefined; release: () => void } {
-    const release = this.beginLifecycle();
-    if (!release) return { refusal: this.maintenanceError(), fence: "maintenance" };
-    const membership = this.lifecycleMembershipRefusal(caller);
-    if (membership) {
-      release();
-      return { refusal: membership, fence: "membership" };
-    }
-    return { release };
-  }
+  /** {@link CommandDispatch.admitControl}. */
+  private admitControl(...args: Parameters<CommandDispatch["admitControl"]>): ReturnType<CommandDispatch["admitControl"]> { return this.commandDispatch.admitControl(...args); }
 
   /** Run one v0.4 service-command handler through the SHARED admission chokepoint
    *  ({@link admitControl}) on the broker-authenticated caller principal, mapping the two fences
    *  onto the §13.3 catalog: maintenance/resume → `unavailable`, membership →
    *  `permission-denied`. The serve boundary publishes the structured error reply. */
-  private async serveGated<T>(ctx: EpServeContext, fn: () => T | Promise<T>): Promise<T> {
+  protected async serveGated<T>(ctx: EpServeContext, fn: () => T | Promise<T>): Promise<T> {
     const caller = principalKey(ctx.subject.caller.owner, ctx.subject.caller.actor).key;
     const admission = this.admitControl(caller);
     // Both fences refuse before the handler runs, so nothing ran (SPEC 13.3).
@@ -4490,8 +3611,8 @@ export class Manager {
    *  readiness reads the same status; the maintenance fence refuses every other command in both
    *  states. The read is counted in `lifecycleInFlight` like any admitted operation and released in
    *  `finally`, so a drain waits at most for one status snapshot; the membership gate still
-   *  applies. `preserving` and a stopping manager stay fenced. Status writes nothing. */
-  private async serveObservation<T>(ctx: EpServeContext, fn: () => T | Promise<T>): Promise<T> {
+   *  applies. `preserving` and a stopping manager stay fenced. */
+  protected async serveObservation<T>(ctx: EpServeContext, fn: () => T | Promise<T>): Promise<T> {
     const preserved = this.maintenanceState === "preserved" && !this.resumeRequired;
     const resumePending = this.maintenanceState === "active" && this.resumeRequired;
     if (this.leaseStopping || !preserved && !resumePending) return this.serveGated(ctx, fn);
@@ -4505,52 +3626,9 @@ export class Manager {
     }
   }
 
-  /** The ep door's ADMIN flag for a caller. Static mesh: `true` — the
-   *  admin-grade rows (any-mode despawn/attach, the `manager.admin` family, `launch`) are minted
-   *  only into operator instruments (§13.2: `any` is operator-policy-mintable; the agent/spawn
-   *  rollups never carry them), so REACHING the handler is holding the admin tier, exactly as
-   *  holding `ctl.<admin>` is today. User mesh: the caller's CURRENT ledger scope must carry
-   *  `admin`. A local-host manager reads its own ledger fresh. A remote-authority manager relays the
-   *  subject-parsed caller tuple to its host-owned authorization callback, with no participant-ledger
-   *  fallback. The same fresh authority drives {@link psOwnerFilter}, so a revoked scope demotes the
-   *  very next call even on a still-valid bearer. Local ledger read failures authorize nothing;
-   *  remote host-state faults throw and fail the operation closed.
-   *  NAMED RESIDUAL: the static `true` has no serve-time re-check — a LEAKED static admin
-   *  instrument keeps its reach until the credential's bounded
-   *  TTL (the one-shot 5-minute profile), the same static-revoke≠reconnect-death class ruled
-   *  across this campaign; static revocation is the TTL, not a ledger. */
-  private async epAdminReach(caller: EpCaller): Promise<boolean> {
-    if (!this.userMode) return true;
-    if (this.remoteAuthority) {
-      // A hosted run's own caller is derived from its id and holds no ledger row: it acts for the
-      // caller its run was admitted for, so that caller's current grant decides, and a revoked
-      // login demotes the run's next spawn.
-      const asked = this.runHosting?.admittedCaller(caller) ?? caller;
-      return this.remoteAuthority.authorizeAdmin({ owner: asked.owner, actor: asked.actor, lifecycleUid: asked.uid });
-    }
-    try {
-      const scope = await resolveAuthProvider().actorScope({
-        dir: userAuthStateDir(this.workspaceRoot, this.space),
-        owner: caller.owner,
-        actor: caller.actor,
-      });
-      return scope?.includes("admin") === true;
-    } catch {
-      return false;
-    }
-  }
+  /** {@link CommandDispatch.epAdminReach}. */
+  protected epAdminReach(...args: Parameters<CommandDispatch["epAdminReach"]>): ReturnType<CommandDispatch["epAdminReach"]> { return this.commandDispatch.epAdminReach(...args); }
 
-  /** A targeted request's admin flag: mode `any` (the operator instrument's cross-agent form,
-   *  rev 3) resolves through {@link epAdminReach}; a user-mode any-mode caller whose CURRENT
-   *  ledger row lost `admin` since its rows were minted refuses loud rather than silently
-   *  downgrading to the owner path (the request's declared mode is honored or denied, never
-   *  reinterpreted). Owner mode is always the privileged (own-domain) path. */
-  private async epAnyModeAdmin(ctx: EpServeContext): Promise<boolean> {
-    if (ctx.subject.target?.mode !== "any") return false;
-    if (!(await this.epAdminReach(ctx.subject.caller)))
-      throw new EpEnvelopeError("permission-denied", `an any-mode ${ctx.subject.command} is operator reach; the caller's current ledger grant does not carry "admin" (SPEC 13.2)`);
-    return true;
-  }
 
   /** The run host, or one of three refusals. A remote-authority manager holds no space signer, so
    *  it cannot mint the per-run driver credential SPEC 14.6 requires without all four closed
@@ -4561,38 +3639,38 @@ export class Manager {
    *  either. An ordinary manager whose host is not standing yet is still booting (the serve
    *  surface comes up before the host): `unavailable`, retry. The three are told apart, since
    *  the first sentence steers a caller to `--local` and the others must not. */
-  private runHost(): RunHosting {
+  protected runHost(): RunHosting {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     if (this.runHosting) return this.runHosting;
-    if (this.remoteAuthority && !this.remoteAuthority.runHosting)
+    if (this.config.remoteAuthority && !this.config.remoteAuthority.runHosting)
       throw new EpEnvelopeError("unimplemented", "this manager does not host workflow runs: its issuing host supplied no closed run callbacks, and a remote-authority manager mints no run-driver credentials (SPEC 14.6); drive the run from a terminal with `cotal run start --local --file <program>`");
-    if (this.userMode && !this.remoteAuthority?.runHosting)
-      throw new EpEnvelopeError("unimplemented", `user-auth space "${this.space}" hosts no workflow runs yet: a hosted run's seats would be spawned under the static owner, which a user mesh refuses; run programs on a static-auth mesh`);
+    if (this.userMode && !this.config.remoteAuthority?.runHosting)
+      throw new EpEnvelopeError("unimplemented", `user-auth space "${this.config.space}" hosts no workflow runs yet: a hosted run's seats would be spawned under the static owner, which a user mesh refuses; run programs on a static-auth mesh`);
     throw new EpEnvelopeError("unavailable", "the manager is still booting its workflow-run host; retry shortly (SPEC 14.3)");
   }
 
   /** The answerer a `run-answer` records (SPEC 14.5): the caller as this manager knows them. A
    *  managed seat is named by its persona name; any other authenticated caller (an operator
    *  instrument, a logged-in user) by its principal. Never the request body's word. */
-  private runAnswerer(ctx: EpServeContext): string {
+  protected runAnswerer(ctx: EpServeContext): string {
     const caller = principalKey(ctx.subject.caller.owner, ctx.subject.caller.actor).key;
     for (const a of this.agents.values()) if (this.managedPrincipal(a) === caller) return a.name;
     return caller;
   }
 
+  /** {@link TurnRelay.afterRunAnswer}. */
+  protected afterRunAnswer(input: { runId: string; stepKey: string }, result: unknown): Promise<unknown> { return this.turnRelay.afterRunAnswer(input, result); }
+
   /** A baseline seat may answer only the pause whose relay is pending on that exact incarnation.
    *  Explicit `run` holders and unmanaged operator instruments keep the run capability's existing
    *  answer reach. The relay payload is manager-held state written by the runtime, never request
    *  input, and its token is checked against the open checkpoint before any answer is filed. */
-  private authorizeRunAnswer(ctx: EpServeContext, args: { runId: string; stepKey: string }, open: { token: string }): void {
+  protected authorizeRunAnswer(ctx: EpServeContext, args: { runId: string; stepKey: string }, open: { token: string }): void {
     const caller = principalKey(ctx.subject.caller.owner, ctx.subject.caller.actor).key;
     const agent = [...this.agents.values()].find((a) =>
       this.managedPrincipal(a) === caller && a.lifecycleUid === ctx.subject.caller.uid);
     if (agent === undefined || agent.launch.capabilities?.includes("run")) return;
-    const pending = [...this.pendingTurns.values()].find((p) =>
-      p.seat.owner === ctx.subject.caller.owner
-      && p.seat.actor === ctx.subject.caller.actor
-      && p.seat.uid === ctx.subject.caller.uid);
+    const pending = this.turnRelay.pendingForSeat(ctx.subject.caller);
     if (pending === undefined)
       throw new EpEnvelopeError("permission-denied", `run-answer is allowed to this baseline seat only for a pending ask or escalation addressed to its own incarnation; none is pending for ${agent.name}`);
     let payload: unknown;
@@ -4613,7 +3691,7 @@ export class Manager {
   private liveParticipantPresence(caller: EpCaller): Presence {
     const principal = principalKey(caller.owner, caller.actor).key;
     const rows = this.ep.getRoster().filter((p) =>
-      p.card.id === principal && p.lifecycleUid === caller.uid && p.status !== "offline");
+      p.card.id === principal && p.lifecycleUid === caller.uid && p.status !== "offline" && p.status !== "asleep");
     if (rows.length !== 1)
       throw new EpEnvelopeError("expired", rows.length === 0
         ? `personal participant ${principal} (lifecycle ${caller.uid}) has no exact live presence`
@@ -4624,17 +3702,17 @@ export class Manager {
   /** Authorize and renew one personal native participant. Local user-auth authority reads the exact
    * managed foreground row fresh; a signerless manager asks its registered host. The lease is held
    * only in memory and is therefore renewed after reconnect or manager restart. */
-  private async serveTurnParticipation(caller: EpCaller): Promise<{
+  protected async serveTurnParticipation(caller: EpCaller): Promise<{
     owner: string; actor: string; lifecycleUid: string; name: string; managerInstanceId: string; expiresAt: number;
   }> {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal(), undefined, "not-executed");
     if (!/^pa_[a-z2-7]{26}$/.test(caller.actor))
       throw new EpEnvelopeError("permission-denied", "workflow turn participation is reserved for approved personal conversation actors", undefined, "not-executed");
-    if (!this.remoteAuthority)
+    if (!this.config.remoteAuthority)
       throw new EpEnvelopeError("unimplemented", "personal workflow participation requires a registered issuing host with fresh lifecycle authority", undefined, "not-executed");
-    if (!this.remoteAuthority.authorizeParticipation)
+    if (!this.config.remoteAuthority.authorizeParticipation)
       throw new EpEnvelopeError("unimplemented", "the issuing host supplies no closed personal participation authorization", undefined, "not-executed");
-    const authorized = await this.remoteAuthority.authorizeParticipation({ owner: caller.owner, actor: caller.actor, lifecycleUid: caller.uid });
+    const authorized = await this.config.remoteAuthority.authorizeParticipation({ owner: caller.owner, actor: caller.actor, lifecycleUid: caller.uid });
     if (!authorized)
       throw new EpEnvelopeError("permission-denied", "the exact personal lifecycle is not currently foreground-authorized with run scope", undefined, "not-executed");
     const presence = this.liveParticipantPresence(caller);
@@ -4661,7 +3739,7 @@ export class Manager {
   }
 
   /** A managed seat or a finite authorized personal participant. Only the first carries custody. */
-  private turnTarget(ctx: EpServeContext): { kind: "managed"; agent: ManagedAgent; name: string } | { kind: "personal"; participant: PersonalTurnParticipant; name: string } {
+  protected turnTarget(ctx: EpServeContext): { kind: "managed"; agent: ManagedAgent; name: string } | { kind: "personal"; participant: PersonalTurnParticipant; name: string } {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     const t = ctx.request.target!;
     const managed = this.findManagedByTarget(t);
@@ -4681,7 +3759,7 @@ export class Manager {
   /** A baseline seat may amend only an answer recorded under its own name: it changes its own
    *  position, never another answerer's. Explicit `run` holders and unmanaged operator instruments
    *  keep the reach they have to answer, as {@link authorizeRunAnswer} does. */
-  private authorizeRunAmend(ctx: EpServeContext, accepted: { by: string }): void {
+  protected authorizeRunAmend(ctx: EpServeContext, accepted: { by: string }): void {
     const caller = principalKey(ctx.subject.caller.owner, ctx.subject.caller.actor).key;
     const agent = [...this.agents.values()].find((a) =>
       this.managedPrincipal(a) === caller && a.lifecycleUid === ctx.subject.caller.uid);
@@ -4690,6 +3768,7 @@ export class Manager {
       throw new EpEnvelopeError("permission-denied", `run-answer amend is allowed to ${agent.name} only for an answer recorded under its own name; this step's accepted answer is ${JSON.stringify(accepted.by)}'s`);
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** The v0.4 typed command table: every ordinary handler runs the SHARED
    *  admission chokepoint ({@link serveGated}) and then delegates to the SAME op core the ctl
    *  door dispatches (one core, two thin doors). The resume/preservation family
@@ -5023,40 +4102,11 @@ export class Manager {
       })),
     });
   }
+=======
+  /** {@link CommandDispatch.managerServiceDefs}. */
+  protected managerServiceDefs(...args: Parameters<CommandDispatch["managerServiceDefs"]>): ReturnType<CommandDispatch["managerServiceDefs"]> { return this.commandDispatch.managerServiceDefs(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  private async commitResumeActivation(attemptId: string): Promise<ControlReply> {
-    if (!this.resumeAwaitingCommit || !this.resumeResult?.ok)
-      return { ok: false, error: `resume attempt ${attemptId} has no successful activation to commit` };
-    const inventory = this.resumeInventory;
-    if (!inventory)
-      return { ok: false, error: `resume attempt ${attemptId} has no bound inventory` };
-    const authority = await Promise.all(inventory.agents.map(async (entry) => {
-      try {
-        await this.validateRetainedAuthority(entry);
-        return undefined;
-      } catch (e) {
-        return `${entry.name}: ${rejectionText(e)}`;
-      }
-    }));
-    const drift = authority.filter((error): error is string => error !== undefined);
-    if (drift.length)
-      return { ok: false, error: `resume attempt ${attemptId} retained authority changed before commit: ${drift.join("; ")}` };
-    let inactive: string[];
-    try {
-      inactive = this.resumeLivenessErrors(inventory, this.ep.getRoster());
-    } catch (e) {
-      return { ok: false, error: `resume attempt ${attemptId} cannot verify live principals: ${rejectionText(e)}` };
-    }
-    if (inactive.length)
-      return { ok: false, error: `resume attempt ${attemptId} is not live at commit: ${inactive.join("; ")}` };
-    this.resumeAwaitingCommit = false;
-    this.resumeCommitted = true;
-    this.resumeDurableCommitToken ??= randomBytes(32).toString("hex");
-    return {
-      ok: true,
-      data: { attemptId, state: "awaitingFinalize", durableCommitToken: this.resumeDurableCommitToken },
-    };
-  }
 
   /** Collapsed despawn/attach authorization (P4b). The caller already reached the command's ep
    *  row (cred-gated: owner-mode rows via the spawn capability, any-mode rows only in admin
@@ -5068,8 +4118,8 @@ export class Manager {
    *  decisions locally, then send only the residual cross-owner admin question through the registered
    *  host callback with the full endpoint caller tuple. Error string when denied, `undefined` when
    *  allowed; remote host-state faults throw rather than being collapsed into a denial. */
-  private async authorizeNamed(target: ManagedAgent, caller: string, admin: boolean, epCaller?: EpCaller): Promise<string | undefined> {
-    if (this.remoteAuthority && epCaller && !admin) {
+  protected async authorizeNamed(target: ManagedAgent, caller: string, admin: boolean, epCaller?: EpCaller): Promise<string | undefined> {
+    if (this.config.remoteAuthority && epCaller && !admin) {
       if (target.spawner === caller) return undefined;
       const principal = parsePrincipalKey(caller);
       if (principal && target.userOwner === principal.owner) return undefined;
@@ -5089,522 +4139,52 @@ export class Manager {
       admin,
       userMode: this.userMode,
       scopeOf: (owner, actor) =>
-        resolveAuthProvider().actorScope({ dir: userAuthStateDir(this.workspaceRoot, this.space), owner, actor }),
+        resolveAuthProvider().actorScope({ dir: userAuthStateDir(this.config.workspaceRoot, this.config.space), owner, actor }),
     });
   }
 
-  /** The wire PRINCIPAL dot-form a managed agent's presence/control identity carries: user-mode
-   *  entries already store it in `id`; static mints store the raw nkey there (the durable/teardown
-   *  key), so the wire form derives under DEV_OWNER. Every comparison against an AUTHENTICATED wire
-   *  id (presence card.id, control from.id) must go through this, never raw `a.id`. */
-  private managedPrincipal(a: { id: string; userOwner?: string }): string {
-    return a.userOwner ? a.id : principalKey(DEV_OWNER, a.id).key;
-  }
+  /** The wire principal of a managed agent: {@link managedPrincipal}. */
+  protected managedPrincipal(a: { id: string; userOwner?: string }): string { return managedPrincipal(a); }
 
-  private resumeLivenessErrors(inventory: ManagerResumeInventory, roster: Presence[]): string[] {
-    const inactive: string[] = [];
-    const expectedNames = new Set(inventory.agents.map((entry) => entry.name));
-    for (const name of this.resumedAgentNames)
-      if (!expectedNames.has(name)) inactive.push(`${name} is not part of the bound inventory`);
-    for (const entry of inventory.agents) {
-      const managed = this.agents.get(entry.name);
-      if (!managed) {
-        inactive.push(`${entry.name} is no longer managed`);
-        continue;
-      }
-      const expectedId = entry.identity.mode === "user"
-        ? principalKey(entry.identity.owner, entry.identity.actor).key
-        : entry.identity.id;
-      const expectedPrincipal = entry.identity.mode === "user"
-        ? expectedId
-        : principalKey(DEV_OWNER, entry.identity.id).key;
-      if (managed.id !== expectedId || this.managedPrincipal(managed) !== expectedPrincipal) {
-        inactive.push(`${entry.name} no longer holds retained principal ${expectedPrincipal}`);
-        continue;
-      }
-      // The late paths (commit/finalize) must prove the SAME incarnation the incarnation-exact
-      // readiness fence proved (§13.1): a principal-only match lets a wrong/absent-uid presence under
-      // the reused alias satisfy commit/finalize after a readiness timeout, undoing the fence.
-      if (managed.lifecycleUid !== entry.identity.lifecycleUid) {
-        inactive.push(`${entry.name} manager metadata incarnation ${managed.lifecycleUid} drifted from the inventory's ${entry.identity.lifecycleUid}`);
-        continue;
-      }
-      if (managed.handle.name !== entry.name || managed.handle.kind !== entry.launch.runtime) {
-        inactive.push(`${entry.name} is not attached to its exact retained ${entry.launch.runtime} handle`);
-        continue;
-      }
-      try {
-        if (managed.handle.status() !== "running") {
-          inactive.push(`${entry.name} runtime is not running`);
-          continue;
-        }
-      } catch (e) {
-        inactive.push(`${entry.name} runtime status failed: ${rejectionText(e)}`);
-        continue;
-      }
-      if (!roster.some((presence) =>
-        presence.card.id === expectedPrincipal && presence.card.name === entry.name && presence.status !== "offline" &&
-        presence.lifecycleUid === entry.identity.lifecycleUid))
-        inactive.push(`${entry.name} incarnation ${entry.identity.lifecycleUid} (principal ${expectedPrincipal}) is not exactly present`);
-    }
-    return inactive;
-  }
 
-  /** Self-despawn (P2b): stop the managed agent whose id == the authenticated caller. The
-   *  no-name self-op can only ever resolve to the caller's OWN managed entry (ids are unique
-   *  per spawn + non-forgeable in auth mode), never a peer — so it's structurally incapable of
-   *  hitting another agent. Non-managed callers (human CLI, the manager itself, observers) find
-   *  no match and get a loud error, not a silent no-op. */
-  private opStopSelf(callerId: string, args: Record<string, unknown>): ControlReply {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    const target = [...this.agents.values()].find((a) => this.managedPrincipal(a) === callerId);
-    if (!target) return { ok: false, error: `self-stop: caller ${callerId} is not a managed agent` };
-    const graceful = args.graceful !== false;
-    this.stopHandle(target, graceful);
-    this.trackStoppedHandle(target, true, { kind: "stopped-self" });
-    return { ok: true, data: { name: target.name, stopped: true, graceful } };
-  }
+  /** {@link CommandDispatch.opStopSelf}. */
+  opStopSelf(...args: Parameters<CommandDispatch["opStopSelf"]>): ReturnType<CommandDispatch["opStopSelf"]> { return this.commandDispatch.opStopSelf(...args); }
 
   // Plane-3 durable join/leave/list ops moved OFF the manager onto the server-side delivery daemon's
   // `ctl.delivery` control service (endpoint.startPlane3 → handleDeliveryControl). The manager is
   // lifecycle-only; it records each agent's read ACL at spawn (commitAcl) so the daemon can validate
   // those ops against the durable ACL registry — the single source of truth, no in-memory ledger.
 
-  /** Tear an agent down — the single chokepoint for every stop path (despawn, self-stop, reap). On
-   *  Windows a graceful stop can't ride a signal (ConPTY delivers none, so the agent never runs its
-   *  exit handlers / leaves the mesh), so first send a cooperative `{op:"shutdown"}` over its authed
-   *  control endpoint; the agent exits cleanly and the runtime hard-kills as a fallback after its
-   *  grace window. POSIX delivers SIGTERM→SIGKILL natively, so it keeps the signal path. A hard stop
-   *  (`graceful:false`, e.g. emergency reap) skips the cooperative step on every platform.
-   *
-   *  Never throws (#159 B2): a runtime hard-stop CAN throw (tmux `closeWindow` / cmux `closeWorkspace`
-   *  are direct calls), and a throwing stop must not abort a caller's cleanup and leak the agent's
-   *  footprint, nor (in `reapChildrenOf`) abort the reap of later siblings. The failure is logged and
-   *  returned: a caller that must prove exit (shutdown, a failed resume) reports it as the cause at
-   *  once instead of waiting out a stop the runtime already refused. */
-  private stopHandle(a: ManagedAgent, graceful: boolean): string | undefined {
-    // The TERMINALIZING latch: flipped SYNCHRONOUSLY, before any await anywhere on
-    // this stop path — later renewals refuse, while an already-admitted renewal drains before the
-    // durable terminal begins.
-    a.terminalizing = true;
-    try {
-      if (graceful && process.platform === "win32" && a.control) controlShutdown(a.control);
-      // A delegated seat's close runs only inside its retirement, after the host revoked its grant,
-      // so stopping it starts that retirement. Every exit wait on a stop path then settles on that
-      // close; the free path's own teardown joins the same flight.
-      if (a.handedOff) this.trackDeprovision(this.teardownTarget(a));
-      else a.handle.stop({ graceful });
-    } catch (e) {
-      const failure = rejectionText(e);
-      console.error(`stop ${a.name} (${a.id}): ${failure}`);
-      return failure;
-    }
-  }
+  /** {@link SeatStop.stopHandle}. */
+  protected stopHandle(...args: Parameters<SeatStop["stopHandle"]>): ReturnType<SeatStop["stopHandle"]> { return this.seatStopComponent.stopHandle(...args); }
 
-  /** Keep an accepted stop inside the lifecycle drain until the runtime proves the child is gone,
-   * so a maintenance prepare can never fence ahead of a child that is still dying. The `cause` is
-   * the stop-family cause the door already knows (which door, and who asked); it rides every
-   * freeSlot below so the reap line can say it.
-   *
-   * An operator-accepted stop frees its slot at once: `stop` replying ✓ means `ps` no longer lists
-   * the agent. That cannot omit a still-live child from a cut, because runPreparation drains the
-   * lifecycle BEFORE it reads the roster — the exit proof below is what closes the race, not the
-   * slot lingering. A recursive reap (`requireAuthoritativeExit`) instead keeps the slot until the
-   * wait proves exit: nobody asked for those children to be gone, so they stay managed until the
-   * runtime says otherwise, and a runtime that cannot prove exit records an unverified stop. */
-  private trackStoppedHandle(a: ManagedAgent, floor: boolean, cause: FreeSlotStopCause, requireAuthoritativeExit = false): void {
-    // What a once seat's task is cancelled with if this stop ends it before the task has a terminal.
-    if (a.once) a.once.stopReason ??= onceStopReason(cause);
-    if (!a.handle.waitForExit) {
-      // Preserve ordinary external-runtime stop behavior, but retain enough evidence for a later
-      // maintenance prepare to fail if that runtime still cannot prove the surface disappeared.
-      this.unverifiedStops.push({
-        name: a.name,
-        id: a.id,
-        handle: a.handle,
-        authoritative: requireAuthoritativeExit,
-        error: requireAuthoritativeExit
-          ? `recursive reap cannot prove exit on runtime "${a.handle.kind}" (AgentHandle.waitForExit is not implemented)`
-          : undefined,
-      });
-      if (requireAuthoritativeExit) return;
-      this.freeSlot(a, floor, cause, true);
-      return;
-    }
-    if (!requireAuthoritativeExit) this.freeSlot(a, floor, cause, true);
-    this.lifecycleInFlight++;
-    void this.awaitHandleExit(a.handle)
-      .then(() => this.freeSlot(a, floor, cause, true)) // no-op once an accepted stop already freed it
-      .catch((e) => {
-        this.unverifiedStops.push({
-          name: a.name,
-          id: a.id,
-          handle: a.handle,
-          authoritative: true,
-          error: `accepted stop could not prove exit: ${rejectionText(e)}`,
-        });
-      })
-      .finally(() => this.releaseLifecycle());
-  }
+  /** {@link SeatStop.stopWindowsSeat}. */
+  protected stopWindowsSeat(...args: Parameters<SeatStop["stopWindowsSeat"]>): ReturnType<SeatStop["stopWindowsSeat"]> { return this.seatStopComponent.stopWindowsSeat(...args); }
 
-  /** The served spawn a hosted enrollment forwards. A run's spawn also names its run, so the host
-   *  bounds the helper by what the run's starter held when the run was admitted (SPEC 14.8). */
-  private servedSpawnRequest(served: string, caller: EpCaller | undefined): { served: string; runId?: string } {
-    const run = caller !== undefined ? this.runHosting?.runAdmission(caller) : undefined;
-    return { served, ...(run !== undefined ? { runId: run.runId } : {}) };
-  }
-
-  /** USER-MODE spawn provisioning (the gate-1 counterpart to the static mint block): resolve the
-   *  OWNER (ctl caller's principal, or the manifest's stamped owner — never a payload field),
-   *  pre-create the principal-keyed durables + ACL row on the ephemeral provisioner, author the
-   *  ledger grant (the upsert ROTATES the per-agent secret on every start — a non-running agent
-   *  never holds a standing mint secret), materialize the 0600 secret/sentinel files, and
-   *  PREFLIGHT the bearer chain once — the spawned agent must never be the first to discover a
-   *  dead auth plane. Every failure is returned as the refusal sentence, with the grant + files
-   *  rolled back. */
-  private async provisionUserAgent(name: string, opts: ProvisionUserAgentOpts): Promise<ProvisionedUserAgent | UserAgentRefusal> {
-    if (opts.delegatedIntent) {
-      // startAgentActive refused a delegated launch on a manager without this callback.
-      const execute = this.remoteAuthority!.executeDelegatedUserIntent!;
-      const { intentId, owner } = opts.delegatedIntent;
-      // The hosted arm with the intent's execution in place of the holder's own enrollment: the
-      // spawning owner is the intent's, so its existing owner check refuses any other.
-      return this.enrollUserAgent(name, { ...opts, specOwner: owner }, async ({ target }) => {
-        const result = await execute({ intentId, operation: "launch", target: { actor: target.actor, tokenHash: target.tokenHash } });
-        if (result.operation !== "launch" || result.intentId !== intentId)
-          throw new Error(`the host answered delegated intent ${intentId} with another execution`);
-        return result.material;
-      });
-    }
-    if (this.remoteAuthority?.enrollManagedAgent) return this.enrollUserAgent(name, opts, this.remoteAuthority.enrollManagedAgent);
-    const spawnerPr = opts.spawner ? parsePrincipalKey(opts.spawner) : null;
-    const owner = opts.specOwner ?? (spawnerPr && spawnerPr.owner.startsWith("u_") ? spawnerPr.owner : undefined);
-    if (!owner)
-      return {
-        error: `user-auth space "${this.space}": no owner for this spawn - call it from a user-mode session (\`cotal login\` then \`cotal spawn\`), or apply a manifest as a logged-in operator`,
-      };
-    let provider;
-    try {
-      provider = resolveAuthProvider();
-    } catch (e) {
-      return { error: rejectionText(e) };
-    }
-    const dir = userAuthStateDir(this.workspaceRoot, this.space);
-    // The agent's capability scope rides its ledger row (act.scope in every bearer) — same
-    // vocabulary as static capabilities; the broker maps them to the ctl tiers. `role:<r>` tokens
-    // pass through too (a persona may hold delegable roles) — the ledger's envelope walk still
-    // attenuates every one of these against the spawner chain.
-    const scope = (opts.capabilities ?? []).filter((c) => c === "spawn" || c === "run" || c === "admin" || /^role:[A-Za-z0-9_-]+$/.test(c));
-    // The manager's ONE store (injected for a hosted composition, workstation FS locally). A hosted
-    // user-mode spawn reads the callout material from it — the same store the auth-store kinds
-    // (callout/issuer/…) were migrated onto — so this is no longer a local-only path.
-    const secrets = this.secrets;
-    // LIFECYCLE-KEYED family (SPEC 13.1 name-disjointness on the FS): this incarnation's files
-    // embed its uid, so no teardown addressed to another incarnation can ever reach them.
-    const files = agentLifecycleSecretFilePaths(this.workspaceRoot, this.space, name, opts.lifecycleUid);
-    const { actorToken: tokenPath, sentinelCreds: sentinelPath, health: healthPath } = files;
-    try {
-      // The GRANT first — it is the envelope-rule enforcement point (a delegation must sit within
-      // the spawner's own grant), so a refused delegation exits here having touched nothing beyond
-      // the ledger: no durables, no broker footprint, nothing for a corrected respawn to race.
-      const grant = await provider.grantAgent({
-        store: secrets,
-        dir,
-        space: this.space,
-        owner,
-        actor: name,
-        scope,
-        allowSubscribe: opts.allowSubscribe,
-        allowPublish: opts.allowPublish ?? [],
-        role: opts.role,
-        parent: spawnerPr ? opts.spawner : undefined,
-        label: opts.label,
-        lifecycleUid: opts.lifecycleUid,
-        // This manager attests its own persisted logical instance id: the same id a static slot
-        // records as its owner. Recovery binds a managed row to a manager only through this.
-        custody: { kind: "local-manager", instanceId: this.managerInstanceId },
-      });
-      // Durables + ACL row, LIFECYCLE-keyed (SPEC 13.1) — the same onboarding as static agents minus
-      // the mint (a user agent's credential is its bearer, minted by the callout per connect from the
-      // ledger row's recorded lifecycleUid — the same value provisioned here).
-      await this.withProvisioner((prov) =>
-        provisionAgentDurables(prov, { owner, actor: name, lifecycleUid: opts.lifecycleUid }, {
-          subscribe: opts.subscribe,
-          allowSubscribe: opts.allowSubscribe,
-          role: opts.role,
-        }),
-      );
-      // The store holds the source of truth; the bearer re-exec (`--token-file`) and the launch's
-      // sentinel handoff read FILES, so materialize both at the canonical paths (under the local
-      // FS composition, a byte-identical rewrite of the keys' own locations).
-      await secrets.put(agentSecretKeyForFile(tokenPath, this.space), grant.actorToken);
-      await secrets.put(agentSecretKeyForFile(sentinelPath, this.space), grant.sentinelCreds);
-      await materializeSecretToFile(secrets, agentSecretKeyForFile(tokenPath, this.space), tokenPath);
-      await materializeSecretToFile(secrets, agentSecretKeyForFile(sentinelPath, this.space), sentinelPath);
-      rmSync(healthPath, { force: true }); // a fresh start opens a fresh health window
-      const bearerCmd = [
-        // The manager's own invocation prefix (node + loader flags + the cotal entry) — the agent
-        // process execs this argv for every bearer, so it must resolve from ANY cwd. Correct
-        // whenever the manager runs under a real `cotal` entry (supervise/up); a test constructing
-        // Manager directly never reaches this branch (user meshes boot through the CLI).
-        ...bearerEntryArgv(),
-        provider.agentBearerCommand,
-        "--dir", dir,
-        "--space", this.space,
-        "--owner", owner,
-        "--actor", name,
-        "--token-file", tokenPath,
-        "--health-file", healthPath,
-      ];
-      // One bearer run before the launch is the end-to-end auth preflight (state dir, daemon, ledger
-      // row, secret); its failure sentence is the spawn refusal.
-      await runAgentBearer(bearerCmd);
-      return { owner, lifecycleUid: opts.lifecycleUid, files, launch: { owner, actor: name, sentinelCredsPath: sentinelPath, bearerCmd } };
-    } catch (e) {
-      // Roll back everything this attempt materialized — a refused spawn must leave no standing
-      // secret, no ledger row, no durable footprint — and AWAIT the broker teardown: the caller
-      // may respawn the moment it reads the refusal, and a detached teardown would race (and
-      // delete) that fresh spawn's just-provisioned durables. deprovision shreds the secret family
-      // and revokes the grant, but only logs a failed revoke, so the revoke is attempted here first.
-      // Each failure joins the refusal, so the caller learns what this spawn left behind.
-      const failed: CleanupFailure[] = [];
-      await attemptCleanup(failed, "revoke agent grant", () => provider.revokeAgent({ dir, owner, actor: name }));
-      await attemptCleanup(failed, "deprovision", () =>
-        this.deprovision({ id: principalKey(owner, name).key, name, lifecycleUid: opts.lifecycleUid, userOwner: owner, secretPaths: files }));
-      const leftover = failed.length ? `; cleanup failed: ${describeCleanupFailures(failed)}` : "";
-      return { error: `agent auth preflight failed for "${name}": ${rejectionText(e)}${leftover}` };
-    }
-  }
-
-  /**
-   * HOSTED user-mode spawn provisioning (#1972): the participant arm of host-owned enrollment.
-   *
-   * A registered participant holds no ledger writer, no JetStream provisioner, and no signing seed,
-   * so every step the local arm above performs itself is the HOST's here. What stays local is the
-   * one thing that must: the standing `actorToken`. This method generates it, writes it at 0600
-   * BEFORE the request, and sends only its SHA-256 digest — so the plaintext never crosses the
-   * network and a host compromise cannot replay an agent's exchange secret.
-   *
-   * The HOST picks the lifecycle UID. It alone can see the retirement tombstones that make a UID
-   * permanently unusable (a retired uid is refused forever by the retirement frontier), so a
-   * participant-chosen uid could aim a fresh grant at a dead incarnation. The uid the host returns
-   * is the one the spawn records and the one the child's durables are keyed by.
-   *
-   * The bearer argv selects `--exchange-url`: the local `--dir` arm reads a state directory this
-   * machine does not have, and a signerless participant must never appear to hold one.
-   */
-  private async enrollUserAgent(
-    name: string,
-    opts: Omit<ProvisionUserAgentOpts, "delegatedIntent">,
-    enroll: NonNullable<NonNullable<ManagerOptions["remoteAuthority"]>["enrollManagedAgent"]>,
-  ): Promise<ProvisionedUserAgent | UserAgentRefusal> {
-    let provider;
-    try {
-      provider = resolveAuthProvider();
-    } catch (e) {
-      return { error: rejectionText(e) };
-    }
-    const secrets = this.secrets;
-    // The token the agent will present to `POST /exchange` for the rest of its life. Generated
-    // here, hashed here, and never sent: the request carries `tokenHash` alone.
-    const actorToken = randomBytes(32).toString("base64url");
-    const tokenHash = createHash("sha256").update(actorToken, "utf8").digest("hex");
-    // Provisional paths under the participant's OWN uid: the token has to be on disk before the
-    // request (a host that granted against a digest whose plaintext was lost would leave an agent
-    // that can never exchange), and the host's uid is not known until the request answers. The
-    // family is re-keyed to the host's uid below.
-    const staged = agentLifecycleSecretFilePaths(this.workspaceRoot, this.space, name, opts.lifecycleUid);
-    let files = staged;
-    let material: Awaited<ReturnType<typeof enroll>> | undefined;
-    try {
-      await secrets.put(agentSecretKeyForFile(staged.actorToken, this.space), actorToken);
-      await materializeSecretToFile(secrets, agentSecretKeyForFile(staged.actorToken, this.space), staged.actorToken);
-      material = await enroll({
-        target: {
-          actor: name,
-          tokenHash,
-          ...(opts.role !== undefined ? { role: opts.role } : {}),
-          label: opts.label,
-          ...(opts.capabilities !== undefined ? { capabilities: opts.capabilities } : {}),
-          ...(opts.subscribe !== undefined ? { subscribe: opts.subscribe } : {}),
-          allowSubscribe: opts.allowSubscribe,
-          ...(opts.allowPublish !== undefined ? { allowPublish: opts.allowPublish } : {}),
-        },
-        ...(opts.spawnRequest !== undefined ? { spawn: opts.spawnRequest } : {}),
-      });
-      if (material.actor !== name)
-        throw new Error(`the host enrolled actor "${material.actor}", not the requested "${name}"`);
-      const specOwner = opts.specOwner ?? (opts.spawner ? parsePrincipalKey(opts.spawner)?.owner : undefined);
-      if (specOwner !== undefined && specOwner.startsWith("u_") && material.owner !== specOwner)
-        throw new Error(`the host enrolled the agent under owner ${material.owner}, not the spawning owner ${specOwner}`);
-      assertLifecycleToken(material.lifecycleUid, "host-enrolled managed agent lifecycleUid");
-      // Re-key the family onto the HOST's uid (SPEC 13.1 name-disjointness on the FS): the child's
-      // credential paths must embed the uid its broker footprint carries, never the provisional one.
-      files = agentLifecycleSecretFilePaths(this.workspaceRoot, this.space, name, material.lifecycleUid);
-      // From here the host holds a grant at that uid.
-      opts.onEnrolled?.({ owner: material.owner, lifecycleUid: material.lifecycleUid, files });
-      if (files.actorToken !== staged.actorToken) {
-        await secrets.put(agentSecretKeyForFile(files.actorToken, this.space), actorToken);
-        await materializeSecretToFile(secrets, agentSecretKeyForFile(files.actorToken, this.space), files.actorToken);
-        await secrets.delete(agentSecretKeyForFile(staged.actorToken, this.space));
-        rmSync(staged.actorToken, { force: true });
-      }
-      await secrets.put(agentSecretKeyForFile(files.sentinelCreds, this.space), material.sentinelCreds);
-      await materializeSecretToFile(secrets, agentSecretKeyForFile(files.sentinelCreds, this.space), files.sentinelCreds);
-      rmSync(files.health, { force: true }); // a fresh start opens a fresh health window
-      const bearerCmd = [
-        ...bearerEntryArgv(),
-        provider.agentBearerCommand,
-        // The signerless arm: the pinned public exchange, never a local state dir.
-        "--exchange-url", material.agentBearerExchangeUrl,
-        "--space", this.space,
-        "--owner", material.owner,
-        "--actor", name,
-        "--token-file", files.actorToken,
-        "--health-file", files.health,
-      ];
-      await runAgentBearer(bearerCmd);
-      return {
-        owner: material.owner,
-        lifecycleUid: material.lifecycleUid,
-        files,
-        launch: { owner: material.owner, actor: name, sentinelCredsPath: files.sentinelCreds, bearerCmd },
-        enrolled: { material, actorToken },
-      };
-    } catch (e) {
-      // Shred every local secret this attempt materialized. The HOST's rows are the host's to
-      // reconcile: a participant holds no writer, so it must not pretend to roll back a grant or a
-      // durable it never authored. A retry with the same requestId re-enters the same enrollment.
-      // A failed removal joins the refusal instead of throwing, so every removal is attempted and
-      // the refusal still reaches the caller.
-      const unshredded: CleanupFailure[] = [];
-      for (const family of files.actorToken === staged.actorToken ? [staged] : [staged, files])
-        await this.shredUserSecrets(unshredded, family);
-      const leftover = unshredded.length ? `; cleanup failed: ${describeCleanupFailures(unshredded)}` : "";
-      // A host that refused the enrollment enrolled nothing, so once every staged secret is gone
-      // this attempt left nothing behind. A failure after the host answered, or a host that did not
-      // answer, may have left a grant there.
-      const refusal = material === undefined && !unshredded.length ? caughtEnvelope(e) : undefined;
-      return {
-        error: `agent auth preflight failed for "${name}": ${rejectionText(e)}${leftover}`,
-        ...(refusal?.outcome === "not-executed" ? { refused: refusal.code, ...(refusal.details ? { details: refusal.details } : {}) } : {}),
-      };
-    }
-  }
+  protected provisionUserAgent(name: string, opts: ProvisionUserAgentOpts): Promise<ProvisionedUserAgent | UserAgentRefusal> { return this.userProvision.provisionUserAgent(name, opts); }
 
   /** Shred a user agent's secret family from the store and from disk. Every removal is attempted,
    *  and each failure joins `unshredded`, so one fault cannot leave the rest of the family behind. */
-  private async shredUserSecrets(unshredded: CleanupFailure[], family: { actorToken?: string; sentinelCreds?: string; health?: string }): Promise<void> {
-    for (const path of [family.actorToken, family.sentinelCreds])
-      if (path) await attemptCleanup(unshredded, `secret ${path}`, () => this.secrets.delete(agentSecretKeyForFile(path, this.space)));
-    for (const path of [family.actorToken, family.sentinelCreds, family.health])
+  protected async shredUserSecrets(unshredded: CleanupFailure[], family: { actorToken?: string; sentinelCreds?: string; control?: string; health?: string }): Promise<void> {
+    const control = family.control ?? (family.actorToken?.endsWith(".actor-token") ? family.actorToken.replace(/\.actor-token$/, ".control") : undefined);
+    for (const path of [family.actorToken, family.sentinelCreds, control])
+      if (path) await attemptCleanup(unshredded, `secret ${path}`, () => this.config.secrets.delete(agentSecretKeyForFile(path, this.config.space)));
+    for (const path of [family.actorToken, family.sentinelCreds, control, family.health])
       if (path) await attemptCleanup(unshredded, `file ${path}`, () => rmSync(path, { force: true }));
   }
 
-  /** This manager's registry record for its space, which pins the broker and IdP a delegated seat's
-   *  handoff carries. It must pin the exchange the host enrolls against, or the child would register
-   *  a mesh whose bearers come from somewhere else. */
-  private delegatedMeshRecord(): MeshEntry & { userAuth: UserAuthInfo } {
-    const record = loadMeshes().find((m) => m.space === this.space);
-    if (!record?.userAuth)
-      throw new Error(`a delegated seat needs this manager's user-mode registry record for space "${this.space}", and there is none`);
-    if (record.userAuth.endpoints?.url !== this.remoteAuthority?.agentBearerExchangeUrl)
-      throw new Error(`the registry record for space "${this.space}" pins a different exchange than the host's agentBearerExchangeUrl`);
-    return record as MeshEntry & { userAuth: UserAuthInfo };
-  }
+  /** {@link SeatStop.logSeatReaped}. */
+  protected logSeatReaped(...args: Parameters<SeatStop["logSeatReaped"]>): ReturnType<SeatStop["logSeatReaped"]> { return this.seatStopComponent.logSeatReaped(...args); }
 
-  /** The one handoff a delegated seat receives, built from values this manager holds: the
-   *  enrollment result, the token it generated, and its own registry record. No path crosses. */
-  private composeManagedHandoff(enrolled: ManagedEnrollment, actorToken: string): ManagedLifecycleHandoff {
-    const record = this.delegatedMeshRecord();
-    if (enrolled.agentBearerExchangeUrl !== record.userAuth.endpoints?.url)
-      throw new Error(`the host enrolled "${enrolled.actor}" against a different exchange than this manager's registry record pins`);
-    const { url, issuer, audience } = record.userAuth.idp;
-    return {
-      kind: MANAGED_HANDOFF_KIND,
-      space: this.space,
-      owner: enrolled.owner,
-      actor: enrolled.actor,
-      lifecycleUid: enrolled.lifecycleUid,
-      server: record.server,
-      tlsRequired: record.tlsRequired === true,
-      authProvider: record.userAuth.provider,
-      idp: { url, issuer, audience },
-      exchangeUrl: enrolled.agentBearerExchangeUrl,
-      sentinelCreds: enrolled.sentinelCreds,
-      actorToken,
-      subscribe: enrolled.subscribe,
-      allowSubscribe: enrolled.allowSubscribe,
-      allowPublish: enrolled.allowPublish,
-      ...(record.policy ? { policy: record.policy } : {}),
-    };
-  }
+  /** {@link SeatStop.logSeatMeshTransitions}. */
+  protected logSeatMeshTransitions(...args: Parameters<SeatStop["logSeatMeshTransitions"]>): ReturnType<SeatStop["logSeatMeshTransitions"]> { return this.seatStopComponent.logSeatMeshTransitions(...args); }
 
-  /**
-   * WHY A SEAT LEFT — one line, at the one place every free path passes through.
-   *
-   * A manager that had held twelve seats could not say why any of them had died: the log carried no
-   * per-seat exit line at all, so "the supervisor reaped them" and "they died on their own" were
-   * indistinguishable after the fact and the incident was unattributable. `freeSlot` is the single
-   * chokepoint for despawn, self-stop, reap and exit, which is why the line lives here rather than
-   * being remembered at each of the six callers.
-   *
-   * THE RUNTIME'S EXIT DETAIL IS OPTIONAL AND ITS ABSENCE IS SAID OUT LOUD. `AgentHandle.exitInfo`
-   * is only implemented by backends that own the child process; the rest genuinely cannot see how
-   * it ended. Printing `code 0` for those would be a fabricated clean exit on exactly the seats
-   * whose death nobody can explain, so an absent answer prints as unavailable and names the runtime
-   * that could not provide it.
-   */
-  private logSeatReaped(a: ManagedAgent, cause: FreeSlotCause): void {
-    const causeText = typeof cause === "string" ? FREE_SLOT_CAUSE_TEXT[cause] : stopCauseText(cause);
-    let detail: string;
-    try {
-      const info = a.handle.exitInfo?.();
-      detail = info === undefined
-        ? `exit detail unavailable from runtime "${a.handle.kind}"`
-        : `exit code ${info.code ?? "unknown"}${info.signal === undefined ? "" : `, signal ${info.signal}`}${info.diagnostic ? `; diagnostic: ${info.diagnostic}` : ""}`;
-    } catch (e) {
-      // A runtime that throws while being asked has told us something real; it must not take the
-      // log line (or the free path it sits on) down with it.
-      detail = `exit detail unreadable from runtime "${a.handle.kind}": ${rejectionText(e)}`;
-    }
-    console.error(
-      `seat reaped: ${a.name} (${a.id}, uid ${a.lifecycleUid}${a.handle.pid !== undefined ? `, pid ${a.handle.pid}` : ""}) - ${causeText}; ${detail}`,
-    );
-  }
+  protected freeSlot(a: ManagedAgent, floor: boolean, cause: FreeSlotCause, acceptedBeforeFence = false): void { this.namesCapacity.freeSlot(a, floor, cause, acceptedBeforeFence); }
 
-  /**
-   * A SEAT THAT LEAVES THE MESH WHILE ITS SLOT IS HELD GETS A LINE, AND SO DOES ITS RETURN.
-   *
-   * Seats once read `running · mesh offline` for many hours with no manager log line, so a watchdog
-   * keyed on process liveness saw nothing wrong and nobody could say when each seat dropped (#1208).
-   * The line follows the same state `ps` reads, checked on every roster change and view transition,
-   * because not every offline record arrives as a presence event: after a reconnect the fresh snapshot
-   * records an already-offline seat quietly. Only a current view is a verdict, so a stale or
-   * unpopulated one logs nothing. The match is {@link isOwnPresence}. A seat being stopped is left to
-   * the reap line. The heartbeat is the seat's own record and nothing validated it, so an unreadable
-   * one prints as unknown instead of throwing inside the watch.
-   */
-  private logSeatMeshTransitions(): void {
-    if (typeof this.ep.presenceView === "function" && this.ep.presenceView().state !== "current") return;
-    const roster = new Map(this.ep.getRoster().map((p) => [p.card.id, p]));
-    for (const a of this.agents.values()) {
-      const seen = roster.get(this.managedPrincipal(a));
-      if (a.terminalizing || !this.isOwnPresence(a, seen)) continue;
-      if (seen.status !== "offline") a.joinIssue = undefined;
-      const who = `${a.name} (${a.id}, uid ${a.lifecycleUid}${a.handle.pid !== undefined ? `, pid ${a.handle.pid}` : ""})`;
-      if (seen.status === "offline" && !a.offMesh) {
-        a.offMesh = true;
-        const ts = seen.ts;
-        const last = typeof ts === "number" && !Number.isNaN(new Date(ts).getTime()) ? new Date(ts).toISOString() : "unknown";
-        console.error(`seat offline on the mesh: ${who} - last heartbeat ${last}; process ${a.handle.status()}`);
-      } else if (seen.status !== "offline" && a.offMesh) {
-        a.offMesh = false;
-        console.error(`seat back on the mesh: ${who}`);
-      }
-    }
-  }
+  /** {@link SeatStop.dropInlineSnapshot}. */
+  protected dropInlineSnapshot(...args: Parameters<SeatStop["dropInlineSnapshot"]>): ReturnType<SeatStop["dropInlineSnapshot"]> { return this.seatStopComponent.dropInlineSnapshot(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Whether a roster record is this seat's own: the readiness fence's exact principal and
    *  incarnation, so a same-named foreign peer or an older incarnation never speaks for it (#1208). */
   private isOwnPresence(a: ManagedAgent, p: Presence | undefined): p is Presence {
@@ -5721,11 +4301,14 @@ export class Manager {
     this.deprovisioningFlight.set(key, flight);
     return flight;
   }
+=======
+  protected deprovision(a: TeardownTarget): Promise<void> { return this.retirement.deprovision(a); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** Run one retirement in a {@link RETIREMENT_CONCURRENCY} slot, oldest first: a seat's deprovision, a
    *  chat session's terminal and a static reconcile's terminal all take one. No retirement awaits
    *  another, so the bounded pool cannot deadlock. */
-  private async withRetirementSlot<T>(run: () => Promise<T>): Promise<T> {
+  protected async withRetirementSlot<T>(run: () => Promise<T>): Promise<T> {
     if (this.retirementsRunning < RETIREMENT_CONCURRENCY) this.retirementsRunning++;
     else await new Promise<void>((resolve) => this.retirementQueue.push(resolve));
     try {
@@ -5737,7 +4320,10 @@ export class Manager {
       else this.retirementsRunning--;
     }
   }
+  protected confirmRetirement(a: { id: string; name: string; lifecycleUid: string }): void { this.retirement.confirmRetirement(a); }
+  protected deprovisionBroker(a: { id: string; name: string; lifecycleUid: string; launch?: { allowSubscribe: readonly string[] } }): Promise<DeprovisionResourceAccounting> { return this.retirement.deprovisionBroker(a); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** The actual footprint teardown (wrapped by {@link deprovision}'s single-flight). */
   private async driveDeprovision(a: TeardownTarget): Promise<void> {
     if (this.remoteAuthority) {
@@ -5866,457 +4452,52 @@ export class Manager {
     // their operator copy — legible, retryable, never a silent half-state.
     await this.requestRetirement(a);
   }
+=======
+  /** {@link SeatStop.fenceRetiringAcl}. */
+  protected fenceRetiringAcl(...args: Parameters<SeatStop["fenceRetiringAcl"]>): ReturnType<SeatStop["fenceRetiringAcl"]> { return this.seatStopComponent.fenceRetiringAcl(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  /** Request the auth-side retirement of a departed agent's lifecycle: an ephemeral
-   *  `retirement-requester` credential (request + reply only), the generic `retireLifecycle` op,
-   *  a STABLE opId (derived from the lifecycleUid, so every retry re-drives the SAME operation),
-   *  and the four-outcome handling in operator vocabulary. */
-  private async requestRetirement(a: { id: string; name: string; lifecycleUid: string }): Promise<void> {
-    if (!this.userMode) return; // NEW-1: lifecycle retirement is a user-mesh concept; a static mint has no head to retire
-    // SINGLE-FLIGHT per (name, lifecycleUid) (audit #1): the detached deprovision call and every
-    // same-name-spawn nudge for THIS lifecycle share ONE in-flight retirement, so concurrent triggers
-    // never stack independent rail requests that dual-enter runAgentRetirementBarrier. Keyed by
-    // (name, uid), NOT name alone: driveRetirement clears the hold on rail ok but then yields at
-    // `nc.close()` with the flight still stored, so the alias can free and a SUCCESSOR (new uid) spawn.
-    // A name-only key would let that successor's own teardown JOIN the predecessor's still-pending
-    // flight and never send its OWN retirement — leaving the successor's lifecycle unretired. The uid in
-    // the key gives the successor a disjoint flight (mirrors {@link deprovisioningFlight}). A fresh
-    // trigger after settle re-drives (a still-present hold => retirement not yet confirmed).
-    const key = JSON.stringify([a.name, a.lifecycleUid]);
-    const inflight = this.retiringFlight.get(key);
-    if (inflight) return inflight;
-    const flight = this.driveRetirement(a).finally(() => {
-      if (this.retiringFlight.get(key) === flight) this.retiringFlight.delete(key);
-    });
-    this.retiringFlight.set(key, flight);
-    return flight;
-  }
+  /** {@link SeatStop.lifecycleMembershipInventory}. */
+  protected lifecycleMembershipInventory(...args: Parameters<SeatStop["lifecycleMembershipInventory"]>): ReturnType<SeatStop["lifecycleMembershipInventory"]> { return this.seatStopComponent.lifecycleMembershipInventory(...args); }
 
-  /** The rail round-trip for one retirement (wrapped by {@link requestRetirement}'s single-flight). */
-  private async driveRetirement(a: { id: string; name: string; lifecycleUid: string }): Promise<void> {
-    if (!this.auth && !this.remoteAuthority) return;
-    const held = this.retiring.get(a.name);
-    const target = parsePrincipalKey(a.id);
-    if (!target) {
-      if (held) held.lastError = "the target principal could not be derived; the retirement was not requested";
-      return;
-    }
-    // The SERVE identity, not the endpoint identity, is who this request speaks as (#549). The field
-    // is declared `!:`, which asserts to the type system what the ordering happens to provide, so it
-    // is read here as what it actually is. On today's ordering this guard cannot fire: `start()`
-    // assigns the identity before it connects anything, and a retirement needs an agent that only a
-    // started manager can hold. It is kept as a fail-closed assertion rather than a live face,
-    // because the alternative is carrying `undefined` into the caller triple and surfacing the
-    // result as "the rail could not be reached", which would name the wrong cause.
-    const serveIdentity = this.managerServeIdentity as Identity | undefined;
-    if (!serveIdentity?.id) {
-      if (held) held.lastError = `the retirement was NOT requested: this manager has no serve identity yet, so it cannot speak as the registered serving instance. The despawn stopped "${a.name}" and the name stays held. NEXT: let the manager finish registering, then re-attempt the same-name spawn to re-drive the teardown.`;
-      return;
-    }
-    const reportFailure = (why: string, unconfirmed = false): void => {
-      // An orphan rollback owns no name hold. Re-read after the rail awaits so a successor's
-      // hold never receives the predecessor's error or supplies its despawn/retry claims.
-      const current = this.retiring.get(a.name);
-      const held = current?.target.lifecycleUid === a.lifecycleUid ? current : undefined;
-      const copy = !unconfirmed ? why : held
-        ? `the despawn stopped "${a.name}", but the retirement's completion could NOT be confirmed (${why}). The name stays held - not failed, not done - and a same-name spawn re-drives the same teardown; the auth service also finishes any started retirement on its next boot. NEXT: if the auth rail stays unreachable, recover the stack (\`cotal supervise\`), then re-attempt the same-name spawn.`
-        : `the retirement's completion could NOT be confirmed (${why}). No hold reserves the name for this lifecycle.`;
-      if (held) held.lastError = copy;
-      const prefix = held ? `despawn ${a.name}` : `retire ${a.name}: lifecycle ${a.lifecycleUid}`;
-      console.error(`${prefix}: ${copy}`);
-    };
-    try {
-      // The caller triple and the TARGET are both grant-pinned now (#350): the `handle` target
-      // rides the subject, so this ephemeral credential can ask to retire exactly this
-      // incarnation and nothing else.
-      //
-      // THE TRIPLE IS THE SERVE PRINCIPAL, and it has to be (#549). The auth rail authorizes this
-      // request by comparing the caller's `<owner>.<actor>` against the serve issuance gate's bound
-      // principal, and that gate is opened with `principalKey(DEV_OWNER, serveIdentity.id)` (see the
-      // registration block). Deriving the caller from `ep.ref().id` instead put the manager's
-      // ENDPOINT identity nkey on the wire, which is a different, equally real identity of the same
-      // manager, so the comparison was unsatisfiable and EVERY user-mesh retirement was refused as a
-      // full no-op. Measured before the fix: 8 refusals in one suite run across 5 agents, with the
-      // epoch and the instance id both matching and only the principal disagreeing.
-      //
-      // Both halves come from the gate's own sources rather than from `ep.ref()`: `DEV_OWNER` is
-      // hard-coded at the gate site, so taking the owner from `ep.ref().id` would re-open the same
-      // mismatch in the owner half the moment a manager ran under a user-shaped identity. This is
-      // also the more honest attribution: the authority being exercised is "I am the registered
-      // serving instance", which is exactly what the gate records.
-      const caller = this.remoteAuthority
-        ? { owner: this.remoteAuthority.owner, actor: this.remoteAuthority.actors.serve, uid: this.managerLifecycleUid }
-        : { owner: DEV_OWNER, actor: serveIdentity.id, uid: this.managerLifecycleUid };
-      const requestIdentity = newIdentity();
-      const retirementTarget = { owner: target.owner, actor: target.actor, lifecycleUid: a.lifecycleUid };
-      const opId = managedRetirementOpId(a.lifecycleUid);
-      const serveEpoch = this.serviceServe?.grant.epoch ?? 0;
-      const creds = this.remoteAuthority
-        ? await this.remoteAuthority.mintRetirementRequester({ identity: requestIdentity, target: retirementTarget, opId, serveEpoch })
-        : await mintCreds(this.auth!, requestIdentity, "retirement-requester", {
-            retirementRequester: { ...caller, target: retirementTarget },
-          });
-      // The requester grant subscribes `_INBOX_<id>.>` only (provision.ts): the endpoint path's
-      // JetStream API requests (the contract-store read inside resolveService) must reply under it, not under the client default `_INBOX.`.
-      const nc = await this.dial({ authenticator: credsAuthenticator(new TextEncoder().encode(creds)), inboxPrefix: `_INBOX_${requestIdentity.id}`, maxReconnectAttempts: 0 });
-      try {
-        // The service resolves FRESH on every attempt (never cached on `this`): a plane restart
-        // mid-despawn then lands on the new epoch through an ordinary resolve, rather than a
-        // caller pinned to a now-superseded incarnation.
-        const service = await resolveService(nc, this.space, AUTH_ENDPOINT, caller, { deadlineMs: 10_000, commands: [EP_CMD_RETIRE_LIFECYCLE] });
-        // The TARGET rides the invoke's own target (authz mode `exact`, arity 3) — broker-enforced,
-        // and pinned by the grant minted above, so it is not a body claim the caller can vary.
-        const attributed = await invokeCommand(nc, this.space, service, EP_CMD_RETIRE_LIFECYCLE, {
-          opId,
-          serveEndpoint: MANAGER_ENDPOINT, serveInstanceId: this.managerInstanceId, serveEpoch,
-        }, {
-          target: { mode: "exact", owner: target.owner, actor: target.actor, lifecycleUid: a.lifecycleUid },
-          deadlineMs: 20_000,
-        });
-        const r = attributed.reply;
-        if (r.ok) {
-          this.confirmRetirement(a);
-        } else if (r.error?.code === "expired") {
-          // A stale-epoch refusal cannot confirm retirement. The retry copy follows the
-          // current lifecycle's hold, which an orphan rollback does not create.
-          reportFailure(r.error.message, true);
-        } else {
-          // The rail's refusal is already the operator copy (lease-loss/stale/foreign-op faces,
-          // full-no-op statements included) - surface it INTACT, never flattened.
-          const message = r.error?.message ?? "the auth service refused the retirement without a reason";
-          reportFailure(message);
-        }
-      } finally {
-        await nc.close().catch(() => {});
-      }
-    } catch (e) {
-      reportFailure(rejectionText(e), true);
-    }
-  }
+  /** {@link SeatStop.reapChildrenOf}. */
+  protected reapChildrenOf(...args: Parameters<SeatStop["reapChildrenOf"]>): ReturnType<SeatStop["reapChildrenOf"]> { return this.seatStopComponent.reapChildrenOf(...args); }
 
-  /** Apply one terminal retirement answer. The predecessor coordinate is recorded only when the
-   *  answer clears this exact lifecycle's hold, never for an ABA-late answer or an incomplete hosted
-   *  teardown whose standing authority still lives. */
-  private confirmRetirement(a: { id: string; name: string; lifecycleUid: string }): void {
-    // CAS the hold clear (audit #1 ABA): free the alias ONLY if the current hold is still THIS
-    // lifecycle's. A late reply for a retired predecessor must never clear a successor's newer hold.
-    const cur = this.retiring.get(a.name);
-    // The record names this incarnation only, so a confirmed retirement removes it and a successor's
-    // record stays. A mint authority that is still live keeps the record: the seat is gone, and the
-    // next manager has to be able to re-drive the revoke.
-    if (!(cur?.target.lifecycleUid === a.lifecycleUid && cur.standingAuthorityLive)) this.dropSeatRecord(a);
-    if (cur && cur.target.lifecycleUid === a.lifecycleUid) {
-      if (cur.standingAuthorityLive) {
-        // INT-2: the auth-plane lifecycle retired, but the manager-side STANDING mint authority is
-        // not yet revoked. A copied token could still mint, so neither free the alias nor classify
-        // its presence as a completed predecessor.
-        console.error(`despawn ${a.name}: the auth-plane lifecycle retired, but the standing mint authority is not yet revoked; the name stays held. ${cur.lastError ?? ""}`);
-      } else {
-        this.confirmedRetiredPredecessors.set(a.name, { principal: a.id, lifecycleUid: a.lifecycleUid });
-        this.retiring.delete(a.name);
-        console.error(`despawn ${a.name}: the agent's retirement completed; the name is free for reuse`);
-      }
-    } else if (cur) {
-      console.error(`despawn ${a.name}: retirement confirmed for a prior lifecycle of "${a.name}"; the current hold is left intact`);
-    } else {
-      // No hold stands, as after an orphaned spawn's rollback: that lifecycle was never despawned and
-      // has no successor, so this line names neither.
-      console.error(`retire ${a.name}: lifecycle ${a.lifecycleUid} retired; the name had no hold to clear`);
-    }
-  }
-
-  /** The teardown's ASYNC BROKER PHASE: mint the ephemeral target-pinned deprovisioner cred and
-   *  delete the agent's broker footprint (dm_/dlv_ durables + read-ACL row). Split from
-   *  {@link deprovision} because it runs LAST in the ordered teardown chain — after the creds/secret
-   *  shred and the awaited ledger revoke, which precede it in that same single-flighted chain (the
-   *  revoke is awaited and can be deliberately slow, so it is not merely a synchronous prefix). The name
-   *  is NOT freed while any teardown phase is still in flight — the hold clears only after the
-   *  standing-authority revoke AND the lifecycle retirement both confirm (see {@link driveRetirement}) —
-   *  but the deletes here are still lifecycle-uid-pinned so even a replayed/stale teardown can never
-   *  reach a same-name successor's footprint (its names embed a different uid). Each call reports its
-   *  own accounting: the return value, or the {@link DeprovisionError} it throws once the deletes ran. */
-  private async deprovisionBroker(a: { id: string; name: string; lifecycleUid: string; launch?: { allowSubscribe: readonly string[] } }): Promise<DeprovisionResourceAccounting> {
-    // LIFECYCLE-PINNED (SPEC 13.1): both the credential's exact-name grants and the delete names
-    // carry a.lifecycleUid, so a stale/replayed teardown for this retired incarnation is broker-denied
-    // against a same-name successor's footprint (its names embed a different uid).
-    // Durable membership rows are lifecycle-keyed per concrete channel. Start with the launch's
-    // concrete read channels, then include wildcard-covered and unnamed channels from the inventory.
-    const memberChannels = new Set((a.launch?.allowSubscribe ?? []).filter(isConcreteChannel));
-    // Fence the lifecycle before its inventory is read: its read-ACL row narrowed to no reads, which
-    // every durable join re-reads around the row it writes, so a join the inventory does not see
-    // removes its own row. A fence that cannot be written makes the inventory incomplete.
-    const unfenced = await this.fenceRetiringAcl(a);
-    // Complete the set from the delivery daemon's lifecycle-exact inventory, which covers rows on
-    // wildcard-granted channels and teardowns that carry no launch spec. An inventory that cannot be
-    // read leaves those rows RETAINED and says so; it never widens the delete beyond exact keys.
-    const listed = await this.lifecycleMembershipInventory(a);
-    const inventory = unfenced === undefined ? listed : { ...listed, complete: false, reason: `the ACL fence was not written (${unfenced})${listed.complete ? "" : `; ${listed.reason}`}` };
-    for (const ch of inventory.channels) memberChannels.add(ch);
-    if (!inventory.complete)
-      console.error(`deprovision ${a.name} (${a.id}): membership inventory incomplete (${inventory.reason}); rows on channels outside its launch policy stay RETAINED for uid ${a.lifecycleUid}`);
-    const creds = await mintCreds(this.auth!, newIdentity(), "deprovisioner", {
-      deprovisionTarget: { principal: a.id, lifecycleUid: a.lifecycleUid, memberChannels: [...memberChannels] },
-    });
-    // Bound the detached broker teardown so a wedged broker can't leave the deprovision promise pending
-    // forever with no log — the timeout rejects into freeSlot's fail-loud `.catch` (paired with the
-    // helper's own fail-fast connect). The durables/ACL row still fall to space teardown as a backstop.
-    const accounting = await withTimeout(
-      deprovisionAgent({
-        servers: this.servers ?? DEFAULT_SERVER,
-        space: this.space,
-        targetId: a.id,
-        lifecycleUid: a.lifecycleUid,
-        memberChannels: [...memberChannels],
-        creds,
-      }),
-      DEPROVISION_TIMEOUT_MS,
-      `deprovision ${a.name} (${a.id}): broker teardown timed out`,
-    );
-    if (!inventory.complete)
-      throw new DeprovisionError(`membership inventory incomplete (${inventory.reason}); rows on channels outside its launch policy stay RETAINED for uid ${a.lifecycleUid}`, accounting);
-    return accounting;
-  }
-
-  /** Narrow the retiring lifecycle's read-ACL row to no reads ({@link fenceLifecycleAcl}) through a
-   *  `deprovisioner` credential pinned to it. Returns undefined once fenced, or the reason it was not. */
-  private async fenceRetiringAcl(a: { id: string; lifecycleUid: string }): Promise<string | undefined> {
-    try {
-      const creds = await mintCreds(this.auth!, newIdentity(), "deprovisioner", { deprovisionTarget: { principal: a.id, lifecycleUid: a.lifecycleUid, memberChannels: [] } });
-      await withTimeout(
-        fenceLifecycleAcl({ servers: this.servers ?? DEFAULT_SERVER, space: this.space, targetId: a.id, lifecycleUid: a.lifecycleUid, creds }),
-        DEPROVISION_TIMEOUT_MS,
-        `fence ${a.id}: the ACL fence timed out`,
-      );
-      return undefined;
-    } catch (e) {
-      return rejectionText(e);
-    }
-  }
-
-  /** The retiring lifecycle's durable membership channels, read from the delivery daemon's
-   *  `lifecycleMemberships` admin verb (read-only, lifecycle-exact). Incomplete on any refusal. */
-  private async lifecycleMembershipInventory(a: { id: string; lifecycleUid: string }): Promise<{ complete: boolean; channels: string[]; reason?: string }> {
-    const t = deprovisionTargetPrincipal({ principal: a.id, lifecycleUid: a.lifecycleUid });
-    try {
-      const r = await this.ep.requestDeliveryAdmin("lifecycleMemberships", { principal: principalKey(t.owner, t.actor).key, lifecycleUid: t.lifecycleUid }, 5_000);
-      const data = r.data as { complete?: unknown; channels?: unknown } | undefined;
-      if (!r.ok || data?.complete !== true || !Array.isArray(data.channels) || !data.channels.every((c) => typeof c === "string" && (isConcreteChannel(c) || isChannelFamily(c))))
-        return { complete: false, channels: [], reason: r.ok ? "malformed inventory reply" : (r.error ?? "refused") };
-      return { complete: true, channels: data.channels as string[] };
-    } catch (e) {
-      return { complete: false, channels: [], reason: rejectionText(e) };
-    }
-  }
-
-  /** Reap a parent's children on its exit (P4b). Every descendant remains managed until the runtime's
-   * authoritative wait proves exit; the wait participates in the lifecycle drain, so preservation can
-   * never omit a child that may still be alive. Recursive descendants are scheduled before their parent
-   * slot can disappear. */
-  private reapChildrenOf(parentId: string): void {
-    for (const child of [...this.agents.values()]) {
-      if (child.spawner !== parentId) continue;
-      this.reapChildrenOf(this.managedPrincipal(child));
-      this.stopHandle(child, false);
-      this.trackStoppedHandle(child, true, { kind: "stopped-reap", parent: parentId }, true);
-    }
-  }
-
-  private readSessionStatePath(path: string):
-    | { sessionId: string; status: "running" | "quit" }
+  protected readManagedSessionState(a: ManagedAgent): | { sessionId: string; status: "running" | "quit" }
     | { connector: string; status: "prompt"; prompt: string; cwd: string } {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      throw new Error(`cannot read connector session state ${path}: ${rejectionText(error)}`);
-    }
-    const state = parsed as { version?: unknown; sessionId?: unknown; status?: unknown; connector?: unknown; prompt?: unknown; cwd?: unknown };
-    if (state.version === 1 && typeof state.sessionId === "string" && state.sessionId.trim() && state.sessionId.length <= 4096 &&
-        (state.status === "running" || state.status === "quit"))
-      return { sessionId: state.sessionId, status: state.status };
-    if (state.version === 2 && state.status === "prompt" && typeof state.connector === "string" && /^[a-z0-9-]{1,64}$/.test(state.connector) &&
-        typeof state.prompt === "string" && state.prompt.trim() && state.prompt.length <= 1024 &&
-        typeof state.cwd === "string" && state.cwd.trim() && state.cwd.length <= 4096)
-      return { connector: state.connector, status: "prompt", prompt: state.prompt, cwd: state.cwd };
-    throw new Error(`connector session state ${path} is malformed`);
+    return this.sessionRecovery.readManagedSessionState(a);
   }
 
-  private readManagedSessionState(a: ManagedAgent):
-    | { sessionId: string; status: "running" | "quit" }
-    | { connector: string; status: "prompt"; prompt: string; cwd: string } {
-    const path = a.restart?.sessionStatePath;
-    if (!path) throw new Error("connector supplied no session state path");
-    return this.readSessionStatePath(path);
+  protected retainedSessionId(...args: Parameters<SessionRecovery["retainedSessionId"]>): ReturnType<SessionRecovery["retainedSessionId"]> { return this.sessionRecovery.retainedSessionId(...args); }
+
+  protected forkProvenance(a: ManagedAgent): ForkProvenance | undefined {
+    return this.sessionRecovery.forkProvenance(a);
   }
 
-  /** Upgrade bridge: inventories written before sessionId existed can still resume exactly after
-   *  the old Pi seat has loaded the new extension once and written its lifecycle-keyed state file. */
-  private retainedSessionId(entry: ManagerResumeAgent, connector: Connector): string | undefined {
-    if (entry.launch.sessionId) return entry.launch.sessionId;
-    if (!connector.supportsSessionContinuation) return undefined;
-    const path = join(this.workspaceRoot, ".cotal", "pi-sessions", `${entry.name}-${entry.identity.lifecycleUid}.json`);
-    try {
-      const state = this.readSessionStatePath(path);
-      if (state.status === "prompt")
-        throw new Error(`${state.connector} is waiting at prompt ${JSON.stringify(state.prompt)} for directory ${JSON.stringify(state.cwd)}`);
-      return state.sessionId;
-    } catch (error) {
-      throw new Error(
-        `retained ${connector.name} agent ${entry.name} has no sessionId in its older inventory and no usable upgrade state at ${path} ` +
-          `(${rejectionText(error)}). Reload the live Pi seat before the preservation cut; refusing to resume fresh and lose its context.`,
-      );
-    }
+  protected readManagedSession(a: ManagedAgent): string {
+    return this.sessionRecovery.readManagedSession(a);
   }
 
-  /** A resumed seat's fork provenance (#1500). The seat forks after it launches, so this reads the
-   *  record its connector named once the seat has written it, and keeps it on the launch so the
-   *  resume document carries it across a manager restart. Until the seat has written it, or when the
-   *  record cannot be read or does not name this seat's source, it is absent: `ps` then shows the
-   *  source id alone rather than failing the listing for every other seat. */
-  private forkProvenance(a: ManagedAgent): ForkProvenance | undefined {
-    // A carried seat's provenance is set only by refuseCarriedFork, once its record names the claim.
-    if (a.launch.resumed || a.launch.carried) return a.launch.resumed;
-    a.launch.resumed = this.readForkRecord(a);
-    return a.launch.resumed;
+  protected recordContinuity(a: ManagedAgent, sessionId: string): void {
+    return this.sessionRecovery.recordContinuity(a, sessionId);
   }
 
-  private readForkRecord(a: ManagedAgent): ForkProvenance | undefined {
-    if (!a.launch.resumeRecordPath || !a.launch.forkSource) return undefined;
-    let record: unknown;
-    try {
-      record = JSON.parse(readFileSync(a.launch.resumeRecordPath, "utf8"));
-    } catch {
-      return undefined;
-    }
-    const r = (typeof record === "object" && record !== null ? record : {}) as Record<string, unknown>;
-    if (r.source !== a.launch.forkSource || typeof r.transcriptSha256 !== "string" || !/^[a-f0-9]{64}$/.test(r.transcriptSha256) ||
-        !(r.title === undefined || r.title === null || (typeof r.title === "string" && r.title.length <= 1024)))
-      return undefined;
-    return { source: r.source, ...(typeof r.title === "string" && r.title ? { title: r.title } : {}), transcriptSha256: r.transcriptSha256 };
+  protected recordContinuityAtStop(a: ManagedAgent, boundary: string): void {
+    return this.sessionRecovery.recordContinuityAtStop(a, boundary);
   }
 
-  /** Design section 9: a carried seat must fork the bytes the operator carried. Wait for its fork
-   *  record and hold it to the claim; on a match it becomes the seat's provenance, otherwise the
-   *  refusal is returned. A seat that writes no record cannot be shown to have forked the claim. */
-  private async refuseCarriedFork(a: ManagedAgent, timeoutMs: number): Promise<string | undefined> {
-    const claim = a.launch.carried!;
-    const deadline = Date.now() + timeoutMs;
-    let record: ForkProvenance | undefined;
-    while (!(record = this.readForkRecord(a))) {
-      if (a.terminalizing || a.handle.status() === "exited") return `${a.name} stopped before it wrote a fork record`;
-      if (Date.now() >= deadline) return `${a.name} wrote no fork record within ${timeoutMs} ms, so it cannot be shown to have forked the carried transcript`;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    if (record.transcriptSha256 !== claim.transcriptSha256)
-      return `${a.name} forked a transcript with sha256:${record.transcriptSha256}, not the carried sha256:${claim.transcriptSha256}`;
-    a.launch.resumed = { ...record, host: claim.host, transferredAt: claim.transferredAt };
-    return undefined;
-  }
-
-  /** A carried seat whose launch was uncertain is held to the claim once it joins, as a started one
-   *  is; the wait ends when the seat stops or exits, which its exit watcher reaps. */
-  private async refuseLateCarriedFork(a: ManagedAgent, timeoutMs: number): Promise<void> {
-    for (;;) {
-      const late = await this.awaitReadiness(a, timeoutMs, { reapOnExit: false });
-      if (late.ok) break;
-      if (!late.uncertain || a.terminalizing) return;
-    }
-    const refused = await this.refuseCarriedFork(a, timeoutMs);
-    if (refused === undefined || a.terminalizing || a.handle.status() === "exited") return;
-    console.error(`! ${refused}; stopping it`);
-    this.stopHandle(a, false);
-    this.freeSlot(a, true, "carried-fork-refused");
-  }
-
-  private readManagedSession(a: ManagedAgent): string {
-    const state = this.readManagedSessionState(a);
-    if (state.status === "prompt")
-      throw new Error(`${state.connector} is waiting at prompt ${JSON.stringify(state.prompt)} for directory ${JSON.stringify(state.cwd)}`);
-    return state.sessionId;
-  }
-
-  /** Re-record an exact seat's assignment at a proven session, so crash recovery, a preserved resume
-   *  and the next manifest launch never pick different sessions. */
-  private recordContinuity(a: ManagedAgent, sessionId: string): void {
-    if (a.continuity) writeContinuityAssignment(this.workspaceRoot, { ...a.continuity, sessionId });
-  }
-
-  /** At a stop boundary the connector's session record is the last proof of the session an exact
-   *  seat ran, including one it switched to itself. A failed write is logged; the stop goes on. */
-  private recordContinuityAtStop(a: ManagedAgent, boundary: string): void {
-    if (!a.continuity || !a.restart?.armed) return;
-    try {
-      this.recordContinuity(a, this.readManagedSession(a));
-    } catch (error) {
-      console.error(`! ${a.name}: continuity: exact assignment not updated at ${boundary}: ${rejectionText(error)}`);
-    }
-  }
-
-  private async awaitManagedSessionState(a: ManagedAgent): Promise<{ sessionId: string; status: "running" | "quit" }> {
-    const deadline = Date.now() + 15_000;
-    let last = "session state not written yet";
-    let prompt: { connector: string; prompt: string; cwd: string } | undefined;
-    const promptFailure = (): string | undefined => prompt
-      ? `${prompt.connector} is waiting at prompt ${JSON.stringify(prompt.prompt)} for directory ${JSON.stringify(prompt.cwd)}`
-      : undefined;
-    while (Date.now() < deadline) {
-      try {
-        const state = this.readManagedSessionState(a);
-        if (state.status === "prompt") prompt = state;
-        else return state;
-      } catch (error) {
-        last = rejectionText(error);
-      }
-      if (a.handle.status() === "exited") throw new Error(promptFailure() ?? "process exited before writing session state");
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error(promptFailure() ?? `connector did not write session state (${last})`);
-  }
-
-  /** Bind a continuation-capable connector only after its process is ready. The file proves the
-   *  latest in-process session (including Pi /resume); the authenticated socket proves this process
-   *  owns that session now. Presence may lead session_start by milliseconds, so both proofs are
-   *  awaited within a bounded readiness window rather than read once. */
-  private async armSessionRecovery(a: ManagedAgent): Promise<void> {
-    if (!a.restart || !a.control) return;
-    const state = await this.awaitManagedSessionState(a);
-    if (state.status !== "running") throw new Error("connector reported a deliberate quit before readiness completed");
-    await this.awaitRecoveredSession(a, state.sessionId);
-    a.restart.armed = true;
-  }
-
-  private async awaitRecoveredSession(
-    a: ManagedAgent,
-    expected: string,
-    handle: AgentHandle = a.handle,
-    control: { path: string; token: string } | undefined = a.control,
-  ): Promise<void> {
-    const deadline = Date.now() + 15_000;
-    let last = "control endpoint not ready";
-    while (Date.now() < deadline) {
-      if (handle.status() === "exited") throw new Error("replacement process exited before reporting its session");
-      if (control) {
-        try {
-          const reported = await controlSession(control);
-          if (reported !== expected) throw new Error(`replacement reported session ${reported}, expected ${expected}`);
-          return;
-        } catch (error) {
-          last = rejectionText(error);
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    throw new Error(`replacement did not prove session ${expected} (${last})`);
+  protected armSessionRecovery(a: ManagedAgent, deadline?: number): Promise<void> {
+    return this.sessionRecovery.armSessionRecovery(a, deadline);
   }
 
   /** Why an inline seat's snapshot no longer matches its launch, or `undefined` when it does or the
    *  seat is not inline. The recorded path and the relaunch's path must both be this lifecycle's
    *  snapshot path, as the resume cut requires, and the file there must still be a private regular
    *  file with the recorded digest. */
-  private inlineSnapshotChange(a: ManagedAgent): string | undefined {
+  protected inlineSnapshotChange(a: ManagedAgent): string | undefined {
     const source = a.launch.source;
     if (source.kind !== "inline") return undefined;
-    const path = resolve(inlineSnapshotPath(this.workspaceRoot, a.lifecycleUid));
+    const path = resolve(inlineSnapshotPath(this.config.workspaceRoot, a.lifecycleUid));
     if (resolve(source.configPath) !== path)
       return `its recorded inline persona snapshot ${source.configPath} is not this lifecycle's snapshot path`;
     if (a.restart !== undefined && resolve(a.restart.opts.configPath ?? "") !== path)
@@ -6332,6 +4513,7 @@ export class Manager {
     return undefined;
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Restart one managed process in place. Identity, lifecycle, credentials, durables, children,
    *  and the manager row remain owned; only the process handle/control endpoint change. Budget
    *  comes from `restart.policy` when spawn carried `supervise`; otherwise the Pi session-recovery
@@ -6591,12 +4773,21 @@ export class Manager {
       this.userMode ? { actorBound: true } : undefined);
     return name;
   }
+=======
+  protected recoverManagedSession(a: ManagedAgent): void {
+    return this.sessionRecovery.recoverManagedSession(a);
+  }
+
+  /** {@link SeatStop.onAgentExit}. */
+  protected onAgentExit(...args: Parameters<SeatStop["onAgentExit"]>): ReturnType<SeatStop["onAgentExit"]> { return this.seatStopComponent.onAgentExit(...args); }
+  protected nameError(name: string): string | undefined { return this.namesCapacity.nameError(name); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** Spawn a teammate by persona ref (`name` loads `.cotal/agents/<name>.md`; the peer presents
    *  under that file's own `name:`), as if a peer asked via the control plane. Used to pre-spawn the
    *  demo's experts at startup so the manager owns them. */
   async startByName(name: string): Promise<ControlReply> {
-    return this.startAgent({ name });
+    return this.seatLaunch.startByName(name);
   }
 
   /** Resolve once `name` shows up on the mesh roster (presence registered), or after `timeoutMs`.
@@ -6605,14 +4796,10 @@ export class Manager {
    *  resolution: a same-named *unmanaged* peer already present could satisfy this early. That's
    *  acceptable for cold-start staggering; it never routes anything. */
   async waitForPresence(name: string, timeoutMs = 30_000): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (this.ep.getRoster().some((p) => p.card.name === name)) return true;
-      await new Promise((r) => setTimeout(r, 1_000));
-    }
-    return false;
+    return this.seatLaunch.waitForPresence(name, timeoutMs);
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Parse a served `spawn` request into {@link StartAgentOpts}. The compiled spawn input contract
    *  is the shape check: it already refused a non-mapping `launchOptions`, a `supervise` that is not
    *  the closed `{ restarts, windowMs }` pair, and a list on `subscribe`, `allowSubscribe`,
@@ -6713,362 +4900,38 @@ export class Manager {
       authenticatedCaller,
     );
   }
+=======
+  /** {@link StartDoors.opStart}. */
+  protected opStart(...args: Parameters<StartDoors["opStart"]>): ReturnType<StartDoors["opStart"]> { return this.startDoorsComponent.opStart(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  /** The realpath + directory checks a placed spawn directory must pass on this manager's host,
-   * shared by the served `resolve-cwd` command and the `spawn` admission check (#385 item 2): one
-   * function, so the two doors never drift. Creates nothing and never substitutes the workspace root. */
-  private checkSpawnCwd(resolved: string): { cwd: string; host: string } | { refusal: string } {
-    let cwd = resolved;
-    try {
-      cwd = realpathSync(resolved);
-    } catch (error) {
-      return { refusal: `path cannot be resolved: ${rejectionText(error)}` };
-    }
-    try {
-      if (!statSync(cwd).isDirectory()) return { refusal: "path is not a directory" };
-    } catch (error) {
-      return { refusal: rejectionText(error) };
-    }
-    return { cwd, host: hostname() };
-  }
+  /** {@link HarnessResolution.resolveConnector}. */
+  protected resolveConnector(...args: Parameters<HarnessResolution["resolveConnector"]>): ReturnType<HarnessResolution["resolveConnector"]> { return this.harnessResolutionComponent.resolveConnector(...args); }
 
-  /** Resolve a placed spawn directory on this manager's host. Delegated execution refuses before
-   * filesystem lookup, since its seats cannot use host cwd. Creates nothing and never substitutes the workspace root. */
-  private resolveSpawnCwd(value: unknown): { cwd: string; host: string } {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    if (this.execution === "runtime" && this.requiredRuntime.spawnDelegated)
-      throw new EpEnvelopeError("failed-precondition", `runtime "${this.requiredRuntime.kind}" starts seats outside this host, so it cannot resolve a directory on this host's filesystem (cwd); the seat runs in its runtime resource's own directory`);
-    const asked = typeof value === "string" ? value : String(value ?? "");
-    const refuse = (reason: string): never => {
-      throw new EpEnvelopeError("failed-precondition", `cwd does not resolve on this host: ${JSON.stringify(asked)} (${reason})`);
-    };
-    if (!isAbsolute(asked)) refuse("expected an absolute path");
-    const result = this.checkSpawnCwd(asked);
-    if ("refusal" in result) return refuse(result.refusal);
-    return result;
-  }
+  /** {@link SeatLaunch.classSpawnEnabled}. */
+  protected classSpawnEnabled(): boolean { return this.seatLaunch.classSpawnEnabled(); }
+  protected omitClassCommands(): readonly string[] | undefined { return this.seatLaunch.omitClassCommands(); }
 
-  /** Resolve a connector by agent type. Library composition (installedExtensions off) → a registry
-   *  hit, exactly as before (the composition root imported what it wants). The published binary gates
-   *  on MANIFEST membership FIRST — so a live `cotal ext remove` is honored even though the registry
-   *  still holds a connector imported earlier this session — then returns the registry hit or lazily
-   *  imports the providing package (transactional + single-flight, via the workspace primitive).
-   *  Fail-loud with an install hint; no fallback. */
-  private async resolveConnector(name: string): Promise<Connector> {
-    if (!this.installedExtensions) return registry.resolve<Connector>("connector", name);
-    if (!manifestExtensionNames("connector").includes(name)) throw new Error(connectorInstallHint(name));
-    const already = registry.all<Connector>("connector").find((c) => c.name === name);
-    return already ?? materializeFromManifest<Connector>({ kind: "connector", name }, { hint: (ref) => connectorInstallHint(ref.name) });
-  }
 
-  /** Connector names the manager can spawn WITHOUT importing: the manifest on the published binary,
-   *  else whatever a composition root registered. Drives the `models` catalog enumeration. */
-  private connectorNames(): string[] {
-    return this.installedExtensions ? manifestExtensionNames("connector") : registry.all<Connector>("connector").map((c) => c.name);
-  }
+  /** {@link HarnessResolution.hostLaunchFields}. */
+  protected hostLaunchFields(...args: Parameters<HarnessResolution["hostLaunchFields"]>): ReturnType<HarnessResolution["hostLaunchFields"]> { return this.harnessResolutionComponent.hostLaunchFields(...args); }
 
-  /** Resolve every installed/registered connector's declared harness binaries before the manager
-   * reports ready. A missing harness degrades only that connector, never unrelated lifecycle work:
-   * boot continues, names it once start completes and records it on both manager status surfaces. */
-  private async inspectConnectorsAtBoot(): Promise<void> {
-    this.bootNotes = [];
-    if (this.execution === "none") { this.connectorStatuses = []; return; }
-    const rows: ManagerConnectorStatus[] = [];
-    let declared: Array<{ name: string; requires: readonly string[]; eventPlane: boolean }>;
-    if (this.installedExtensions) {
-      try {
-        declared = loadExtensionsManifest().extensions.flatMap((ext) => extensionConnectors(ext));
-      } catch (error) {
-        const reason = rejectionText(error);
-        this.bootNotes.push(`! manager boot: connector inventory unavailable - ${reason}`);
-        this.connectorStatuses = [{ agent: "(inventory)", state: "unavailable", binaries: {}, eventPlane: false, reason }];
-        this.bootNotes.push("! manager: no agent application is available here, so a spawn without --on goes to another manager in this space");
-        return;
-      }
-    } else {
-      declared = registry.all<Connector>("connector").map((connector) => ({
-        name: connector.name,
-        requires: connector.requires ?? [],
-        eventPlane: connector.eventChannel !== undefined,
-      }));
-    }
-    for (const { name, requires, eventPlane } of declared) {
-      const { binaries, reason } = resolveHarness(name, requires);
-      if (reason) {
-        rows.push({ agent: name, state: "unavailable", binaries, eventPlane, reason });
-        this.bootNotes.push(`! manager boot: connector ${name} unavailable - ${reason}`);
-      } else {
-        rows.push({ agent: name, state: "available", binaries, eventPlane });
-      }
-    }
-    this.connectorStatuses = rows.sort((a, b) => a.agent.localeCompare(b.agent));
-    if (!this.classSpawnEnabled())
-      this.bootNotes.push("! manager: no agent application is available here, so a spawn without --on goes to another manager in this space");
-  }
+  /** {@link HarnessResolution.capabilityRefusal}. */
+  protected capabilityRefusal(...args: Parameters<HarnessResolution["capabilityRefusal"]>): ReturnType<HarnessResolution["capabilityRefusal"]> { return this.harnessResolutionComponent.capabilityRefusal(...args); }
+  /** {@link SeatLaunch.onceRefusal}. */
+  onceRefusal(...args: Parameters<SeatLaunch["onceRefusal"]>): ReturnType<SeatLaunch["onceRefusal"]> { return this.seatLaunch.onceRefusal(...args); }
 
-  /** True when at least one declared connector is available. Empty inventory (or a failed
-   *  inventory load) skips the class `one` subscribe for spawn/launch so this member cannot
-   *  consume an unpinned request a sibling could serve. */
-  private classSpawnEnabled(): boolean {
-    if (this.execution === "none") return false;
-    return this.connectorStatuses.some((row) => row.state === "available");
-  }
+  /** {@link HarnessResolution.eventsRefusal}. */
+  protected eventsRefusal(...args: Parameters<HarnessResolution["eventsRefusal"]>): ReturnType<HarnessResolution["eventsRefusal"]> { return this.harnessResolutionComponent.eventsRefusal(...args); }
 
-  private omitClassCommands(): readonly string[] | undefined {
-    return this.classSpawnEnabled() ? undefined : ["spawn", "launch"];
-  }
+  /** {@link StatusAndModels.opModels}. */
+  protected opModels(...args: Parameters<StatusAndModels["opModels"]>): ReturnType<StatusAndModels["opModels"]> { return this.statusAndModelsComponent.opModels(...args); }
 
-  /** Named harness-unavailable refusal. On the class rail a partial inventory must not look
-   *  like the space cannot launch: name `--on` so the caller can pin a sibling. The standing
-   *  serve credential cannot enumerate sibling `svc.*.status` inventories, so the residual
-   *  is the flag, not a list of capable instance ids. Instance-pinned calls keep the local
-   *  reason only. */
-  private harnessUnavailableError(reason: string, route: "one" | "all" | "inst"): string {
-    if (route !== "one") return reason;
-    return `${reason}. This manager cannot launch that harness. The space may have other managers; pin one with --on <instance> (the whole id, as ps prints it)`;
-  }
+  /** {@link StatusAndModels.psOwnerFilter}. */
+  protected psOwnerFilter(...args: Parameters<StatusAndModels["psOwnerFilter"]>): ReturnType<StatusAndModels["psOwnerFilter"]> { return this.statusAndModelsComponent.psOwnerFilter(...args); }
 
-  /** The harness binaries a managed launch runs, as boot resolved them, or the refusal naming what is
-   *  missing. Spawn, resume and the model catalog all take it, so a seat launches from the same files
-   *  whichever path starts it and the catalog never disagrees with a launch about whether the harness
-   *  is there. A connector registered after boot has no inventory row and is checked on PATH now. */
-  private launchHarness(connector: Connector): { binaries?: Readonly<Record<string, string>> } | { refusal: string } {
-    const row = this.connectorStatuses.find((status) => status.agent === connector.name);
-    if (row?.state === "unavailable") return { refusal: row.reason ?? `${connector.name} harness is unavailable` };
-    if (row) return { binaries: row.binaries };
-    const { reason } = resolveHarness(connector.name, connector.requires ?? []);
-    return reason ? { refusal: reason } : {};
-  }
-
-  /** The launch fields the host supplies rather than the seat. Spawn and resume both take them from
-   *  here, so a resumed seat launches under the same host policy, `eventsRequired` included, as the
-   *  same seat spawned fresh. The caller passes the cotal config it judged the launch by, so the
-   *  servers and env allowlist come from the contents its checks read. */
-  private hostLaunchFields(
-    cotalConfig: CotalConfig,
-    agent: string,
-    shareTools: readonly string[] | undefined,
-    harness: { binaries?: Readonly<Record<string, string>> },
-  ): Pick<LaunchOpts, "space" | "servers" | "mcpServers" | "mcpServersExclusive" | "envAllow" | "resolvedBinaries" | "eventsRequired" | "workspaceRoot"> {
-    return {
-      space: this.space,
-      servers: this.servers,
-      // Declared overrides plus the connector's native default, unless this spawn explicitly
-      // restricts sharing. An empty selection is deliberate isolation, not the default.
-      mcpServers: connectorServers(cotalConfig, agent, shareTools),
-      mcpServersExclusive: shareTools !== undefined,
-      // The operator's spawn-env policy travels the same route: absent means no extras (the OS
-      // allow-list + operator knobs + connector-declared inputs), present means those names too.
-      // A connector never reads the config itself.
-      envAllow: spawnEnvAllow(cotalConfig),
-      resolvedBinaries: harness.binaries,
-      eventsRequired: this.eventsRequired,
-      // So a connector that keeps per-agent local state can root it at the workspace, not the
-      // (possibly per-agent) launch cwd.
-      workspaceRoot: this.workspaceRoot,
-    };
-  }
-
-  /** The refusal for a launch choice the connector cannot honour. Spawn and resume both ask before
-   *  a seat's launch is built, so a rule changed here holds on both paths. */
-  private capabilityRefusal(connector: Connector, launch: { variant?: string; prompt?: string; exact: boolean }): string | undefined {
-    if (launch.variant && !connector.supportsModelVariant)
-      return `${connector.name} connector does not support model variants (variant)`;
-    if (launch.prompt !== undefined && !connector.supportsPrompt)
-      return `${connector.name} connector does not support an initial prompt (prompt)`;
-    if (launch.exact && (!connector.supportsSessionReopen || !connector.supportsSessionContinuation))
-      return `${connector.name} connector does not support exact session continuity (continuity: exact)`;
-    return undefined;
-  }
-
-  /** The refusal for a `once` spawn this manager cannot run as one task: every check is made before
-   *  anything is allocated, so a refused spawn leaves nothing behind. */
-  private onceRefusal(connector: Connector, runtime: Runtime, launch: Pick<StartAgentOpts, "once" | "supervise" | "launchOptions" | "prompt">, spawner: string | undefined, hooks: SpawnHooks | undefined): string | undefined {
-    if (!hooks?.onOnce) return "once: a once task rides the spawn action, which this launch door is not";
-    if (launch.prompt === undefined || launch.prompt.trim() === "") return "once: needs a prompt, which is the task";
-    if (launch.supervise !== undefined) return "once: a once seat is never restarted, so it cannot carry supervise";
-    if (!connector.supportsTurnRelay)
-      return `once: the ${connector.name} connector cannot take a once task${connector.turnRelayRefusal ? `: ${connector.turnRelayRefusal}` : ""}`;
-    if (connector.onceNeedsConfirmed !== undefined && !runtime.reportsStartupOutcome)
-      return `once: runtime "${runtime.kind}" does not report how a seat's startup ended, which a once seat on the ${connector.name} connector needs`;
-    if (runtime.spawnDelegated) return `once: runtime "${runtime.kind}" starts seats outside this host, where this manager cannot prove the seat's exit`;
-    const operator = connector.waitsForOperator?.(launch.launchOptions);
-    if (operator !== undefined) return `once: these launch options make the seat wait at ${operator} before it starts, so nothing could take its task`;
-    // The task's relay record, measured with the widest deadline it could carry.
-    const { note, payload } = onceTurnNote({
-      prompt: launch.prompt, spawner: this.spawnerName(spawner),
-      ...(launch.once!.deadlineMs !== undefined ? { deadlineAt: MAX_SCHEDULE_MS, holdToken: turnHoldToken("") } : {}),
-      holdEpoch: this.serviceServe?.grant.epoch ?? 0,
-      ...(connector.retireAfterExit ? { retire: connector.name } : {}),
-      // The longest id token core accepts (endpoint-subjects `assertIdToken`).
-      spawn: "x".repeat(64),
-    });
-    if (note.length > TURN_NOTE_MAX) return `once: the prompt is too long for one task (its relay record is ${note.length} characters, over ${TURN_NOTE_MAX})`;
-    if (connector.turnFrameLimit !== undefined) {
-      // The text the seat shows, rendered by the seat's own function with the widest values it could
-      // carry: the task's goal id is a digest token, and a deadline renders as one ISO instant.
-      const text = renderOnceTask({ goalId: digestIdToken("once"), payload, spawner: this.spawnerName(spawner), ...(launch.once!.deadlineMs !== undefined ? { deadlineAt: MAX_SCHEDULE_MS } : {}) });
-      if (text.length > connector.turnFrameLimit)
-        return `once: the prompt is too long for one ${connector.name} turn (the task renders to ${text.length} characters, over ${connector.turnFrameLimit})`;
-    }
-    return undefined;
-  }
-
-  /** How a once task names who sent it: the spawner's roster name, else its principal. */
-  private spawnerName(spawner: string | undefined): string {
-    const id = spawner ?? this.ep.ref().id;
-    return this.ep.getRoster().find((p) => p.card.id === id)?.card.name ?? id;
-  }
-
-  /** The refusal for an event-plane choice the registration policy or the connector cannot meet.
-   *  Spawn and resume both ask before a seat's launch is built, so a seat retained without the
-   *  plane cannot come back on a space that now requires it. An absent choice arms the plane. */
-  private eventsRefusal(connector: Connector, events: boolean | undefined): string | undefined {
-    if (this.eventsRequired && events === false)
-      return `space "${this.space}" requires the event plane by registration policy; --no-events (events: false on the start op) is not allowed`;
-    if (events !== false && !connector.eventChannel)
-      return this.eventsRequired
-        ? `space "${this.space}" requires the event plane by registration policy, but connector "${connector.name}" does not publish one`
-        : `connector "${connector.name}" does not publish an AG-UI event plane; pass --no-events (events: false on the start op) to launch it without one`;
-    return undefined;
-  }
-
-  /** Return connector-provided model catalogs for selector UIs. Optional by connector: a host with no
-   *  local model-list API reports `supported:false` rather than blocking the manager. A connector that
-   *  fails to import shows an `error:` row (from manifest enumeration) and never blocks the others. */
-  private async opModels(args: Record<string, unknown>): Promise<ControlReply> {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    const requested = String(args.agent ?? "").trim();
-    const refresh = args.refresh === true;
-    const one = async (connector: Connector): Promise<ConnectorModelCatalog> => {
-      if (!connector.listModels) return { agent: connector.name, supported: false, models: [] };
-      const harness = this.launchHarness(connector);
-      if ("refusal" in harness) return { agent: connector.name, supported: true, models: [], error: harness.refusal };
-      try {
-        const catalog = await connector.listModels({ refresh, resolvedBinaries: harness.binaries });
-        return { agent: connector.name, supported: catalog.unavailable === undefined, ...catalog };
-      } catch (e) {
-        return { agent: connector.name, supported: true, models: [], error: rejectionText(e) };
-      }
-    };
-
-    if (requested) {
-      let connector: Connector;
-      try {
-        connector = await this.resolveConnector(requested);
-      } catch (e) {
-        return { ok: false, error: rejectionText(e) };
-      }
-      const result = await one(connector);
-      return result.error ? { ok: false, error: result.error } : { ok: true, data: result };
-    }
-
-    // Enumerate from the manifest (published binary) so a connector that fails to import still gets
-    // a row — `registry.all` can't list one that never registered. Each resolves lazily; an import
-    // failure becomes an `error:` catalog row and never blocks the healthy ones.
-    const catalogs = await Promise.all(
-      this.connectorNames().map(async (name): Promise<ConnectorModelCatalog> => {
-        let connector: Connector;
-        try {
-          connector = await this.resolveConnector(name);
-        } catch (e) {
-          return { agent: name, supported: false, models: [], error: rejectionText(e) };
-        }
-        return one(connector);
-      }),
-    );
-    return { ok: true, data: catalogs };
-  }
-
-  /** The owner-domain bound on `ps`/`status` metadata: on a USER mesh, a privileged-tier caller
-   *  sees only agents under its OWN subject-pinned owner. Two ways to see ALL owners: the admin
-   *  TIER (operator), or a fresh ledger `admin` SCOPE on the caller's row — the SAME authority that
-   *  lets `stop`/`attach` reach cross-owner agents ({@link authorizeNamedControl}). Without this the
-   *  two surfaces disagree: an admin operator could cross-owner stop an agent it could not list.
-   *  Read fresh so a revoked admin loses visibility on its next call; a read failure and an
-   *  unparseable caller both fall closed (own-owner / matches-nothing). Static meshes are unbounded. */
-  private async psOwnerFilter(caller: EpCaller, admin: boolean): Promise<string | undefined> {
-    if (!this.userMode || admin) return undefined;
-    if (this.remoteAuthority) return (await this.epAdminReach(caller)) ? undefined : caller.owner;
-    try {
-      const scope = await resolveAuthProvider().actorScope({
-        dir: userAuthStateDir(this.workspaceRoot, this.space),
-        owner: caller.owner,
-        actor: caller.actor,
-      });
-      if (scope?.includes("admin")) return undefined;
-    } catch {
-      /* unreadable ledger authorizes nothing extra: fall through to the own-owner bound */
-    }
-    return caller.owner;
-  }
-
-  /** Boot one resolved agent from a mesh-manifest launch spec, for `cotal spawn -f` onto a RUNNING
-   *  manager. The request carries `{ runId, name }` — plus, for a deploy from another checkout or
-   *  host, the resolved `spec` itself inline (validated as untrusted input and persisted under THIS
-   *  manager's `.cotal/run/` first) — NEVER a path: the manager derives + validates
-   *  `.cotal/run/<runId>.json` itself ({@link launchSpecForRun} — token-safe id, no-follow,
-   *  `loadLaunchSpec`'s untrusted-input + `validateLaunchPolicy` contract), materializes the named
-   *  agent's transient persona, and spawns via the same `startAgent({ resolved })` path as
-   *  `supervise --launch`. The reply is enriched for the ownership ledger: the SPAWNED
-   *  (collision-numbered) name + nkey id creds are filed under, plus the manifest `requested` name,
-   *  `runId`, and resolved `hash`. USER mesh: a privileged-tier launch is owner-equality-authorized
-   *  (spec owner === caller owner) before any side effect; the admin tier keeps operator behavior. */
-  private async opLaunch(args: Record<string, unknown>, caller: string, admin: boolean, hooks?: SpawnHooks, route: "one" | "all" | "inst" = "inst"): Promise<ControlReply> {
-    if (this.execution === "none") return { ok: false, error: this.executionRefusal() };
-    const runId = String(args.runId ?? "").trim();
-    const name = String(args.name ?? "").trim();
-    if (!runId || !name) return { ok: false, error: "launch requires runId + name" };
-    let spec;
-    if (args.spec !== undefined) {
-      // REMOTE deploy: the caller pushes the resolved spec inline over the control plane instead of
-      // sharing this checkout's disk. Same untrusted-input contract as the file path (strict schema,
-      // safe names, policy re-validation), then persisted under OUR `.cotal/run/<runId>.json` so
-      // stale-restart and retained resume read the same on-disk source either way. Still never a
-      // path: the payload is the spec itself, and where it lands is derived here.
-      try {
-        spec = parseLaunchSpec(args.spec, `inline launch spec (run ${runId})`);
-        if (spec.runId !== runId)
-          return { ok: false, error: `inline launch spec runId "${spec.runId}" does not match requested "${runId}"` };
-        hooks?.onEffect?.();
-        persistLaunchSpec(this.workspaceRoot, spec);
-      } catch (e) {
-        return { ok: false, error: rejectionText(e) };
-      }
-    } else {
-      try {
-        spec = launchSpecForRun(this.workspaceRoot, runId);
-      } catch (e) {
-        return { ok: false, error: rejectionText(e) };
-      }
-    }
-    const la = spec.agents.find((a) => a.name === name);
-    if (!la) return { ok: false, error: `no agent "${name}" in launch spec for run ${runId}` };
-    // USER mesh: a manifest launch runs under the spec's apply-time owner, never the ctl caller —
-    // fail loud on a spec without one rather than guess (core `MeshLaunchSpec.owner`).
-    if (this.userMode && !spec.owner)
-      return { ok: false, error: `user-auth space "${this.space}": launch spec for run ${runId} carries no owner - re-apply the manifest as a logged-in operator` };
-    if (this.userMode) {
-      // Privileged-tier user-mode launch: owner-equality (spec owner === caller owner), decided by
-      // the pure policy BEFORE materializePersona or any other side effect, so a denied
-      // cross-owner launch writes nothing. Admin tier passes through it unchanged.
-      const denied = authorizeLaunch({ specOwner: spec.owner, caller, admin, runId });
-      if (denied) return { ok: false, error: denied };
-    }
-    let configPath: string;
-    try {
-      hooks?.onEffect?.();
-      configPath = materializePersona(this.workspaceRoot, runId, la);
-    } catch (e) {
-      return { ok: false, error: rejectionText(e) };
-    }
-    const reply = await this.startAgent({ ...launchAgentToStartOpts(la, configPath, spec.owner, runId), route }, caller, hooks);
-    if (reply.ok)
-      // `data.name` stays the spawned (numbered) identity — what creds are filed under and the ledger
-      // keys on; `requested`/`runId`/`hash` give the CLI the manifest name + drift hash for the ledger.
-      reply.data = { ...(reply.data as object), requested: la.name, runId, hash: la.hash, newlyStarted: true };
-    return reply;
-  }
+  /** {@link StartDoors.opLaunch}. */
+  protected opLaunch(...args: Parameters<StartDoors["opLaunch"]>): ReturnType<StartDoors["opLaunch"]> { return this.startDoorsComponent.opLaunch(...args); }
 
   /** Spawn and supervise one agent. The single spawn path: both the control-plane
    *  `start` op and declarative roster boot call this. Mints scoped creds in auth mode,
@@ -7081,164 +4944,110 @@ export class Manager {
     const release = this.beginLifecycle();
     if (!release) return { ok: false, error: this.maintenanceError() };
     try {
-      return await this.startAgentActive(opts, spawner, hooks, authenticatedCaller);
+      return await this.seatLaunch.startActive(opts, spawner, hooks, authenticatedCaller);
     } finally {
       release();
     }
   }
+  /** {@link SeatLaunch.spawnPersona}. */
+  protected spawnPersona(...args: Parameters<SeatLaunch["spawnPersona"]>): ReturnType<SeatLaunch["spawnPersona"]> { return this.seatLaunch.spawnPersona(...args); }
+  /** {@link SeatLaunch.spawnRun}. */
+  protected spawnRun(caller: EpCaller | undefined, runId: string | undefined): Promise<SpawnRun | undefined> { return this.seatLaunch.spawnRun(caller, runId); }
+  /** {@link SeatLaunch.staticSpawnBound}. */
+  protected staticSpawnBound(caller: EpCaller | undefined, run: Extract<SpawnRun, { admission: RunAdmission }> | undefined): Promise<StaticSpawnBound> { return this.seatLaunch.staticSpawnBound(caller, run); }
 
-  /** The persona file a spawn loads and the harness it resolves, shared by `spawn` and the served
-   *  `resolve-agent` read: a detached resume locates the session it carries with the connector this
-   *  names, so the two doors must not drift (#2899). */
-  private async spawnPersona(
-    opts: Pick<StartAgentOpts, "name" | "config" | "identity" | "agent" | "defaultAgent" | "resolved" | "persona">,
-    spawner: string | undefined,
-    authenticatedCaller: EpCaller | undefined,
-  ): Promise<
-    | { ref: string; configPath: string; def: AgentDef | undefined; agent: string; inline?: undefined }
-    | { ref: string; configPath?: undefined; def: AgentDef; agent: string; inline: { save: boolean } }
-    | { error: string; code?: "bad-request" }
-  > {
-    // Both config-taking wire commands and direct/roster starts enter here before interpreting
-    // a path. A resolved manifest is host-built authority over its own materialized resource,
-    // never a wire-supplied config override (the public schemas accept no `resolved` field).
-    if (this.execution === "runtime" && this.requiredRuntime.spawnDelegated && opts.config !== undefined && !opts.resolved)
-      return { error: "delegated execution cannot use a manager-host persona config path; select a named persona" };
-    // The spawn argument is a persona REF — a filename in `.cotal/agents` (the unique spawn KEY), or
-    // a path via `--config`. It is NOT the mesh identity: the identity comes from inside the file
-    // (`name:`), so a persona can be filed descriptively (review-critic.md) yet present under a
-    // free-form name (socrates) — the same model `cotal spawn` already uses. You always spawn by
-    // filename (unique on disk); two files can't collide on the key.
-    const ref = opts.name.trim();
-    if (!ref) return { error: "name required" };
-    // An inline persona is its own definition, read here like a file so every later check sees a
-    // def. It has no file until its snapshot is written, once the seat's lifecycle uid is final.
-    if (opts.persona !== undefined) {
-      if (opts.resolved || opts.config !== undefined || opts.identity !== undefined)
-        return { error: "persona: an inline persona names the helper itself, so it takes no config, identity or manifest launch", code: "bad-request" };
-      const refErr = this.nameError(ref);
-      if (refErr) return { error: refErr };
-      let inline: { def: AgentDef; save: boolean };
-      try {
-        inline = inlinePersonaDef(ref, opts.persona);
-      } catch (e) {
-        return { error: rejectionText(e), code: "bad-request" };
-      }
-      // A save under a name the catalog already holds is refused here, before anything is allocated,
-      // so the refusal starts nothing. The create-only write after the grant settles a race.
-      if (inline.save) {
-        const target = agentFilePath(this.workspaceRoot, ref);
-        let taken = true;
-        try {
-          lstatSync(target);
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "ENOENT") return { error: `persona.save: ${rejectionText(e)}` };
-          taken = false;
-        }
-        if (taken)
-          return { error: `persona.save: the catalog already holds a persona named "${ref}" (${target}). Spawn that persona by name, or pick another name to save this one under` };
-      }
-      return { ref, def: inline.def, agent: resolveAgentType({ flag: opts.agent, pin: undefined, callerDefault: opts.defaultAgent }), inline: { save: inline.save } };
-    }
-    // A bare ref maps to `.cotal/agents/<ref>.md`, so it must be a safe token (no path traversal); a
-    // `--config` path is validated by existsSync below instead.
-    if (!opts.config) {
-      const refErr = this.nameError(ref);
-      if (refErr) return { error: refErr };
-    }
+  /** {@link PreservedResume.resumePreserved}. */
+  resumePreserved(...args: Parameters<PreservedResume["resumePreserved"]>): ReturnType<PreservedResume["resumePreserved"]> { return this.preservedResumeComponent.resumePreserved(...args); }
 
-    // Resolve the persona file (fail loud — NO silent default-ACL fallback). A missing persona used
-    // to mint DEFAULT creds (read `general` only, default-deny publish, no capabilities), so a
-    // typo'd / renamed / spawned-by-display-name agent became live with silently-wrong ACLs — a
-    // behavioral/security bug. Fail loud instead, matching `cotal spawn` (loadAgentFile throws).
-    // This runs BEFORE the spawn path resolves its connector: the file's `agent:` pin participates in
-    // the harness choice (flag > file > COTAL_DEFAULT_AGENT > default, #869), which is impossible if
-    // the connector is materialized first.
-    let configPath: string;
-    if (opts.config) {
-      configPath = agentFilePath(this.workspaceRoot, opts.config);
-      if (!existsSync(configPath)) return { error: `agent file not found: ${configPath}` };
-    } else {
-      configPath = agentFilePath(this.workspaceRoot, ref);
-      if (!existsSync(configPath))
-        return { error: `no persona "${ref}" in the catalog of manager ${this.managerInstanceId} on host ${hostname()}: ${configPath} not found; create it there` };
-    }
-    // An inline snapshot belongs to its own seat's lifecycle, which removes it at retirement and
-    // refuses a restart once it changed, so no other launch may read it. Compared after symlinks
-    // resolve, for a config path and a catalog entry alike.
-    if (!opts.resolved && this.insideInlineDir(configPath))
-      return { error: `${configPath} is an inline persona's snapshot, which belongs to the seat it was written for; spawn a saved persona by name, or pass the persona inline` };
-
-    // Load the persona ONCE, here, ahead of the connector choice. The file's `agent:` pin feeds the
-    // harness resolution below; the spawn path's identity/ACL profile block consumes the SAME def (no
-    // second load). A manifest launch (`resolved`) materializes its own transient persona and the
-    // file is NOT its authority, so its def (and its agent pin) is deliberately not consulted here —
-    // the manifest's own `agent:` field drove the launch object already.
-    let def: AgentDef | undefined;
-    if (!opts.resolved) {
-      try {
-        def = loadLaunchPersonaFile(configPath);
-      } catch (e) {
-        return { error: rejectionText(e), ...(e instanceof PersonaSourceError ? { code: "bad-request" as const } : {}) };
-      }
-      // Shared operator files remain launchable. Owned content follows the catalog's visibility
-      // decision before connector loading or any allocation. A hosted run acts for its admission;
-      // only a complete authenticated caller can request the current ledger's admin decision.
-      if (this.userMode && def.owner !== undefined) {
-        const acting = authenticatedCaller === undefined ? undefined
-          : this.runHosting?.admittedCaller(authenticatedCaller) ?? authenticatedCaller;
-        const personaCaller = acting === undefined ? spawner ?? "" : principalKey(acting.owner, acting.actor).key;
-        const admin = authenticatedCaller !== undefined && await this.epAdminReach(authenticatedCaller);
-        if (!this.canReadPersona(def.owner, personaCaller, admin))
-          return { error: `no persona "${ref}"` };
-      }
-    }
-    return { ref, configPath, def, agent: resolveAgentType({ flag: opts.agent, pin: def?.agent, callerDefault: opts.defaultAgent }) };
+  /** {@link PreservedResume.validateRetainedAuthority}. */
+  protected validateRetainedAuthority(...args: Parameters<PreservedResume["validateRetainedAuthority"]>): ReturnType<PreservedResume["validateRetainedAuthority"]> { return this.preservedResumeComponent.validateRetainedAuthority(...args); }
+  /** {@link PreservedResume.resumePreservedAgent}. */
+  protected resumePreservedAgent(...args: Parameters<PreservedResume["resumePreservedAgent"]>): ReturnType<PreservedResume["resumePreservedAgent"]> { return this.preservedResumeComponent.resumePreservedAgent(...args); }
+  protected probeStaticCredential(creds: string) {
+    return probeConnect(this.config.servers ?? DEFAULT_SERVER, { creds, timeoutMs: 5_000 });
   }
 
-  /** Whether a persona path resolves into the inline snapshot directory, the directory itself
-   *  included. A directory that does not exist holds nothing. */
-  private insideInlineDir(path: string): boolean {
-    const dir = inlinePersonaDir(this.workspaceRoot);
-    if (!existsSync(dir)) return false;
-    const real = realpathSync(path);
-    const realDir = realpathSync(dir);
-    return real === realDir || real.startsWith(realDir + sep);
+
+  /** {@link ManagerSleep.sleep}. */
+  sleep(name: string, callerOpts?: SleepCaller): Promise<ControlReply> { return this.sleepComponent.sleep(name, callerOpts); }
+
+  /** {@link ManagerSleep.wake}. */
+  wake(name: string, callerOpts?: SleepCaller): Promise<ControlReply> { return this.sleepComponent.wake(name, callerOpts); }
+
+  /** {@link ReadinessWait.awaitReadiness}. */
+  protected awaitReadiness(...args: Parameters<ReadinessWait["awaitReadiness"]>): ReturnType<ReadinessWait["awaitReadiness"]> { return this.readinessWaitComponent.awaitReadiness(...args); }
+
+  /** {@link ReadinessWait.tail}. */
+  protected tail(...args: Parameters<ReadinessWait["tail"]>): ReturnType<ReadinessWait["tail"]> { return this.readinessWaitComponent.tail(...args); }
+
+  /** {@link ReadinessWait.watchExit}. */
+  protected watchExit(...args: Parameters<ReadinessWait["watchExit"]>): ReturnType<ReadinessWait["watchExit"]> { return this.readinessWaitComponent.watchExit(...args); }
+  protected occupancy(): Occupancy { return this.namesCapacity.occupancy(); }
+
+  /** The owner a launch belongs to: {@link NamesCapacity.launchOwner}. */
+  protected launchOwner(opts: Pick<StartAgentOpts, "owner">, spawner?: string): string { return this.namesCapacity.launchOwner(opts, spawner); }
+
+  /** {@link SeatStop.opStop}. */
+  // @ts-expect-error TS6133: retained fixtures call this private adapter through structural views.
+  private opStop(...args: Parameters<SeatStop["opStop"]>): ReturnType<SeatStop["opStop"]> { return this.seatStopComponent.opStop(...args); }
+
+  /** {@link SeatStop.despawnAuthorized}. */
+  protected despawnAuthorized(...args: Parameters<SeatStop["despawnAuthorized"]>): ReturnType<SeatStop["despawnAuthorized"]> { return this.seatStopComponent.despawnAuthorized(...args); }
+
+  /** {@link SeatStop.retireDelegatedAgent}. */
+  retireDelegatedAgent(name: string, intentId: string): Promise<ControlReply> { return this.seatStopComponent.retireDelegatedAgent(name, intentId); }
+
+  /** {@link SeatStop.findManagedByTarget}. */
+  protected findManagedByTarget(...args: Parameters<SeatStop["findManagedByTarget"]>): ReturnType<SeatStop["findManagedByTarget"]> { return this.seatStopComponent.findManagedByTarget(...args); }
+
+  /** {@link BrokerTransport.withLifecycleExecutor}. */
+  protected withLifecycleExecutor<T>(pin: { owner: string; actor: string; lifecycleUid: string; alias: string }, fn: (t: LifecycleStateTransport) => Promise<T>): Promise<T> { return this.brokerTransportComponent.withLifecycleExecutor(pin, fn); }
+
+  /** {@link BrokerTransport.withIssuer}. */
+  protected withIssuer<T>(fn: (i: { store: IssuedStore; accepted: KV }) => Promise<T>): Promise<T> { return this.brokerTransportComponent.withIssuer(fn); }
+
+
+  /** {@link BrokerTransport.withEndpointServeExecutor}. */
+  protected withEndpointServeExecutor<T>(fn: (kvs: { recordsKv: KV; authKv: KV; nc: NatsConnection }) => Promise<T>): Promise<T> { return this.brokerTransportComponent.withEndpointServeExecutor(fn); }
+
+  /** {@link BrokerTransport.withOpenServeConnection}. */
+  protected withOpenServeConnection<T>(fn: (kvs: { recordsKv: KV; authKv: KV; nc: NatsConnection }) => Promise<T>): Promise<T> { return this.brokerTransportComponent.withOpenServeConnection(fn); }
+
+  /** {@link ManagerBoot.serveBound}. */
+  serveBound(): boolean { return this.bootComponent.serveBound(); }
+
+  hostedSeatCount(): number { return this.statusAndModelsComponent.hostedSeatCount(); }
+  hostedRunId(): string | undefined { return this.runHosting?.liveRunId; }
+  hostedWorkflowEffectInFlight(): boolean { return this.runHosting?.hasEffectInFlight ?? false; }
+  armWorkflowGate(attemptId: string, boundMs: number, onParked?: () => void): boolean { return this.runHosting?.armWorkflowGate(attemptId, boundMs, onParked) ?? true; }
+  disarmWorkflowGate(attemptId?: string): boolean { return this.runHosting?.disarmWorkflowGate(attemptId) ?? true; }
+  releaseWorkflowsForMove(attemptId: string) { return this.runHosting?.releaseForCustodiedMove(attemptId) ?? ("ok" as const); }
+  releaseCustodiedSeats() { return this.preservationComponent.releaseCustodiedSeats(); }
+  reclaimReleasedSeats() { return this.preservationComponent.adoptReleasedSeats(); }
+  holdWorkflowStarts(held: boolean, opts?: { allowLive?: boolean; attemptId?: string }): boolean { return this.runHosting?.holdWorkflowStarts(held, opts) ?? true; }
+
+  async holdServiceAdmission(held: boolean, attemptId?: string, refusal = "background service controls are in progress; new lifecycle work is fenced"): Promise<boolean> {
+    if (held && (this.leaseStopping || this.maintenanceState !== "active" || this.resumeRequired || !this.holdWorkflowStarts(true, { allowLive: true, attemptId }))) return false;
+    this.serviceAdmissionHeld = held && refusal;
+    if (held) await this.awaitLifecycleDrain();
+    else this.holdWorkflowStarts(false);
+    return true;
   }
 
-  /** The run a spawn acts for (SPEC 14.8). The run this manager drives under `caller` answers from
-   *  memory. On a static mesh, a spawn from a run hosted elsewhere names its run, whether the program
-   *  placed it here or the class queue delivered it, and its caller must be that run's driver, whose
-   *  triple derives from the run id; the run's admission and revocation marker are then read
-   *  leader-served, so the helper is bounded as the hosting manager bounds it. Elsewhere the run id
-   *  is not read: a user-auth run's issuing host bounds the helper, and an open mesh bounds none.
-   *  `undefined` for a spawn that acts for no run. */
-  private async spawnRun(caller: EpCaller | undefined, runId: string | undefined): Promise<SpawnRun | undefined> {
-    const hosted = caller !== undefined ? this.runHosting?.runAdmission(caller) : undefined;
-    if (hosted !== undefined) {
-      if (runId !== undefined && runId !== hosted.runId) return { refused: `it names run ${runId}, but its caller drives run ${hosted.runId}` };
-      return { admission: hosted, hosted: true };
-    }
-    if (runId === undefined || this.meshMode !== "static") return undefined;
-    let driver: EpCaller | undefined;
-    try {
-      driver = caller !== undefined ? runDriverCaller(runId, caller.owner) : undefined;
-    } catch (e) {
-      return { refused: `runId ${JSON.stringify(runId)} is not a run id (${rejectionText(e)})` };
-    }
-    if (driver === undefined || driver.actor !== caller!.actor || driver.uid !== caller!.uid)
-      return { refused: `it names run ${runId}, but its caller is not that run's driver` };
-    if (this.runHosting === undefined) return { refused: `run ${runId} asked this manager for a helper, but this manager hosts no runs, so it cannot read the run's admission` };
-    let view: { admission: RunAdmission; revoked: RunRevocation | undefined };
-    try {
-      view = await this.runHosting.admission(runId);
-    } catch (e) {
-      return { refused: `run ${runId}'s admission and revocation marker could not be read (${rejectionText(e)}), so it starts no helper (SPEC 14.8)` };
-    }
-    if (view.revoked !== undefined) return { refused: revokedRunRefusal(runId, view.revoked) };
-    return { admission: view.admission, hosted: false };
+  /** {@link StatusAndModels.hostedAgents}. */
+  hostedAgents(...args: Parameters<StatusAndModels["hostedAgents"]>): ReturnType<StatusAndModels["hostedAgents"]> { return this.statusAndModelsComponent.hostedAgents(...args); }
+
+  /** {@link StatusAndModels.hostedConnectors}. */
+  hostedConnectors(...args: Parameters<StatusAndModels["hostedConnectors"]>): ReturnType<StatusAndModels["hostedConnectors"]> { return this.statusAndModelsComponent.hostedConnectors(...args); }
+
+  /** {@link StatusAndModels.managerStatusData}. */
+  protected managerStatusData(...args: Parameters<StatusAndModels["managerStatusData"]>): ReturnType<StatusAndModels["managerStatusData"]> { return this.statusAndModelsComponent.managerStatusData(...args); }
+
+  protected staticReconciliationStatus(): ManagerStaticReconciliationStatus {
+    return this.staticLifecycle.staticReconciliationStatus();
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /**
    * Resolve what bounds a spawn's grant on a STATIC mesh: the caller's issued evidence, read the way
    * keyed runs read it. A user-auth mesh bounds the mint on its ledger instead, and an open mesh
@@ -9778,356 +7587,27 @@ export class Manager {
    *  onServeConnectionClosed} as the close handler in both cases: a closed serve connection is
    *  always a fault this manager acts on, never a bare log line. */
   private async dialServeConnection(
+=======
+  /** {@link ManagerBoot.healFrozenRegistrationGate}. */
+  protected healFrozenRegistrationGate(...args: Parameters<ManagerBoot["healFrozenRegistrationGate"]>): ReturnType<ManagerBoot["healFrozenRegistrationGate"]> { return this.bootComponent.healFrozenRegistrationGate(...args); }
+  protected dialServeConnection(
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     state: { nc: NatsConnection; identity: Identity; grant: EpServeGrant; creds?: string },
-  ): Promise<{ nc: NatsConnection; handle: EpServeHandle }> {
-    const nc = await this.dial({
-      // Open mesh: a bare serve connection (no credential exists; the broker enforces nothing).
-      ...(state.creds !== undefined ? standaloneConnectOpts({ creds: () => state.creds!, tls: false }) : {}),
-      inboxPrefix: `_INBOX_${state.identity.id}`,
-      maxReconnectAttempts: -1,
-    });
-    this.trackTransport(nc);
-    let handle: EpServeHandle;
-    try {
-      // The typed surface + the derived `describe`. The descriptor stays PUBLIC in static
-      // mode: the broker grant (who holds each command's request-publish row) is the
-      // load-bearing authority tier, and a static single-operator mesh leaks nothing by listing
-      // command names; the trusted per-caller `view(caller)` scoping joins the user-mode
-      // registration follow-up (where actorScope is the trusted source). Every ordinary handler
-      // runs the SHARED admission chokepoint ({@link serveGated}).
-      handle = serveEndpoint(nc, this.space, state.grant, this.managerServiceDefs(), { public: true }, {
-        // The FRESH target resolver (§13.3) for the targeted commands (`despawn`/`attach`): the
-        // manager's live managed set IS the current-mapping authority for its own agents (the
-        // durable slot rows mirror it). Static mode carries no mapping-revision dimension, so
-        // the revision is the constant 0 — a caller that pins a revision pins 0.
-        resolveTarget: (t) => {
-          if (this.remoteAuthority) {
-            const key = principalKey(t.owner, t.actor).key;
-            for (const a of this.agents.values()) if (a.id === key) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
-            const participant = [...this.participants.values()].find((p) =>
-              p.owner === t.owner && p.actor === t.actor && this.currentParticipant(p.owner, p.actor, p.uid) === p);
-            return participant ? { lifecycleUid: participant.uid, mappingRevision: 0 } : undefined;
-          }
-          if (t.owner === DEV_OWNER) {
-            for (const a of this.agents.values()) if (!a.userOwner && a.id === t.actor) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
-            return undefined;
-          }
-          const key = principalKey(t.owner, t.actor).key;
-          for (const a of this.agents.values()) if (a.userOwner && a.id === key) return { lifecycleUid: a.lifecycleUid, mappingRevision: 0 };
-          return undefined;
-        },
-        ...(this.omitClassCommands() ? { omitClassCommands: this.omitClassCommands() } : {}),
-      });
-    } catch (e) {
-      await nc.drain().catch(() => nc.close());
-      throw e;
-    }
-    // Wired only once the connection serves: a connection this method drains itself after a
-    // refused serve is not a fault to recover, and the caller already sees the refusal.
-    nc.closed().then((err) => { void this.onServeConnectionClosed(err ?? undefined); });
-    return { nc, handle };
-  }
+    readCreds: () => string = () => state.creds!,
+    deadline?: number,
+  ): Promise<{ nc: NatsConnection; handle: EpServeHandle }> { return this.servePlane.dialServeConnection(state, readCreds, deadline); }
+  protected registerManagerService(): Promise<void> { return this.servePlane.registerManagerService(); }
 
-  /** #2073: re-mint the SAME `endpoint-serve` identity through the SAME scoped one-shot executor and
-   *  §13.1 mint fence `renewDaemonCreds`'s serve branch uses — never a second copy of that mint. Used
-   *  by both the periodic renewal pass and the closed-connection recovery path below, so a
-   *  superseded instance's re-mint fails the SAME gate CAS in both places and lands in the exit
-   *  path rather than needing a second epoch check. */
-  private async remintServeCreds(s: { identity: Identity; grant: EpServeGrant }): Promise<string> {
-    const authRef = this.auth!;
-    return this.withEndpointServeExecutor(({ authKv }) =>
-      mintCreds(authRef, s.identity, "endpoint-serve", {
-        serveIssuance: serveIssuanceGateKv(authKv, this.space, { endpoint: MANAGER_ENDPOINT, instanceId: this.managerInstanceId }),
-        endpointServe: s.grant,
-      }));
-  }
+  /** {@link GoalWriter.mintAndStageGoalWriter}. */
+  protected mintAndStageGoalWriter(...args: Parameters<GoalWriter["mintAndStageGoalWriter"]>): ReturnType<GoalWriter["mintAndStageGoalWriter"]> { return this.goalWriterComponent.mintAndStageGoalWriter(...args); }
 
-  /** #2073: a closed serve connection is a FAULT the manager acts on, not a log line: this is the
-   *  control plane a report showed staying dead for hours while the process kept its liveness
-   *  lease and answered nothing (#2073). `stop()` sets `leaseStopping` BEFORE it tears down this
-   *  connection, so a close landing from OUR OWN graceful teardown returns here at once. Any other
-   *  close re-dials with the current credential (a transport blip needs nothing new), re-mints
-   *  through the existing serve branch when the credential itself has expired, and re-serves on the
-   *  new connection — bounded by {@link STATIC_RECONCILE_RETRY_DELAYS_MS}. Exhausting every attempt
-   *  releases this process's lease and exits loud (without `withAgents`, so seats stay up, the path
-   *  `supervise`'s signal handler already uses) so a restart can serve: a manager that holds the
-   *  lease and answers nothing is the worst of the three states this issue named, and holding the
-   *  connection open under unbounded reconnects (the transport-drop case) never reaches this method
-   *  at all — `nc.closed()` does not resolve until the client itself gives up. */
-  private async onServeConnectionClosed(err: Error | undefined): Promise<void> {
-    if (this.leaseStopping) return;
-    const s = this.serviceServe;
-    console.error(`! manager service endpoint connection closed: ${err?.message ?? "unknown reason"}`);
-    const recovered = await this.boundedReconnect("service endpoint", async () => {
-      if (!s) return false;
-      if (this.remoteAuthority) await this.renewRemoteBeforeRedial("serve", () => s.creds);
-      else if (inspectCredHealth(s.creds ?? "").state !== "healthy" && s.creds !== undefined) {
-        s.creds = await this.remintServeCreds(s);
-        this.scheduleServeRenewal(s.creds);
-      }
-      const { nc, handle } = await this.dialServeConnection(s);
-      s.nc = nc;
-      s.handle = handle;
-      console.error(`manager service endpoint re-dialed: ${MANAGER_ENDPOINT}/${this.managerInstanceId} (epoch ${s.grant.epoch})`);
-      return true;
-    });
-    if (this.leaseStopping || recovered) return;
-    console.error(
-      `! manager service endpoint could not be restored for ${this.space}/${MANAGER_ENDPOINT}/${this.managerInstanceId}: releasing the lease and exiting`,
-    );
-    await this.stop();
-    process.exit(1);
-  }
 
-  /** Register the manager as an ordinary v0.4 `service` endpoint and serve its typed
-   *  command surface on the ep rails - the manager's ONLY control door. On an AUTH mesh
-   *  the whole credential path is the SAME one an ordinary endpoint traverses (the enforcement
-   *  test that keeps "ordinary" honest): provision the §13.1 issuance gate, drive the
-   *  registration BARRIER's gate CAS, then release the serve credential only on the mint FENCE's
-   *  revision-pinned CAS win — all over the scoped one-shot executor ({@link
-   *  withEndpointServeExecutor}), never a seed-signed shortcut. Holding the signing seed only
-   *  AUTHORIZES the reserved single-label name (`manager`, operator name authority, DEV_OWNER).
-   *  On an OPEN mesh the same gate/registration/serve-grant ceremony runs over bare one-shot
-   *  connections and NO credential is ever minted: there is no credential system to issue from,
-   *  so the gate legitimately keeps an empty `epcred` family (the §13.1 fence is issuance-only)
-   *  and the serve connection is bare — the broker enforces nothing on an open mesh, exactly the
-   *  old open-mesh ctl trust ("open = single-trusted-host"). */
-  private async registerManagerService(): Promise<void> {
-    const auth = this.auth;
-    if (this.remoteAuthority) {
-      const remote = this.remoteAuthority;
-      this.goalWriterIdentity = remote.identities.goalWriter;
-      this.sessionLedgerIdentity = remote.identities.sessionLedger;
-      this.goalWriterCreds = remote.goalWriterCreds;
-      this.sessionLedgerCreds = remote.sessionLedgerCreds;
-      const state = {
-        handle: undefined as unknown as EpServeHandle,
-        nc: undefined as unknown as NatsConnection,
-        identity: remote.identities.serve,
-        grant: remote.serveGrant,
-        creds: remote.serveCreds,
-      };
-      // The shared dialer wires the closed-connection handler, which re-dials through the all-duty family.
-      const { nc, handle } = await this.dialServeConnection(state);
-      state.handle = handle;
-      state.nc = nc;
-      this.serviceServe = state;
-      console.error(`remote manager service endpoint activated: ${MANAGER_ENDPOINT}/${this.managerInstanceId} (epoch ${state.grant.epoch})`);
-      return;
-    }
-    // The §13.7 contract store is REGISTRATION's dependency, ensured here MODE-NEUTRALLY:
-    // it used to ride the static-only lifecycle reconcile, so a USER-mode manager registered
-    // against an absent stream and its artifact publish died no-responders (live-repro'd). A
-    // provisioner one-shot creates-or-verifies it (config-B immutability incl. the shadowed-legacy
-    // refuse) before the executor publishes a single artifact.
-    {
-      // Open mesh: the bare connection holds the rights (there is no credential system to mint from).
-      const provCreds = auth ? await mintCreds(auth, newIdentity(), "provisioner") : undefined;
-      const provNc = await this.dial({ ...standaloneConnectOpts({ creds: provCreds, /* not yet wired to a recorded transport */ tls: false }), maxReconnectAttempts: 0 });
-      try {
-        // The manager now WRITES goal facts (EPF) + progress events (EPE), so the §13.12
-        // endpoint streams must exist. Nothing provisioned them before spawn-as-action (no endpoint
-        // wrote to EPF/EPE), so the manager ensures the full set here over the provisioner (whose
-        // STREAM.CREATE now covers them), idempotently - createEndpointStreams is a superset of
-        // ensureContractStore + ensureAuthorityStores, fail-loud on drift. Auth + open both run this.
-        await createEndpointStreams(await jetstreamManager(provNc), new Kvm(provNc), this.space);
-      } finally {
-        await provNc.drain().catch(() => provNc.close());
-      }
-    }
-    const iid = this.managerInstanceId;
-    const artifacts = managerClusterArtifacts();
-    // In-memory §13.7 content store: the manager is this document's AUTHOR, so registration and
-    // serve authorization verify against the exact artifacts it publishes from memory. The DURABLE
-    // `epc` contract-store publication (for third-party digest fetches) runs below inside the same
-    // executor, BEFORE the registration that advertises the digests.
-    const store = new Map<string, unknown>([
-      [artifacts.rootDigest, artifacts.document],
-      [artifacts.closureDigest, artifacts.manifest],
-    ]);
-    const readClusterArtifact = (digest: string): unknown => store.get(digest);
-    // §13.9 name authority, static mode: `manager` is a core single-label name requiring OPERATOR
-    // authority — the manager holds the space signing seed, so it self-authorizes exactly its own
-    // name for exactly DEV_OWNER (never a general authority; any other (name, owner) refuses).
-    const authority: ServiceNameAuthority = {
-      authorize: (name, owner) => ({ authorized: name === MANAGER_ENDPOINT && owner === DEV_OWNER, revision: 0 }),
-    };
-    // The STABLE serve identity: the PERSISTED serve nkey, reused across restart so the
-    // gate binds the SAME principal (§13.1 serving-principal binding) - provisionEndpointGateOpen
-    // stays idempotent and verified eviction has a stable target. Renewals re-mint the same nkey
-    // with a fresh bounded exp; a restart re-provisions the same (idempotent) gate + re-registers.
-    const serveIdentity = this.managerServeIdentity;
-    const servePrincipal = principalKey(DEV_OWNER, serveIdentity.id).key;
-    // An open mesh mints no credentials, so it has no family for a fresh pair to grow.
-    const siblings = auth ? claimManagerSiblingIdentities(this.workspaceRoot, this.space) : { goalWriter: newIdentity(), sessionLedger: newIdentity() };
-    // The STABLE goal-writer identity — a SIBLING credential in the same §13.1 family
-    // (not the gate's bound serving principal), so the run block can family-stage it.
-    this.goalWriterIdentity = siblings.goalWriter;
-    // The STABLE session-LEDGER identity — another SIBLING in the SAME §13.1 family, so
-    // the takeover barrier revokes a deposed manager's ledger cred alongside its goal-writer. The
-    // per-session serving creds join the same family, each with its own fresh identity.
-    this.sessionLedgerIdentity = siblings.sessionLedger;
-    // One registration operation for this boot. Fresh executors may replace a dead connection, but
-    // they must resume THIS freeze rather than minting a new op that discards Phase-2 progress.
-    const registrationOpId = mintLifecycleUid();
-    const executorExpired = (e: unknown): boolean => /closed connection/i.test(rejectionText(e));
-    const retryExpiredExecutor = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
-      for (;;) {
-        try {
-          return await fn();
-        } catch (e) {
-          if (!executorExpired(e)) throw e;
-          console.error(`manager ${label} executor expired; retrying${label === "registration" ? ` operation ${registrationOpId}` : ""} with fresh scoped authority`);
-        }
-      }
-    };
-    const publishAndProvision = async (
-      { authKv, nc: execNc }: { recordsKv: KV; authKv: KV; nc: NatsConnection },
-    ) => {
-      // §13.7 contract-artifact publication: every schema root + its closure manifest, plus
-      // the cluster document + ITS manifest, land in the EPC store BEFORE the registration that
-      // advertises their digests — so a caller can always fetch-verify-compile a registered
-      // digest (the generic-invoke read path). Create-only + content-addressed: a retry
-      // or a same-artifact republish is an idempotent lost-CAS. The registration itself still
-      // verifies against the in-memory copies (the manager is the author).
-      const storeCtx = await contractStoreContext(execNc, this.space);
-      for (const value of [...managerContractArtifactValues(), artifacts.document, artifacts.manifest])
-        await publishContractArtifact(storeCtx, contractArtifactCanonicalBytes(value));
-      // §13.1 pre-registration: the issuance gate, born open@gen0 bound to the serve
-      // principal — provisioned ONCE, on the FIRST registration. On a RESTART the gate
-      // already EXISTS (advanced past gen0 by the prior registration), so re-provisioning the gen0
-      // row would conflict "foreign content"; the persisted instanceId makes this a TAKEOVER, and
-      // registerServiceInstance below freezes + re-registers the EXISTING gate (advancing the epoch
-      // after it verify-evicts the superseded family). The serve principal is the SAME persisted one,
-      // so the gate's principal binding is unchanged either way.
-      if ((await serveIssuanceGateKv(authKv, this.space, { endpoint: MANAGER_ENDPOINT, instanceId: iid }).observe()) === null)
-        await provisionEndpointGateOpen(authKv, { endpoint: MANAGER_ENDPOINT, instanceId: iid, principal: servePrincipal });
-    };
-    const completeRegistration = async (
-      { recordsKv, authKv, nc: execNc }: { recordsKv: KV; authKv: KV; nc: NatsConnection },
-    ) => {
-      await publishAndProvision({ recordsKv, authKv, nc: execNc });
-      // On an AUTH mesh a RE-registration (restart of the persisted instanceId)
-      // must VERIFY-EVICT the superseded serve family BEFORE the epoch advances (§13.1 "old authority
-      // dies before new authority is visible"). Inject the SCOPED delivery-admin evictor; the OPEN
-      // mesh mints no serve family, so its empty-family restart never consults an evictor, and one
-      // an earlier release staged there stays unverified with the reason in the refusal
-      // ({@link openMeshUnverifiedEviction}). NO-ORACLE = LOUD: with no reachable delivery daemon the
-      // evictor THROWS naming the cure, so PHASE 2 fails closed with the delivery-daemon fix in the
-      // error text — a crash-restart never silently skips eviction (no-fallbacks).
-      const barrier = endpointRegistrationBarrier(authKv, this.space, {
-        endpoint: MANAGER_ENDPOINT, instanceId: iid, opId: registrationOpId,
-        evict: auth ? makeManagerEndpointHolderEvictor({ space: this.space, servers: this.servers ?? DEFAULT_SERVER, auth, log: (line) => console.error(line), unreachableWaitMs: DELIVERY_ADMIN_BOOT_WAIT_MS }) : openMeshUnverifiedEviction,
-      });
-      const spec = { endpoint: MANAGER_ENDPOINT, owner: DEV_OWNER, clusterDigests: [artifacts.closureDigest], protocol: { v: 1 as const } };
-      const { grant } = await registerServingInstance(recordsKv, {
-        space: this.space, spec, instanceId: iid, registrant: { owner: DEV_OWNER }, authority, barrier, readClusterArtifact,
-        // #1393: when a FOREIGN instance holds the endpoint governance slot, let core tell an
-        // in-flight registration from one abandoned by a predecessor that died between its
-        // slot-take and its spec publish. The read rides THIS executor's existing auth-bucket read
-        // grant (no new grant, no new writer); core refuses on anything but a gate provably
-        // reopened past the slot's stamp.
-        observeHolderGeneration: (holderInstanceId) =>
-          readEndpointGateGeneration(authKv, { endpoint: MANAGER_ENDPOINT, instanceId: holderInstanceId }),
-        status: { connectors: this.connectorStatuses.map((row) => ({ ...row, binaries: { ...row.binaries } })) },
-      });
-      const fence = serveIssuanceGateKv(authKv, this.space, { endpoint: MANAGER_ENDPOINT, instanceId: iid });
-      // Open mesh: NO mint - the §13.1 fence is issuance-only and nothing is ever issued, so the
-      // gate keeps an empty `epcred` family; the serve connection below stays bare.
-      const creds = auth ? await mintCreds(auth, serveIdentity, "endpoint-serve", { serveIssuance: fence, endpointServe: grant }) : undefined;
-      // Mint + family-stage the goal-writer credential HERE, over this executor's
-      // authKv (the fence is live), so its credId lands in `epcred.<e>.<iid>` and the takeover
-      // barrier revokes it. Open mesh: no mint (no credential system; the goal-writer conn is bare).
-      const goalWriterCreds = auth ? await this.mintAndStageGoalWriter(authKv) : undefined;
-      // Mint + family-stage the session-LEDGER credential HERE too (same executor, same
-      // fence, same §13.1 family), so takeover revokes a deposed manager's ledger connection. The
-      // per-session SERVING credentials are minted later, one per redemption, into the SAME family.
-      // Open mesh: no mint (no credential system; the ledger connection stays bare).
-      const sessionLedgerCreds = auth ? await this.mintAndStageSessionLedger(authKv) : undefined;
-      return { grant, creds, goalWriterCreds, sessionLedgerCreds };
-    };
-    let registration;
-    if (auth) {
-      // Boot heal may consume an arbitrarily large prior family. End that executor window here and
-      // mint fresh scoped authority for the new registration, rather than forcing heal + takeover
-      // through one fixed-lifetime connection. A closed connection during heal retries the SAME
-      // frozen predecessor op via reconcile's durable cursor; a closed connection during
-      // registration retries THIS boot's operationId without heal, so Phase-2 progress stays bound.
-      // #783/#871: a predecessor that died mid-barrier leaves this gate frozen under a
-      // registration op. registerServiceInstance will then refuse SPEC 13.8 forever, even
-      // when the freeze-holder is gone. Complete that SAME op (abort-reopen) on independent
-      // holder-gone evidence BEFORE this incarnation freezes a new one. Auth only: the
-      // CONNZ oracle rides delivery-admin, which an open mesh does not have.
-      await retryExpiredExecutor("boot-heal", () => this.withEndpointServeExecutor(async ({ recordsKv, authKv, nc: execNc }) => {
-        await publishAndProvision({ recordsKv, authKv, nc: execNc });
-        if (auth) {
-          await this.healFrozenRegistrationGate(authKv, iid, auth, recordsKv);
-        }
-      }));
-      registration = await retryExpiredExecutor("registration", () => this.withEndpointServeExecutor(completeRegistration));
-    } else {
-      registration = await this.withOpenServeConnection(completeRegistration).catch((e: unknown) => { throw openMeshFrozenGateRefusal(e, iid); });
-    }
-    if (!registration) throw new Error("manager registration produced no serve authority");
-    const { grant, creds, goalWriterCreds, sessionLedgerCreds } = registration;
-    this.goalWriterCreds = goalWriterCreds;
-    this.sessionLedgerCreds = sessionLedgerCreds;
-    // The serve connection presents the CURRENT credential on every (re)connect (the state object
-    // is captured by the authenticator), so a fence-traversing renewal is adopted by reconnect
-    // without re-registration. Reconnects stay unbounded: the serve rails are this instance's
-    // registered surface for its whole incarnation.
-    const state = { handle: undefined as unknown as EpServeHandle, nc: undefined as unknown as NatsConnection, identity: serveIdentity, grant, creds };
-    const { nc, handle } = await this.dialServeConnection(state);
-    state.nc = nc;
-    state.handle = handle;
-    this.serviceServe = state;
-    console.error(`manager service endpoint registered: ${MANAGER_ENDPOINT}/${iid} (epoch ${grant.epoch}, registrationRevision ${grant.registrationRevision})`);
-    // #2073: arm the serve credential's own renewal now, from ITS window, instead of leaving it to
-    // `credRenewTimer`'s boot-phased TTL/4 tick. Open mesh mints no credential (`creds` is
-    // undefined) and has nothing to schedule.
-    if (state.creds !== undefined) this.scheduleServeRenewal(state.creds);
-  }
+  protected mintAndStageSessionLedger(authKv: KV): Promise<string> { return this.servePlane.mintAndStageSessionLedger(authKv); }
 
-  /** Mint the standing `goal-writer` credential and STAGE it into this
-   *  instance's §13.1 revocation family (`epcred.<e>.<iid>`), over the passed executor's `authKv`
-   *  (the scoped `endpoint-serve-executor`, which holds the epcred write grant). The GRANT profile
-   *  stays goal-writer-only (Q2, disjoint from the serve credential); only the FAMILY membership
-   *  is shared, so the registration barrier's existing enumerate+revoke+evict catches the
-   *  goal-writer on takeover/retire with NO barrier code change. Used both at registration (the run
-   *  block's `authKv`) and at renewal (a fresh executor's), re-minting the SAME stable nkey with a
-   *  fresh bounded exp: `mintCreds` stamps a random `issuance:` tag on `goal-writer` (`userTags`),
-   *  so each issuance signs distinct bytes and stages a distinct ledger row (per-JWT `credentialId`
-   *  digest) even within one second. */
-  private async mintAndStageGoalWriter(authKv: KV): Promise<string> {
-    const auth = this.auth!;
-    const identity = this.goalWriterIdentity!;
-    // The issuance gate + §13.1 revocation family are keyed by the REGISTRATION instanceId
-    // (the persisted logical id), NOT the per-process lifecycleUid — the barrier
-    // enumerates `epcred.<e>.<managerInstanceId>`, so the goal-writer must stage into that family.
-    const iid = this.managerInstanceId;
-    const creds = await mintCreds(auth, identity, "goal-writer", { goalWriter: { endpoint: MANAGER_ENDPOINT } });
-    const exp = inspectCredHealth(creds).exp;
-    if (exp === undefined)
-      throw new Error(`the goal-writer credential for ${MANAGER_ENDPOINT}/${iid} is unbounded; the §13.1 ledger row requires an expiry`);
-    const fence = serveIssuanceGateKv(authKv, this.space, { endpoint: MANAGER_ENDPOINT, instanceId: iid });
-    const observed = await fence.observe();
-    if (observed === null)
-      throw new Error(`the issuance gate for ${MANAGER_ENDPOINT}/${iid} vanished; the goal-writer cannot join its §13.1 revocation family`);
-    // The §13.1 open-and-commit fence, the SAME one the serve credential's own mint runs: a frozen
-    // gate refuses, and a gate that moved under us loses the CAS and revokes the staged row. Without
-    // it a barrier mid-takeover (already past its enumeration) would let this credential land
-    // ACTIVE in a family nothing revokes again.
-    await commitSiblingIssuance(fence, observed, {
-      credentialId: credentialIdOf(creds),
-      credentialKey: identity.id,
-      holderPrincipal: principalKey(DEV_OWNER, identity.id).key,
-      endpoint: MANAGER_ENDPOINT, lifecycleUid: iid, sourceChain: ["root"], state: "active", exp,
-      generation: observed.generation, processEpoch: observed.processEpoch,
-      registrationRevision: observed.registrationRevision, nameAuthorityRevision: observed.nameAuthorityRevision,
-    });
-    return creds;
-  }
+  /** {@link GoalWriter.reconcileGoalIndex}. */
+  protected reconcileGoalIndex(...args: Parameters<GoalWriter["reconcileGoalIndex"]>): ReturnType<GoalWriter["reconcileGoalIndex"]> { return this.goalWriterComponent.reconcileGoalIndex(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** #2073: dial the goal-writer's ONE standing connection and rebuild everything derived from it
    *  (the fence-resolving action context, the issuance-gate reader) — shared by the initial start
    *  and the closed-connection recovery ({@link onGoalWriterConnectionClosed}), so a redial never
@@ -10174,33 +7654,15 @@ export class Manager {
     };
     gw.gate = serveIssuanceGateKv(await new Kvm(nc).open(epAuthBucket(this.space)), this.space, { endpoint: MANAGER_ENDPOINT, instanceId: this.managerInstanceId, read });
   }
+=======
+  /** {@link GoalWriter.emitGoalProgress}. */
+  protected emitGoalProgress(...args: Parameters<GoalWriter["emitGoalProgress"]>): ReturnType<GoalWriter["emitGoalProgress"]> { return this.goalWriterComponent.emitGoalProgress(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
-  /** #2073: the goal-writer rail's closed-connection fault, the same bounded shape the serve rail
-   *  uses ({@link onServeConnectionClosed}) through the same {@link boundedReconnect} helper:
-   *  re-dial with the current credential (a transport blip needs nothing new), re-mint through the
-   *  existing goal-writer renewal branch when the credential itself has expired, then re-attach.
-   *  Unlike the serve rail this never exits the process on exhaustion (brief step 4: only the serve
-   *  rail is the control plane the report lost) — it logs and leaves the credential to the next
-   *  scheduled renewal pass. */
-  private async onGoalWriterConnectionClosed(err: Error | undefined): Promise<void> {
-    if (this.leaseStopping) return;
-    console.error(`! manager goal-writer connection closed: ${err?.message ?? "unknown reason"}`);
-    const gw = this.goalWriter;
-    const recovered = await this.boundedReconnect("goal-writer", async () => {
-      if (!gw) return false;
-      if (this.remoteAuthority) await this.renewRemoteBeforeRedial("goal-writer", () => gw.creds);
-      else if (gw.creds !== undefined && inspectCredHealth(gw.creds).state !== "healthy") {
-        gw.creds = await this.withEndpointServeExecutor(({ authKv }) => this.mintAndStageGoalWriter(authKv));
-        this.goalWriterCreds = gw.creds;
-      }
-      await this.dialGoalWriter(gw);
-      console.error("manager goal-writer re-dialed");
-      return true;
-    });
-    if (this.leaseStopping || recovered) return;
-    console.error("! manager goal-writer could not be re-dialed; leaving the credential to the next renewal pass");
-  }
+  /** {@link GoalWriter.assertGoalWriterEpochCurrent}. */
+  protected assertGoalWriterEpochCurrent(...args: Parameters<GoalWriter["assertGoalWriterEpochCurrent"]>): ReturnType<GoalWriter["assertGoalWriterEpochCurrent"]> { return this.goalWriterComponent.assertGoalWriterEpochCurrent(...args); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Spawn-as-action: stand up the standing self-mediated goal-writer connection +
    *  ActionContext. Mode-dual, mirroring {@link registerManagerService}: an AUTH mesh uses the
    *  scoped `goal-writer` credential already minted + family-STAGED inside registration's run block
@@ -10975,7 +8437,13 @@ export class Manager {
     const key = goalKey(ref);
     setTimeout(() => this.goalAcceptances.delete(key), this.goalAcceptanceRetentionMs).unref?.();
   }
+=======
+  /** {@link SpawnGoal.loggedSpawnRefusal}. */
+  protected loggedSpawnRefusal<T>(ctx: EpServeContext, serve: () => Promise<T>): Promise<T> { return this.spawnGoalComponent.loggedSpawnRefusal(ctx, serve); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
+  /** {@link SpawnGoal.serveSpawnGoal}. */
+  protected serveSpawnGoal(...args: Parameters<SpawnGoal["serveSpawnGoal"]>): ReturnType<SpawnGoal["serveSpawnGoal"]> { return this.spawnGoalComponent.serveSpawnGoal(...args); }
   // ---- the turn relay (§8 durable actions) ------------------------------------------------------
   //
   // A seat is NOT an endpoint: a run's `turn(agent, payload)` rides the manager, which accepts it
@@ -10992,183 +8460,22 @@ export class Manager {
    *  path (idempotent retry map, index-CAS-before-bind, create-only bindGoal) but runs it INLINE:
    *  there is no launch to hand off, so the accept either completes durably or unwinds its own
    *  bound goal with a `failed` terminal before refusing. */
-  private async serveTurnGoal(
+  protected serveTurnGoal(
     ctx: EpServeContext,
     target: { kind: "managed"; agent: ManagedAgent; name: string } | { kind: "personal"; participant: PersonalTurnParticipant; name: string },
-  ): Promise<TurnAcceptance> {
-    const gw = this.goalWriter;
-    if (!gw) throw new EpEnvelopeError("unavailable", "the manager goal-writer connection is not standing; turn-as-action cannot accept (SPEC 13.6)");
-    const serve = this.serviceServe;
-    if (!serve) throw new EpEnvelopeError("unavailable", "the manager service endpoint is not serving; a turn's deadline hold is armed over its connection (SPEC 13.9)");
-    if (!this.goalReconcileDone)
-      throw new EpEnvelopeError("unavailable", "the manager is still reconciling accepted goals at boot; retry shortly (SPEC 13.6)");
-    const t = ctx.request.target!; // targeted command: the serve boundary enforced presence + currency
-    const name = target.name;
-    const goalId = ctx.request.id;
-    const { fingerprint } = submissionFingerprint(ctx.request as unknown, ctx.subject);
-    const ref = goalRefOf(ctx.subject, goalId);
-    const key = goalKey(ref);
-    const executor = { lifecycleUid: this.managerInstanceId, epoch: this.serviceServe?.grant.epoch ?? 0 };
-    const acceptedAt = Date.now();
+  ): Promise<TurnAcceptance> { return this.turnRelay.serveTurnGoal(ctx, target); }
 
-    const prior = this.turnAcceptances.get(key)?.acceptance;
-    if (prior !== undefined) {
-      if (prior.fingerprint !== fingerprint)
-        throw new EpEnvelopeError("failed-precondition", `goal "${goalId}" was accepted under a different submission; one goalId never carries two specs (SPEC 13.6)`);
-      return prior;
-    }
-    // Refused here, before anything durable, so the caller's goal id stays free for another seat.
-    this.assertSeatTurnFree(name, t, goalId);
-    if (target.kind === "managed" && target.agent.once)
-      throw new EpEnvelopeError("failed-precondition", `seat "${name}" is a once seat; it takes only the task it was spawned with`, undefined, "not-executed");
+  /** The current in-memory pending snapshot, used by answer authorization and focused relay probes. */
+  protected turnPendingFor(c: { owner: string; actor: string; uid: string }): { turns: { goalId: string; payload: string; acceptedAt: number; deadlineAt?: number; once?: true }[]; notices: true; stop?: true } { return this.turnRelay.turnPendingFor(c); }
 
-    const raw = (ctx.request.args ?? {}) as Record<string, unknown>;
-    const payload = String(raw.payload);
-    const deadlineAt = raw.deadlineAt === undefined ? acceptedAt + Number(raw.deadlineMs) : Number(raw.deadlineAt);
-    if (deadlineAt <= acceptedAt)
-      throw new EpEnvelopeError("deadline-exceeded", `goal "${goalId}" names a deadline already past (${new Date(deadlineAt).toISOString()}); a turn with no time left to serve it is never accepted (SPEC 13.6)`);
-    const deadlineMs = deadlineAt - acceptedAt;
-    const handoffFrom = raw.handoffFrom === undefined ? undefined : String(raw.handoffFrom);
-    const holdToken = turnHoldToken(key);
-    const note = JSON.stringify({ payload, deadlineAt, holdEpoch: executor.epoch, holdToken, ...(handoffFrom !== undefined ? { handoffFrom } : {}) } satisfies TurnNote);
-
-    // A goal that already ENDED is never accepted again, whatever the retry carries: the bind is
-    // create-only and outlives an unwind (the failed terminal, the cleared index), so a retry of an
-    // unwound accept would otherwise re-record an index entry over a tombstone and, before that
-    // check existed, be served an acceptance rebuilt from it — a live deadline on a turn no seat
-    // would ever be shown. The terminal is the durable answer, and it is read before anything is
-    // written.
-    const ended = await readGoalResult(gw.ctx, ref);
-    if (ended !== undefined)
-      throw new EpEnvelopeError("failed-precondition", `goal "${goalId}" already ended ${ended.state}; a bound goal is never accepted again (SPEC 13.6)`);
-    // Index-CAS-before-bind, exactly as spawn: the entry (floor + note) is the durable relay
-    // record a successor rebuilds from, so it must exist before the acceptance is servable.
-    const idx = await recordGoalIndex(gw.ctx, ref, executor.lifecycleUid, { name, owner: t.owner, actor: t.actor, uid: t.lifecycleUid, readinessDeadlineMs: deadlineMs }, note);
-    if (!idx.recorded && idx.existing.iid !== executor.lifecycleUid)
-      throw new EpEnvelopeError("failed-precondition", `goal "${goalId}" was accepted by instance "${idx.existing.iid}"; that instance owns its relay and this attempt provisions nothing (SPEC 13.6)`);
-    const b = await bindGoal(gw.ctx, ref, fingerprint);
-    if (!b.bound) {
-      if (b.existing.fingerprint !== fingerprint)
-        throw new EpEnvelopeError("failed-precondition", `goal "${goalId}" is already bound to a different submission; one goalId never carries two specs (SPEC 13.6)`);
-      // Same submission, bound, not ended, and not in the acceptance map. Every relay this
-      // incarnation holds is in that map (the accept path and the boot sweep both write it), so
-      // this is a goal nobody is relaying: an earlier attempt bound it and could not finish its
-      // unwind, or a predecessor's relay was left unadopted. Nothing here can rebuild a relay a
-      // seat will be shown, so the caller is refused rather than served an acceptance no pending
-      // entry backs; the index entry this attempt recorded is withdrawn with it.
-      if (idx.recorded) await clearGoalIndex(gw.ctx, ref);
-      throw new EpEnvelopeError("unavailable", `goal "${goalId}" is bound but no relay of it is pending on this instance; retry (SPEC 13.6)`);
-    }
-    try {
-      await createGoal(gw.ctx, ref, {
-        fingerprint,
-        command: ctx.subject.command,
-        caller: { id: `${ctx.subject.caller.owner}.${ctx.subject.caller.actor}`, lifecycleUid: ctx.subject.caller.uid },
-        acceptedEpoch: executor.epoch,
-        requestId: goalId,
-        sourceSeq: 0,
-        acceptedAt,
-        readinessDeadlineMs: deadlineMs,
-        // The §13.6 target pin: the seat INCARNATION this payload is addressed to. A successor
-        // under the same name is a different addressee; its uid differs and the pin holds that.
-        target: { owner: t.owner, actor: t.actor, lifecycleUid: t.lifecycleUid, mappingRevision: 0 },
-      });
-      // The deadline, as a goal-bound hold on the plane: its EXPIRED settle is the one predicate
-      // `commitGoalResult` accepts for the deny. The record rides the goal-writer's KV; the
-      // `.schedule` request rides the SERVE connection, because the timer row is the serving
-      // instance's own (`ept.<e>.<iid>.<epoch>.*.schedule`, SPEC 13.9) and the goal-writer holds
-      // none. Measured on an auth mesh: minted over the goal-writer, the schedule publish was
-      // broker-denied and every accept unwound.
-      await mintCheckpoint(gw.ctx.kv, jetstream(serve.nc), this.space, {
-        ref: { endpoint: ref.endpoint, token: holdToken },
-        instanceId: this.managerInstanceId,
-        epoch: executor.epoch,
-        goal: { caller: { owner: ctx.subject.caller.owner, actor: ctx.subject.caller.actor, uid: ctx.subject.caller.uid }, goalId },
-        holder: { id: MANAGER_ENDPOINT, lifecycleUid: this.managerInstanceId },
-        deadline: deadlineAt,
-        now: acceptedAt,
-      });
-      // Again after the awaits, with no await before the maps are written: another caller's
-      // accept of this id to this seat may have finished meanwhile, and this unwinds the loser.
-      this.assertSeatTurnFree(name, t, goalId);
-    } catch (e) {
-      // The accept is inline (no launch closure to fail later), so a post-bind throw unwinds HERE:
-      // commit the failed terminal this attempt owns, clear the index, and refuse the accept — an
-      // accepted-but-unanswered goal must never be left for the boot sweep to find (H1's rule).
-      const msg = rejectionText(e);
-      try {
-        await this.assertGoalWriterEpochCurrent(executor.epoch);
-        // The goal is TARGET-PINNED, so its completion proves the seat's currency exactly as the
-        // yield's does (managed-seat epochs are 0 within an incarnation; the resolver answers from
-        // the live agents map). Committed without it, core refused the terminal and the unwind
-        // left a bound goal with no ending for every retry to find.
-        await commitGoalResult(gw.ctx, {
-          ref, now: Date.now(), cause: "complete", state: "failed", data: { error: msg },
-          committer: { instanceId: this.managerInstanceId, epoch: executor.epoch },
-          executor: { lifecycleUid: t.lifecycleUid, epoch: 0 },
-          resolveCurrentEpoch: (current) => this.turnExecutorEpoch(name, t.owner, t.actor, current.lifecycleUid),
-        });
-        await clearGoalIndex(gw.ctx, ref);
-      } catch (e2) { console.error(`! turn accept unwind for ${goalId}: ${rejectionText(e2)}`); }
-      throw caughtEnvelope(e) ?? new EpEnvelopeError("internal", `turn accept for ${goalId} failed: ${msg}`);
-    }
-    const pending: PendingTurn = {
-      ref, goalId,
-      seat: { name, owner: t.owner, actor: t.actor, uid: t.lifecycleUid },
-      payload, acceptedAt, deadlineAt,
-      holdToken, holdEpoch: executor.epoch,
-      ...(handoffFrom !== undefined ? { handoffFrom } : {}),
-    };
-    this.pendingTurns.set(key, pending);
-    this.ensureTurnSweep();
-    this.noticeSeatTurns(pending.seat);
-    const acceptance: TurnAcceptance = { name, owner: t.owner, actor: t.actor, uid: t.lifecycleUid, goalId, fingerprint, deadlineAt, executor };
-    this.turnAcceptances.set(key, { acceptance, ref });
-    this.emitGoalProgress(ref, executor.epoch, { phase: "relayed" });
-    return acceptance;
-  }
-
-  /** The seat's pull: every pending turn addressed to the CALLER's incarnation, oldest first.
-   *  The uid is part of the address — a successor seat never receives a predecessor's turn. */
-  private turnPendingFor(c: { owner: string; actor: string; uid: string }): { turns: { goalId: string; payload: string; acceptedAt: number; deadlineAt?: number; once?: true }[]; notices: true; stop?: true } {
-    // AN EMPTY LIST IS AN ANSWER, so it must not be given before the index is rebuilt. Between
-    // registration and `reconcileGoalIndex`, `pendingTurns` holds nothing a predecessor accepted,
-    // and a seat that pulls in that window is told authoritatively that it has no turn. The seat
-    // treats a refusal as "keep what you hold" and an empty list as "you hold nothing", so the
-    // window has to refuse, the same way `serveTurnGoal` does.
-    if (!this.goalReconcileDone)
-      throw new EpEnvelopeError("unavailable", "the manager is still reconciling accepted goals at boot; the pending-turn index is not rebuilt yet, retry (SPEC 13.6)");
-    // A once seat this manager does not hold, whose task has ended, is told to end itself. Nothing
-    // else rides that answer, and the settled task is never served again.
-    const stop = this.onceStops.get(c.uid);
-    if (stop !== undefined && stop.owner === c.owner && stop.actor === c.actor) {
-      stop.told = true;
-      return { turns: [], notices: true, stop: true };
-    }
-    // Two turns on one seat are serialized at the dispatch (cotal-lang 6.5): only the oldest
-    // unsettled one is served, and the next surfaces once it yields or its deadline denies, so a
-    // seat is never shown two turns at once.
-    // An ELAPSED turn is not servable: its hold is expirable and its run has already thrown from
-    // its own pause, so handing it to the seat buys work whose yield is refused. It also cannot be
-    // allowed to stay the head, or one expired turn dams every later turn for that seat. A once
-    // task is not served before its spawn's readiness verdict, and one with no deadline never
-    // elapses.
-    const now = Date.now();
-    const head = [...this.pendingTurns.values()]
-      .filter((p) => p.seat.owner === c.owner && p.seat.actor === c.actor && p.seat.uid === c.uid)
-      .filter((p) => (p.deadlineAt === undefined || now < p.deadlineAt) && p.once?.deliverable !== false)
-      .sort((x, y) => x.acceptedAt - y.acceptedAt)
-      .slice(0, 1);
-    for (const p of head) p.pulledAt ??= now;
-    const turns = head.map((p) => ({ goalId: p.goalId, payload: p.payload, acceptedAt: p.acceptedAt, ...(p.deadlineAt !== undefined ? { deadlineAt: p.deadlineAt } : {}), ...(p.once ? { once: true as const } : {}) }));
-    return { turns, notices: true };
-  }
+  /** {@link TurnRelay.servePending}. */
+  protected serveTurnPending(c: { owner: string; actor: string; uid: string }): Promise<{ turns: { goalId: string; payload: string; acceptedAt: number; deadlineAt?: number; once?: true }[]; notices: true; stop?: true }> { return this.turnRelay.servePending(c, () => this.turnPendingFor(c)); }
 
   /** Tell a seat that its `turn-pending` answer changed (SPEC 14.3 turn notice), over the serve
    *  connection that holds this instance's reply rows. The notice carries no turn and the seat
    *  pulls on it, so a lost notice delays that seat until its next pull, and nothing else. */
-  private noticeSeatTurns(seat: { name: string; owner: string; actor: string; uid: string }): void {
-    const serve = this.serviceServe;
+  protected noticeSeatTurns(seat: { name: string; owner: string; actor: string; uid: string }): void {
+    const serve = this.servePlane.serviceServe;
     if (!serve) return;
     // An issued seat credential reads only the versioned rail, under the generation it was issued.
     const a = this.agents.get(seat.name);
@@ -11176,31 +8483,16 @@ export class Manager {
     const generation = a?.lifecycleUid === seat.uid ? a.issued?.generation : participant?.generation;
     const caller = { owner: seat.owner, actor: seat.actor, uid: seat.uid, ...(generation !== undefined ? { generation } : {}) };
     try {
-      serve.nc.publish(turnNoticeSubject(this.space, this.managerInstanceId, serve.grant.epoch, caller), new TextEncoder().encode(JSON.stringify({ v: 1 })));
+      serve.nc.publish(turnNoticeSubject(this.config.space, this.managerInstanceId, serve.grant.epoch, caller), new TextEncoder().encode(JSON.stringify({ v: 1 })));
     } catch (e) {
       console.error(`! turn notice for ${seat.actor} failed: ${rejectionText(e)}`);
     }
   }
 
-  /** A seat names a turn by goal id alone when it yields, so one incarnation holding two callers'
-   *  turns under one id could not say which of the two it answered. */
-  private assertSeatTurnFree(name: string, t: { owner: string; actor: string; lifecycleUid: string }, goalId: string): void {
-    if (this.seatTurnKey({ owner: t.owner, actor: t.actor, uid: t.lifecycleUid }, goalId) !== undefined)
-      throw new EpEnvelopeError("failed-precondition", `seat "${name}" already holds another caller's turn "${goalId}"; a seat yields by goal id, so it is never handed two turns under one (SPEC 13.6)`);
-  }
-
-  /** The relay key of the turn addressed to seat incarnation `c` under `goalId`, pending or kept
-   *  for a retried yield. The accept path never hands one incarnation two turns under one goal
-   *  id, so at most one matches. */
-  private seatTurnKey(c: { owner: string; actor: string; uid: string }, goalId: string): string | undefined {
-    for (const [key, { acceptance: a }] of this.turnAcceptances)
-      if (a.goalId === goalId && a.owner === c.owner && a.actor === c.actor && a.uid === c.uid) return key;
-    return undefined;
-  }
-
   /** The seat's yield: claim the hold (one-use; expiry fails closed), then commit the goal
    *  `succeeded` carrying the TurnResult. A yield AFTER the deadline drives the deadline terminal
    *  instead and refuses — the expiry outcome stands, never a late success over it. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private async serveTurnYield(c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>): Promise<{ goalId: string; state: string }> {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     // Same boot window as the pull, and checked first because it is the earlier boot phase: before
@@ -11292,6 +8584,9 @@ export class Manager {
       if (settle?.settle !== "resumed") throw e;
     }
   }
+=======
+  protected serveTurnYield(c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>): Promise<{ goalId: string; state: string }> { return this.turnRelay.serveTurnYield(c, raw); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** A once seat's report that its task's handoff to its harness was not confirmed. The seat sealed
    *  the task before it reported, so nothing hands it over again; the task fails
@@ -11299,6 +8594,7 @@ export class Manager {
    *  a yield's does: a seat already gone commits nothing here, and its exit cancels the task. Only
    *  the addressed seat may report, only for its once task; a repeat after the terminal is answered
    *  with it. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private async serveTurnUnconfirmed(c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>): Promise<{ goalId: string; state: string }> {
     if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
     if (!this.goalReconcileDone)
@@ -11333,6 +8629,9 @@ export class Manager {
     this.maybeStopTurnSweep();
     return { goalId, state: fact.state };
   }
+=======
+  protected serveTurnUnconfirmed(c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>): Promise<{ goalId: string; state: string }> { return this.turnRelay.serveTurnUnconfirmed(c, raw); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   /** The caller withdraws a turn it submitted (the reserved `cancel`, SPEC 13.6 item 4), so the
    *  seat is not shown it again and a late yield is answered from the cancelled terminal. Only a
@@ -11344,189 +8643,15 @@ export class Manager {
    *  held: a yield that read the entry first, or this commit with only its reply lost. An entry
    *  whose outcome cannot be read back stays out and converges through the goal index at the
    *  next boot, as a failed deadline commit does. */
-  private async serveTurnCancel(ctx: EpServeContext): Promise<{ goalId: string; state: string }> {
-    if (this.execution === "none") throw new EpEnvelopeError("unimplemented", this.executionRefusal());
-    if (!this.goalReconcileDone)
-      throw new EpEnvelopeError("unavailable", "the manager is still reconciling accepted goals at boot; the pending-turn index is not rebuilt yet, retry (SPEC 13.6)");
-    const gw = this.goalWriter;
-    if (!gw) throw new EpEnvelopeError("unavailable", "the manager goal-writer connection is not standing (SPEC 13.6)");
-    const raw = (ctx.request.args ?? {}) as Record<string, unknown>;
-    const goalId = String(raw.goalId);
-    const ref = goalRefOf(ctx.subject, goalId);
-    const key = goalKey(ref);
-    const p = this.pendingTurns.get(key);
-    if (p === undefined) {
-      const ended = await readGoalResult(gw.ctx, ref);
-      if (ended !== undefined) throw goalAlreadyTerminal(goalId, ended);
-      throw new EpEnvelopeError("failed-precondition", `no turn "${goalId}" of this caller is pending on this manager; cancel withdraws a relayed turn (SPEC 13.6)`);
-    }
-    this.pendingTurns.delete(key);
-    const epoch = this.serviceServe?.grant.epoch ?? 0;
-    let fact: GoalResultFact;
-    try {
-      await requestGoalCancel(gw.ctx, { request: ctx.subject, goalId, mode: (raw.mode ?? "graceful") as "graceful" | "terminate" });
-      await this.assertGoalWriterEpochCurrent(epoch);
-      ({ fact } = await commitGoalResult(gw.ctx, { ref, now: Date.now(), cause: "cancel", data: { cancelledBy: "caller" }, committer: { instanceId: this.managerInstanceId, epoch } }));
-    } catch (e) {
-      // The remembered answer is read after the durable one, with no await before the put back:
-      // a yield that has dropped the entry remembered its answer, and one still committing drops
-      // the entry it finds. An ended relay is stamped so its acceptance still ages off.
-      if ((await readGoalResult(gw.ctx, ref)) !== undefined) this.markTurnLatchDropped(key);
-      else if (this.turnAcceptances.get(key)?.settled === undefined) this.pendingTurns.set(key, p);
-      throw e;
-    }
-    this.emitGoalProgress(ref, epoch, { phase: "terminal", state: fact.state, ...(fact.data !== undefined ? { data: fact.data } : {}) });
-    this.noticeSeatTurns(p.seat);
-    this.markTurnLatchDropped(key);
-    this.rememberSettledTurn(key, fact.state, Date.now());
-    if (p.once) this.endOnceSeat(p, "cancelled");
-    else await clearGoalIndex(gw.ctx, ref);
-    this.maybeStopTurnSweep();
-    return { goalId, state: fact.state };
-  }
+  protected serveTurnCancel(ctx: EpServeContext): Promise<{ goalId: string; state: string }> { return this.turnRelay.serveTurnCancel(ctx); }
 
-  /** Commit the deadline terminal for one pending turn whose hold settled EXPIRED: the deny's
-   *  predicate is that recorded settle, verified by core against the spec's goal binding. The map
-   *  delete is the idempotency latch (yield-loss and sweep race here); a commit failure after it
-   *  converges through the goal index at the next boot, the same narrow leg spawn leaves open. */
-  private async commitTurnDeadline(p: PendingTurn): Promise<void> {
-    const gw = this.goalWriter;
-    if (!gw) return;
-    const key = goalKey(p.ref);
-    if (!this.pendingTurns.delete(key)) return;
-    this.noticeSeatTurns(p.seat);
-    this.markTurnLatchDropped(key);
-    const epoch = this.serviceServe?.grant.epoch ?? 0;
-    try {
-      await this.assertGoalWriterEpochCurrent(epoch);
-      const { fact } = await commitGoalResult(gw.ctx, { ref: p.ref, now: Date.now(), cause: "deny", denial: { kind: "hold-expired", token: p.holdToken! }, data: { reason: "turn-deadline", ...(p.seatDiedAt !== undefined ? { agentDownAt: p.seatDiedAt } : {}), ...(p.handoffFrom !== undefined ? { handoffFrom: p.handoffFrom } : {}), ...(this.onceSeatUnheld(p) ? { seat: UNHELD_SEAT } : {}) }, committer: { instanceId: this.managerInstanceId, epoch } });
-      this.emitGoalProgress(p.ref, epoch, { phase: "terminal", state: fact.state, ...(fact.data !== undefined ? { data: fact.data } : {}) });
-      // Remember BEFORE the index clear: a late yield that arrives after the pending latch
-      // (the delete at the top of this function) and after this CAS has to name this terminal.
-      // Clearing first, then remembering, left a window where maybeStopTurnSweep saw no pending
-      // turn and no settled answer, wiped the acceptance, and rememberSettledTurn no-op'd.
-      this.rememberSettledTurn(key, fact.state, Date.now());
-      if (p.once) this.endOnceSeat(p, "turn-deadline");
-      else await clearGoalIndex(gw.ctx, p.ref);
-    } catch (e) {
-      console.error(`! turn deadline terminal for ${p.goalId}: ${rejectionText(e)}`);
-      // A once seat stops at its deadline whether or not the terminal landed, and the task stays
-      // pending so the turn sweep writes the terminal again while this manager runs.
-      if (p.once) {
-        this.pendingTurns.set(key, p);
-        this.endOnceSeat(p, "turn-deadline");
-        this.ensureTurnSweep();
-      }
-    }
-    this.maybeStopTurnSweep();
-  }
-
-  /** The reap hook: a pending turn addressed to the reaped INCARNATION is MARKED dead, never
+  /** The reap hook: a pending run turn addressed to the reaped INCARNATION is MARKED dead, never
    *  settled early — no honest terminal exists for it (a completion must prove the executor's
    *  live currency, and the hold is only expirable once due), so the entry rides to its deadline
    *  and the deny then records both facts. The addressee's own client observes the death from
-   *  presence long before that, which is the run's L4002. */
-  private failSeatTurns(name: string, uid: string): void {
-    for (const p of this.pendingTurns.values()) {
-      if (p.seat.name !== name || p.seat.uid !== uid || p.seatDiedAt !== undefined) continue;
-      p.seatDiedAt = Date.now();
-      console.error(`turn ${p.goalId}: addressed seat ${name}/${uid} died before yielding; the deadline terminal will record it`);
-    }
-  }
-
-  /** Settle one DUE hold as its owner: the manager minted it, so once the deadline has passed it
-   *  expires the pause itself ({@link expireCheckpoint}, the guard-hold precedent) rather than
-   *  waiting on the broker's fire — which it holds no grant to read, and which a hold minted under
-   *  a predecessor's epoch would carry on a subject this incarnation never subscribes. Idempotent
-   *  by the plane: a yield that claimed the hold first is observed as `resumed` and left to its
-   *  own commit, and an already-expired hold returns its recorded settle. */
-  private async expireTurnHold(p: PendingTurn): Promise<CheckpointSettleFact | undefined> {
-    const gw = this.goalWriter;
-    if (!gw) return undefined;
-    return expireCheckpoint(gw.ctx.kv, gw.ctx.js, gw.ctx.jsm, this.space, { ref: { endpoint: p.ref.endpoint, token: p.holdToken! }, now: Date.now() });
-  }
-
-  private ensureTurnSweep(): void {
-    if (this.turnSweepTimer !== undefined) return;
-    const t = setInterval(() => { void this.sweepTurnDeadlines().catch((e) => console.error(`! turn deadline sweep: ${rejectionText(e)}`)); }, TURN_SWEEP_MS);
-    t.unref?.();
-    this.turnSweepTimer = t;
-  }
-
-  /** The answer a retried yield is served, held for {@link TURN_ANSWER_RETENTION_MS}. Only for a
-   *  turn this incarnation accepted: an entry it has no acceptance for is one it cannot vouch for. */
-  private rememberSettledTurn(key: string, state: string, at: number): void {
-    const entry = this.turnAcceptances.get(key);
-    if (entry === undefined) return;
-    entry.settled = { state, at };
-  }
-
-  /** Stamp when the pending latch dropped, so an unsettled leftover ages off that instant rather
-   *  than the original deadline. Idempotent: the first drop is the one the retry window starts at. */
-  private markTurnLatchDropped(key: string, at = Date.now()): void {
-    const entry = this.turnAcceptances.get(key);
-    if (entry === undefined || entry.leftoverSince !== undefined) return;
-    entry.leftoverSince = at;
-  }
-
-  /** Stop the sweep only when it has nothing left to do. It drives elapsed turns to their deadline
-   *  terminals AND drops settled answers once their retry window has passed, so a stop while the
-   *  second is still owed would leave one entry per turn for the process lifetime. */
-  private maybeStopTurnSweep(): void {
-    if (this.pendingTurns.size > 0 || this.onceSettles.size > 0 || this.onceInherited.size > 0 || [...this.onceStops.values()].some((s) => !s.told)) return;
-    // An acceptance with no `settled` yet is the in-flight deadline commit: pending was the
-    // latch and is already gone, the terminal CAS has not returned, and a concurrent sweep
-    // tick used to clear the map here, so rememberSettledTurn no-op'd and a late yield heard
-    // `not-found` for a deny the run already has. Prune is the only deleter; stop only when
-    // it has left nothing.
-    if (this.turnAcceptances.size > 0) return;
-    this.stopTurnSweep();
-  }
-
-  private stopTurnSweep(): void {
-    if (this.turnSweepTimer === undefined) return;
-    clearInterval(this.turnSweepTimer);
-    this.turnSweepTimer = undefined;
-  }
-
-  /** Drive every elapsed pending turn to its deadline terminal. Only entries at/past their own
-   *  `deadlineAt` are read at all; a `resumed` settle is a yield mid-commit and is left alone. */
-  private async sweepTurnDeadlines(): Promise<void> {
-    const now = Date.now();
-    // A settled answer is kept only as long as a lost reply could still be retried under it.
-    // An UNSETTLED acceptance whose pending latch is already gone is the in-flight (or failed)
-    // deadline commit: keep it for the same window so a late yield can still read the durable
-    // terminal, then drop it so a commit that never remembered cannot pin the sweep forever.
-    for (const [key, e] of [...this.turnAcceptances.entries()]) {
-      if (this.pendingTurns.has(key)) continue;
-      // Unsettled leftovers age off the latch-drop stamp, never `deadlineAt`.
-      const at = e.settled?.at ?? e.leftoverSince;
-      if (at !== undefined && now - at >= TURN_ANSWER_RETENTION_MS) this.turnAcceptances.delete(key);
-    }
-    // The prune above is the one event after which the sweep may have nothing left to do, and
-    // the settle-time callers cannot see it: they run when an answer has just been remembered.
-    this.maybeStopTurnSweep();
-    // A notice is at-most-once, so a seat offline when it went out has not pulled its head turn.
-    // Repeat the notice until it does; a seat that pulled is not told again for that turn.
-    const heads = new Map<string, PendingTurn>();
-    for (const p of this.pendingTurns.values()) {
-      if ((p.deadlineAt !== undefined && now >= p.deadlineAt) || p.once?.deliverable === false) continue;
-      const k = `${p.seat.owner}.${p.seat.actor}.${p.seat.uid}`;
-      const h = heads.get(k);
-      if (h === undefined || p.acceptedAt < h.acceptedAt) heads.set(k, p);
-    }
-    for (const p of heads.values()) if (p.pulledAt === undefined) this.noticeSeatTurns(p.seat);
-    for (const stop of this.onceStops.values()) if (!stop.told) this.noticeSeatTurns(stop);
-    for (const owed of [...this.onceSettles.values()]) if (!owed.flight) void this.settleOnceTurn(owed.ref, owed.reason);
-    if (this.onceInherited.size > 0) await this.settleInheritedOnce().catch((e) => console.error(`! inherited once tasks: ${rejectionText(e)}`));
-    for (const p of [...this.pendingTurns.values()]) {
-      if (p.deadlineAt === undefined || now < p.deadlineAt) continue;
-      try {
-        const settle = await this.expireTurnHold(p);
-        if (settle?.settle === "expired") await this.commitTurnDeadline(p);
-      } catch (e) { console.error(`! turn deadline sweep for ${p.goalId}: ${rejectionText(e)}`); }
-    }
-  }
+   *  presence long before that, which is the run's L4002. A once task is left out: its seat's
+   *  proved exit cancels it. */
+  protected failSeatTurns(name: string, uid: string): void { return this.turnRelay.failSeatTurns(name, uid); }
 
   /** Adopt one inherited TURN goal at boot (the reconcile sweep's turn branch): a non-terminal
    *  entry carrying a parseable note rebuilds its pending relay — never an `uncertain` settle,
@@ -11534,92 +8659,7 @@ export class Manager {
    *  liveness verdict is made here (the agents map is empty during reconcile, so absence means
    *  "not yet re-registered", never "dead"); a garbled note or a floor that does not name the
    *  seat's owner is logged and left, the dead-pointer honesty rule. */
-  private async adoptTurnGoal(entry: { ref: GoalRef; iid: string; allocated?: GoalIndexEntry["allocated"]; note?: string }): Promise<void> {
-    const gw = this.goalWriter;
-    if (!gw) return;
-    const status = await readGoalStatus(gw.ctx, entry.ref);
-    if (status === undefined) return; // index points at no goal record: a dead pointer, left for honesty
-    const parsed = entry.note !== undefined ? parseTurnNote(entry.note) : undefined;
-    const ownOnce = parsed?.once === true && entry.iid === this.managerInstanceId && entry.allocated?.owner !== undefined;
-    if (GOAL_TERMINAL_STATES.includes(status.value.state)) {
-      // A once task's entry is its seat's debt until that seat's exit is proved, so it outlives
-      // the terminal: the stop the predecessor owed may never have landed.
-      if (ownOnce) await this.inheritOnce(entry.ref, entry.allocated!, parsed!);
-      else await clearGoalIndex(gw.ctx, entry.ref);
-      return;
-    }
-    if (entry.iid !== this.managerInstanceId) {
-      console.error(`turn reconcile ${entry.ref.goalId}: accepted by instance "${entry.iid}", not this incarnation "${this.managerInstanceId}"; left for its owner (never a cross-instance settle)`);
-      return;
-    }
-    if (entry.allocated?.owner === undefined || parsed === undefined) {
-      console.error(`turn reconcile ${entry.ref.goalId}: the relay record is garbled (no floor naming the seat's owner, or an unparseable note); left unsettled`);
-      return;
-    }
-    const spec = await readGoalSpec(gw.ctx, entry.ref);
-    if (spec === undefined) {
-      // NOW IS NOT WHEN THIS WAS ACCEPTED. `acceptedAt` is what orders a seat's queue, and a turn
-      // stamped with the boot instant sorts BEHIND every turn accepted since — a predecessor's
-      // oldest turn served last, which is the one thing the ordering exists to prevent. A goal
-      // with an index entry and no spec is a relay record that is not readable, and this is the
-      // same verdict the garbled-note branch above reaches: left unsettled, said out loud.
-      console.error(`turn reconcile ${entry.ref.goalId}: the goal spec is unreadable, so its acceptance time is unknown; left unsettled rather than re-stamped with the boot instant`);
-      return;
-    }
-    const p: PendingTurn = {
-      ref: entry.ref, goalId: entry.ref.goalId,
-      seat: { name: entry.allocated.name, owner: entry.allocated.owner, actor: entry.allocated.actor, uid: entry.allocated.uid },
-      payload: parsed.payload,
-      acceptedAt: spec.value.acceptedAt,
-      holdEpoch: parsed.holdEpoch,
-      ...(parsed.deadlineAt !== undefined ? { deadlineAt: parsed.deadlineAt, holdToken: parsed.holdToken ?? turnHoldToken(entry.ref.goalId) } : {}),
-      ...(parsed.handoffFrom !== undefined ? { handoffFrom: parsed.handoffFrom } : {}),
-      // An inherited once task is served again only once its seat is bound to this incarnation.
-      ...(parsed.once ? { once: { deliverable: false } } : {}),
-    };
-    // The hold is the relay's bounded ending, minted AFTER the index entry and the goal record,
-    // so a crash between them leaves a goal with no hold: nothing could ever settle it, and the
-    // sweep would report the same missing pause every tick. Left unsettled, said once.
-    if (p.holdToken !== undefined && (await readCheckpointSpec(gw.ctx.kv, { endpoint: p.ref.endpoint, token: p.holdToken })) === undefined) {
-      // A once task's hold is minted before its seat launches, so without one no seat ever ran it:
-      // the task is cancelled and its entry dropped, with nothing launched to prove gone.
-      if (parsed.once) { await this.settleOnceTurn(p.ref, "launch-failed"); return; }
-      console.error(`turn reconcile ${p.goalId}: its deadline hold was never minted (the accept crashed before it); left unsettled`);
-      return;
-    }
-    // A once task whose spawn has no succeeded terminal was never served, whatever seat exists:
-    // it is cancelled, its row is not rebuilt so a later pull finds nothing, and its seat is
-    // settled as an inherited debt.
-    if (parsed.once && !(await this.onceServed(entry.ref, parsed))) {
-      await this.commitOnceCancel(entry.ref, NEVER_SERVED);
-      await this.inheritOnce(entry.ref, entry.allocated, parsed);
-      return;
-    }
-    const key = goalKey(p.ref);
-    this.pendingTurns.set(key, p);
-    // THE ACCEPTANCE TOO, or the adopted turn's answer is never remembered: `rememberSettledTurn`
-    // writes only against an acceptance this incarnation holds, and adoption rebuilt the pending
-    // relay without one, so a yield whose reply was lost after a restart still heard `not-found`
-    // on the very path adoption exists for. The acceptance is rebuilt from the same records the
-    // relay was: the spec holds the fingerprint, the index holds the seat, the note the deadline.
-    this.turnAcceptances.set(key, {
-      acceptance: {
-        name: p.seat.name, owner: p.seat.owner, actor: p.seat.actor, uid: p.seat.uid, goalId: p.goalId,
-        fingerprint: spec.value.fingerprint, deadlineAt: p.deadlineAt,
-        executor: { lifecycleUid: this.managerInstanceId, epoch: p.holdEpoch },
-      },
-      ref: p.ref,
-    });
-    // NO LIVENESS VERDICT AT BOOT. The agents map is empty here: seats are re-registered later,
-    // by the resume path, so `not in the map` at this moment means "not yet re-registered", never
-    // "dead". Stamping death from it marked EVERY adopted turn as a dead seat, and its deadline
-    // terminal then carried `agentDownAt`, so the run raised L4002 for a seat that was alive the
-    // whole time where the reference says L4003. The reap hook is the only honest writer of that
-    // fact: it fires when a managed seat actually dies.
-    console.error(`turn reconcile ${p.goalId}: pending relay to ${p.seat.name}/${p.seat.uid} adopted (deadline ${p.deadlineAt ?? "none"})`);
-    if (parsed.once) await this.inheritOnce(entry.ref, entry.allocated, parsed);
-    this.ensureTurnSweep();
-  }
+  protected adoptTurnGoal(entry: { ref: GoalRef; iid: string; allocated?: GoalIndexEntry["allocated"]; note?: string }): Promise<void> { return this.turnRelay.adoptTurnGoal(entry); }
 
   // ---- once (a spawn whose prompt is its one relayed task) ----------------------------------------
   //
@@ -11635,95 +8675,18 @@ export class Manager {
    *  the goal ref and the seat given rather than read off a request. A task with no deadline mints
    *  no hold; its goal still records the spawn's readiness budget, which a successor needs to settle
    *  it. */
-  private async acceptOnceTurn(o: {
+  protected acceptOnceTurn(o: {
     spawnRef: GoalRef; fingerprint: string; command: string; executor: { lifecycleUid: string; epoch: number }; acceptedAt: number;
     seat: { name: string; owner: string; actor: string; uid: string }; prompt: string; spawner: string; deadlineMs: number | undefined; readinessDeadlineMs: number; retire?: string;
-  }): Promise<{ ref: GoalRef; deadlineAt?: number }> {
-    const gw = this.goalWriter;
-    if (!gw) throw new EpEnvelopeError("unavailable", "the manager goal-writer connection is not standing; a once task cannot be accepted (SPEC 13.6)");
-    const serve = this.serviceServe;
-    if (o.deadlineMs !== undefined && !serve)
-      throw new EpEnvelopeError("unavailable", "the manager service endpoint is not serving; a once task's deadline hold is armed over its connection (SPEC 13.9)");
-    const ref: GoalRef = { endpoint: o.spawnRef.endpoint, caller: { ...o.spawnRef.caller }, goalId: digestIdToken(`${o.spawnRef.goalId}:once`) };
-    const key = goalKey(ref);
-    const deadlineAt = o.deadlineMs === undefined ? undefined : o.acceptedAt + o.deadlineMs;
-    if (deadlineAt !== undefined && deadlineAt > MAX_SCHEDULE_MS)
-      throw new EpEnvelopeError("failed-precondition", `once: the deadline ends after the deadline scheduler's last instant (the end of year 9999)`);
-    const holdToken = deadlineAt === undefined ? undefined : turnHoldToken(key);
-    const { payload, note } = onceTurnNote({ prompt: o.prompt, spawner: o.spawner, holdEpoch: o.executor.epoch, ...(deadlineAt !== undefined ? { deadlineAt, holdToken } : {}), ...(o.retire !== undefined ? { retire: o.retire } : {}), spawn: o.spawnRef.goalId });
-    const { seat } = o;
-    const idx = await recordGoalIndex(gw.ctx, ref, o.executor.lifecycleUid, { name: seat.name, owner: seat.owner, actor: seat.actor, uid: seat.uid, readinessDeadlineMs: o.readinessDeadlineMs }, note);
-    if (!idx.recorded)
-      throw new EpEnvelopeError("failed-precondition", `once: the task goal "${ref.goalId}" is already recorded; a spawn accepts its task once (SPEC 13.6)`);
-    const b = await bindGoal(gw.ctx, ref, o.fingerprint);
-    if (!b.bound) {
-      await clearGoalIndex(gw.ctx, ref);
-      throw new EpEnvelopeError("failed-precondition", `once: the task goal "${ref.goalId}" is already bound; a spawn accepts its task once (SPEC 13.6)`);
-    }
-    try {
-      await createGoal(gw.ctx, ref, {
-        fingerprint: o.fingerprint,
-        command: o.command,
-        caller: { id: `${ref.caller.owner}.${ref.caller.actor}`, lifecycleUid: ref.caller.uid },
-        acceptedEpoch: o.executor.epoch,
-        requestId: ref.goalId,
-        sourceSeq: 0,
-        acceptedAt: o.acceptedAt,
-        readinessDeadlineMs: o.readinessDeadlineMs,
-        target: { owner: seat.owner, actor: seat.actor, lifecycleUid: seat.uid, mappingRevision: 0 },
-      });
-      if (deadlineAt !== undefined)
-        await mintCheckpoint(gw.ctx.kv, jetstream(serve!.nc), this.space, {
-          ref: { endpoint: ref.endpoint, token: holdToken! },
-          instanceId: this.managerInstanceId,
-          epoch: o.executor.epoch,
-          goal: { caller: { ...ref.caller }, goalId: ref.goalId },
-          holder: { id: MANAGER_ENDPOINT, lifecycleUid: this.managerInstanceId },
-          deadline: deadlineAt,
-          now: o.acceptedAt,
-        });
-    } catch (e) {
-      // Nothing launched and nothing was served, so the task is withdrawn with `cancel`.
-      try {
-        await transitionGoal(gw.ctx, ref, "cancelling", { fields: { cancelMode: "terminate" } });
-        await commitGoalResult(gw.ctx, { ref, now: Date.now(), cause: "cancel", data: { cancelledBy: "manager", reason: "accept-failed" }, committer: { instanceId: this.managerInstanceId, epoch: o.executor.epoch } });
-        await clearGoalIndex(gw.ctx, ref);
-      } catch (e2) { console.error(`! once task accept unwind for ${ref.goalId}: ${rejectionText(e2)}`); }
-      throw e;
-    }
-    this.pendingTurns.set(key, {
-      ref, goalId: ref.goalId, seat: { ...seat }, payload, acceptedAt: o.acceptedAt, holdEpoch: o.executor.epoch,
-      ...(deadlineAt !== undefined ? { deadlineAt, holdToken } : {}),
-      once: { deliverable: false },
-    });
-    this.turnAcceptances.set(key, {
-      acceptance: { name: seat.name, owner: seat.owner, actor: seat.actor, uid: seat.uid, goalId: ref.goalId, fingerprint: o.fingerprint, ...(deadlineAt !== undefined ? { deadlineAt } : {}), executor: o.executor },
-      ref,
-    });
-    this.ensureTurnSweep();
-    this.emitGoalProgress(ref, o.executor.epoch, { phase: "relayed" });
-    return { ref, ...(deadlineAt !== undefined ? { deadlineAt } : {}) };
-  }
+  }): Promise<{ ref: GoalRef; deadlineAt?: number }> { return this.turnRelay.acceptOnceTurn(o); }
 
-  /** How a once seat's startup watch ended, waited for until {@link STARTUP_OUTCOME_MS} after its
-   *  launch or the readiness window, whichever is longer. A watch that has not ended by then, or a
-   *  seat being stopped, answers what the handle reports at that moment. */
-  private async awaitStartupOutcome(a: ManagedAgent, launchedAt: number, readinessTimeoutMs: number): Promise<StartupOutcome> {
-    const until = launchedAt + Math.max(readinessTimeoutMs, STARTUP_OUTCOME_MS);
-    for (;;) {
-      const outcome = a.handle.startupOutcome?.() ?? "pending";
-      if (outcome !== "pending" || a.terminalizing || Date.now() >= until) return outcome;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+  /** How a once seat's startup watch ended: {@link awaitStartupOutcome}. */
+  protected awaitStartupOutcome(a: ManagedAgent, launchedAt: number, readinessTimeoutMs: number): Promise<StartupOutcome> {
+    return awaitStartupOutcome(a, launchedAt, readinessTimeoutMs, () => this.leaseStopping);
   }
 
   /** Serve a once task from now on: its spawn's succeeded terminal is written. */
-  private openOnceDelivery(ref: GoalRef): void {
-    const p = this.pendingTurns.get(goalKey(ref));
-    if (p?.once === undefined || p.once.deliverable) return;
-    p.once.deliverable = true;
-    this.noticeSeatTurns(p.seat);
-  }
+  protected openOnceDelivery(ref: GoalRef): void { return this.turnRelay.openOnceDelivery(ref); }
 
   /** Stop the seat of a once task that just ended, found by its incarnation and never by its name.
    *  After the readiness verdict the spawn goal's outcome belongs to that verdict, so the stop lets
@@ -11740,21 +8703,43 @@ export class Manager {
    *  stop frees the slot first, so this stop reaps them itself. */
   private stopOnceSeat(a: ManagedAgent, reason: string): void {
     this.reapChildrenOf(this.managedPrincipal(a));
-    this.stopHandle(a, true);
-    this.trackStoppedHandle(a, false, { kind: "stopped-once", reason });
-    void this.cancelAgentGoal(a.name, "graceful");
+    const cause = { kind: "stopped-once", reason } as const;
+    this.stopHandle(a, true, cause);
+    this.seatStopComponent.trackStoppedHandle(a, false, cause);
+    void this.seatStopComponent.cancelAgentGoal(a.name, "graceful");
+  }
+
+  /** Stop a seat this spawn just placed and track its exit: the stop first, so the terminalizing
+   *  latch is set before anything awaits, then the exit tracking. Both are synchronous. */
+  protected stopAndTrack(a: ManagedAgent, cause: FreeSlotCause): void {
+    this.stopHandle(a, false, cause);
+    this.seatStopComponent.trackStoppedHandle(a, true, cause);
+  }
+
+  /** End a once seat before its task is served: let go of the spawn goal, record why it stopped if
+   *  `stopReason` is given and none is recorded yet, then stop the seat. Synchronous, in that order. */
+  protected endOnceBeforeServe(a: ManagedAgent, reason: string, stopReason?: string): void {
+    this.agentGoals.delete(a.name);
+    if (stopReason !== undefined) a.once!.stopReason ??= stopReason;
+    this.stopOnceSeat(a, reason);
+  }
+
+  /** Put a launched seat in the agent table, then mark its reserved name placed. */
+  protected place(name: string, a: ManagedAgent): void {
+    this.agents.set(name, a);
+    this.namesCapacity.placed(name);
   }
 
   /** The once task's exit hook, on the handle the seat was launched with: whichever path ends the
    *  seat, its proved exit cancels a task that has no terminal yet and discharges the seat's debt. An
    *  exit that cannot be proved leaves both. */
-  private watchOnceExit(a: ManagedAgent): void {
+  protected watchOnceExit(a: ManagedAgent): void {
     const once = a.once!;
     this.onceWatched.add(goalKey(once.ref));
     const retire = once.retire === undefined ? undefined : { connector: once.retire, name: a.name, uid: a.lifecycleUid };
     // A startup watch that failed stopped the seat itself, possibly before the launch read that outcome.
     void a.handle.waitForExit!().then(
-      () => this.settleOnceTurn(once.ref, once.stopReason ?? (a.handle.startupOutcome?.() === "failed" ? "launch-failed" : "seat-exited"), retire),
+      () => this.settleOnceTurn(once.ref, once.stopReason ?? (a.handle.startupOutcome?.() === "failed" ? "launch-failed" : "seat-exited"), retire, once.stoppedBy),
       (e) => console.error(`! ${a.name}: its exit could not be proved (${rejectionText(e)}); its once task stays owed`),
     );
   }
@@ -11763,59 +8748,10 @@ export class Manager {
    *  the seat's launched processes gone, cancel the task with `reason` if it has no terminal yet,
    *  then drop its index entry. One flight per task; a failure keeps it in {@link onceSettles} and
    *  the turn sweep retries it. */
-  private settleOnceTurn(ref: GoalRef, reason: string, retire?: OnceRetire): Promise<void> {
-    const key = goalKey(ref);
-    const owed = this.onceSettles.get(key) ?? { ref, reason, ...(retire !== undefined ? { retire } : {}) };
-    if (owed.flight) return owed.flight;
-    this.onceSettles.set(key, owed);
-    const flight = this.runOnceSettle(key, owed).finally(() => { owed.flight = undefined; });
-    owed.flight = flight;
-    return flight;
-  }
-
-  private async runOnceSettle(key: string, owed: { ref: GoalRef; reason: string; retire?: OnceRetire }): Promise<void> {
-    const gw = this.goalWriter;
-    if (!gw) return;
-    // The pending entry is the latch the yield and the deadline race on; a task settled here is
-    // served to no one again.
-    const p = this.pendingTurns.get(key);
-    // A task past its deadline owes the deadline terminal, which the turn sweep writes again until
-    // it lands; the settle waits for it rather than record a cancel in its place.
-    const denyOwed = p?.deadlineAt !== undefined && p.deadlineAt <= Date.now();
-    if (p && !denyOwed) {
-      this.pendingTurns.delete(key);
-      this.markTurnLatchDropped(key);
-      this.noticeSeatTurns(p.seat);
-    }
-    try {
-      if (denyOwed) throw new Error("its deadline terminal is not written yet");
-      // A seat whose exit is proved may have left processes of its own running the task: the task
-      // is not recorded as ended, nor its debt cleared, before they are proved gone.
-      const retired = owed.retire === undefined ? undefined : await this.retireOnceSeat(owed.retire);
-      await this.commitOnceCancel(owed.ref, owed.reason);
-      await clearGoalIndex(gw.ctx, owed.ref);
-      this.onceSettles.delete(key);
-      this.onceWatched.delete(key);
-      await retired?.discard().catch((e: unknown) => console.error(`! once task ${owed.ref.goalId}: its retirement receipt was not discarded (${rejectionText(e)})`));
-    } catch (e) {
-      console.error(`! once task ${owed.ref.goalId} (${owed.reason}): ${rejectionText(e)}; retried by the turn sweep`);
-      this.ensureTurnSweep();
-    }
-    this.maybeStopTurnSweep();
-  }
+  protected settleOnceTurn(ref: GoalRef, reason: string, retire?: OnceRetire, stoppedBy?: OnceStopper): Promise<void> { return this.turnRelay.settleOnceTurn(ref, reason, retire, stoppedBy); }
 
   /** Cancel a once task with `reason` unless it already has a terminal. */
-  private async commitOnceCancel(ref: GoalRef, reason: string): Promise<void> {
-    const gw = this.goalWriter!;
-    if ((await readGoalResult(gw.ctx, ref)) !== undefined) return;
-    const epoch = this.serviceServe?.grant.epoch ?? 0;
-    await this.assertGoalWriterEpochCurrent(epoch);
-    if ((await readGoalStatus(gw.ctx, ref))?.value.state !== "cancelling")
-      await transitionGoal(gw.ctx, ref, "cancelling", { fields: { cancelMode: "terminate" } });
-    const { fact } = await commitGoalResult(gw.ctx, { ref, now: Date.now(), cause: "cancel", data: { cancelledBy: "manager", reason }, committer: { instanceId: this.managerInstanceId, epoch } });
-    this.emitGoalProgress(ref, epoch, { phase: "terminal", state: fact.state, ...(fact.data !== undefined ? { data: fact.data } : {}) });
-    this.rememberSettledTurn(goalKey(ref), fact.state, Date.now());
-  }
+  protected commitOnceCancel(ref: GoalRef, reason: string): Promise<void> { return this.turnRelay.commitOnceCancel(ref, reason); }
 
   /** Ask the seat's connector to prove its launched processes gone, within {@link ONCE_RETIRE_MS}.
    *  Throws without that proof. */
@@ -11823,58 +8759,21 @@ export class Manager {
     const connector = await this.resolveConnector(r.connector);
     if (!connector.retireAfterExit) throw new Error(`the ${r.connector} connector cannot prove seat ${r.name}'s launched processes gone`);
     return withTimeout(
-      connector.retireAfterExit({ space: this.space, name: r.name, lifecycleUid: r.uid, workspaceRoot: this.workspaceRoot }),
+      connector.retireAfterExit({ space: this.config.space, name: r.name, lifecycleUid: r.uid, workspaceRoot: this.config.workspaceRoot }),
       ONCE_RETIRE_MS,
       `seat ${r.name}'s launched processes were not proved gone within ${ONCE_RETIRE_MS}ms`,
     );
   }
 
-  /** Record a once task a predecessor accepted, and bind its seat if this incarnation already
-   *  adopted it. The static adoption and the goal reconcile run in either order, so each side
-   *  binds what the other has already found. */
-  private async inheritOnce(ref: GoalRef, allocated: NonNullable<GoalIndexEntry["allocated"]>, note: TurnNote): Promise<void> {
-    this.onceInherited.set(allocated.uid, {
-      ref, seat: { name: allocated.name, owner: allocated.owner!, actor: allocated.actor, uid: allocated.uid },
-      ...(note.deadlineAt !== undefined ? { deadlineAt: note.deadlineAt } : {}),
-      readinessMs: allocated.readinessDeadlineMs ?? this.readinessTimeoutMs,
-      ...(note.retire !== undefined ? { retire: note.retire } : {}),
-    });
-    const a = this.findManagedByTarget({ owner: allocated.owner!, actor: allocated.actor, lifecycleUid: allocated.uid });
-    if (a !== undefined) await this.bindOnceSeat(a);
-    this.ensureTurnSweep();
-  }
-
-  /** An inherited once task whose seat this manager cannot hold: it adopts no seats (an open or
-   *  user-mode mesh) and the seat is not bound here. */
-  private onceSeatUnheld(p: PendingTurn): boolean {
-    return p.once !== undefined && this.onceInherited.has(p.seat.uid) && !(this.auth !== undefined && !this.userMode);
-  }
-
-  /** Whether a once task was served: its spawn's succeeded terminal is written. */
-  private async onceServed(ref: GoalRef, note: TurnNote): Promise<boolean> {
-    if (note.spawn === undefined) return false;
-    const spawn = await readGoalResult(this.goalWriter!.ctx, { endpoint: ref.endpoint, caller: ref.caller, goalId: note.spawn });
-    return spawn?.state === "succeeded";
-  }
-
   /** Make an adopted seat a once seat again: its exit settles its task, and the task is served to
    *  it. A task that ended before the restart owes the stop the predecessor may not have made. */
-  private async bindOnceSeat(a: ManagedAgent): Promise<void> {
-    const inherited = this.onceInherited.get(a.lifecycleUid);
-    if (inherited === undefined || a.once !== undefined) return;
-    this.onceInherited.delete(a.lifecycleUid);
-    a.once = { ref: inherited.ref, ...(inherited.retire !== undefined ? { retire: inherited.retire } : {}) };
-    this.watchOnceExit(a);
-    const p = this.pendingTurns.get(goalKey(inherited.ref));
-    if (p?.once) {
-      p.once.deliverable = true;
-      this.noticeSeatTurns(p.seat);
-      return;
-    }
-    const ended = this.goalWriter ? await readGoalResult(this.goalWriter.ctx, inherited.ref) : undefined;
-    if (ended !== undefined) this.stopOnceSeat(a, "turn-ended");
+  protected bindOnceSeat(a: ManagedAgent): Promise<void> { return this.turnRelay.bindOnceSeat(a); }
+
+  protected recordSlotRuntime(a: ManagedAgent): Promise<void> {
+    return this.seatCustody.recordSlotRuntime(a);
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Inherited once tasks remain unsettled while their seat has an unresolved reconciliation item.
    *  A manager without adoption cannot prove exit and retains the debt after an uncertain result. */
   private async settleInheritedOnce(): Promise<void> {
@@ -11907,42 +8806,21 @@ export class Manager {
         this.keepUnprovedOnceDebt(d);
       } catch (e) { console.error(`! inherited once task ${d.ref.goalId}: ${rejectionText(e)}`); }
     }
+=======
+  protected recordSlotCustody(a: { name: string; id: string; lifecycleUid: string }, runtime: RuntimeReference): Promise<void> {
+    return this.seatCustody.recordSlotCustody(a, runtime);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
-  /** An inherited task's seat this manager cannot reach: its terminal stands, and its index entry,
-   *  the seat's debt, stays recorded, because nothing here can prove that seat gone. The seat is
-   *  told to end itself on its next pull, and its notice repeats until a pull carries that. */
-  private keepUnprovedOnceDebt(d: { ref: GoalRef; seat: { name: string; owner: string; actor: string; uid: string } }): void {
-    console.error(`! once task ${d.ref.goalId}: this manager cannot reach seat ${d.seat.name}/${d.seat.uid} to prove it gone; its debt stays in the goal index, and the seat is told to end itself`);
-    this.onceStops.set(d.seat.uid, { ...d.seat });
-    this.noticeSeatTurns(d.seat);
-    this.ensureTurnSweep();
+  protected reserveCustody(runtime: ExecutionRuntime): ReturnType<SeatCustody["reserveCustody"]> {
+    return this.seatCustody.reserveCustody(runtime);
   }
 
-  /** Settle race: a despawn MID-GOAL drives the goal's cancel terminal - transition to
-   *  `cancelling`, then commit the `cancel` cause on the goal-writer connection. First-terminal-fact
-   *  wins: if the readiness outcome already committed (succeeded/failed/uncertain) the transition or
-   *  the create-only commit loses gracefully and the readiness terminal stands. Fire-and-forget from
-   *  despawn (the process teardown is authoritative for the agent; this settles the GOAL honestly).
-   *  Cancel rides the despawn's own authorizeNamed reach - there is no cancel-by-goalId. */
-  private async cancelAgentGoal(name: string, mode: "graceful" | "terminate"): Promise<void> {
-    const gw = this.goalWriter;
-    const ref = this.agentGoals.get(name);
-    if (!gw || !ref) return;
-    this.agentGoals.delete(name);
-    const epoch = this.serviceServe?.grant.epoch ?? 0;
-    try {
-      await this.assertGoalWriterEpochCurrent(epoch); // a superseded corpse never commits a cancel terminal either
-      await transitionGoal(gw.ctx, ref, "cancelling", { fields: { cancelMode: mode } });
-      const r = await commitGoalResult(gw.ctx, { ref, now: Date.now(), cause: "cancel", data: { cancelledBy: "despawn" }, committer: { instanceId: this.managerInstanceId, epoch } });
-      this.expireGoalAcceptance(ref);
-      this.emitGoalProgress(ref, epoch, { phase: "terminal", state: r.fact.state, ...(r.fact.data !== undefined ? { data: r.fact.data } : {}) });
-      await clearGoalIndex(gw.ctx, ref); // terminal reached - the successor never reconciles it
-    } catch {
-      // the goal already terminalized (the readiness outcome won the settle race) - nothing to cancel.
-    }
+  protected spawnCustodied(runtime: ExecutionRuntime, name: string, spec: LaunchSpec, cwd: string, reserved: RuntimeReference | undefined, connector?: string): Promise<AgentHandle> {
+    return this.seatCustody.spawnCustodied(runtime, name, spec, cwd, reserved, false, connector);
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Record the custody reference of a seat a restart or resume just spawned on its active slot,
    *  under a runtime that reserved no reference first. A handle with no reference records nothing
    *  (there is nothing to reap by reference). Throws like {@link recordSlotCustody}; the caller
@@ -12141,19 +9019,31 @@ export class Manager {
     } catch (error) {
       console.error(`! ${a.name}: its seat record could not be removed: ${rejectionText(error)}`);
     }
+=======
+  /** Keep launch provenance independent of status and runtime wire contracts: {@link watchConnectorHolder}. */
+  protected watchConnectorHolder(...args: Parameters<typeof watchConnectorHolder>): void { watchConnectorHolder(...args); }
+
+  protected refreshSeatRecord(a: ManagedAgent): void {
+    return this.seatCustody.refreshSeatRecord(a);
+  }
+
+  protected dropSeatRecord(a: { name: string; lifecycleUid: string }): void {
+    return this.seatCustody.dropSeatRecord(a);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
   /** True when a default stop wrote a runtime reference for this exact lifecycle and it is still
    *  there. That file is what a later manager adopts, so a slot free must not remove it before the
    *  retirement that confirms the lifecycle is gone. */
-  private releasedSeatPending(a: { name: string; lifecycleUid: string }): boolean {
+  protected releasedSeatPending(a: { name: string; lifecycleUid: string }): boolean {
     try {
-      return readReleasedSeatReference(this.workspaceRoot, this.space, a.name)?.lifecycleUid === a.lifecycleUid;
+      return readReleasedSeatReference(this.config.workspaceRoot, this.config.space, a.name)?.lifecycleUid === a.lifecycleUid;
     } catch {
       return false;
     }
   }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** The seat record behind one active slot this instance owns, when it describes that exact incarnation. */
   private seatRecordFor(row: StaticManagedSlotRow): SeatRecord | undefined {
     let record: SeatRecord | undefined;
@@ -12525,157 +9415,59 @@ export class Manager {
         `chat-session-open did not complete for ${alias}: ${rejectionText(e)}; ${rollback === undefined ? "its rollback retired the slot" : `its rollback was not confirmed (${rollback}), so the slot stays held until a retire, its expiry here, this manager's stop, or the next start of this manager instance`}`,
         undefined, rollback === undefined ? "executed" : "unknown");
     }
+=======
+  protected seatRecordFor(row: StaticManagedSlotRow, recoverLive: boolean): SeatRecord | "held" | "asleep" | undefined {
+    return this.seatCustody.seatRecordFor(row, recoverLive);
   }
 
-  /** `chat-session-retire`: end one static chat session through the native static terminal (ledger
-   *  row marked revoked, verified eviction of its principal's live connections, footprint cleanup,
-   *  gate and head retirement). It refuses before any effect unless {@link admitChatRetirement}
-   *  admits the request. A terminal that cannot complete answers `failed` with the reason, never
-   *  success; the slot stays held. The broker keeps accepting the leaf until its expiry either way. */
-  private async retireStaticChatSession(raw: unknown): Promise<{ outcome: "retired" | "alreadyRetired" | "failed"; reason?: string }> {
-    if (!this.auth || this.userMode)
-      throw new EpEnvelopeError("unimplemented", "chat-session-retire retires static chat sessions only, and this manager is not a static-auth manager", undefined, "not-executed");
-    const input = readChatRetireInput(raw);
-    if ("error" in input) throw new EpEnvelopeError("bad-request", input.error, undefined, "not-executed");
-    if (await this.admitChatRetirement(input) === "alreadyRetired") return { outcome: "alreadyRetired" };
-    try {
-      await this.chatTerminal({ ...input, channels: this.chatExpiry.channels(input.lifecycleUid) });
-    } catch (e) {
-      return { outcome: "failed", reason: `retirement pending: ${rejectionText(e)}` };
-    }
-    return { outcome: "retired" };
+  protected adoptSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<string | undefined> {
+    return this.seatCustody.adoptSeat(row, record);
   }
 
-  /** The expiry cleanup's retirement of one session this process admitted. It is lifecycle work, so
-   *  it is admitted like a control call and a stop drains it. A throw is a failure the tracker
-   *  retries; a slot that is no longer this instance's to retire ends the tracking instead. */
-  private async expireStaticChatSession(session: ExpiringChatSession): Promise<void> {
-    const release = this.beginLifecycle();
-    if (!release) throw new Error(this.maintenanceError());
-    try {
-      console.error(`chat session ${session.alias} (uid ${session.lifecycleUid}) reached its expiry; retiring it`);
-      let admitted: "admitted" | "alreadyRetired";
-      try {
-        admitted = await this.admitChatRetirement(session);
-      } catch (e) {
-        if (e instanceof EpEnvelopeError && (e.code === "not-found" || e.code === "failed-precondition")) {
-          console.error(`! chat session ${session.alias} expired, but its slot is not this instance's to retire (${e.message}); expiry tracking ends`);
-          return;
-        }
-        throw e;
-      }
-      if (admitted === "admitted") await this.chatTerminal(session);
-    } finally {
-      release();
-    }
+  protected restartSupervisedSeat(row: StaticManagedSlotRow, record: SeatRecord): Promise<string | undefined> {
+    return this.seatCustody.restartSupervisedSeat(row, record);
   }
 
-  /** The ownership admission shared by `chat-session-retire`, the expiry and the stop. It throws a
-   *  not-executed refusal unless the alias is a chat alias whose slot this logical instance owns
-   *  at the requested UID and actor. An already retired slot ends its expiry tracking. */
-  private async admitChatRetirement(s: { alias: string; actor: string; lifecycleUid: string }): Promise<"admitted" | "alreadyRetired"> {
-    if (!isChatAlias(s.alias))
-      throw new EpEnvelopeError("permission-denied", `"${s.alias}" is not a chat session alias`, undefined, "not-executed");
-    if (this.reconcilingAliases.has(s.alias))
-      throw new EpEnvelopeError("unavailable", `the chat session "${s.alias}" is still reconciling at manager startup; that terminal owns it`, undefined, "not-executed");
-    const recordsKv = this.goalWriter?.ctx.kv;
-    if (!recordsKv)
-      throw new EpEnvelopeError("unavailable", `the durable static slot store is not ready while retiring "${s.alias}"`, undefined, "not-executed");
-    let slot;
-    try {
-      slot = await readStaticSlot(staticLifecycleTransport(recordsKv, recordsKv), DEV_OWNER, s.alias);
-    } catch (e) {
-      throw new EpEnvelopeError("unavailable", `the durable slot for "${s.alias}" could not be read: ${rejectionText(e)}`, undefined, "not-executed");
-    }
-    const refused = chatRetireRefusal(slot?.row, s, this.managerInstanceId);
-    if (refused) throw new EpEnvelopeError(refused.code, refused.message, undefined, "not-executed");
-    if (slot!.row.phase !== "retired") return "admitted";
-    this.chatExpiry.forget(s.lifecycleUid);
-    return "alreadyRetired";
+  protected reapOrphanSeat(a: { name: string; runtime?: RuntimeReference }): Promise<void> {
+    return this.seatCustody.reapOrphanSeat(a);
   }
 
-  /** One static terminal per chat session UID, however many callers ask: the explicit retire, the
-   *  expiry cleanup and the open's rollback join it instead of racing its CAS sequence. A completed
-   *  terminal ends the expiry tracking. `channels` names the membership rows to delete by name;
-   *  without it the delivery inventory alone finds them. */
-  private chatTerminal(s: { alias: string; actor: string; lifecycleUid: string; channels?: readonly string[] }): Promise<void> {
-    let flight = this.chatRetirements.get(s.lifecycleUid);
-    if (!flight) {
-      flight = this.withRetirementSlot(() => this.driveStaticRetirement({ id: s.actor, name: s.alias, lifecycleUid: s.lifecycleUid, secretPaths: {}, ...(s.channels ? { launch: { allowSubscribe: s.channels } } : {}) }, true))
-        .then(() => this.chatExpiry.forget(s.lifecycleUid))
-        .finally(() => this.chatRetirements.delete(s.lifecycleUid));
-      this.chatRetirements.set(s.lifecycleUid, flight);
-    }
-    return flight;
+  protected driveStaticRetirement(a: TeardownTarget, surfaceFailure = false, onDeprovision?: (accounting: DeprovisionResourceAccounting) => void): Promise<void> {
+    return this.staticLifecycle.driveStaticRetirement(a, surfaceFailure, onDeprovision);
   }
 
-  /** Whether `row` is a chat slot this process registered, at its exact alias, actor and UID,
-   *  under this logical instance and this process's incarnation. */
-  private holdsLiveChatSlot(row: StaticManagedSlotRow): boolean {
-    return row.ownerInstanceId === this.managerInstanceId && row.managerInstance === this.managerLifecycleUid && this.chatExpiry.holdsExact(row);
+  protected openStaticChatSession(raw: unknown): Promise<{ alias: string; actor: string; lifecycleUid: string; expiresAt: number; sealer: string; sealed: string }> {
+    return this.staticLifecycle.openStaticChatSession(raw);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 
-  /** The stop's retirement of every chat session this process still tracks, through the same
-   *  ownership admission and terminal as `chat-session-retire`, at most
-   *  {@link CHAT_EXPIRY_CONCURRENCY} at a time. It runs after the lifecycle fence closed and every
-   *  admitted operation drained, as the seat teardown does, and mints nothing the terminal does not
-   *  already mint. Every outcome is logged. It throws, naming each one, when any session was not
-   *  retired; that session stays held until the next start of this manager instance. */
-  private async retireChatSessionsOnStop(): Promise<void> {
-    const queue = this.chatExpiry.remaining();
-    const failed: string[] = [];
-    const retireOne = async (session: ExpiringChatSession): Promise<void> => {
-      const at = `chat session ${session.alias} (uid ${session.lifecycleUid})`;
-      try {
-        if (await this.admitChatRetirement(session) === "alreadyRetired") {
-          console.error(`${at} was already retired at stop`);
-          return;
-        }
-        await this.chatTerminal(session);
-        console.error(`${at} retired at stop`);
-      } catch (e) {
-        if (e instanceof EpEnvelopeError && (e.code === "not-found" || e.code === "failed-precondition")) {
-          this.chatExpiry.forget(session.lifecycleUid);
-          console.error(`! ${at} was not retired at stop: its slot is not this instance's to retire (${e.message})`);
-          return;
-        }
-        failed.push(`${session.alias} (uid ${session.lifecycleUid}): ${rejectionText(e)}`);
-        console.error(`! ${at} was not retired at stop (${rejectionText(e)}); it stays held until the next start of this manager instance`);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(CHAT_EXPIRY_CONCURRENCY, queue.length) }, async () => {
-      for (let next = queue.shift(); next !== undefined; next = queue.shift()) await retireOne(next);
-    }));
-    if (failed.length)
-      throw new Error(`${failed.length} chat session(s) were not retired and stay held until the next start of this manager instance: ${failed.join("; ")}`);
+  protected retireStaticChatSession(raw: unknown): Promise<{ outcome: "retired" | "alreadyRetired" | "failed"; reason?: string }> {
+    return this.staticLifecycle.retireStaticChatSession(raw);
   }
 
-  /** Name, at a stop that does not retire them, each chat session this process still tracks. */
-  private reportChatSessionsLeftAtStop(why: string): void {
-    for (const session of this.chatExpiry.remaining())
-      console.error(`! chat session ${session.alias} (uid ${session.lifecycleUid}) was not retired because ${why}; the next start of this manager instance retires it`);
+  protected renewManagedStaticCred(a: ManagedAgent): Promise<void> {
+    return this.staticLifecycle.renewManagedStaticCred(a);
   }
 
-  /** Push renewal of ONE live managed-static credential: re-mint the SAME nkey
-   *  identity with the SAME scope (recorded on the managed row at spawn) and a fresh bounded
-   *  exp, ledger the new credentialId (slot record first, then the row, then the file — a
-   *  credential is never materialized before its ledger row exists), and re-sign the SAME
-   *  lifecycle-keyed file the agent endpoint's source seam re-reads. Never advances the epoch;
-   *  renewal remains the THIRD transition. */
-  private async renewManagedStaticCred(a: ManagedAgent): Promise<void> {
-    if (!this.auth || !a.seed || !a.secretPaths?.creds) throw new Error("renewManagedStaticCred: not a renewable managed-static agent");
-    // Admission is synchronous. An accepted renewal publishes its flight before its first caller can
-    // terminalize the agent; terminalization rejects later callers and drains this flight before the
-    // durable terminal starts, giving renewal-before-terminal and terminal-before-renewal one order.
-    if (a.terminalizing) throw new Error("renewManagedStaticCred: the lifecycle is terminalizing; no credential is minted after the terminal begins");
-    if (a.staticCredentialRenewal) return a.staticCredentialRenewal;
-    const renewal = this.driveManagedStaticCredRenewal(a).finally(() => {
-      if (a.staticCredentialRenewal === renewal) a.staticCredentialRenewal = undefined;
-    });
-    a.staticCredentialRenewal = renewal;
-    return renewal;
+  protected readStaticReconcileSlot(alias: string): Promise<StaticManagedSlotRow | undefined> {
+    return this.staticLifecycle.readStaticReconcileSlot(alias);
   }
 
+  protected reconcileStaticLifecycles(postAdoption = false): Promise<void> {
+    return this.staticLifecycle.reconcileStaticLifecycles(postAdoption);
+  }
+
+  /** {@link SeatStop.lifecycleMembershipRefusal}. */
+  protected lifecycleMembershipRefusal(...args: Parameters<SeatStop["lifecycleMembershipRefusal"]>): ReturnType<SeatStop["lifecycleMembershipRefusal"]> { return this.seatStopComponent.lifecycleMembershipRefusal(...args); }
+
+  /** {@link BrokerTransport.withProvisioner}. */
+  protected withProvisioner<T>(fn: (prov: CotalEndpoint) => Promise<T>): Promise<T> { return this.brokerTransportComponent.withProvisioner(fn); }
+
+
+  /** {@link SeatStop.opPurge}. */
+  protected opPurge(...args: Parameters<SeatStop["opPurge"]>): ReturnType<SeatStop["opPurge"]> { return this.seatStopComponent.opPurge(...args); }
+
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private async driveManagedStaticCredRenewal(a: ManagedAgent): Promise<void> {
     // The SAME permission scope the spawn minted (recorded on the managed row): allowSubscribe/
     // allowPublish/role/capabilities are the JWT-shaping inputs; `subscribe` (the active read
@@ -12720,22 +9512,16 @@ export class Manager {
   private staticReconcileKey(row: Pick<StaticManagedSlotRow, "owner" | "alias" | "lifecycleUid">): string {
     return JSON.stringify([row.owner, row.alias, row.lifecycleUid]);
   }
+=======
+  /** {@link PersonaCatalog.opDefinePersona}. */
+  protected opDefinePersona(...args: Parameters<PersonaCatalog["opDefinePersona"]>): ReturnType<PersonaCatalog["opDefinePersona"]> { return this.personaCatalogComponent.opDefinePersona(...args); }
 
-  /** Read one retry coordinate from the durable slot store. The status snapshot never authorizes a
-   *  re-drive: every timer comes through this fresh read before the planner and exact terminal. */
-  private async readStaticReconcileSlot(alias: string): Promise<StaticManagedSlotRow | undefined> {
-    if (!this.auth) return undefined;
-    const identity = newIdentity();
-    const creds = await mintCreds(this.auth, identity, "provisioner");
-    const nc = await this.dial({ ...standaloneConnectOpts({ creds, /* not yet wired to a recorded transport */ tls: false }), maxReconnectAttempts: 0 });
-    try {
-      const recordsKv = await new Kvm(nc).open(recordsBucket(this.space));
-      return (await readStaticSlot(staticLifecycleTransport(recordsKv, recordsKv), DEV_OWNER, alias))?.row;
-    } finally {
-      await nc.drain().catch(() => nc.close());
-    }
-  }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
+  /** {@link PersonaCatalog.opRemovePersona}. */
+  protected opRemovePersona(...args: Parameters<PersonaCatalog["opRemovePersona"]>): ReturnType<PersonaCatalog["opRemovePersona"]> { return this.personaCatalogComponent.opRemovePersona(...args); }
+
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** An unadopted live-phase row with credentials and no custody reference, on a runtime that cannot
    *  prove its seat gone, terminalizes only once its credentials have expired. */
   private credentialGateApplies(row: StaticManagedSlotRow, adopted: boolean): boolean {
@@ -13051,24 +9837,21 @@ export class Manager {
     this.staticReconcileDrainWaiters = [];
     for (const wake of waiters) wake();
   }
+=======
 
-  /** Shutdown accepts no new static reconciliation work, then drains every sweep and exact-terminal
-   * flight that crossed the fence before stop(). A sweep can discover several rows before its first
-   * await, so the serial loop also consults the fence and never starts a later row after shutdown. */
-  private async awaitStaticReconcileDrain(): Promise<void> {
-    while (true) {
-      if (this.staticReconcileSweepsInFlight > 0)
-        await new Promise<void>((resolve) => this.staticReconcileDrainWaiters.push(resolve));
-      const flights: Array<Promise<StaticReconcileAttempt> | Promise<void>> = [];
-      for (const item of this.staticReconcileItems.values()) {
-        if (item.flight) flights.push(item.flight);
-        if (item.retryFlight) flights.push(item.retryFlight);
-      }
-      if (flights.length === 0 && this.staticReconcileSweepsInFlight === 0) return;
-      await Promise.allSettled(flights);
-    }
-  }
+  /** {@link PersonaCatalog.canReadPersona}. */
+  protected canReadPersona(...args: Parameters<PersonaCatalog["canReadPersona"]>): ReturnType<PersonaCatalog["canReadPersona"]> { return this.personaCatalogComponent.canReadPersona(...args); }
 
+
+
+  /** {@link TerminalInput.inputAuthorized}. */
+  protected inputAuthorized(...args: Parameters<TerminalInput["inputAuthorized"]>): ReturnType<TerminalInput["inputAuthorized"]> { return this.terminalInputComponent.inputAuthorized(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+
+  /** {@link TerminalInput.attachAuthorized}. */
+  protected attachAuthorized(...args: Parameters<TerminalInput["attachAuthorized"]>): ReturnType<TerminalInput["attachAuthorized"]> { return this.terminalInputComponent.attachAuthorized(...args); }
+
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   private async reconcileStaticLifecycles(postAdoption = false): Promise<void> {
     if (!this.auth || this.staticReconcileStopping) return;
     // Admission is synchronous with the shutdown fence. Once this increments, stop() must drain the
@@ -14079,4 +10862,11 @@ export class Manager {
       };
     });
   }
+=======
+  /** {@link TerminalInput.establishConsoleSession}. */
+  private establishConsoleSession(...args: Parameters<TerminalInput["establishConsoleSession"]>): ReturnType<TerminalInput["establishConsoleSession"]> { return this.terminalInputComponent.establishConsoleSession(...args); }
+
+  /** {@link StatusAndModels.list}. */
+  protected list(...args: Parameters<StatusAndModels["list"]>): ReturnType<StatusAndModels["list"]> { return this.statusAndModelsComponent.list(...args); }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }

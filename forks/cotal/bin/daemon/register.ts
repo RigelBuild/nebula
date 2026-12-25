@@ -3,25 +3,34 @@
  * daemon's A2b.1 identity and reports the stock answer. It never activates, serves, holds a bearer,
  * decides, binds a name or grants a caller, and it never touches a Manager.
  *
- * It runs the A2b.1 readiness check first. Any outcome other than `ready-to-register` is returned
+ * Registration runs the A2b.1 readiness check first. Any outcome other than `ready-to-register` is returned
  * unchanged, so a space without service endpoints gets 0 POST and no identity.
  *
  * Request identity follows the stock rule (docs/embedding.mdx, "Service authority contracts"): one
- * requestId per instance and body. It is persisted with the body digest before the first send, through
+ * requestId per instance and body for automatic registration. It is persisted with the body digest before the first send, through
  * stock `claimIdentityRecord`, and replayed unchanged on every later call, restarts included. The host
- * bounds an instance to 64 distinct requests, so a fresh key is never minted for the same instance. A
+ * bounds an instance to 64 distinct requests. Explicit re-approval after a closed proposal may mint
+ * a new key; the existing body and instance remain fixed. A
  * different body for the same instance is refused locally.
  *
  * The request goes through the registered auth provider's `serviceEndpointAuthority` with no proof
  * argument, so the stock client presents the machine's signed-in IdP proof itself. The daemon never
- * reads or relays that proof.
+ * reads or relays that proof. Connection recovery reads only the witness embedded in an existing
+ * service renewal proof, leaving proof validation and credential minting to the stock authority.
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { contractDigest, resolveAuthProvider, ServiceAuthorityTransportError, singleDocumentClosure, VOID_SCHEMA_DIGEST, type ServiceAuthorityRequest, type ServiceAuthorityResult, type ServiceRegistrationWitness } from "@cotal-ai/core";
-import { claimIdentityRecord, findMesh, homeCotalDir, spaceSegment, userAuthStateDir, workspaceSecretStore } from "@cotal-ai/workspace";
-import { connectCheck, DAEMON_ENDPOINT } from "./connect.js";
+import { lstatSync, readdirSync, unlinkSync } from "node:fs";
+import { decodeJwt } from "jose";
+import { assertLifecycleToken, contractDigest, parseServiceRegistrationWitness, resolveAuthProvider, serviceWitnessDigest, ServiceAuthorityTransportError, singleDocumentClosure, VOID_SCHEMA_DIGEST, writeSecretFileAtomic, type ServiceAuthorityRequest, type ServiceAuthorityResult, type ServiceRegistrationWitness } from "@cotal-ai/core";
+import { claimIdentityRecord, codeSpan, findMesh, FsSecretStore, homeCotalDir, isDiskFull, readLocalRecordSource, spaceSegment, userAuthStateDir, workspaceSecretStore } from "@cotal-ai/workspace";
+import { ACCOUNT_MISMATCH_MESSAGE, connectCheck, readDaemonServiceIdentity } from "./connect.js";
 import type { RegisterResult } from "./protocol.js";
+import { daemonCommandCopy } from "./guidance.js";
+import { diskFullRefusal } from "./disk-state.js";
+import type { ObserveWrite } from "./write-observation.js";
+import { DAEMON_ENDPOINT, daemonRegisterFile, hasDaemonServiceRegistrationRecords } from "./service-records.js";
+import { closeRemoteServiceRegistration } from "@cotal-ai/auth";
 
 /** The daemon's existing void liveness contract. It reports no machine metadata or vitals.
  *  It is ephemeral, untargeted and ungoverned, the shape the service door admits. */
@@ -33,10 +42,6 @@ export const DAEMON_REGISTRATION = { clusterDigests: [closure.closureDigest], co
 const KIND = "cotal-daemon-register-request";
 interface RegisterRecord { v: 1; kind: typeof KIND; space: string; instanceId: string; requestId: string; bodyDigest: string }
 
-export function daemonRegisterFile(space: string, home: string = homeCotalDir()): string {
-  return join(home, "daemon", spaceSegment(space), "register-request.json");
-}
-
 const parseRecord = (space: string) => (raw: unknown): RegisterRecord | undefined => {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
@@ -45,6 +50,29 @@ const parseRecord = (space: string) => (raw: unknown): RegisterRecord | undefine
   if (typeof o.requestId !== "string" || !/^[0-9a-f]{32}$/.test(o.requestId)) return undefined;
   return o as unknown as RegisterRecord;
 };
+
+export function hasCheckableServiceRegistration(space: string, home: string): boolean {
+  try {
+    const bytes = readLocalRecordSource(daemonRegisterFile(space, home), 4096, true);
+    const record = bytes && parseRecord(space)(JSON.parse(bytes.toString()));
+    if (!record || !/^sha256:[0-9a-f]{64}$/.test(record.bodyDigest)) return false;
+    assertLifecycleToken(record.instanceId, "instanceId");
+    return true;
+  } catch { return false; }
+}
+
+/** Read the local request without creating or replaying one. Only a missing file means no request. */
+export function storedServiceState(space: string, home: string): "not-requested" | "disconnected" | "local-state-error" {
+  const file = daemonRegisterFile(space, home);
+  try {
+    if (!lstatSync(file).isFile()) return "local-state-error";
+    const bytes = readLocalRecordSource(file, 4096, true);
+    if (bytes === undefined) return "not-requested";
+    return parseRecord(space)(JSON.parse(bytes.toString("utf8"))) ? "disconnected" : "local-state-error";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "not-requested" : "local-state-error";
+  }
+}
 
 /** Fixed sentences for the stock register denial codes (`service-endpoint-authority.ts` register
  *  door and its host). Any other code is reported as {@link UNRECOGNIZED}, so no remote text crosses
@@ -66,46 +94,151 @@ const DENIED: Record<string, string> = {
 };
 const UNRECOGNIZED = "unrecognized";
 
+export function closedProposalReason(reason: string | undefined): reason is "proposal-expired" | "proposal-refused" {
+  return reason === "proposal-expired" || reason === "proposal-refused";
+}
+
 /** The stock register pending phase (`approved-unregistered`); any other is reported as {@link UNRECOGNIZED}. */
 const PHASES = new Set(["approved-unregistered"]);
 /** A stock proposal id: 64 lowercase hex characters (`service-host-ops.ts`, `hexN(proposalId, 64)`). */
 const PROPOSAL_ID = /^[0-9a-f]{64}$/;
 
-const NOT_SIGNED_IN = "this machine's sign-in was not accepted by the space's provider (expired, revoked or missing); run `cotal daemon login --idp <url>`";
+const NOT_SIGNED_IN = "this machine's sign-in was not accepted by the space's provider (expired, revoked or missing)";
 const NOT_SENT = "the daemon could not send the registration request; nothing was sent and nothing is connected";
 const UNUSABLE = "the space answered the registration with something the daemon does not use; run the same command again";
 
-export async function registerDaemon(space: string, home: string = homeCotalDir()): Promise<RegisterResult> {
-  const sent = await sendRegister(space, home);
+const registerBody = (space: string, identity: { accountPublicKey: string; endpoint: string; instanceId: string }) => ({
+  v: 1 as const, kind: "service-endpoint-authority" as const, operation: "register" as const, space,
+  accountPublicKey: identity.accountPublicKey, endpoint: identity.endpoint, instanceId: identity.instanceId,
+  registration: DAEMON_REGISTRATION, expected: { state: "unregistered" as const },
+});
+
+export async function closeLostServiceRegistration(space: string, home: string, signal: AbortSignal): Promise<void> {
+  const file = daemonRegisterFile(space, home);
+  const saved = readLocalRecordSource(file, 4096, true);
+  if (!saved && !hasDaemonServiceRegistrationRecords(space, home)) return;
+  const record = saved && parseRecord(space)(JSON.parse(saved.toString()));
+  if (!record) throw new Error("The space could not identify the old registration, so nothing changed.");
+  const entry = findMesh(space);
+  const provider = resolveAuthProvider();
+  if (!entry || entry.mode !== "user" || entry.userAuth?.provider !== "cotal" || provider.name !== "cotal" || !provider.serviceEndpointInfo)
+    throw new Error("The original authority could not be verified, so nothing changed.");
+  const store = workspaceSecretStore(entry.root), dir = userAuthStateDir(entry.root, space, { readOnly: true });
+  const { accountPublicKey } = await provider.serviceEndpointInfo({ store, dir, space, signal });
+  const body = registerBody(space, { accountPublicKey, endpoint: DAEMON_ENDPOINT, instanceId: record.instanceId });
+  if (contractDigest(body) !== record.bodyDigest) throw new Error("The original registration does not match the space, so nothing changed.");
+  await closeRemoteServiceRegistration({ store, dir, home, signal, request: { ...body, requestId: record.requestId } });
+  signal.throwIfAborted();
+  if (!readLocalRecordSource(file, 4096, true)?.equals(saved)) throw new Error("The saved registration changed while Repair was running.");
+}
+
+export async function registerDaemon(space: string, home: string = homeCotalDir(), signal?: AbortSignal, observe?: ObserveWrite, again = false): Promise<RegisterResult> {
+  const sent = await sendRegister(space, home, signal, observe, again);
   return "outcome" in sent ? sent : registerAnswer(sent.result, sent.ids);
 }
 
-/** The stock witness this daemon's own registration holds in `space`, read by replaying its persisted
- *  register request unchanged: the same requestId and body, so no new key or registration. Anything
- *  but `registered` is returned as the daemon's register outcome. */
-export async function daemonWitness(space: string, home: string = homeCotalDir()): Promise<{ witness: ServiceRegistrationWitness } | RegisterResult> {
-  const sent = await sendRegister(space, home);
+/** Recover the witness carried by an existing renewal proof. This is only a locator, not trust:
+ *  the stock renewal source and authority still validate the proof and the serving credential.
+ *  Bind it to the original identity, request and embedded contract before sending anything. */
+async function renewalWitness(space: string, home: string): Promise<ServiceRegistrationWitness | undefined> {
+  const root = join(home, "daemon", spaceSegment(space), "service-store");
+  const prefix = `auth/${spaceSegment(space)}/service-renewal`;
+  let files: string[];
+  try { files = readdirSync(join(root, prefix)); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw e;
+  }
+  if (files.length !== 1 || !/^[0-9a-f]{64}\.json$/.test(files[0]!)) throw new Error("invalid renewal records");
+  const raw = await new FsSecretStore(root).get(`${prefix}/${files[0]}`);
+  if (raw === undefined) throw new Error("missing renewal record");
+  const record = JSON.parse(raw) as Record<string, unknown> | null;
+  if (!record || record.v !== 1 || record.kind !== "service-endpoint-renewal"
+    || record.witnessDigest !== `sha256:${files[0]!.slice(0, -".json".length)}`
+    || typeof record.activateRequestId !== "string" || !/^[0-9a-f]{32}$/.test(record.activateRequestId)
+    || typeof record.renewRequestId !== "string" || !/^[0-9a-f]{32}$/.test(record.renewRequestId)) throw new Error("invalid renewal record");
+  // An interrupted first activation has no material yet. The original register path still applies.
+  if (record.material === null) return undefined;
+  const material = record.material as { renewalProof?: unknown; renewalExpiresAt?: unknown } | undefined;
+  if (!material || typeof material.renewalProof !== "string" || typeof material.renewalExpiresAt !== "number"
+    || !Number.isSafeInteger(material.renewalExpiresAt)) throw new Error("invalid renewal material");
+  const witness = parseServiceRegistrationWitness(decodeJwt(material.renewalProof).witness);
+  const digest = serviceWitnessDigest(witness);
+  const identity = readDaemonServiceIdentity(space, home);
+  const request = claimIdentityRecord(daemonRegisterFile(space, home), "daemon register request", parseRecord(space), () => {
+    throw new Error("the daemon register request is missing");
+  });
+  const bodyDigest = contractDigest(registerBody(space, identity));
+  if (record.witnessDigest !== digest || files[0] !== `${digest.slice("sha256:".length)}.json`
+    || witness.space !== space || witness.endpoint !== identity.endpoint || witness.accountPublicKey !== identity.accountPublicKey
+    || witness.instanceId !== identity.instanceId || request.instanceId !== identity.instanceId
+    || witness.registrationRequestId !== request.requestId || request.bodyDigest !== bodyDigest) throw new Error("renewal assignment mismatch");
+  // An expired proof needs the existing signed-in registration/reactivation path, never a new id.
+  return material.renewalExpiresAt > Math.floor(Date.now() / 1000) ? witness : undefined;
+}
+
+/** Use a stored service proof before considering human sign-in. Without renewal material, replay
+ *  the persisted register request unchanged. Neither path mints a new registration request. */
+export async function daemonWitness(space: string, home: string = homeCotalDir(), signal?: AbortSignal, observe?: ObserveWrite): Promise<{ witness: ServiceRegistrationWitness } | RegisterResult> {
+  let witness: ServiceRegistrationWitness | undefined;
+  try { witness = await renewalWitness(space, home); } catch {
+    return { outcome: "local-state-error", space, message: "the daemon could not use its local service records; restore the original identity, registration and renewal records before retrying" };
+  }
+  signal?.throwIfAborted();
+  if (witness) {
+    const entry = findMesh(space);
+    if (!entry || entry.mode !== "user" || !entry.userAuth) return { outcome: "not-registered", space, message: "this space is not registered on this machine" };
+    const provider = resolveAuthProvider();
+    if (!provider.serviceEndpointInfo) return { outcome: "unsupported-by-space", space, message: "the space's auth service does not host service endpoints" };
+    try {
+      const info = await provider.serviceEndpointInfo({ store: workspaceSecretStore(entry.root), dir: userAuthStateDir(entry.root, space, { readOnly: true }), space, signal });
+      if (info.accountPublicKey !== witness.accountPublicKey) return { outcome: "account-mismatch", space,
+        pinnedAccountPublicKey: witness.accountPublicKey, observedAccountPublicKey: info.accountPublicKey,
+        message: ACCOUNT_MISMATCH_MESSAGE };
+    } catch (e) {
+      if ((e as { httpStatus?: number }).httpStatus === 404) return { outcome: "unsupported-by-space", space, message: "the space's auth service does not host service endpoints" };
+      return { outcome: "unreachable", space, message: "the space's auth service could not be reached" };
+    }
+    return { witness };
+  }
+  const sent = await sendRegister(space, home, signal, observe);
   if ("outcome" in sent) return sent;
   if (sent.result.state === "registered") return { witness: sent.result.witness };
   return registerAnswer(sent.result, sent.ids);
 }
 
-async function sendRegister(space: string, home: string): Promise<RegisterResult | { result: ServiceAuthorityResult; ids: Ids }> {
-  const ready = await connectCheck(space, home);
+async function sendRegister(space: string, home: string, signal?: AbortSignal, observe?: ObserveWrite, again = false): Promise<RegisterResult | { result: ServiceAuthorityResult; ids: Ids }> {
+  const ready = await connectCheck(space, home, signal, undefined, observe);
+  signal?.throwIfAborted();
   if (ready.outcome !== "ready-to-register") return ready;
   const entry = findMesh(space)!;
-  const base = {
-    v: 1 as const, kind: "service-endpoint-authority" as const, operation: "register" as const, space,
-    accountPublicKey: ready.accountPublicKey, endpoint: ready.endpoint, instanceId: ready.instanceId,
-    registration: DAEMON_REGISTRATION, expected: { state: "unregistered" as const },
-  };
+  const base = registerBody(space, ready);
   const bodyDigest = contractDigest(base);
-  const record = claimIdentityRecord(daemonRegisterFile(space, home), "daemon register request", parseRecord(space), () => ({
-    v: 1, kind: KIND, space, instanceId: ready.instanceId, requestId: randomBytes(16).toString("hex"), bodyDigest,
-  }));
+  let record: RegisterRecord;
+  try {
+    record = claimIdentityRecord(daemonRegisterFile(space, home), "daemon register request", parseRecord(space), () => ({
+      v: 1, kind: KIND, space, instanceId: ready.instanceId, requestId: randomBytes(16).toString("hex"), bodyDigest,
+    }));
+  } catch (error) {
+    observe?.(error, join(daemonRegisterFile(space, home), ".."));
+    if (isDiskFull(error)) return { outcome: "local-state-error", space, message: diskFullRefusal("register").message };
+    return { outcome: "local-state-error", space, reason: "saved-service-request",
+      message: "Cotal couldn't read this computer's earlier registration request for this space, so it can't safely make a new one." };
+  }
   if (record.instanceId !== ready.instanceId || record.bodyDigest !== bodyDigest)
     return { outcome: "conflict", space, requestId: record.requestId,
       message: "this daemon already sent a different registration for this space; nothing was sent. Confirm the change before removing its register request file by hand" };
+  let pendingFile: string | undefined;
+  if (again) {
+    const prior = record;
+    pendingFile = `${daemonRegisterFile(space, home)}.again-${prior.requestId}`;
+    try {
+      record = claimIdentityRecord(pendingFile, "pending registration request", parseRecord(space), () => ({ ...prior, requestId: randomBytes(16).toString("hex") }));
+      if (record.instanceId !== prior.instanceId || record.bodyDigest !== prior.bodyDigest || record.requestId === prior.requestId) throw new Error("invalid pending request");
+    } catch (error) {
+      observe?.(error, join(daemonRegisterFile(space, home), ".."));
+      return { outcome: "local-state-error", space, message: "the daemon could not save the pending registration request" };
+    }
+  }
   const request = { ...base, requestId: record.requestId } as ServiceAuthorityRequest;
   const ids = { space, requestId: record.requestId, endpoint: ready.endpoint, instanceId: ready.instanceId };
 
@@ -113,7 +246,7 @@ async function sendRegister(space: string, home: string): Promise<RegisterResult
   try {
     const provider = resolveAuthProvider();
     if (!provider.serviceEndpointAuthority) return { outcome: "unsupported-by-space", space, message: "the space's auth service does not host service endpoints, so the daemon cannot register with it" };
-    result = (await provider.serviceEndpointAuthority({ store: workspaceSecretStore(entry.root), dir: userAuthStateDir(entry.root, space, { readOnly: true }), request })).result;
+    result = (await provider.serviceEndpointAuthority({ store: workspaceSecretStore(entry.root), dir: userAuthStateDir(entry.root, space, { readOnly: true }), sessionDir: home, request, signal })).result;
   } catch (e) {
     const status = (e as { httpStatus?: number }).httpStatus;
     if (status === 404) return { outcome: "unsupported-by-space", space, message: "the space's auth service does not host service endpoints, so the daemon cannot register with it" };
@@ -124,9 +257,18 @@ async function sendRegister(space: string, home: string): Promise<RegisterResult
     // Everything else failed before any send. A sign-in the IdP rejected (stock `fetchIdpJwt`'s fixed
     // 401 sentence; it carries no code) or none at all (`signed-out`) needs a new sign-in.
     if ((e as { code?: unknown }).code === "signed-out" || /rejected the cached session/.test((e as Error).message ?? ""))
-      return { outcome: "not-signed-in", space, message: NOT_SIGNED_IN };
+      return { outcome: "not-signed-in", space, message: NOT_SIGNED_IN,
+        remedy: `run ${codeSpan(daemonCommandCopy("login", home, [["--idp", entry.userAuth!.idp.url]]))}` };
     return { outcome: "refused", space, message: NOT_SENT };
   }
+  if (again && result.state === "approval-required" && PROPOSAL_ID.test(result.proposalId)) {
+    try { writeSecretFileAtomic(daemonRegisterFile(space, home), JSON.stringify(record, null, 2)); }
+    catch (error) {
+      observe?.(error, join(daemonRegisterFile(space, home), ".."));
+      return { outcome: "local-state-error", space, message: "the daemon could not save the new registration request" };
+    }
+  }
+  if (pendingFile) { try { unlinkSync(pendingFile); } catch { /* accepted or definitively answered; the active record remains authoritative */ } }
   return { result, ids };
 }
 

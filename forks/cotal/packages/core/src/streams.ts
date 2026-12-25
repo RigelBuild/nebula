@@ -1,3 +1,6 @@
+import { drainAndClose } from "./connection-cleanup.js";
+import { ensureArtifactIndexStores } from "./artifact-index-stores.js";
+import { eventPayloadStream } from "./event-payloads.js";
 import {
   jetstream,
   jetstreamManager,
@@ -9,9 +12,9 @@ import {
   type JetStreamClient,
   type JetStreamManager,
   type StreamConfig,
+  type StreamInfo,
 } from "@nats-io/jetstream";
-import { randomUUID } from "node:crypto";
-import { tokenAuthenticator, nanos, type NatsConnection } from "@nats-io/transport-node";
+import { nanos, type NatsConnection } from "@nats-io/transport-node";
 import { dialerFor, isPublishPermissionDenied } from "./endpoint.js";
 import { Kvm } from "@nats-io/kv";
 import { Objm } from "@nats-io/obj";
@@ -22,6 +25,8 @@ import {
   chatStream,
   chatSubject,
   chatWildcard,
+  displayLabelStream,
+  assertValidChannel,
   isConcreteChannel,
   dmStream,
   dmDurable,
@@ -33,8 +38,8 @@ import {
   channelBucket,
   membersBucket,
   aclBucket,
-  aclKey,
   membershipBucket,
+  anycastBucket,
   deliveryBucket,
   managerBucket,
   inboxStream,
@@ -43,20 +48,18 @@ import {
   dlvDurable,
   fanoutDurable,
   readerDurable,
-  DEV_OWNER,
-  principalKey,
-  memberKey,
-  deprovisionTargetPrincipal,
 } from "./subjects.js";
-import type { KV } from "@nats-io/kv";
-import { idFromCreds } from "./identity.js";
-import { nativeCredsAuthenticator } from "./creds-authenticator.js";
 import { requireBrokerFloor } from "./broker-floor.js";
-import { isConsumerNotFound, isStreamNotFound } from "./jetstream-missing.js";
-import { isCasLoss } from "./endpoint-records.js";
+import { isStreamNotFound } from "./jetstream-missing.js";
+import { readStream } from "./stream-read.js";
+import { addUnlessSettled } from "./settled-adds.js";
 import { createEndpointStreams } from "./endpoint-binding.js";
-import { openAclRegistry, deleteAcl, fenceAcl } from "./acls.js";
-import { openMembersRegistry, deleteMember } from "./members.js";
+import { spacePluginStreams } from "./space-deletion-targets.js";
+import { isRoutedPluginChannel } from "./endpoint-channel-route.js";
+import { readPluginChannelRouteProjection } from "./plugin-channel-projection.js";
+import {
+  PLUGIN_CHANNEL_ROOT, PLUGIN_FANOUT_DURABLE, channelRoute, pluginChannelFilter, pluginChannelStream,
+} from "./plugin-channel-route.js";
 import {
   BACKUP_PLANE3_DEDUP_WINDOW_MS,
   HISTORY_NO_COUNT,
@@ -67,8 +70,23 @@ import {
   historyLimitStreamOf,
   validateCanonicalBackupStreamConfig,
   type HistoryLimit,
-  type HistoryLimitStream,
+  type StoredHistoryLimitStream,
 } from "./backup-config.js";
+import { connectOperation, standaloneConnectOpts } from "./standalone-connect.js";
+import { clearDisplayLabels, openDisplayLabelBucket, preflightDisplayLabelPurge } from "./display-label-kv.js";
+import { ChannelLabelPurgeError, labelReadback, purgeDisplayLabelsOnAuth } from "./display-label-client.js";
+import { EpEnvelopeError } from "./endpoint-error.js";
+import { decodeBearerPrincipal } from "./endpoint-dial.js";
+import { userInboxConnId } from "./subject-grammar.js";
+
+export { standaloneConnectOpts, type StandaloneAuth } from "./standalone-connect.js";
+export {
+  addDeprovisionAccounting,
+  DeprovisionError,
+  deprovisionAgent,
+  fenceLifecycleAcl,
+  type DeprovisionResourceAccounting,
+} from "./deprovision.js";
 
 /** Default presence-bucket entry TTL (ms) — matches the endpoint's default liveness window. */
 const PRESENCE_TTL_MS = 6_000;
@@ -79,6 +97,11 @@ const PRESENCE_TTL_MS = 6_000;
  *  registering bind) until the broker restarts. Storage class is fixed at stream creation, so a bucket
  *  created file-backed by an older cotal stays file-backed until it is recreated. */
 export const PRESENCE_STORAGE = StorageType.Memory;
+
+/** The membership feed is a derived projection of CONNZ plus the durable members registry. It is
+ * rebuilt in full before its heartbeat is stamped, so retaining it across a broker restart adds
+ * disk I/O without preserving authority or a CAS sequence. */
+export const MEMBERSHIP_STORAGE = StorageType.Memory;
 
 /** JetStream message-dedup window on the Plane-3 streams: a `Nats-Msg-Id`
  *  (`<msgId>:<owner>:<generation>`) repeated within this window is collapsed. Sized generous (2h) so
@@ -143,6 +166,12 @@ export const LEGACY_MEMBERSHIP_MAX_BYTES = 64 * 1024 * 1024;
  *  this native per-message bound loses its derived view rather than reserving storage for every space. */
 export const MEMBERSHIP_MAX_VALUE_SIZE = 256 * 1024;
 
+/** Maximum serialized row in the anycast records KV (SPEC §8.1). A row holds one request and the
+ *  notices it still owes. A write past this native per-message bound is refused, so its take is
+ *  answered busy and the request waits rather than proceeding unrecorded. The bucket reserves no
+ *  storage: history is one, and a row is removed a day after its request leaves the queue. */
+export const ANYCAST_RECORD_MAX_VALUE_SIZE = 64 * 1024;
+
 /** The `max_bytes` a per-space artifact Object Store carried before the reservation was removed:
  *  4 GiB, the stock value every store created by that code holds. Kept for ONE purpose —
  *  {@link ensureArtifactStore} recognizes it and reconciles it to `-1`, releasing the reservation.
@@ -155,87 +184,14 @@ export interface ClearSpaceHistoryResult {
   dm?: number;
 }
 
-/** Auth material for a STANDALONE helper connection: a static/raw creds file, OR the user-mode
- *  pair (a view bearer + the deny-all sentinel creds) — exactly what the endpoint's user mode
- *  presents. Never both. Empty = open mode. */
-export interface StandaloneAuth {
-  /** A creds file, or a getter nats.js reads on every connect and reconnect attempt, so a
-   *  long-lived connection presents its owner's current credential instead of the one it dialed with. */
-  creds?: string | (() => string);
-  bearer?: string;
-  sentinelCreds?: string;
-  /** Whether this connection must REQUIRE TLS rather than merely tolerate it.
-   *
-   *  REQUIRED, and it is the point of the field. This helper is the STANDALONE connect path, and it
-   *  was derived from the endpoint path's auth half without its transport half: `authOpts`,
-   *  `probeConnect` and `RawAuth` all carry a TLS requirement, and this one did not. Every caller
-   *  of it therefore built connect options that carried the credentials and dropped the thing that
-   *  protects them in transit.
-   *
-   *  Made required rather than optional because the omitted case is the dangerous one. A client
-   *  with no TLS requirement still connects to a TLS broker — it upgrades the same socket once it
-   *  reads `tls_required` in the server's unauthenticated INFO — so nothing looks wrong until an
-   *  on-path attacker forges an INFO without it and collects the credentials in the clear. An
-   *  optional field would leave the seam LOOKING transport-aware while callers kept omitting it.
-   *
-   *  Note the honest limit of the compile error: smoke files are outside the tsconfigs, so the type
-   *  forces every TYPECHECKED caller to state a transport, not every caller. That is why
-   *  `standaloneConnectOpts` also throws at runtime — see there. */
-  tls: boolean;
-}
-
-/** Connection options for a privileged STANDALONE helper (`setupSpaceStreams`, `clearSpaceHistory`,
- *  `clearChannel`, the channel-registry helpers): pin the reply inbox to the connection's own
- *  identity. A scoped cred (provisioner/purger/operator) subscribes only `_INBOX_<id>.>`, so without
- *  this its JS-API replies land on the default `_INBOX.<nuid>` — a subject the cred's sub rejects
- *  (Permissions Violation), hanging every `jetstreamManager`/`streams.*` request.
- *
- *  USER MODE (`bearer` + `sentinelCreds`) mirrors the endpoint's callout-shaped connect: the
- *  sentinel creds land the connection in the callout account, the bearer rides `auth_token`, and a
- *  client-chosen inbox NONCE goes out as the connect `name` — the callout scopes `_INBOX_<nonce>.>`
- *  from it (the client cannot know its nkey pre-connect). Open mode (no auth) connects bare. */
-export function standaloneConnectOpts(auth: StandaloneAuth): Record<string, unknown> {
-  // The `= {}` default is deliberately GONE. It was the omission hole: it let a caller build
-  // connect options without ever naming a transport, and the result silently connected non-strict.
-  //
-  // The throw exists because the type alone does not reach far enough. Smoke files sit outside the
-  // tsconfigs, so 16 of this seam's 28 call sites are never typechecked - the compile error covers
-  // every TYPECHECKED caller, not every caller. Without this guard those would keep passing no
-  // transport and degrade to non-strict in silence, which is precisely the defect being fixed.
-  // Positioned BEFORE the options are built and before any connect: a guard only fences what comes
-  // after it.
-  if (auth?.tls === undefined)
-    throw new Error(
-      "standaloneConnectOpts requires an explicit `tls` boolean: pass `tls: true` to REQUIRE TLS, " +
-      "or `tls: false` for a plaintext broker. It has no default, because defaulting it would " +
-      "silently connect without the requirement that protects the credentials being passed.",
-    );
-  const tlsOpt = auth.tls ? { tls: {} } : {};
-  if (auth.bearer !== undefined) {
-    if (!auth.sentinelCreds)
-      throw new Error("user-mode standalone connect requires sentinelCreds alongside the bearer");
-    if (auth.creds) throw new Error("standalone connect takes creds OR bearer+sentinelCreds, never both");
-    const nonce = `ibx${randomUUID().replace(/-/g, "")}`;
-    return {
-      name: nonce,
-      inboxPrefix: `_INBOX_${nonce}`,
-      authenticator: [nativeCredsAuthenticator(auth.sentinelCreds), tokenAuthenticator(auth.bearer)],
-      ...tlsOpt,
-    };
-  }
-  const creds = auth.creds;
-  if (!creds) return { ...tlsOpt };
-  return {
-    authenticator: nativeCredsAuthenticator(creds),
-    inboxPrefix: `_INBOX_${idFromCreds(typeof creds === "function" ? creds() : creds)}`,
-    ...tlsOpt,
-  };
-}
-
 /** Native message-stream creation fields shared by bootstrap and schema planning. */
-export function spaceMessageStreamConfigs(space: string) {
-  return [chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)]
-    .map((stream) => canonicalBackupStreamConfig(space, stream));
+export function spaceMessageStreamConfigs(space: string, pluginChannels = false) {
+  return [
+    ...[chatStream(space), dmStream(space), taskStream(space), inboxStream(space), dlvStream(space)]
+      .map((stream) => canonicalBackupStreamConfig(space, stream)),
+    { ...canonicalBackupStreamConfig(space, chatStream(space)), name: eventPayloadStream(space), subjects: [`${spacePrefix(space)}.evp.>`] },
+    ...(pluginChannels ? spacePluginStreams(space).map((stream) => canonicalBackupStreamConfig(space, stream)) : []),
+  ];
 }
 
 /** Native durable registry-stream creation fields. The backup inventory stays independent. */
@@ -248,7 +204,12 @@ export function spaceRegistryStreamConfigs(space: string) {
 export function membershipStoreDefinition(space: string) {
   return {
     bucket: membershipBucket(space),
-    createOptions: { history: 1, max_bytes: -1, maxValueSize: MEMBERSHIP_MAX_VALUE_SIZE },
+    createOptions: {
+      history: 1,
+      max_bytes: -1,
+      maxValueSize: MEMBERSHIP_MAX_VALUE_SIZE,
+      storage: MEMBERSHIP_STORAGE,
+    },
   };
 }
 
@@ -262,7 +223,9 @@ export function membershipStoreDefinition(space: string) {
  *
  * Exactly the former 64 MiB cap is reconciled to `-1`. Any other positive `max_bytes` is deliberate
  * drift and is left untouched. Likewise, an existing positive value ceiling other than ours is not
- * widened or narrowed silently. The pre-bound `-1` value ceiling is upgraded to the native bound. */
+ * widened or narrowed silently. The pre-bound `-1` value ceiling is upgraded to the native bound.
+ * Storage is not mutable through STREAM.UPDATE. A legacy File bucket therefore refuses here until a
+ * host explicitly calls {@link reconcileSpaceMemoryBuckets} with `recreateFileMembership`. */
 export async function ensureMembershipStore(
   jsm: JetStreamManager,
   kvm: Kvm,
@@ -270,9 +233,14 @@ export async function ensureMembershipStore(
 ): Promise<void> {
   const definition = membershipStoreDefinition(space);
   const stream = `KV_${definition.bucket}`;
-  await kvm.create(definition.bucket, definition.createOptions);
-  let { config } = await jsm.streams.info(stream);
+  const found = await readStream(jsm, stream);
+  if (found === undefined) await kvm.create(definition.bucket, definition.createOptions);
+  let { config } = found ?? await jsm.streams.info(stream);
   const drift: string[] = [];
+  if (config.storage !== MEMBERSHIP_STORAGE)
+    drift.push(
+      `storage is ${config.storage}, expected ${MEMBERSHIP_STORAGE} (conversion deletes derived state and requires explicit recreateFileMembership authority)`,
+    );
   if (config.max_bytes !== -1 && config.max_bytes !== LEGACY_MEMBERSHIP_MAX_BYTES)
     drift.push(`max_bytes is ${config.max_bytes}, expected -1 (a deliberate cap is not widened by setup)`);
   if (config.max_msgs_per_subject !== 1)
@@ -286,11 +254,23 @@ export async function ensureMembershipStore(
     await jsm.streams.update(stream, { ...config, max_bytes: -1, max_msg_size: MEMBERSHIP_MAX_VALUE_SIZE });
     ({ config } = await jsm.streams.info(stream));
   }
-  if (config.max_bytes !== -1 || config.max_msgs_per_subject !== 1 || config.max_msg_size !== MEMBERSHIP_MAX_VALUE_SIZE)
+  if (
+    config.storage !== MEMBERSHIP_STORAGE ||
+    config.max_bytes !== -1 ||
+    config.max_msgs_per_subject !== 1 ||
+    config.max_msg_size !== MEMBERSHIP_MAX_VALUE_SIZE
+  )
     throw new Error(
-      `membership store ${stream} reconcile did not take: max_bytes=${config.max_bytes}, ` +
+      `membership store ${stream} reconcile did not take: storage=${config.storage}, max_bytes=${config.max_bytes}, ` +
       `max_msgs_per_subject=${config.max_msgs_per_subject}, max_msg_size=${config.max_msg_size}`,
     );
+}
+
+/** Native creation inputs for the delivery daemon's anycast request records (SPEC §8.1). No TTL: the
+ *  daemon removes a row a day after its request leaves the queue and never while it is queued. Both
+ *  space setup and the daemon create it, the daemon for a mesh that predates the bucket. */
+export function anycastStoreDefinition(space: string) {
+  return { bucket: anycastBucket(space), createOptions: { history: 1, max_bytes: -1, maxValueSize: ANYCAST_RECORD_MAX_VALUE_SIZE } };
 }
 
 /**
@@ -304,21 +284,34 @@ export async function ensureMembershipStore(
 export async function createSpaceStreams(
   jsm: JetStreamManager,
   space: string,
+  pluginChannels = false,
 ): Promise<void> {
-  for (const definition of spaceMessageStreamConfigs(space)) {
+  await createSpaceStreamsReading(jsm, space, pluginChannels);
+}
+
+/** {@link createSpaceStreams}, answering the config of each stream it found already there. A stream
+ *  it added is absent from the answer, so a caller that wants its config reads it. */
+async function createSpaceStreamsReading(
+  jsm: JetStreamManager,
+  space: string,
+  pluginChannels: boolean,
+): Promise<Map<string, StreamConfig>> {
+  const found = new Map<string, StreamConfig>();
+  for (const definition of spaceMessageStreamConfigs(space, pluginChannels)) {
     // The history limit of CHAT, INBOX, DLV and DM is the operator's (`cotal history limit`), so an
     // existing one of them is left as it is: an add over a different limit would refuse, and this
     // also runs on every open-mode connect. `setupSpaceStreams` checks their other settings.
-    if (historyLimitStreamOf(space, definition.name)) {
+    if (historyLimitStreamOf(space, definition.name) || definition.name === eventPayloadStream(space)) {
       try {
-        await jsm.streams.info(definition.name);
+        found.set(definition.name, (await jsm.streams.info(definition.name)).config);
         continue;
       } catch (e) {
         if (!isStreamNotFound(e)) throw e;
       }
     }
-    await jsm.streams.add(definition);
+    await addUnlessSettled(jsm, definition);
   }
+  return found;
 }
 
 /** A history limit change the broker acknowledged and reported back. */
@@ -338,14 +331,14 @@ export class HistoryLimitUpdateUnknown extends Error {
 
 /** The stream's limit moved between the caller's read and this write. */
 export class HistoryLimitChanged extends Error {
-  constructor(readonly stream: string, readonly kind: HistoryLimitStream, readonly expected: HistoryLimit, readonly found: HistoryLimit) {
+  constructor(readonly stream: string, readonly kind: StoredHistoryLimitStream, readonly expected: HistoryLimit, readonly found: HistoryLimit) {
     super(`the history limit of ${stream} changed since it was read: expected ${describeHistoryLimit(kind, expected)}, found ${describeHistoryLimit(kind, found)}`);
   }
 }
 
 /** `30d, 1000 per sender` on CHAT, `no age limit, 1000 per agent` on INBOX and DLV, `no age limit,
  *  no count limit` on DM. A DM count holds per sender to each recipient. */
-export function describeHistoryLimit(stream: HistoryLimitStream, limit: HistoryLimit): string {
+export function describeHistoryLimit(stream: StoredHistoryLimitStream, limit: HistoryLimit): string {
   const age = limit.maxAgeMs === 0 ? "no age limit" : formatChatAge(limit.maxAgeMs);
   const count = limit.perSubject === HISTORY_NO_COUNT ? "no count limit" : `${limit.perSubject} per ${stream === "inbox" || stream === "dlv" ? "agent" : "sender"}`;
   return `${age}, ${count}`;
@@ -359,10 +352,11 @@ export function formatChatAge(ms: number): string {
 }
 
 /** The config of `space`'s `stream`, refused unless every field but the history limit is canonical
- *  and the limit is one the stream may hold. */
-async function readHistoryStreamConfig(jsm: JetStreamManager, space: string, stream: HistoryLimitStream): Promise<StreamConfig> {
+ *  and the limit is one the stream may hold. `read` is a config the caller has just read from the
+ *  broker; without it the stream is read here. */
+async function readHistoryStreamConfig(jsm: JetStreamManager, space: string, stream: StoredHistoryLimitStream, read?: StreamConfig): Promise<StreamConfig> {
   const name = historyLimitStreamName(space, stream);
-  const { config } = await jsm.streams.info(name);
+  const config = read ?? (await jsm.streams.info(name)).config;
   validateCanonicalBackupStreamConfig(space, name, config as unknown as Record<string, unknown>);
   return config;
 }
@@ -381,7 +375,7 @@ async function readHistoryStreamConfig(jsm: JetStreamManager, space: string, str
 export async function setHistoryLimit(
   jsm: JetStreamManager,
   space: string,
-  stream: HistoryLimitStream,
+  stream: StoredHistoryLimitStream,
   limit: HistoryLimit,
   expected?: HistoryLimit,
 ): Promise<HistoryLimitChange | undefined> {
@@ -537,6 +531,11 @@ export function fanoutDurableConfig(
   };
 }
 
+/** The shared plugin history fan-out starts at the live frontier. */
+export function pluginFanoutDurableConfig(space: string, opts: { ackWaitMs?: number } = {}): Partial<ConsumerConfig> {
+  return { ...fanoutDurableConfig(space, opts), durable_name: PLUGIN_FANOUT_DURABLE, filter_subject: pluginChannelFilter(space) };
+}
+
 /** Connect with the given (privileged) creds, create the space's streams, and disconnect.
  *  Used by `cotal up` to pre-create streams once at setup. */
 export const TTL_RECONCILE_CANARY_KEY = "_cotal_ttl_reconcile";
@@ -594,20 +593,36 @@ async function awaitTtlCanaryExpiry(
  * no-op. The transition is proof of enforcement rather than config: the false-green store leaves the canary
  * present and causes a named {@link TtlPersistenceError}, which `cotal up` surfaces. Successful canaries
  * self-delete through the policy they verify. */
-export async function reconcileBucketTtl(
+export function reconcileBucketTtl(
   jsm: JetStreamManager,
   js: Pick<JetStreamClient, "publish">,
   streamName: string,
   bucket: string,
   ttlMs: number,
 ): Promise<TtlReconciled | undefined> {
+  return reconcileTtl(jsm, js, streamName, bucket, ttlMs);
+}
+
+/** {@link reconcileBucketTtl} from `read`, the caller's own read of this stream taken with the canary
+ *  subject as `subjects_filter` and with no change made to it since. It answers the config and the
+ *  canary count together, so a settled bucket costs that one request. Every read made after a change
+ *  is fresh. */
+async function reconcileTtl(
+  jsm: JetStreamManager,
+  js: Pick<JetStreamClient, "publish">,
+  streamName: string,
+  bucket: string,
+  ttlMs: number,
+  read?: StreamInfo,
+): Promise<TtlReconciled | undefined> {
   const wantNs = nanos(ttlMs);
   const canarySubject = `$KV.${bucket}.${TTL_RECONCILE_CANARY_KEY}`;
-  const info = await jsm.streams.info(streamName);
+  const info = read ?? await jsm.streams.info(streamName);
   // A prior attempt may have left its durable canary behind. Reissue the desired config in case the
   // store recovered, then prove it. Never accept the matching in-memory config on its own.
   if (info.config.max_age === wantNs) {
-    if (await ttlCanaryCount(jsm, streamName, canarySubject) === 0) return undefined;
+    const pending = read ? read.state.subjects?.[canarySubject] ?? 0 : await ttlCanaryCount(jsm, streamName, canarySubject);
+    if (pending === 0) return undefined;
     const dupNs = Math.min(info.config.duplicate_window ?? wantNs, wantNs);
     await jsm.streams.update(streamName, { max_age: wantNs, duplicate_window: dupNs });
     await js.publish(canarySubject, new TextEncoder().encode("cotal ttl enforcement canary"));
@@ -669,26 +684,122 @@ export function ttlBuckets(space: string): ReadonlyArray<readonly [string, numbe
  *  bucket already carried the intended TTL and nothing was written. */
 export type TtlReconciled = { stream: string; fromMs: number; toMs: number; recreated?: true };
 
-/** #286: reconcile all three TTL'd buckets for a space, over a connection of its own.
+/** A Memory-backed derived bucket that was recreated, including an explicit legacy File conversion. */
+export type MemoryBucketReconciled = {
+  stream: string;
+  recreated: true;
+  convertedFromFile?: true;
+};
+
+export type SpaceMemoryReconciled = TtlReconciled | MemoryBucketReconciled;
+
+/** A legacy File-backed membership feed needs an explicit destructive conversion. It is derived
+ * state, but the deletion right stays off the provisioner credential. In auth mode this option
+ * therefore carries a separate, membership-stream-pinned recreate credential. On an open mesh the
+ * object is still required as explicit operator consent and its `creds` member stays absent. */
+export interface RecreateFileMembership {
+  creds?: string;
+}
+
+async function membershipStorage(
+  jsm: JetStreamManager,
+  space: string,
+): Promise<StorageType | undefined> {
+  try {
+    return (await jsm.streams.info(`KV_${membershipBucket(space)}`)).config.storage;
+  } catch (error) {
+    if (isStreamNotFound(error)) return undefined;
+    throw error;
+  }
+}
+
+async function deleteLegacyMembershipStore(opts: {
+  servers: string;
+  space: string;
+  creds?: string;
+}): Promise<void> {
+  const nc = await dialerFor(opts.servers)({
+    servers: opts.servers,
+    ...standaloneConnectOpts({ creds: opts.creds, tls: false }),
+  });
+  try {
+    requireBrokerFloor(nc);
+    const jsm = await jetstreamManager(nc);
+    const stream = `KV_${membershipBucket(opts.space)}`;
+    const info = await jsm.streams.info(stream);
+    if (info.config.storage !== StorageType.File)
+      throw new Error(
+        `membership store ${stream} changed before explicit conversion: storage is ${info.config.storage}, expected file; nothing was deleted`,
+      );
+    await jsm.streams.delete(stream);
+  } finally {
+    await drainAndClose(nc);
+  }
+}
+
+/** Explicitly replace one legacy File-backed derived membership stream with its canonical empty
+ * Memory-backed form. Every membership writer and reader must be stopped by the host before this
+ * call. `recreateCreds` can only inspect/delete that one stream; `provisionerCreds` can create and
+ * verify the replacement but cannot delete it. No other stream or bucket is read or changed. */
+export async function recreateMembershipStore(opts: {
+  servers: string;
+  space: string;
+  provisionerCreds?: string;
+  recreateCreds?: string;
+}): Promise<MemoryBucketReconciled> {
+  await deleteLegacyMembershipStore({
+    servers: opts.servers,
+    space: opts.space,
+    creds: opts.recreateCreds,
+  });
+  const nc = await dialerFor(opts.servers)({
+    servers: opts.servers,
+    ...standaloneConnectOpts({ creds: opts.provisionerCreds, tls: false }),
+  });
+  try {
+    requireBrokerFloor(nc);
+    await ensureMembershipStore(await jetstreamManager(nc), new Kvm(nc), opts.space);
+  } finally {
+    await drainAndClose(nc);
+  }
+  return {
+    stream: `KV_${membershipBucket(opts.space)}`,
+    recreated: true,
+    convertedFromFile: true,
+  };
+}
+
+/** Reconcile all three TTL'd buckets plus the derived membership Memory bucket for a space.
  *
  *  Exists because `setupSpaceStreams` is only reachable on the CREATE path (`cotal up` starting a
  *  mesh), while the drifted-bucket case this fixes is by definition a mesh that is ALREADY RUNNING —
  *  an old deployment being upgraded in place. That path starts nothing and so must not run the
- *  create-everything routine; it needs exactly the reconcile and nothing else. The one exception is
- *  a MEMORY-backed bucket (presence): a broker restart drops it while the mesh keeps running, so a
- *  missing one is re-created from the same `ttlBuckets` row and reported `recreated` (AGENT-2889). A
- *  missing FILE bucket is lost state and still refuses.
+ *  create-everything routine; it needs exactly the reconcile and nothing else. Memory-backed
+ *  presence and derived membership disappear on a broker restart, so missing copies are recreated
+ *  from their canonical definitions and reported `recreated`. A missing File bucket is lost state
+ *  and still refuses. A present legacy File membership bucket refuses until the host explicitly
+ *  converts it while every membership writer and reader is stopped.
  *
- *  Read-first by construction: each bucket is skipped when its `max_age` already matches, so a
- *  steady-state repeat `cotal up` issues three `STREAM.INFO` reads and ZERO writes. Returns only the
- *  buckets it actually changed. `creds` is omitted on an open mesh, exactly as `setupSpaceStreams`
- *  documents — the TTL'd buckets are NOT mode-gated, so an open mesh drifts identically. */
-export async function reconcileSpaceTtls(opts: {
+ *  Read-first by construction: each bucket is skipped when its config already matches, so a
+ *  steady-state repeat issues four `STREAM.INFO` reads and zero writes. Returns only the buckets it
+ *  changed. `creds` is omitted on an open mesh, exactly as `setupSpaceStreams` documents. */
+export async function reconcileSpaceMemoryBuckets(opts: {
   servers: string;
   space: string;
   /** Privileged creds for an authed mesh; omit on an open mesh (a bare connection has the rights). */
   creds?: string;
-}): Promise<TtlReconciled[]> {
+  /** Explicitly delete a legacy File-backed derived membership feed before recreating it in Memory. */
+  recreateFileMembership?: RecreateFileMembership;
+}): Promise<SpaceMemoryReconciled[]> {
+  let converted: MemoryBucketReconciled | undefined;
+  if (opts.recreateFileMembership) {
+    converted = await recreateMembershipStore({
+      servers: opts.servers,
+      space: opts.space,
+      provisionerCreds: opts.creds,
+      recreateCreds: opts.recreateFileMembership.creds,
+    });
+  }
   const nc = await dialerFor(opts.servers)({ servers: opts.servers, ...standaloneConnectOpts({ creds: opts.creds, tls: false }) });
   try {
     // SPEC §13.12: the control surface requires nats-server >= 2.12; this runs on every
@@ -697,7 +808,8 @@ export async function reconcileSpaceTtls(opts: {
     const jsm = await jetstreamManager(nc);
     const js = jetstream(nc);
     const kvm = new Kvm(nc);
-    const reconciled = await Promise.all(
+    const reconciled: SpaceMemoryReconciled[] = converted ? [converted] : [];
+    const ttlReconciled = await Promise.all(
       ttlBuckets(opts.space).map(async ([bucket, ttl, storage]): Promise<TtlReconciled | undefined> => {
         try {
           return await reconcileBucketTtl(jsm, js, `KV_${bucket}`, bucket, ttl);
@@ -708,10 +820,35 @@ export async function reconcileSpaceTtls(opts: {
         }
       }),
     );
-    return reconciled.filter((done): done is TtlReconciled => done !== undefined);
+    reconciled.push(...ttlReconciled.filter((done): done is TtlReconciled => done !== undefined));
+
+    const stream = `KV_${membershipBucket(opts.space)}`;
+    const storage = await membershipStorage(jsm, opts.space);
+    if (storage === StorageType.File) {
+      throw new Error(
+        `membership store ${stream} is file-backed legacy derived state; refusing silent deletion. ` +
+        "Stop every membership writer/reader and call recreateMembershipStore, or pass recreateFileMembership to reconcileSpaceMemoryBuckets, under the exact recreate authority",
+      );
+    } else if (storage === undefined) {
+      await ensureMembershipStore(jsm, kvm, opts.space);
+      reconciled.push({ stream, recreated: true });
+    } else {
+      await ensureMembershipStore(jsm, kvm, opts.space);
+    }
+    return reconciled;
   } finally {
-    await nc.drain();
+    await drainAndClose(nc);
   }
+}
+
+/** Compatibility name for callers that reconcile TTLs. The operation also restores missing
+ * Memory-backed derived buckets, but never opts into File membership conversion. */
+export async function reconcileSpaceTtls(opts: {
+  servers: string;
+  space: string;
+  creds?: string;
+}): Promise<SpaceMemoryReconciled[]> {
+  return reconcileSpaceMemoryBuckets(opts);
 }
 
 /** Native object-store creation inputs. Binding, bounds and legacy-cap checks stay
@@ -756,9 +893,13 @@ export async function ensureArtifactStore(nc: NatsConnection, space: string): Pr
   const definition = artifactStoreDefinition(space);
   const bucket = definition.bucket;
   const stream = objectStoreStream(bucket);
-  const jsm = await jetstreamManager(nc);
-  await new Objm(jetstream(nc)).create(bucket, definition.createOptions);
-  let { config } = await jsm.streams.info(stream);
+  // `checkAPI: false`: the account check is the caller's. `setupSpaceStreams` and the restore in
+  // `implementations/cli/src/lib/restore-streams.ts` each run `jetstreamManager(nc)` on this same
+  // connection before they reach here, so a repeat here only adds a request to a call that answers it.
+  const jsm = await jetstreamManager(nc, { checkAPI: false });
+  const found = await readStream(jsm, stream);
+  if (found === undefined) await new Objm(jetstream(nc, { checkAPI: false })).create(bucket, definition.createOptions);
+  let { config } = found ?? await jsm.streams.info(stream);
   // LEGACY RECONCILE, and only the legacy value. A store created by the code that set a 4 GiB cap is
   // still holding 4 GiB of the broker's `max_file_store` reserved against it, so leaving it alone
   // would leave the defect in place on every existing mesh. Update it to -1 and READ IT BACK: an
@@ -810,10 +951,13 @@ export function assertArtifactStoreConfig(config: StreamConfig, space: string): 
   // on an otherwise canonical store, `put` fails outright with "rollup not permitted" - the object
   // store uses a rollup to replace an object's metadata. So a store drifted here accepts setup and
   // then rejects every artifact, which is the worst shape: green provisioning, broken feature.
-  //
-  // `allow_direct` is deliberately NOT checked. Measured on the same probe: with it false, put and
-  // get both still succeed, because this client's info path uses STREAM.MSG.GET rather than
-  // DIRECT.GET. Asserting it would refuse a store that works.
+  // `allow_direct` MUST be true, and the reason changed with the artifacts service. The stock client
+  // reads metadata with STREAM.MSG.GET and works either way, but the delivery daemon's artifacts
+  // service reads every chunk and meta record with a subject-scoped last-by-subject DIRECT.GET, the
+  // only object-store read its credential holds (it holds no bare DIRECT.GET and no consumer create,
+  // so no body can select another subject). With direct gets off, every fetch fails. The stock object
+  // store creates the stream with it on, so a store that has it off was changed by hand.
+  if (config.allow_direct !== true) drift.push("allow_direct is not true (the artifacts service reads chunks by last-by-subject direct get)");
   if (config.allow_rollup_hdrs !== true) drift.push("allow_rollup_hdrs is false, expected true (put fails without it)");
   // max_age: SILENT DATA LOSS, measured. With max_age 1s on an otherwise canonical store, a put
   // succeeds and the object is GONE 1.8s later (stream messages back to 0) - while every reference
@@ -840,36 +984,77 @@ export function assertArtifactStoreConfig(config: StreamConfig, space: string): 
     );
 }
 
+/** Create the TTL'd buckets that are missing and answer one read of each, taken with the canary subject
+ *  as `subjects_filter` so it serves the config check and the canary check of {@link reconcileTtl}. A
+ *  bucket this call creates is read again after the create. */
+async function ensureTtlBuckets(jsm: JetStreamManager, kvm: Kvm, space: string): Promise<Map<string, StreamInfo>> {
+  const reads = new Map<string, StreamInfo>();
+  for (const [bucket, ttl, storage] of ttlBuckets(space)) {
+    const canary = { subjects_filter: `$KV.${bucket}.${TTL_RECONCILE_CANARY_KEY}` };
+    let read = await readStream(jsm, `KV_${bucket}`, canary);
+    if (read === undefined) {
+      await kvm.create(bucket, { ttl, storage });
+      read = await jsm.streams.info(`KV_${bucket}`, canary);
+    }
+    reads.set(bucket, read);
+  }
+  return reads;
+}
+
 export async function setupSpaceStreams(opts: {
   servers: string;
   space: string;
+  /** Trusted space state, not inferred from an existing stream. */
+  pluginChannels?: boolean;
   /** Privileged creds for an authed mesh; omit on an open mesh (a bare connection has the rights). */
   creds?: string;
+  /** Explicit consent plus exact delete authority for legacy File-backed derived membership. */
+  recreateFileMembership?: RecreateFileMembership;
 }): Promise<void> {
+  if (opts.recreateFileMembership) {
+    await recreateMembershipStore({
+      servers: opts.servers,
+      space: opts.space,
+      provisionerCreds: opts.creds,
+      recreateCreds: opts.recreateFileMembership.creds,
+    });
+  }
   const nc = await dialerFor(opts.servers)({ servers: opts.servers, ...standaloneConnectOpts({ creds: opts.creds, /* not yet wired to a recorded transport - see broker-policy/MeshEntry work */ tls: false }) });
   try {
     // SPEC §13.12: the control surface requires nats-server >= 2.12; this runs on every
     // fresh connection, including reconnects.
     requireBrokerFloor(nc);
     const jsm = await jetstreamManager(nc);
-    await createSpaceStreams(jsm, opts.space);
+    if (opts.pluginChannels && !opts.creds) throw new Error("plugin channel storage requires an authenticated space");
+    // The account check above is the one this call makes. The KV and object clients below would each
+    // repeat it before their first request, so they are built from a client that does not.
+    const js = jetstream(nc, { checkAPI: false });
+    const found = await createSpaceStreamsReading(jsm, opts.space, opts.pluginChannels ?? false);
     // An existing CHAT, INBOX, DLV or DM stream keeps the history limit it holds, so the create above
     // skips it. Every other setting of it must still be canonical (SPEC §8), or setup refuses.
-    for (const stream of ["chat", "inbox", "dlv", "dm"] as const) await readHistoryStreamConfig(jsm, opts.space, stream);
+    for (const stream of ["chat", "inbox", "dlv", "dm"] as const)
+      await readHistoryStreamConfig(jsm, opts.space, stream, found.get(historyLimitStreamName(opts.space, stream)));
+    if (opts.pluginChannels) for (const stream of spacePluginStreams(opts.space)) {
+      const config = found.get(stream) ?? (await jsm.streams.info(stream)).config;
+      validateCanonicalBackupStreamConfig(opts.space, stream, config as unknown as Record<string, unknown>);
+    }
     // KV buckets are streams too — pre-create them so agents (denied KV stream-create) can open
     // them. Idempotent. The TTL'd ones come from `ttlBuckets` and ONLY from there, so a new one
     // cannot be created on this path without also being reconciled on the upgrade path; the
     // channel/members/acl registries below are durable config and carry no TTL.
-    const kvm = new Kvm(nc);
-    for (const [bucket, ttl, storage] of ttlBuckets(opts.space)) await kvm.create(bucket, { ttl, storage });
+    const kvm = new Kvm(js);
+    const ttlReads = await ensureTtlBuckets(jsm, kvm, opts.space);
     // The channel, durable-membership and read-ACL registries are privileged-write durable
     // config without TTL. Agents cannot create them; delivery re-auths against the read-ACL rows.
-    for (const definition of spaceRegistryStreamConfigs(opts.space)) await jsm.streams.add(definition);
+    for (const definition of spaceRegistryStreamConfigs(opts.space)) await addUnlessSettled(jsm, definition);
     // Derived channel-membership feed (broker CONNZ ∪ members registry): privileged-write (the
     // `membership-rw` cred), admin/observer-read, no TTL (the daemon prunes departed agents). Its
     // one-key-per-agent history and native value-size ceiling bound it without a storage reservation.
-    // Pre-created so the scoped writer holds no STREAM.CREATE; legacy stock reservations reconcile.
+    // Pre-created so the scoped writer holds no STREAM.CREATE. A legacy File copy refuses until the
+    // host opts into the exact stopped-space delete-and-recreate operation above.
     await ensureMembershipStore(jsm, kvm, opts.space);
+    const anycast = anycastStoreDefinition(opts.space);
+    await kvm.create(anycast.bucket, anycast.createOptions);
     // The two §13.12 AUTHORITY stores (records + auth): every auth-mode mesh now carries a
     // lifecycle registry — user mode's service re-ensures at its own boot, the STATIC manager's
     // start reconcile re-ensures for pre-existing spaces — and the up-time seed creates
@@ -881,15 +1066,16 @@ export async function setupSpaceStreams(opts: {
     // stale leases. Reconcile the three TTL'd buckets' `max_age` here (STREAM.UPDATE), idempotently.
     // Same list as `reconcileSpaceTtls`, from one source: two copies would let a fourth TTL'd bucket
     // be added to the create path and silently miss the upgrade path, which is this defect exactly.
-    const js = jetstream(nc);
     await Promise.all(
-      ttlBuckets(opts.space).map(([bucket, ttl]) => reconcileBucketTtl(jsm, js, `KV_${bucket}`, bucket, ttl)),
+      ttlBuckets(opts.space).map(([bucket, ttl]) => reconcileTtl(jsm, js, `KV_${bucket}`, bucket, ttl, ttlReads.get(bucket))),
     );
     // Artifact Object Store (SPEC section 5): the bytes an `artifact` reference part points at.
     // Create-or-VERIFY, drift fails loud - see ensureArtifactStore for why create alone is not enough.
     await ensureArtifactStore(nc, opts.space);
+    // The three artifact index stores beside it (attachments, possession, reservations).
+    await ensureArtifactIndexStores(jsm, kvm, opts.space);
   } finally {
-    await nc.drain();
+    await drainAndClose(nc);
   }
 }
 
@@ -898,403 +1084,233 @@ export async function setupSpaceStreams(opts: {
 export async function clearSpaceHistory(opts: {
   servers: string;
   space: string;
+  tls?: boolean;
   creds?: string;
   /** User mode: a `purger`-view bearer + the space's sentinel creds (instead of a creds file). */
   bearer?: string;
   sentinelCreds?: string;
   includeDms?: boolean;
 }): Promise<ClearSpaceHistoryResult> {
-  const nc = await dialerFor(opts.servers)({ servers: opts.servers, ...standaloneConnectOpts({ ...opts, /* not yet wired to a recorded transport - see broker-policy/MeshEntry work */ tls: false }) });
+  const nc = await connectOperation(opts.servers, opts);
   try {
     const jsm = await jetstreamManager(nc);
-    const chat = (await jsm.streams.purge(chatStream(opts.space))).purged;
+    // A missing stream holds no retained messages. Keep going so a later stream is still purged.
+    const purgedOrZero = async (name: string): Promise<number> => {
+      try {
+        return (await jsm.streams.purge(name)).purged;
+      } catch (error) {
+        if (!isStreamNotFound(error)) throw error;
+        return 0;
+      }
+    };
+    const chat = await purgedOrZero(chatStream(opts.space));
     if (!opts.includeDms) return { chat };
-    const dm = (await jsm.streams.purge(dmStream(opts.space))).purged;
+    const dm = await purgedOrZero(dmStream(opts.space));
     return { chat, dm };
   } finally {
-    await nc.drain();
+    await drainAndClose(nc);
   }
 }
 
+/** Purge one fenced plugin's retained posts. The caller must prevent new writers. */
+export async function purgePluginHistory(jsm: JetStreamManager, space: string, plugin: string): Promise<number> {
+  if (!plugin) throw new Error("expected one literal plugin ID");
+  return purgePluginHistoryFilter(jsm, space, pluginChannelFilter(space, plugin));
+}
+
+async function purgePluginHistoryFilter(jsm: JetStreamManager, space: string, filter: string): Promise<number> {
+  const stream = pluginChannelStream(space);
+  const { config } = await jsm.streams.info(stream);
+  validateCanonicalBackupStreamConfig(space, stream, config as unknown as Record<string, unknown>);
+  const reply = await jsm.streams.purge(stream, { filter });
+  if (reply.success !== true || !Number.isSafeInteger(reply.purged) || reply.purged < 0)
+    throw new Error(`unconfirmed plugin history purge on ${stream}`);
+  return reply.purged;
+}
+
+/** Which display label clearing of a user-auth purge ran before a removal failed. Only the clearing
+ *  before the removals can have run when a removal fails: the one after them follows both. */
+export type LabelClearingRan = "before-removal";
+const LABELS_CLEARED_BEFORE = "Display labels: cleared before the removal; the clearing after it did not run.";
+
 /** {@link clearChannel} purged the channel's history but did not remove its registry entry: the
  *  registry read or delete was refused or failed, so the channel may still be listed. `purged` is
- *  the count the purge already removed, and `cause` is the registry step's error. */
+ *  the count the purge already removed, and `cause` is the registry step's error. When the labels were
+ *  cleared first the message is the whole outcome the command line, the console and the dashboard print. */
 export class ChannelRegistryRemovalFailed extends Error {
   readonly channel: string;
   readonly purged: number;
-  constructor(channel: string, purged: number, cause: unknown) {
-    super(`purged ${purged} message(s) from #${channel}, but its registry entry was not removed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  constructor(channel: string, purged: number, cause: unknown, readonly labelsCleared?: LabelClearingRan) {
+    super(labelsCleared ? `${LABELS_CLEARED_BEFORE} History: ${purged} retained messages purged. Channel metadata removal was not confirmed.`
+      : `purged ${purged} message(s) from #${channel}, but its registry entry was not removed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     this.channel = channel;
     this.purged = purged;
   }
+}
+
+export class ChannelHistoryRemovalFailed extends Error {
+  readonly labelsCleared: LabelClearingRan = "before-removal";
+  constructor(cause: unknown) {
+    super(`${LABELS_CLEARED_BEFORE} History removal was not confirmed. Channel metadata was not removed.`, { cause });
+  }
+}
+
+/** The history and registry steps finished, but the display label fence was not confirmed. */
+export class ChannelLabelCleanupUnconfirmed extends Error {
+  constructor(readonly channel: string, readonly purged: number, readonly removed: boolean, cause: unknown,
+    message = `The purge reported ${purged} messages removed, but display label cleanup was not confirmed.`, readonly readback?: string,
+    readonly labelStore?: "lost") {
+    super(message, { cause });
+  }
+}
+
+/** The required label store could not be checked before the purge. */
+export class ChannelLabelStoreUnavailable extends Error {
+  constructor(cause: unknown, channel?: string) {
+    super(channel === undefined ? "The display label store could not be checked. Nothing was removed."
+      : `The display label record for #${channel} could not be read. Nothing was removed.`, { cause });
+  }
+}
+
+/** A supplied credentials file with no signing material cannot clear a display label store, so the purge was refused. */
+export class ChannelLabelStoreRefused extends Error {
+  constructor(readonly reason: "store-exists" | "cannot-check", message: string, cause?: unknown) {
+    super(`${message} Nothing was removed.`, { cause });
+  }
+}
+
+async function requireNoLabelStore(jsm: JetStreamManager, space: string): Promise<"absent"> {
+  const exists = await jsm.streams.info(displayLabelStream(space)).then(() => true, (error: unknown) => {
+    if (isStreamNotFound(error)) return false;
+    if (isPublishPermissionDenied(error))
+      throw new ChannelLabelStoreRefused("cannot-check", "This credential cannot check the display label store. Mint a new channel-purger credential.", error);
+    throw new ChannelLabelStoreUnavailable(error);
+  });
+  if (exists) throw new ChannelLabelStoreRefused("store-exists", "This space has a display label store, so a credentials file alone cannot purge this channel. Delete the channel signed in, or on a space with no Auth service run the purge with the space's signing material.");
+  return "absent";
 }
 
 /** Delete one channel and its content: purge every retained message on the channel (across
  *  all senders, via the `*` sender slot) from the chat stream, then drop the channel's
  *  registry config so it stops surfacing as an empty channel. Needs PURGE rights and the
  *  registry key delete: pass a `channel-purger` cred; a bare connection (open mode) has them by default.
- *  Throws on a wildcard channel (a subtree is not a deletable channel). A missing channel
- *  registry bucket/key is a no-op — the purge alone already emptied the channel. Any other
+ *  Throws on a wildcard channel (a subtree is not a deletable channel). A missing chat stream
+ *  has no retained messages, so the purge count is 0 and the registry entry is still removed.
+ *  A missing channel registry bucket/key is a no-op. Any other
  *  failure of the registry step throws {@link ChannelRegistryRemovalFailed}, because the purge has
- *  already happened. `removed` says whether this call deleted the channel's registry entry. */
+ *  already happened. `removed` says whether this call deleted the channel's registry entry.
+ *  The Auth service fences a user-auth channel's labels before either deletion and again after both. */
 export async function clearChannel(opts: {
   servers: string;
   space: string;
+  tls?: boolean;
   channel: string;
+  /** Trusted space state; the legacy chat path is unchanged when plugin channels are off. */
+  pluginChannels?: boolean;
   creds?: string;
   /** User mode: a `channel-purger`-view bearer + the space's sentinel creds (instead of a creds file). */
   bearer?: string;
   sentinelCreds?: string;
-}): Promise<{ channel: string; purged: number; removed: boolean }> {
-  if (!isConcreteChannel(opts.channel))
+  /** The signed-in session that discovers whether the Auth service can issue a purge caller. Required on a user-auth space. */
+  labelDiscoveryBearer?: string;
+  /** Separate direct label-store credential minted from the static space's local trust. */
+  staticLabelCreds?: string;
+  /** Discovery found no card or history. Avoid creating a fence if all three stores are empty. */
+  absentFromDiscovery?: boolean;
+}): Promise<{ channel: string; purged: number; removed: boolean; displayLabels: "cleared" | "not-present" | "checked" | "restored-empty" }> {
+  if (!isConcreteChannel(assertValidChannel(opts.channel)))
     throw new Error(`"${opts.channel}" is a wildcard, not a deletable channel`);
-  const nc = await dialerFor(opts.servers)({ servers: opts.servers, ...standaloneConnectOpts({ ...opts, /* not yet wired to a recorded transport - see broker-policy/MeshEntry work */ tls: false }) });
+  const route = opts.pluginChannels ? channelRoute(opts.space, "*", "*", opts.channel, "isolated") : undefined;
+  const principal = opts.bearer && decodeBearerPrincipal(opts.bearer);
+  const userConnId = principal ? userInboxConnId(principal.owner, principal.actor) : undefined;
+  // A chat purger cannot remove a plugin post. The projection can veto the chat path,
+  // never select a privileged plugin purge. Keep the check and purge on one connection.
+  const checkChat = !opts.pluginChannels && !!(opts.creds || opts.bearer) && isRoutedPluginChannel(true, opts.channel);
+  const nc = await connectOperation(opts.servers, { ...opts, userConnId }, checkChat ? { reconnect: false } : undefined);
+  let staticLabels: NatsConnection | undefined;
   try {
+    let epoch: number | undefined;
+    const confirmChatRoute = async () => {
+      const route = await readPluginChannelRouteProjection(nc, opts.space).catch((cause: unknown) => {
+        throw Object.assign(new Error("The channel registry routing projection could not be verified.", { cause }), { code: "CHANNEL_PURGE_ROUTE_UNAVAILABLE" });
+      });
+      if (route.enabled)
+        throw Object.assign(new Error("The channel registry routes this thread to isolated plugin history. A chat purge cannot remove it."), { code: "CHANNEL_PURGE_UNSUPPORTED" });
+      if (epoch !== undefined && route.epoch !== epoch)
+        throw Object.assign(new Error("The channel routing epoch changed during the purge."), { code: "CHANNEL_PURGE_ROUTE_UNAVAILABLE" });
+      epoch = route.epoch;
+    };
+    if (checkChat) await confirmChatRoute();
     const jsm = await jetstreamManager(nc);
-    const { purged } = await jsm.streams.purge(chatStream(opts.space), {
-      filter: chatSubject(opts.space, "*", "*", opts.channel),
-    });
+    if (route?.rail.kind === PLUGIN_CHANNEL_ROOT) {
+      const purged = await purgePluginHistoryFilter(jsm, opts.space, route.subject);
+      // Plugin names are not stored in the ordinary registry. Leave any legacy card untouched.
+      return { channel: opts.channel, purged, removed: false, displayLabels: "not-present" };
+    }
+    const servicePurge = opts.bearer !== undefined && userConnId !== undefined;
+    if (!servicePurge && opts.staticLabelCreds) staticLabels = await connectOperation(opts.servers, { ...opts, creds: opts.staticLabelCreds });
+    const labelConn = staticLabels ?? nc;
+    const labels = opts.bearer !== undefined && userConnId !== undefined
+      ? await purgeDisplayLabelsOnAuth(nc, { ...opts, bearer: opts.bearer }, userConnId).catch(error => {
+          if (error instanceof ChannelLabelPurgeError && error.code === "not-found" && !opts.absentFromDiscovery) return "absent" as const;
+          throw error;
+        })
+      : opts.creds !== undefined && !opts.staticLabelCreds ? await requireNoLabelStore(jsm, opts.space)
+      : await preflightDisplayLabelPurge(labelConn, opts.space, opts.channel).catch(error => {
+          if (!(error instanceof EpEnvelopeError)) throw new ChannelLabelStoreUnavailable(error);
+          throw new ChannelLabelPurgeError("not-executed", error.code, error.message, error);
+        });
+    // A missing chat stream holds no retained messages. The registry entry is still removed.
+    let purged = 0;
+    try {
+      if (checkChat) await confirmChatRoute();
+      const reply = await jsm.streams.purge(chatStream(opts.space), {
+        filter: chatSubject(opts.space, "*", "*", opts.channel),
+      });
+      if (reply.success !== true || !Number.isSafeInteger(reply.purged) || reply.purged < 0)
+        throw new Error(`unconfirmed history purge on ${chatStream(opts.space)}`);
+      purged = reply.purged;
+    } catch (error) {
+      if (!isStreamNotFound(error)) throw labels === "cleared" ? new ChannelHistoryRemovalFailed(error) : error;
+    }
     let removed = false;
     try {
       const registry = await new Kvm(nc).open(channelBucket(opts.space));
       if ((await registry.get(opts.channel))?.operation === "PUT") {
+        if (checkChat) await confirmChatRoute();
         await registry.delete(opts.channel);
         removed = true;
       }
     } catch (e) {
       // Only a missing registry bucket is a no-op; a refused or failed read or delete leaves the
       // channel listed, so it must not read as a removal that found nothing to remove.
-      if (!isStreamNotFound(e)) throw new ChannelRegistryRemovalFailed(opts.channel, purged, e);
+      if (!isStreamNotFound(e)) throw new ChannelRegistryRemovalFailed(opts.channel, purged, e, labels === "cleared" ? "before-removal" : undefined);
     }
-    return { channel: opts.channel, purged, removed };
+    if (labels === "lost")
+      throw new ChannelLabelCleanupUnconfirmed(opts.channel, purged, removed, undefined,
+        "History and any saved channel metadata were removed. The display labels could not be read because the broker reports lost messages in the label store, and they were not cleared.", undefined, "lost");
+    const existingOnly = opts.absentFromDiscovery === true && purged === 0 && !removed;
+    if (checkChat && (labels === "writable" || (labels === "cleared" && !existingOnly && servicePurge))) {
+      await confirmChatRoute().catch(error => { throw new ChannelLabelCleanupUnconfirmed(opts.channel, purged, removed, error); });
+    }
+    // An edit admitted between the first fence and the deletions can still commit. Nothing was there to
+    // edit when discovery found no card and no history, so that purge has no window to close.
+    if (labels === "cleared" && !existingOnly && servicePurge)
+      await purgeDisplayLabelsOnAuth(nc, { ...opts, bearer: opts.bearer! }, userConnId!).catch(error => {
+        throw new ChannelLabelCleanupUnconfirmed(opts.channel, purged, removed, error,
+          "History and any saved channel metadata were removed. The final display label clearing was not confirmed.", labelReadback(opts.space, opts.channel));
+      });
+    if (labels === "restored-empty") return { channel: opts.channel, purged, removed, displayLabels: labels };
+    if (labels === "cleared") return { channel: opts.channel, purged, removed, displayLabels: labels };
+    if (labels === "absent") return { channel: opts.channel, purged, removed, displayLabels: "not-present" };
+    const displayLabels = await (async () => {
+      const store = await openDisplayLabelBucket(labelConn, opts.space, false);
+      await clearDisplayLabels(store, opts.space, opts.channel, existingOnly);
+      return existingOnly ? "checked" as const : "cleared" as const;
+    })().catch(error => { throw new ChannelLabelCleanupUnconfirmed(opts.channel, purged, removed, error); });
+    return { channel: opts.channel, purged, removed, displayLabels };
   } finally {
-    await nc.drain();
+    try { if (staticLabels) await drainAndClose(staticLabels); }
+    finally { await drainAndClose(nc); }
   }
-}
-
-/**
- * Bounded accounting for logical resources inspected, deleted, verified absent, or refused
- * during agent lifecycle deprovisioning.
- */
-export interface DeprovisionResourceAccounting {
-  /** Total count of distinct candidate resources examined across consumers, ACL and members. */
-  examined: number;
-  /** Uniquely attributable removals; null when a consumer disappeared without a native winner token. */
-  deleted: number | null;
-  /** Resources already absent at this attempt's first native observation of each resource. */
-  absent: number;
-  /** Number of resources that could not be deleted (broker errors). */
-  refused: number;
-  /** Native consumer DELETE success replies, not uniquely attributable removals. */
-  acknowledged: number;
-  /** Live resources observed gone without attributing removal to this call. */
-  disappeared: number;
-  /** Durable consumer accounting. */
-  consumers: { examined: number; deleted: number | null; absent: number; refused: number; acknowledged: number; disappeared: number };
-  /** Read-ACL entry accounting; disappeared means a competing purge won the native CAS. */
-  acls: { examined: number; deleted: number; absent: number; refused: number; disappeared: number };
-  /** Durable membership entry accounting; disappeared means a competing purge won the native CAS. */
-  members: { examined: number; deleted: number; absent: number; refused: number; disappeared: number };
-}
-
-/** Add `part` into `total`. A null `deleted` on either side keeps the sum null, since one
- *  unattributable removal leaves the whole count unattributable. */
-export function addDeprovisionAccounting(total: DeprovisionResourceAccounting, part: DeprovisionResourceAccounting): void {
-  total.examined += part.examined;
-  total.deleted = total.deleted === null || part.deleted === null ? null : total.deleted + part.deleted;
-  total.absent += part.absent;
-  total.refused += part.refused;
-  total.acknowledged += part.acknowledged;
-  total.disappeared += part.disappeared;
-  total.consumers.examined += part.consumers.examined;
-  total.consumers.deleted = total.consumers.deleted === null || part.consumers.deleted === null ? null : total.consumers.deleted + part.consumers.deleted;
-  total.consumers.absent += part.consumers.absent;
-  total.consumers.refused += part.consumers.refused;
-  total.consumers.acknowledged += part.consumers.acknowledged;
-  total.consumers.disappeared += part.consumers.disappeared;
-  total.acls.examined += part.acls.examined;
-  total.acls.deleted += part.acls.deleted;
-  total.acls.absent += part.acls.absent;
-  total.acls.refused += part.acls.refused;
-  total.acls.disappeared += part.acls.disappeared;
-  total.members.examined += part.members.examined;
-  total.members.deleted += part.members.deleted;
-  total.members.absent += part.members.absent;
-  total.members.refused += part.members.refused;
-  total.members.disappeared += part.members.disappeared;
-}
-
-/** Error raised when deprovisioning encounters an unexpected failure, retaining partial deletion accounting. */
-export class DeprovisionError extends Error {
-  public readonly accounting: DeprovisionResourceAccounting;
-  constructor(message: string, accounting: DeprovisionResourceAccounting, cause?: unknown) {
-    super(message, cause !== undefined ? { cause } : undefined);
-    this.name = "DeprovisionError";
-    this.accounting = accounting;
-  }
-}
-
-/** Fence a retiring LIFECYCLE before its membership inventory is read: narrow its read-ACL row to no
- *  reads ({@link fenceAcl}, a compare-and-set update that never creates the row). The delivery daemon
- *  re-reads that exact row around every membership row a join creates, so after this returns no join
- *  of the lifecycle keeps a row the inventory does not list. Pass a `deprovisioner` credential pinned to
- *  this lifecycle: its exact-key ACL grants cover the read and the update, and it needs no member
- *  channels. Reads the row through that exact-key direct get, so on a clustered broker a stale read
- *  only loses the compare-and-set and retries. */
-export async function fenceLifecycleAcl(opts: {
-  servers: string;
-  space: string;
-  targetId: string;
-  lifecycleUid: string;
-  creds?: string;
-}): Promise<"fenced" | "absent"> {
-  const nc = await dialerFor(opts.servers)({
-    servers: opts.servers,
-    ...standaloneConnectOpts({ creds: opts.creds, tls: false }),
-    // A teardown step: fail fast, as deprovisionAgent does.
-    maxReconnectAttempts: 0,
-    timeout: 5_000,
-  });
-  try {
-    const t = deprovisionTargetPrincipal({ principal: opts.targetId, lifecycleUid: opts.lifecycleUid });
-    const kv = await new Kvm(nc).open(aclBucket(opts.space), { allow_direct: true });
-    return await fenceAcl(kv, principalKey(t.owner, t.actor).key, t.lifecycleUid);
-  } finally {
-    await nc.drain();
-  }
-}
-
-/** Delete a departed agent LIFECYCLE's provisioning footprint (#159 Part B) — the teardown counterpart
- *  to {@link provisionAgent}. Removes exactly what the provisioner minted for THIS incarnation: its two
- *  bind-only durables (`dm_<o>-<a>-<uid>`, `dlv_<o>-<a>-<uid>`) and its lifecycle-keyed read-ACL row.
- *  Idempotent — a missing consumer / absent ACL row is a no-op (the agent may have exited before a
- *  durable was created, or a re-run). LIFECYCLE-EXACT by construction (SPEC §13.1): every name this
- *  deletes embeds the target uid, so a stale/replayed teardown for a retired lifecycle names only
- *  retired resources — it structurally cannot touch a same-alias successor, and the deprovisioner
- *  cred's exact-name grants make a wrong-uid delete broker-DENIED, not just a no-op.
- *
- *  Does NOT touch the role-SHARED `svc_<role>` TASK durable (deleting it would break the role's other
- *  agents — it lives until space teardown), nor the ephemeral `chathist_…-<uid>` history consumers (they
- *  self-clean on the agent's disconnect). The creds FILE is removed by the caller (a manager-local
- *  filesystem concern, not a broker one). Pass a TARGET-PINNED `deprovisioner` cred (see
- *  {@link mintCreds}); a bare connection (open mode) never calls this — an open mesh mints nothing. */
-export async function deprovisionAgent(opts: {
-  servers: string;
-  space: string;
-  targetId: string;
-  lifecycleUid: string;
-  /** Concrete channels or families (`team.>`) whose membership rows to purge; must equal the cred's
-   *  `memberChannels`. */
-  memberChannels?: readonly string[];
-  creds?: string;
-}): Promise<DeprovisionResourceAccounting> {
-  const nc = await dialerFor(opts.servers)({
-    servers: opts.servers,
-    ...standaloneConnectOpts({ creds: opts.creds, /* not yet wired to a recorded transport - see broker-policy/MeshEntry work */ tls: false }),
-    // This is a detached, fire-and-forget teardown — it must FAIL FAST, never hang, so the caller's
-    // fail-loud `.catch` is load-bearing: no reconnect loop (a wedged broker rejects promptly instead of
-    // looping silently) and a bounded initial connect. Without this a broker-down deprovision would sit
-    // pending forever and the footprint would survive with no log.
-    maxReconnectAttempts: 0,
-    timeout: 5_000,
-  });
-
-  const accounting: DeprovisionResourceAccounting = {
-    examined: 0,
-    deleted: 0,
-    absent: 0,
-    refused: 0,
-    acknowledged: 0,
-    disappeared: 0,
-    consumers: { examined: 0, deleted: 0, absent: 0, refused: 0, acknowledged: 0, disappeared: 0 },
-    acls: { examined: 0, deleted: 0, absent: 0, refused: 0, disappeared: 0 },
-    members: { examined: 0, deleted: 0, absent: 0, refused: 0, disappeared: 0 },
-  };
-
-  try {
-    // The target is a full principal dot-form (user-mode agent) or a bare static actor id under the
-    // local owner, PLUS the exact lifecycle uid being torn down — the SAME resolution the
-    // deprovisioner cred's permission pin used, so the delete names and the grant can't diverge.
-    const t = deprovisionTargetPrincipal({ principal: opts.targetId, lifecycleUid: opts.lifecycleUid, memberChannels: opts.memberChannels });
-    const jsm = await jetstreamManager(nc);
-    const errors: Error[] = [];
-
-    // 1. Read-ACL entry. This CAS fences only this key's transition, not the other resources.
-    accounting.acls.examined++;
-    accounting.examined++;
-    let aclSafe = false;
-    try {
-      const aclsKv = await openAclRegistry(nc, opts.space);
-      const aclKeyStr = aclKey(principalKey(t.owner, t.actor).key, t.lifecycleUid);
-      const aclRes = await purgeKvKeyWithAccounting(jsm, aclsKv, aclBucket(opts.space), aclKeyStr);
-      aclSafe = true;
-      if (aclRes.outcome === "deleted") {
-        accounting.acls.deleted++;
-        if (accounting.deleted !== null) accounting.deleted++;
-      } else if (aclRes.outcome === "disappeared") {
-        accounting.acls.disappeared++;
-        accounting.disappeared++;
-      } else {
-        accounting.acls.absent++;
-        accounting.absent++;
-      }
-    } catch (e) {
-      accounting.acls.refused++;
-      accounting.refused++;
-      errors.push(e as Error);
-    }
-
-    // 2. Consumers (dm + dlv)
-    accounting.consumers.examined += 2;
-    accounting.examined += 2;
-    if (!aclSafe) {
-      // The key may still be live. Do not erase its consumers or invent absence.
-      accounting.consumers.refused += 2;
-      accounting.refused += 2;
-    } else for (const [stream, name] of [
-      [dmStream(opts.space), dmDurable(t.owner, t.actor, t.lifecycleUid)],
-      [dlvStream(opts.space), dlvDurable(t.owner, t.actor, t.lifecycleUid)],
-    ]) {
-      try {
-        const outcome = await deleteConsumerIdempotent(jsm, stream, name, () => {
-          accounting.consumers.acknowledged++;
-          accounting.acknowledged++;
-        });
-        if (outcome === "absent") {
-          accounting.consumers.absent++;
-          accounting.absent++;
-        } else if (outcome === "disappeared") {
-          accounting.consumers.disappeared++;
-          accounting.disappeared++;
-          accounting.consumers.deleted = null;
-          accounting.deleted = null;
-        } else {
-          throw new Error(`${stream}/${name} remains live after acknowledged DELETE`);
-        }
-      } catch (e) {
-        accounting.consumers.refused++;
-        accounting.refused++;
-        errors.push(e as Error);
-      }
-    }
-
-    // 3. Member rows
-    if (t.memberChannels.length > 0) {
-      if (!aclSafe) {
-        accounting.members.examined += t.memberChannels.length;
-        accounting.examined += t.memberChannels.length;
-        accounting.members.refused += t.memberChannels.length;
-        accounting.refused += t.memberChannels.length;
-      } else {
-        try {
-          const membersKv = await openMembersRegistry(nc, opts.space);
-          for (const ch of t.memberChannels) {
-            accounting.members.examined++;
-            accounting.examined++;
-            try {
-              const mKeyStr = memberKey(ch, principalKey(t.owner, t.actor).key, t.lifecycleUid);
-              const mRes = await purgeKvKeyWithAccounting(jsm, membersKv, membersBucket(opts.space), mKeyStr);
-              if (mRes.outcome === "deleted") {
-                accounting.members.deleted++;
-                if (accounting.deleted !== null) accounting.deleted++;
-              } else if (mRes.outcome === "disappeared") {
-                accounting.members.disappeared++;
-                accounting.disappeared++;
-              } else {
-                accounting.members.absent++;
-                accounting.absent++;
-              }
-            } catch (e) {
-              accounting.members.refused++;
-              accounting.refused++;
-              errors.push(e as Error);
-            }
-          }
-        } catch (e) {
-          for (let i = accounting.members.examined; i < t.memberChannels.length; i++) {
-            accounting.members.examined++;
-            accounting.examined++;
-            accounting.members.refused++;
-            accounting.refused++;
-          }
-          errors.push(e as Error);
-        }
-      }
-    }
-
-    if (errors.length > 0) {
-      throw new DeprovisionError(
-        `deprovision refused on ${errors.length} resource(s): ${errors.map((e) => e.message).join("; ")}`,
-        accounting,
-        errors[0],
-      );
-    }
-
-    return accounting;
-  } finally {
-    await nc.drain();
-  }
-}
-
-/** Purge one exact KV key with native revision fencing. A lost CAS never proves absence. */
-async function purgeKvKeyWithAccounting(
-  jsm: JetStreamManager,
-  kv: KV,
-  bucket: string,
-  key: string,
-): Promise<{ outcome: "deleted" | "absent" | "disappeared"; status: "won" | "raced-loss" | "already-tombstoned" | "missing" }> {
-  const stream = `KV_${bucket}`;
-  const subject = `$KV.${bucket}.${key}`;
-  const observe = async (): Promise<{ live: boolean; missing: boolean; seq?: number }> => {
-    try {
-      const msg = await jsm.direct.getMessage(stream, { last_by_subj: subject });
-      if (msg === null) return { live: false, missing: true };
-      const op = msg.header?.get("KV-Operation");
-      return { live: op !== "PURGE" && op !== "DEL", missing: false, seq: msg.seq };
-    } catch (e) {
-      if ([404, 10037].includes((e as { code?: number }).code ?? -1)) return { live: false, missing: true };
-      throw e;
-    }
-  };
-  const before = await observe();
-  if (before.missing) return { outcome: "absent", status: "missing" };
-  try {
-    await kv.purge(key, { previousSeq: before.seq });
-    return before.live ? { outcome: "deleted", status: "won" } : { outcome: "absent", status: "already-tombstoned" };
-  } catch (err: unknown) {
-    if (isCasLoss(err)) {
-      const after = await observe();
-      if (after.live) throw new Error(`CAS loss left a live ${bucket}/${key}`, { cause: err });
-      return { outcome: before.live ? "disappeared" : "absent", status: "raced-loss" };
-    }
-    throw err;
-  }
-}
-
-/** Observe the exact consumer before and after a native DELETE. The boolean is an acknowledgment,
- * not a unique-removal token; two simultaneous callers can both receive true. */
-async function deleteConsumerIdempotent(jsm: JetStreamManager, stream: string, name: string, onAcknowledged: () => void): Promise<"disappeared" | "absent" | "still-live"> {
-  const present = async (): Promise<boolean> => {
-    try {
-      await jsm.consumers.info(stream, name);
-      return true;
-    } catch (e) {
-      if (isConsumerNotFound(e)) return false;
-      throw e;
-    }
-  };
-  if (!(await present())) return "absent";
-  let acknowledged: boolean;
-  try {
-    acknowledged = await jsm.consumers.delete(stream, name);
-  } catch (e) {
-    // An overlapping deletion can return not-found after our pre-read. Native post-state settles
-    // disappearance, but cannot attribute that deletion or an acknowledgment to this caller.
-    if (!isConsumerNotFound(e)) throw e;
-    if (!(await present())) return "disappeared";
-    throw e;
-  }
-  if (!acknowledged) throw new Error(`native DELETE did not acknowledge ${stream}/${name}`);
-  onAcknowledged();
-  return (await present()) ? "still-live" : "disappeared";
 }

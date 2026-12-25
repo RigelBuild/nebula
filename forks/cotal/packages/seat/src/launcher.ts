@@ -1,14 +1,21 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, chownSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { discardSeatArtifacts } from "./artifacts.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { assertSeatId, capabilityToken, exitPath, processStartToken, fencePath, processStatFields, readSeatFileNoFollow, recordPath, seatId, socketPath, type SeatRecord, readRecord } from "./record.js";
 import { CONFIRM_TIMEOUT_MS, unattendedMs, assertSocketPathFits, unsupportedTransport } from "./protocol.js";
 import { tryLockFd } from "./peercred.js";
 import type { CustodianTestSeam } from "./custodian.js";
 import { agentPrimaryGid, createSeatCgroup, moveIntoSeatCgroup, ownCgroup, removeSeatCgroup, trustedSetpriv, type SeatCgroup } from "./cgroup.js";
+=======
+import { assertSeatId, capabilityToken, exitPath, processStartToken, processStatFields, recordPath, seatId, socketPath, writePrivate, type SeatRecord, readRecord } from "./record.js";
+import { unattendedMs, assertSocketPathFits, unsupportedTransport } from "./protocol.js";
+import { assignmentOf } from "./controller-fence.js";
+import { holdLifecycleOf } from "./hold.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 export interface SeatLaunchSpec {
   command: string;
@@ -31,12 +38,44 @@ export interface LaunchSeatOpts {
    *  before its processes do. Omitted mints one here, as before. It names a directory under
    *  `root`, so it must carry the seat-id shape and must not already hold a record. */
   id?: string;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** Layer 3: the manager's delegated cgroup. The seat cgroup `<base>/seat-<id>` must not exist yet;
    *  the custodian is moved into it and spawns no child outside it. */
   cgroupBase?: string;
   /** The uid the custodian and its child run as. Omitted is this process's euid. A distinct uid needs
    *  euid 0: the seat directory is chowned to it and the custodian is spawned with its uid and gid. */
   agentUid?: number;
+=======
+  /** The space and Manager instance this seat is launched for, both or neither. A custodian
+   *  launched without them serves only a protocol v1 controller. */
+  space?: string;
+  managerInstanceId?: string;
+  /** The seat's lifecycle uid, for a seat its holder's release holds for the next claim with no time
+   *  bound. Needs the assignment. Omitted, a release arms the unattended clock, as before. */
+  holdLifecycleUid?: string;
+  /** A program that starts the custodian for this launch, run as `program ...args node custodian ...`:
+   *  a caller that must place the custodian outside its own process tree (a service manager's scope)
+   *  passes it. `program` must be an absolute path and nothing resolves it on PATH; `args` are passed
+   *  as they are, with no shell. `env` is added to the scrubbed environment the wrapper starts with
+   *  (`PATH` and the run marker), for what the wrapper itself needs, such as a user bus address; a
+   *  wrapper that execs the custodian hands it the same environment. Omitted, the custodian is
+   *  spawned directly, as before. */
+  wrapper?: { program: string; args: readonly string[]; env?: Readonly<Record<string, string>> };
+}
+
+/** The wrapper as given, or a refusal naming what is wrong with it. Nothing is resolved or rewritten. */
+function checkedWrapper(wrapper: LaunchSeatOpts["wrapper"]): LaunchSeatOpts["wrapper"] {
+  if (wrapper === undefined) return undefined;
+  if (typeof wrapper.program !== "string" || !isAbsolute(wrapper.program))
+    throw new Error("a custodian wrapper program must be an absolute path");
+  if (!Array.isArray(wrapper.args) || wrapper.args.some((arg) => typeof arg !== "string" || arg.includes("\0")))
+    throw new Error("a custodian wrapper's arguments must be strings with no NUL byte");
+  for (const [key, value] of Object.entries(wrapper.env ?? {})) {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(key) || key === "PATH" || key === "COTAL_RUN" || typeof value !== "string" || value.includes("\0"))
+      throw new Error("a custodian wrapper's environment must name plain upper-case variables other than PATH and COTAL_RUN, with string values");
+  }
+  return wrapper;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 function packageRoot(): string {
@@ -319,8 +358,77 @@ function launchInto(opts: LaunchSeatOpts, created: { cgroup?: SeatCgroup; spawne
   throw new Error(`custodian did not write a seat record at ${recPath}`);
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** The record of a seat about to be adopted. Refuses records naming another seat, and seats whose
  *  custodian recorded the child's exit or is gone, because they cannot be safely adopted. */
+=======
+/** Every refusal a launch can make, then the custodian's spawn. A throw here means no process exists. */
+function startCustodian(opts: LaunchSeatOpts, artifactRoot: string) {
+  if (process.platform !== "linux") throw unsupportedTransport();
+  const assignment = assignmentOf(opts);
+  const holdLifecycleUid = holdLifecycleOf(opts.holdLifecycleUid, assignment !== undefined);
+  const wrapper = checkedWrapper(opts.wrapper);
+  mkdirSync(opts.root, { recursive: true, mode: 0o700 });
+  const id = assertSeatId(opts.id ?? seatId());
+  const token = capabilityToken();
+  const socket = assertSocketPathFits(socketPath(opts.root, id));
+  const recPath = recordPath(opts.root, id);
+  // A reserved id is spawned once. Reusing one would launch a second custodian over a live seat's
+  // record, and the reference the manager already recorded would then address the wrong processes.
+  if (existsSync(recPath)) throw new Error(`seat ${id} already holds a custody record at ${recPath}; a custody id is used for one launch`);
+  mkdirSync(dirname(recPath), { recursive: true, mode: 0o700 });
+  const logPath = join(dirname(recPath), "custodian.log");
+  const run = runMarker();
+  const payload = JSON.stringify({
+    id,
+    name: opts.name,
+    command: opts.spec.command,
+    args: opts.spec.args,
+    env: opts.spec.env ?? {},
+    cwd: opts.cwd,
+    socket,
+    token,
+    recordPath: recPath,
+    logPath,
+    confirm: opts.spec.confirm,
+    confirmBefore: opts.spec.confirmBefore,
+    confirmReady: opts.spec.confirmReady,
+    confirmBlockers: opts.spec.confirmBlockers,
+    ...(opts.spec.artifacts?.length ? { artifacts: opts.spec.artifacts, artifactRoot } : {}),
+    run,
+    ...assignment,
+    ...(holdLifecycleUid === undefined ? {} : { holdLifecycleUid }),
+    // Resolved HERE, not in the custodian: the custodian's environment is scrubbed to `PATH` plus the
+    // run marker, so it cannot read an override the caller set.
+    unattendedMs: unattendedMs(),
+  });
+  // Payload carries spec.env (provider keys) and the capability token.
+  // argv is world-readable via /proc/<pid>/cmdline (0444). Inherit a 0600
+  // file as stdin so the JSON never appears on argv. It is never written through a symlink.
+  //
+  // The run marker is the one thing deliberately ON argv, because that is the point of it: a census
+  // must be able to attribute an orphan without the uid needed to read `/proc/<pid>/cwd`. It names a
+  // run, never a credential.
+  const launchPath = join(dirname(recPath), "launch.json");
+  writePrivate(launchPath, payload);
+  const launchFd = openSync(launchPath, "r");
+  const custodian = [process.execPath, custodianEntry(), RUN_MARKER_FLAG, run];
+  const [program, ...args] = wrapper ? [wrapper.program, ...wrapper.args, ...custodian] : custodian;
+  const child = spawn(program!, args, {
+    detached: true,
+    stdio: [launchFd, "ignore", "ignore"],
+    // COTAL_RUN is re-exported so a custodian's own descendants stay attributable to the same run,
+    // and so `/proc/<pid>/environ` answers the same question argv does for a reader who can read it.
+    env: { ...wrapper?.env, PATH: process.env.PATH ?? "", COTAL_RUN: run },
+  });
+  return { child, launchFd, launchPath, recPath, logPath };
+}
+
+/** The record of a seat about to be adopted. Refuses a seat nobody can adopt: one whose custodian
+ *  recorded its child's exit, or whose custodian process is gone (its pid is free or reused), because
+ *  a client of such a seat reports it running for ever and never proves its exit. Such a seat is
+ *  reaped, not adopted. */
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 export function loadSeat(root: string, id: string): SeatRecord {
   const path = recordPath(root, id);
   const rec = readRecord(path);

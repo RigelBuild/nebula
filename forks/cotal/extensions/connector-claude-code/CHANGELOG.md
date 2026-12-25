@@ -1,5 +1,1277 @@
 # @cotal-ai/connector-claude-code
 
+## 0.229.1
+
+No changes in this release.
+
+## 0.229.0
+
+### Minor Changes
+
+- 7d19386: Claude Code agents start on Windows. Cotal used to launch Claude's terminal there and wait for a startup question that Claude draws differently on Windows, so no agent started in a folder that was new to Claude. A managed agent now runs without that terminal, can start in Ask, Auto-approve edits, Auto or Plan, and sends its permission requests to its owner. It starts in a folder you have trusted in Claude Code. For any other folder the launch says what to do. `--opt seat-mode=interactive` keeps the terminal.
+  
+  A structured Claude Code session, on Linux too, can now start with a prompt, a once task or a copy of an earlier conversation, and takes turns from workflows. On Linux it can also start with a first command. Its permission mode is read from Claude Code each time you look, and a mode Claude Code does not confirm is no longer shown as set. It joins without the wait of about half a minute that it used to add.
+
+### Patch Changes
+
+- 5f0024f: Installing or updating the Claude connector no longer downloads a second copy of the Claude Code program, about 400 MB. The connector only reads saved sessions with the Agent SDK that brings it, and still starts the `claude` on your `PATH`.
+
+## 0.228.1
+
+### Patch Changes
+
+- 9aac466: A process with both a WebSocket and a TCP connection, for example to a Cotal Cloud space and a local one, now reconnects both after a broker restart or a network break. Before, the connection opened first redialed with the other one's transport and stayed offline for about three minutes. The NATS client packages move together from 3.4.0 to 3.5.0, which ties the transport to each connection.
+
+## 0.228.0
+
+No changes in this release.
+
+## 0.227.1
+
+No changes in this release.
+
+## 0.227.0
+
+### Minor Changes
+
+- bc8397b: An agent that a manager started in another folder than its own workspace root can now send files from that folder with `cotal_artifact_send`. Until now it could send only files under the manager's root, so an agent with its own checkout could not attach what it made there.
+  
+  Two things change for existing agents. A relative path now starts at the folder the agent was started in, so an agent in another folder has to give the absolute path of a file under the manager's root. And no file in a `.cotal` folder is sent any more, except from `.cotal/attachments` in the root, where fetched attachments are saved, because such a folder can hold a sign-in.
+
+### Patch Changes
+
+- 8f0e272: On Windows, Cotal now works with a Claude Code or Codex installed through npm or pnpm. Those installs put a command file on PATH that Cotal could not start, so "Set up chats" and `cotal setup` reported the app as unavailable, the model list could not be read, and Codex agents could not start. Cotal now runs the program behind the command file.
+- 7c58647: On Windows, the Cotal app can update while a Claude Code, Claude Desktop or Codex chat is connected. Before, an open chat stopped every update until you closed it. Chats you connected earlier still have to be closed for the first update. After it, the next `cotal` command or agent start moves them over, and new chats stay open from then on. If Cotal can't move your chats over, it tells you why.
+
+## 0.226.0
+
+### Patch Changes
+
+- 9f4407f: Interactive managed Claude Code agents now wake from idle messages when Channels are unavailable. The connector uses one command-module or Channel wake per delivery, and a reported input-screen start fails with a specific remedy when neither path is available. Structured headless seats keep using their own incoming-message prompt path.
+- b559c93: Static managed seats on connector builds that declare support now send self lifecycle and workflow-turn calls directly to the Manager that launched them.
+  
+  New credentials replace the six baseline self class routes with exact instance routes, while old class-only credentials retain their existing behavior.
+
+## 0.225.0
+
+No changes in this release.
+
+## 0.224.7
+
+### Patch Changes
+
+- ba763b4: Personal Claude Code conversations now stream reply text to their activity viewers after the connection is approved and active. The stream remains confined to the connected native session, starts without replaying earlier text, and reconciles with the saved transcript message instead of publishing a second copy.
+
+## 0.224.6
+
+No changes in this release.
+
+## 0.224.5
+
+No changes in this release.
+
+## 0.224.4
+
+No changes in this release.
+
+## 0.224.3
+
+No changes in this release.
+
+## 0.224.2
+
+No changes in this release.
+
+## 0.224.1
+
+No changes in this release.
+
+## 0.224.0
+
+No changes in this release.
+
+## 0.223.1
+
+No changes in this release.
+
+## 0.223.0
+
+No changes in this release.
+
+## 0.222.0
+
+### Patch Changes
+
+- 8e4638e: Resuming a Claude Code chat with `cotal spawn --detach --resume` no longer fails because your account can't read another Claude project folder or another chat's transcript. If the chat you ask for can't be read itself, the command still refuses.
+- 872b666: A managed Claude Code agent whose start the mesh refuses, because it can't continue its recorded transcript, reports the reason again and ends its Cotal session with exit code 1. Since 0.207.0 it said it was ready and then stayed offline without giving a reason.
+- be40e0a: Two messages now show the command to run in backticks, like every other message: the one for a saved MCP server that this computer does not allow, and the one for a restore whose preserved store has plugin channels switched on.
+
+## 0.221.0
+
+### Minor Changes
+
+- d9fa219: Chats you connect yourself in Claude Code, Codex and OpenCode can now send files to a channel and fetch files from one. They need `artifacts` in the access you approve. A chat sends from the folder it works in and saves what it fetches in your Cotal home. Your sign-in files are never sent.
+
+## 0.220.0
+
+No changes in this release.
+
+## 0.219.1
+
+### Patch Changes
+
+- d04158b: A structured Claude Code seat now loads the skill stack its persona names. Before, `stacks: [coding]` gave the coding skills to an interactive seat only, and a structured seat started without them and reported nothing. Launch a structured seat again to get them.
+
+## 0.219.0
+
+No changes in this release.
+
+## 0.218.0
+
+### Patch Changes
+
+- 8097574: Cotal can update and remove declared agent apps through the enrolled account's background service.
+  
+  Updates and removals use only maker procedures cached with the connector. Cotal records its own verified installs before allowing removal and checks the resulting state and version after every change.
+
+## 0.217.0
+
+### Minor Changes
+
+- 22d0396: A persona can ask its harness to load a bundled stack of agent skills for its own launch.
+  
+  An agent file takes a new `stacks:` list, and the one stack shipped today is `coding`: 17 skills for
+  tracing, designing, building, fixing, reviewing, migrating, releasing and handing over a change. The
+  launcher carries the list from the persona to the connector, and every relaunch path resolves it
+  again, so a seat keeps its stacks across restart, resume, wake and upgrade. An agent whose persona
+  names no stack gets none, whichever harness it runs on.
+  
+  Each harness loads the stack through its own on-demand skill loading, which lists a skill's name and
+  description and reads its body only when the agent uses it: Claude Code takes a second plugin
+  directory, pi a skill directory, OpenCode the inline configuration's skill folders in the shape its
+  resolved line reads, Hermes the managed profile's external skill directories, and Jcode and Codex
+  links in the private home Cotal owns for the seat. Nothing is copied into a person's own skill
+  folders, no configuration of theirs is edited, nothing is installed machine-wide, no skill text
+  enters a prompt, a relaunch leaves no duplicate, and live sessions are not restarted. A harness that
+  cannot load the stack for a launch refuses the launch and names the harness and the stack, as Hermes
+  does for a launch pointed at a person's own profile. A Jcode or Codex seat's private home outlives
+  one launch, so a launch of that seat whose persona has dropped the stack removes the links the
+  earlier launch made.
+  
+  The published binary ships the stack once through its workspace package. The Manager and direct CLI
+  launch resolve each name to that bundle before calling a connector, so built-in and later-installed
+  connectors receive the same absolute bundle root without looking for data beside their own bundle.
+  
+  A manifest launch and an inline persona record carry no stacks: both are closed records with no
+  field for them. A `stacks` list in the prompt frontmatter of a new `cotal_persona` definition is saved
+  to the catalog and reaches a later spawn of that persona by name. A redefinition keeps the stored
+  list whatever its prompt says, as it keeps the stored grants, so a saved persona's stacks change
+  only in its file on the Manager's host.
+- 988ac1a: Managed Claude Code terminal agents now start in Auto instead of requesting Full access. This includes workflow helpers. Explicit permission choices still win, foreground launches keep Claude's own mode, and structured sessions retain their policy. If Claude asks whether to change your personal Auto preference, Cotal leaves the choice to you.
+
+## 0.216.0
+
+No changes in this release.
+
+## 0.215.0
+
+### Minor Changes
+
+- 9c0b435: Claude Code seats that Cotal launches can now keep MCP servers added from Cotal Cloud for their next
+  start. A saved server goes into a file in the seat's private folder, and Claude Code never reads it:
+  each launch checks the file, its folders and every entry again, consent included, and passes Claude
+  Code a private copy of the servers that still pass, before the operator's own configs. Each saved
+  server shows as its own row with whether it was passed and why not. Both seat modes offer saved changes
+  when the computer's user ran `cotal host mcp allow`; a structured seat also offers session changes. A
+  saved server may refer only to variables from the seat's approved `spawn.env` that Claude Code
+  receives, a write past 256 KiB or 256 entries is refused `full`, and a seat launched with exclusive MCP
+  gets no seat file. Saved servers are not offered on Windows.
+  
+  Across connectors, a connector's native-controls lookups now change only when the lane admits the
+  page they came from, and a connector whose page commit is not synchronous loses that kind of native
+  control until the agent restarts.
+- 5b65223: The owner can add and remove MCP servers on a structured Claude Code agent, and add, enable, disable
+  and remove them on a managed OpenCode agent, from Cotal Cloud, for the running session, on a computer
+  whose user allowed it with `cotal host mcp allow`. The `agent` endpoint is revision 17 with three new
+  commands: `mcp-templates` says what the runtime offers, `mcp-change` makes one change, and
+  `mcp-change-state` reads it. Claude Code takes stdio, HTTP and SSE servers; OpenCode takes stdio and
+  streamable HTTP. The consent is off by default, the Manager pins it into each agent at launch, and
+  `mcp-templates` reports it as `consent`. Each hop to the broker must be protected on the live
+  connection, where the transport's own TLS or `wss` socket counts, an `http` server must be on the same
+  computer, and every `mcp-change` refusal carries one fixed detail. On OpenCode the existing MCP actions
+  now wait for OpenCode to answer instead of timing out. OpenCode MCP rows no longer show
+  the server's own title, the Codex connector no longer logs the app-server's raw output, and the
+  OpenCode launcher keeps the server's startup output in its private boot log.
+- de45726: On a signed-in space, only you can read and answer the prompts of a chat you connected yourself, on
+  every harness, and a Claude plan reaches Cloud as a card you can approve or send back when Cotal's
+  command mod is connected at the moment Claude asks (Claude Code 2.1.330 or later). A personally
+  connected conversation's agent refuses `prompts`, `prompt` and `prompt-answer` from a grantee with
+  `permission-denied`; an agent Cotal launched still serves a grantee. The rule is chosen by the code
+  path that builds the agent, never by the wire: the new `promptAnswerers` option of
+  `openAgentEndpoint` and `MeshAgent`, which `personalAgentOptions()` sets for the Codex, OpenCode,
+  Hermes and Pi gateway, the Claude Code `cotal_connect` host and the MCP-only host. The transcript of
+  such a chat still follows the space's event grants, and the docs say so. Owner-only holds where the
+  mesh authenticates callers; on an open mesh the authority word is self-asserted.
+  
+  `ExitPlanMode` opens a `plan` prompt with the plan Claude injected: approve allows the call with
+  Claude's own input as `updatedInput`, and keep planning denies it with the required note as Claude's
+  message. The card opens when the command mod is connected at the moment Claude asks; the command
+  feed and the plan card read the mod's reported version with one parser that accepts only an exact
+  release at or above 2.1.330. A card already open stays answerable while Claude's request is waiting,
+  also if the mod disconnects. When no card opens, Cotal makes no decision on the plan and Claude handles
+  it as it would without Cotal. A handoff receipt proves neither that Claude left plan mode nor that the
+  plan ran.
+  
+  A `PostToolBatch` no longer settles any prompt, because a tool name and input cannot tell one
+  request from another, so the `batch` input of the Claude prompt module is removed: an answered prompt
+  settles `unconfirmed` and is never shown as withdrawn.
+  
+  A reader receives:
+  - `promptOutcomeLabel(state)`, whose words say only what each outcome carries (`withdrawn` reads
+    "Closed with no answer from Cotal.");
+  - `SessionState.promptsUnreachable`: the prompts that were open or sent when the session lost the
+    agent's prompts. Every later valid reply from their own runtime updates them. Their `why` is
+    `unreachable` after a presence gap or an `unavailable` answer, and `replaced` once presence shows
+    another runtime ("Cotal's connection to this agent was replaced."). Neither claims a restart or an
+    exit;
+  - `SessionState.promptsClosed`: the prompts whose outcome the session knows, with their outcome words,
+    so a known outcome is never hidden;
+  - an `answer()` receipt whose `current` is filled only while presence still shows the runtime that
+    answered.
+  
+  A linked Keep planning note is counted in code points, as the desk counts it, so a note the desk
+  accepts is no longer cut off by the hook's own length check.
+  
+  Migration for readers of `@cotal-ai/owner-session` built on an earlier snapshot of this change: the
+  exported `PROMPT_STOPPED_LABEL` is removed, and the kept row's `why: "stopped"` is now `"replaced"`.
+  Use `PROMPT_REPLACED_LABEL` for the label, and test `why === "replaced"`. The field is
+  `promptsUnreachable` (not `promptsStopped`), and `stopped()` on `PromptList` is `unreachable()`.
+
+## 0.214.0
+
+### Minor Changes
+
+- 987541f: A signed-in Claude Code, Codex or personal OpenCode conversation that leaves `capabilities` out of `cotal_connect` now asks the approval page to show spawn and run already ticked. The plugin sends a new advisory `suggested: ["run", "spawn"]` beside `selection` on a new request, only to a mesh that advertises `cloudCapabilities.conversationIdentitySuggestions` version 1, and never on a resume. On a signed-in mesh, an explicit empty `capabilities` list with no channels and no role asks for neither: it opens a request with no selection and no suggestion. It is never a grant: the person can untick either item, and the issued grant is what they approved. The gateway option `suggest` is off by default, so other embedders are unchanged, and `suggested` is bound into the resume commitment only when it is present. `cotal app-identity provision` takes `--suggest`, and core exports `CONVERSATION_SUGGESTED` and `checkConversationSuggested`.
+
+## 0.213.2
+
+No changes in this release.
+
+## 0.213.1
+
+No changes in this release.
+
+## 0.213.0
+
+### Minor Changes
+
+- f8873a2: A spawn now refuses a model its application's catalog does not list, before anything launches. Before, only a chosen variant or mode was checked, so a spawn that named a model the application could not run started a seat whose first turn failed. A catalog row may now list aliases: Claude lists the model each alias resolves to, so a spawn takes `claude-opus-5-5` as well as `opus`. A connector may also say which model its application runs for a value the list does not show: Claude asks `claude`, so a spawn takes `best`, `opusplan` and the `[1m]` forms as the listed model each runs. A catalog may also say it is incomplete: Claude does so unless it is signed in with a claude.ai subscription, since an API key or another endpoint can serve models its list does not show. The model is left to the application when it lists no catalog, its catalog is incomplete or reports none, or the catalog or that answer cannot be read.
+
+### Patch Changes
+
+- c4dd14c: A Claude agent woken for a relayed task is no longer told "0 Cotal messages waiting". The wake notice now counts waiting run turns as tasks, for example "1 Cotal task waiting", and a wake with no task and no message waiting sends no notice.
+
+## 0.212.0
+
+No changes in this release.
+
+## 0.211.3
+
+No changes in this release.
+
+## 0.211.2
+
+### Patch Changes
+
+- 58dcf94: Recovery of several Claude Code seats no longer starts part of a batch. A seat whose conversation cannot be continued is now refused while the batch is validated, before any seat starts. A seat that continues a fork Cotal retained for it is again held to that retained copy: a missing or replaced copy refuses with "The retained Claude fork is missing or changed".
+- 9fce3e1: Claude Code now refuses to rewind a conversation that changed after you previewed a checkpoint. Refresh the list and preview the checkpoint again before restoring it.
+
+## 0.211.1
+
+### Patch Changes
+
+- 54de184: Connection status now explains when a Claude Code plugin version mismatch blocks native turns and commands. It tells you to run `/reload-plugins` in Claude Code and clears the notice when the versions match.
+- d68f0fb: Saved sessions are listed on Claude Code 2.1.333 as well as 2.1.332. On 2.1.333 the picker used to refuse with "This Claude Code version is not qualified for saved sessions". Any other version is still refused.
+
+## 0.211.0
+
+### Minor Changes
+
+- 7b751e3: A viewer can now see when an agent compacts its context inside a running turn. The Claude Code and OpenCode 2.x connectors publish a `cotal.context.compaction` event with an attempt id and a phase of `started`, `completed`, `failed` or `skipped`, and the reason `auto` or `manual` where the app says which. The value is closed: it never carries the summary, the instructions, error text or token counts, and a producer refuses anything else. Claude Code publishes from the plugin's `session.compact` hook for automatic compactions and from the structured seat's compaction status. A compaction between turns publishes nothing. `cotal console` and the dashboard's raw frame text print a plain line for each phase.
+
+### Patch Changes
+
+- 3761150: A command run on a Claude Code conversation now returns what it printed. The connector's hooks module took the text Claude Code gave it for a command such as `/context` and dropped it, so the command read `started` and its output stayed empty for the owner. The text is now the command's output, up to 65,536 characters. A command that starts a turn or opens a panel prints nothing and has no output, as before. Claude Code draws `/context` as a panel and hands the module no text for it, so an argument-free `/context` now answers with the session's context and cost totals, in the words a structured session already used.
+- 77b14b4: A `/compact` run on a Claude Code seat from its `agent` endpoint now says how the compaction ended. It read `started` with no output as soon as Claude Code took the command, so a caller could not tell a finished compaction from one that was skipped or failed. The command now reads `started` once Claude Code reported the result, with one line as its output: `Compacted the conversation.`, `Claude Code skipped the compaction. The conversation is unchanged.` or `The compaction failed in Claude Code.` The summary, the instructions, the skip reason, the error text and the token counts are not in it. When Claude Code reports no result in time, the command reads `started` with no output as before, and a `/compact` with no answer within 300 s reads `unknown`.
+- a2ad4f0: A Claude Code conversation that joined with `cotal_connect` now serves the model switch, the model choices and the native controls that a conversation the Manager launched serves. Both build their command set in one place, so the two cannot drift apart again. Before this, a linked conversation took turns and interrupts but refused `set-model` as unimplemented and showed no native controls.
+- dbe4a19: An owner can now send a turn with images to a Claude Code conversation that joined with `cotal_connect`, which used to refuse one because the image folder is named by a managed launch. The connection keeps the images in its own memory, submits the owner's words with a line saying how many came with them and which reference returns them, and the conversation reads them with the new `cotal_turn_images` tool. A reference works only on the connection that holds it and only for that one turn, so another connection's reference, an unknown one, and one whose turn has ended each return no image. The images are dropped when the turn ends, when the connection closes, and 15 minutes after they were taken; one connection holds at most 3 MiB of image text, and a turn over that is refused with nothing submitted. Nothing is written to a file, and no log, message or presence field carries the bytes. A conversation the Manager launched keeps its image folder and is not offered the tool.
+- 573ea32: A Claude Code conversation that joined with `cotal_connect` now offers its tool permissions and its `AskUserQuestion` prompts to its authorized owner, the way a conversation the Manager launched already does, while Claude's own dialog stays open at the keyboard and the first answer of the two wins. While such a conversation holds a connection whose agent endpoint serves a prompt desk, the plugin's server mints a control endpoint for that one session, writes its key in an owner-only file beside the session's lifecycle record, and accepts only a held `PermissionRequest` there; a new session gets a new key, and the file goes away when the connection closes and at `SessionEnd`. The permission goes on the same prompt desk through the same module, so the answer authorization, the content bounds, the retention, the evidence rule and the plan left to the terminal are unchanged. What crosses back is a closed decision shape and the hook builds Claude's hook output itself, so permission rules, settings changes and "always allow" cannot cross, and only an `AskUserQuestion` may change its input, with each answer limited to that question's offered options or a bounded answer of one's own. The connector also answers one read itself, with no prompt: its own `cotal_turn_images` on its own MCP server, for an input of nothing but a reference this connection is holding and that connection's own id, so an image the owner sends an unattended conversation is read with nobody at its keyboard. A connection that stopped, was retired or was re-bound between the prompt and its answer answers nothing, and Windows keeps answering nothing as before.
+- 60c6820: A Claude Code conversation that joined with `cotal_connect` now publishes a turn's final answer before the run finishes. Claude Code writes that answer to the transcript after its `Stop` hooks return, and the linked connection closed the run from inside the hook, so the owner's live view showed the prompt and no answer. The command hook now sends the host the prompt ID and a SHA-256 of the answer, never the text. The host answers the hook, waits up to 750 milliseconds for the matching transcript entry, and then closes the run. Later events of the conversation wait for that turn end, so the next prompt cannot be taken into the run before it.
+- 0ff4704: An owner's turn with images to a Claude Code conversation no longer publishes the text the connector wrote for the model. The prompt on the event plane was the owner's words followed by the connector's own lines: the held reference on a conversation that joined with `cotal_connect`, and a local file path per image on a seat the Manager launched. The plane now publishes the owner's words as they were sent, and the turn's `RUN_STARTED` carries `cotal.images`, the number of images that came with it (1 to 16). A turn of images alone publishes no text message and still carries the count. A prompt typed at the keyboard with images attached carries the count too. What Claude Code receives is unchanged.
+- f5b4174: The six built-in agent connectors take less disk space. They keep their TypeScript declarations and omit maps to source files the packages do not ship.
+
+## 0.210.0
+
+### Patch Changes
+
+- db12cc3: Keep delayed Claude Code reply lines out of another conversation’s activity log when the same reader stays connected.
+- 0a9b5c7: Keep buffered Claude Code reply text from reaching a replacement reader after a reconnect. The saved reply still supplies those lines.
+- c2a65e1: Discard buffered Claude Code reply lines when a conversation ends, even if the next conversation uses the same reader.
+
+## 0.209.0
+
+No changes in this release.
+
+## 0.208.0
+
+### Patch Changes
+
+- a9168b0: Desktop can set up chats for apps it finds outside the background service’s search path. The setup check and plugin commands use the same search path as Agent apps.
+- 9d53c6a: Install and refresh the Pi extension through Cotal setup. Enable personal OpenCode 2 chats without manual edits to OpenCode settings, keeping existing opt-ins and managed launches separate. Refresh installed Hermes plugins without changing which chats are enabled. Mark the status rows that report personal chat readiness. Clarify Claude Desktop setup and show a restart message that applies to the app using the plugin.
+
+## 0.207.0
+
+### Minor Changes
+
+- 1ec26de: An interactive Claude Code seat now lets its owner read its MCP servers, plugins, permission mode, preferences, permission effects and hook events in Session native controls, preview and restore conversation points, rename its session, and search its model and effort choices. The Cotal command mod reads settings with `$.settings.read`; on Claude Code 2.1.333 or later it also reads the mode, MCP servers and plugins from Claude Code's own state and rewinds through `$.session.load`. Rename runs Claude Code's own `/rename`, and model choices come from the models `claude` lists for the seat's login.
+
+### Patch Changes
+
+- 34053f8: Upgrade running interactive Claude Code seats to a new connector version in place without restarting Claude Code or dropping the MCP connection.
+  
+  Splits the interactive Claude Code seat process into a resident supervisor (`dist/mcp.cjs`) and a swappable worker (`dist/mcp-worker.cjs`) loaded from a verified private copy of the installed seeded version, preserves the authenticated `0600` control socket and `COTAL_CONTROL_KEY` across swaps, enforces strict permission-owner binding, retired hook-reply discard, and negotiated `claude/channel` capability equality, and triggers live connector upgrades for adopted Claude Code seats from the Manager.
+- bcab779: A Claude plugin refresh that cannot run during an update is shown as deferred, with its reason, instead of refreshed. The update still succeeds.
+- 2c02387: Structured Claude Code seats now start on Claude Code 2.1.332 or later, when the session protocol matches. A version below 2.1.332, or an initialization that fails a check, is refused and the message names which check failed.
+- 2e29a61: An agent app installed in a folder that only your account's PATH reaches runs from the Manager with your account's PATH added after the service's, so the programs it starts by name are found. This covers its agents, model list, command list, seat modes, saved sessions, and the Claude Code setup the Manager runs for it, which can install a plugin. The options a connector receives for a launch and for those reads also carry `resolvedPath`, the PATH its binaries were found on; a connector that ignores it behaves as before.
+- 830dd19: Signed-in Claude Code sessions can now find and call services that the owner has granted them access to.
+
+## 0.206.0
+
+### Minor Changes
+
+- 7c4515f: An agent's owner can now stop the running turn and send new words in its place in one call. The `agent` endpoint, revision 13, adds `turn-now`: the agent queues the words ahead of everything else, stops only the turn that was running, and starts nothing until that stop answers, so the stop never reaches the new words. A key makes a repeat answer the first answer. Presence shows `agentEndpoint.turnNow` where it is served: Claude Code structured seats, Claude Code plugin seats with an event plane, and Codex.
+- 719af3c: A steer on a Claude Code seat no longer says its words were delivered while they sit in the plugin's own list, and a steer whose turn is stopped before the next tool call now reads refused, with its words still readable. The agent answers `unavailable` with outcome `unknown` and a `steer-state` detail whose state is `pending`, frees the hand-over slot, and keeps the key. A repeat under the key then reads `delivered` once Claude Code accepted the words as a row for the turn's next request, which is all Claude Code reports, `refused` with `failed-precondition` when the turn ended first, and `unknown` when the seat cannot tell, never `delivered`. At most 5 steers wait this way at once.
+  
+  Each steer is now an item of the read-back store from its hand-over, `taken` until it settles, with its words as the preview, so a page that follows `sent` sees the change when the store's `seq` moves and needs no second request. The command mod parks a `settle` request for each queued steer and answers it when Claude Code accepted the words or the turn ended without them. The owner session reads `pending` as `taken`; a reader built before this change reads that state as no state and shows the steer as lost.
+  
+  An agent's `agentEndpoint` presence gains the optional words `steerReach` (`next-request` or `tool-boundary`) and `steerAs` (`user` or `note`), shown only while it serves `steer` and its connector can say. The Claude Code seat shows `tool-boundary` and `note`; Codex shows neither. No command, schema or digest of the `agent` cluster changes.
+- c423b2c: A steer's row in `sent` now names the message its words show as. On a Claude Code seat, once the words are appended to the running turn, the row's `run.messageId` is the id the event transcript gives them, so a page can tie the row to that message without matching text or time. The field stays absent when the connector cannot name the id.
+
+### Patch Changes
+
+- d68a5f6: A Claude Code agent no longer shows that it can take a turn before its command reader has connected, so a first prompt sent right after launch is not lost.
+
+## 0.205.2
+
+### Patch Changes
+
+- 76bea31: Fix the Claude Code hooks module so that Claude Code loads it. In 0.205.0 and 0.205.1 Claude Code refused the whole module at start, so none of its hooks ran: a connected conversation got no native turns, steering, interrupts or incoming-message delivery. The hold's state write is now a plain function, and the plugin declares its saved state in `types/index.d.ts`, which the installed plugin carries.
+
+## 0.205.1
+
+No changes in this release.
+
+## 0.205.0
+
+### Patch Changes
+
+- ff0264f: A Claude Code conversation in an app that stops idle sessions, such as Orca or T3 Code, now stays held while it has a Cotal connection or a request waiting for approval, with no turn spent on it. The plugin used to ask Claude to start a silent hold as a background command, ask it again every 110 minutes, and keep a turn from ending until it did; when Claude did not, the app stopped the session and the connection ended. The plugin's hooks module now starts the hold itself when the connection opens or the request is left pending, and before Claude Code's 2-hour limit for a background command it starts the next hold and stops the current one. It stops the hold with Claude Code's task stop, which shows Claude nothing, when the conversation disconnects, the session ends, or the request is decided; a background command that ended by itself would start a turn. Claude is told nothing about it, and the Stop hook no longer blocks a turn for it.
+
+## 0.204.0
+
+### Patch Changes
+
+- 98e6b79: An agent holding the `artifacts` capability can now fetch a file attached in a channel it reads with the new `cotal_artifact_fetch` tool, which saves it in the agent's workspace. The tool takes the artifact's digest and channel. It checks the bytes against the digest before writing anything, and saves the file privately at `.cotal/attachments/<digest>/<name>` under the session's workspace root. A symbolic link or another user's file on the way is refused, and the attachments folder holds an ignore file so fetched files stay out of the workspace's commits. A PNG, JPEG, GIF or WebP image of up to 2 MiB also comes back as an image in hosts that show tool images: Claude Code, Codex, Jcode and pi. OpenCode and Hermes give the path. A session started outside a manager has no workspace root, and the tool refuses there.
+  
+  Each connector now passes the workspace root to every managed session, including one with events off. Only `COTAL_EVENTS` turns on the event plane, as before.
+  
+  For integrators, `@cotal-ai/core` adds `beginPut` and `commitPut`, the two ends of an artifact put for a caller that hashes the bytes itself and sends them to the upload link, such as a browser. `putArtifact` is unchanged and now uses them. Tool results in `@cotal-ai/connector-core` can carry images.
+- 258e0f5: A Claude Code turn that ends on an error now ends its run turn as blocked with Claude's error, instead of done. Claude reports a failed turn with its `StopFailure` hook, and the connector used to treat it like any other idle, so a workflow task whose model did not exist read as succeeded. `AgentPresence.setStatus` now takes the failure text, and the turn boundary yields `blocked` with that text as its note. The error also comes from `last_assistant_message` when Claude sends no `error_details`, as Claude 2.1.340 does for an unknown model.
+
+## 0.203.6
+
+No changes in this release.
+
+## 0.203.5
+
+### Patch Changes
+
+- 8ce1c0d: A managed Claude Code seat can now sleep and wake in the same conversation. Each managed launch chooses the session id Claude runs under and records it before the program starts, and the Manager holds the seat to that conversation: a wake resumes its transcript by path without forking, and refuses by name when the transcript is missing or belongs to another session or folder, so no wake starts an empty conversation in its place. A seat whose conversation Claude has not confirmed, that was opened at Claude's session picker or with a bare continue, or whose conversation changed inside the seat, keeps running but refuses to sleep and is retired rather than restarted if it exits. The transcript is checked before Claude opens it, as the operating-system account that runs the seat; every process of that account is trusted. A Claude Code seat preserved by an earlier version resumes as before, in a new conversation.
+
+## 0.203.4
+
+No changes in this release.
+
+## 0.203.3
+
+No changes in this release.
+
+## 0.203.2
+
+No changes in this release.
+
+## 0.203.1
+
+No changes in this release.
+
+## 0.203.0
+
+No changes in this release.
+
+## 0.202.8
+
+No changes in this release.
+
+## 0.202.7
+
+### Patch Changes
+
+- d97014d: A Claude Code seat no longer restarts its event emitter at the start of a session, and a watcher no longer sees a turn with no end. Two callers in one process that asked for the same principal's event lock at the same moment were refused by the process's own lock file, as if another emitter held it.
+  
+  An acquire of the event lock now joins the acquire of the same path that is still running, and the Claude journal's open does the same, so the lock and the journal path are asked for once. A lock held by another process is still refused and a lock left by a process that is gone is still reclaimed. A turn end that an earlier run already dropped is not sent again.
+
+## 0.202.6
+
+No changes in this release.
+
+## 0.202.5
+
+No changes in this release.
+
+## 0.202.4
+
+No changes in this release.
+
+## 0.202.3
+
+No changes in this release.
+
+## 0.202.2
+
+No changes in this release.
+
+## 0.202.1
+
+No changes in this release.
+
+## 0.202.0
+
+No changes in this release.
+
+## 0.201.1
+
+No changes in this release.
+
+## 0.201.0
+
+No changes in this release.
+
+## 0.200.0
+
+No changes in this release.
+
+## 0.199.7
+
+### Patch Changes
+
+- 1e1637a: A Claude Code or Codex seat's connector bundle is held as one-byte text again, which by the bundle's size (computed, not measured) is about 2.85 MB less memory per Claude Code seat. A pattern in connector-core that removes a leading ✗ from a failed sign-in message wrote that character into the Claude Code bundle (`mcp.cjs`) and the Codex personal bundle (`personal.js`), and one such character makes V8 hold the whole bundle as two-byte text. The pattern now spells the character as an escape and matches the same text.
+
+## 0.199.6
+
+No changes in this release.
+
+## 0.199.5
+
+No changes in this release.
+
+## 0.199.4
+
+No changes in this release.
+
+## 0.199.3
+
+No changes in this release.
+
+## 0.199.2
+
+No changes in this release.
+
+## 0.199.1
+
+No changes in this release.
+
+## 0.199.0
+
+### Minor Changes
+
+- 69010e9: An owner can send words into a turn a Claude Code session is running. Before, the Claude Code connector served no `steer`, so a viewer such as Cotal Cloud could only queue the words for the next turn. The words now join the running turn after its next tool call, or at its end before it closes, and show as the owner's message inside that run. A turn that is interrupted or fails first drops words it had not taken. Sessions need the updated plugin.
+
+### Patch Changes
+
+- 646f081: A Claude Code turn that a scheduled prompt starts, such as each round of `/loop` or a scheduled wakeup, now publishes its events. Before, such a turn opened no run and none of its work reached the session's event channel.
+
+## 0.198.0
+
+### Patch Changes
+
+- 1f18c48: Claude Code can recover a direct message when its acknowledgment fails. The inbox accepts the broker's redelivery, and the next hook labels the message as a possible repeat.
+- effe724: Claude Code sessions keep publishing their activity after a prompt from another plugin. Before, one prompt submitted by a Claude Code plugin or mod other than Cotal stopped the session's event feed for good, so viewers such as Cotal Cloud showed nothing more for that conversation. A prompt of an origin Cotal does not know now opens a turn marked as unknown, with the prompt's own text withheld, and the connector's log names the value. A turn that starts when a background task finishes is now published too.
+- 776c8be: Claude Code can receive native Session instructions and relay streamed replies when its app cannot find Node on PATH. The command reader and its reply helpers use the same executable as the installed plugin’s MCP server.
+
+## 0.197.1
+
+### Patch Changes
+
+- 1783120: A Claude Code conversation stays reachable under any app that stops idle sessions, not only T3 Code. The plugin asked for its keep-alive hold only when Claude Code reported an `sdk-*` or `t3-code` entrypoint, so a conversation that Orca ran lost its Cotal connection about 30 minutes after its last turn and was never told when the person approved its request. The plugin now asks for the hold in every session that Claude Code's own terminal did not start: one with the Agent SDK's version in its environment, or with any entrypoint other than `cli`. It also asks while a request waits for the person's approval, and the Stop hook insists on a hold for a pending request as it does for a connection. A hold costs one short turn about every two hours while the conversation is otherwise idle; sessions in Claude Code's own editor extensions now get one too.
+- 199e75d: A structured Claude Code seat offers Rename on its own session in Sessions. The connector sends Claude Code's `rename_session` for that session id, which Claude Code refuses once the seat has moved to another session, and reports the rename applied when the session's transcript shows the new name. Sessions still lists Claude sessions without their native titles.
+
+## 0.197.0
+
+No changes in this release.
+
+## 0.196.0
+
+### Minor Changes
+
+- f734c8d: Claude Code live forks. On Linux, a running managed Claude Code seat can be forked into a new agent through the Manager's live fork source. The seat's command mod now reports whether a main turn is running, how many have started and the session id. The seat reads its transcript, 2 MiB at most, only between two such answers that agree it is idle, and reads it twice. The new agent checks the snapshot against the approved revision, session and folder, and forks it the same way as a saved session. The source session is left unchanged and keeps running.
+
+### Patch Changes
+
+- 3bd49c4: Claude Code launches reject unsupported provider-prefixed model IDs supplied through `--opt model=`. Bedrock inference-profile ARNs remain valid.
+- a30041c: Claude Code on Windows now shows a restart reminder when a Cotal update leaves the current conversation running an older plugin. The hook uses the process creation time to distinguish reused process IDs.
+
+## 0.195.0
+
+No changes in this release.
+
+## 0.194.0
+
+### Patch Changes
+
+- 8eb4613: Claude Code can receive a once task on a main-agent tool call when the turn starts without a prompt hook. The task is still confirmed only when its hook handoff is acknowledged.
+
+## 0.193.1
+
+### Patch Changes
+
+- e7e058f: Serve native Session instructions in a bound noninteractive Claude Code conversation without starting a command reader in an unconnected one-shot run.
+
+## 0.193.0
+
+### Minor Changes
+
+- bb3bc7f: Show a structured Claude Code seat's reported auto memory, turn duration, spinner tips and update channel in the owner's read-only settings view. Do not return the source configuration or start a turn.
+- 6ec83fd: Show a structured Claude Code seat's running background tasks to its owner. Use the same-process native snapshot and omit task descriptions, commands, outputs and stop controls.
+- 8e93317: List saved Claude Code sessions for one folder and fork them into interactive seats without editing the originals.
+- bf52b38: Offer the native Compact command on structured Claude Code seats that list it. Return private confirmation only after Claude Code reports manual compaction and completes the command.
+- 7135ec7: Let owners read the plugin and skill names Claude Code reports when a structured session initializes.
+- ad7af9d: Show structured Claude Code permission effects, including launch rules, and hook events to the session owner. Rule details, hook handlers, and paths stay private.
+- 91027ac: Let owners list and read saved conversations from a running structured Claude Code seat's local folder and profile.
+
+### Patch Changes
+
+- 2a0bbf9: Use the bounded Compact deadline for both replay and completion. Claude Code can summarize before acknowledging the command, so the ordinary turn replay deadline must not stop it early.
+- 9133943: Show read-only conversation points for saved inputs of completed turns on the current idle structured Claude Code seat.
+- 56de717: Let owners run Claude Code's session-wide `/reload-plugins` when the structured seat offers it. Hold changes that would invalidate the prompt cache and wait for a fresh Extensions inventory after reload.
+- c638306: Fork the approved Claude Code saved-session snapshot instead of reopening the live transcript by ID. The local picker lists transcripts up to 4 MiB and refuses a source that changed before it could be copied. Explicit ID and carried resumes are unchanged.
+- 5c14138: Correct the refresh message for Claude Code. Reloading plugins can leave an existing session on the previous Cotal connector; a new Claude Code process loads the updated connector.
+- ab23d80: Clarify Claude saved-session reader failures and fork provenance, and report when the optional Claude smoke checks are skipped.
+- 570b63d: Claude Code and Codex can finish an approved connection without repeating the mesh name and permissions from the pending request. The connector keeps the original choices for that conversation and still uses the permissions the person approved.
+- 54fcad4: Let the owner stop one live Bash command in structured Claude Code. The stop targets the selected background run and confirms only when Claude Code reports that run stopped. Other tasks, the foreground turn, and the command text stay out of the action.
+- fb8b555: Report failed personal Claude Code and Codex connections without closing their tool servers, clean up the managed Codex app-server on startup refusal, and return model presence errors to OpenCode 2.x.
+- a85c081: Create Claude picker forks before the first turn and keep an opaque reference to the new copy. Manager recovery reopens the existing fork and refuses a missing or replaced copy instead of forking the original again. Explicit ID and carried resumes are unchanged.
+- e518eae: Search live model aliases and effort choices on structured Claude Code 2.1.332 seats. Apply explicit effort changes using the native flag Claude Code recognizes.
+
+## 0.192.0
+
+### Minor Changes
+
+- 5d55e9d: Let owners of structured Claude Code sessions read native MCP status and selected applied settings without starting a model turn.
+- 80e3722: Add an opt-in structured Claude Code seat with session turns, images, approvals and events, while keeping the interactive terminal as the default.
+- 88aee3d: Retry stalled Claude Code hook delivery at the next main tool batch and show unread queue details in Claude's tool results and to peers in the roster.
+
+### Patch Changes
+
+- 7d64339: Tell the person and agent once when a running Claude Code conversation needs a restart to load a newer Cotal plugin.
+- 32eb7a8: Show the reason when `cotal_connect` fails during CLI startup or the account service rejects the computer's sign-in.
+- cfecdb5: Keep signed-in native conversation grants across restarts and fresh approval requests, and tell agents when a missing spawner grant prevents renewal.
+- f837976: Start the structured Claude version probe and the headless runtime's process without opening a console window on Windows.
+
+## 0.191.0
+
+### Patch Changes
+
+- d147eb7: A hosted Manager can find agent applications installed after Setup, including in a new folder on your account’s PATH. The next status check or agent launch looks again without restarting the background service or Manager. If the account PATH read fails or takes longer than 1.5 seconds, Cotal keeps the last known PATH and explains the failed read when it can’t find an app. A pinned executable on the original service PATH remains usable after a profile change. If the pinned file disappears, or a profile-only pin leaves PATH, Cotal refuses to launch a different copy. For Claude, an explicit status check starts wake setup in the background with the executable the Manager found. Claude stays unavailable until setup succeeds.
+
+## 0.190.0
+
+No changes in this release.
+
+## 0.189.0
+
+### Patch Changes
+
+- 7eefa52: Fixes to the revision 8 read-back (`sent`, `sent-item`) found by its review:
+  
+  - An agent endpoint opened again in the same process now starts its read-back counter above the old one, so a client that already read the old list takes the new one instead of dropping it as stale.
+  - A sleeping agent's presence no longer shows a read-back counter, and `spec/cotal.schema.json` gives that counter as a non-negative integer.
+  - The owner session now reads the seat's read-back list whenever presence shows it changed, and checks every list and detail it receives. The same checks run on the agent before it replies.
+  - A Claude Code turn that also appears in the transcript is now marked as such in the read-back list.
+  - The auth callout now caps a sign-in response at the broker's own message size limit as well. If the broker refuses to send a response, the client gets a prompt signed denial instead of waiting out its connect timeout.
+  - Late reports can no longer use up the counter space a kept item still needs to finish.
+- 155feae: Claude Code event recovery reuses its transcript position so retries do not reread the whole conversation.
+
+## 0.188.0
+
+### Patch Changes
+
+- 51b005f: `cotal update` succeeds when a file blocks the Claude Code or Codex plugin marketplace and tells you how to finish the deferred plugin refresh.
+- 826c8e6: Cotal chats get connection and roster instructions up front, and Codex still asks before sending messages or starting agents.
+
+## 0.187.0
+
+### Patch Changes
+
+- 552493e: A Claude Code seat now publishes a view with the arguments of its file, shell, search and web tool calls (`Bash`, `Read`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `Glob`, `Grep`, `LS`, `WebFetch`, `WebSearch`, `ExitPlanMode`), so a client shows the command, the file and the edit's diff without knowing Claude Code's tools. To-do and task tools and MCP tools carry no view.
+- 96cce48: Let `cotal update` finish when it cannot find `claude` and show how to refresh a stale Claude Code plugin in `cotal status`.
+
+## 0.186.0
+
+No changes in this release.
+
+## 0.185.4
+
+No changes in this release.
+
+## 0.185.3
+
+No changes in this release.
+
+## 0.185.2
+
+No changes in this release.
+
+## 0.185.1
+
+### Patch Changes
+
+- 7f88b3b: On Linux, `cotal update` refreshes integrations without asking to stop agents when the installation and its background service are current, even when Claude Code has generated TypeScript files for the installed connector.
+
+## 0.185.0
+
+No changes in this release.
+
+## 0.184.1
+
+No changes in this release.
+
+## 0.184.0
+
+### Minor Changes
+
+- d4caddc: Claude Code agents can now be launched with fast mode or ultracode, and the Claude model list names each model's default effort and the model Claude runs by default. `cotal models --harness claude` reads them from one headless `claude` session: each model's `get_settings` answer gives its default effort and whether it can run ultracode, and `fast` is listed on models that support it. When Claude reports fast mode off, such as when the login's organization turns it off, `fast` is listed as unavailable with Claude's reason and a launch that turns it on is refused, while `--mode fast=false` still launches. The catalog reads that state 2 seconds after Claude's first answer, because Claude gives no signal that its organization check finished. `--mode fast=true` and `--mode ultracode=true` render one `--settings` flag beside `--effort`, shared with the thinking summaries `reasoningEvents` turns on, a mode set to false is written as off, and a launch with a mode or `reasoningEvents` refuses `--opt settings=`, because Claude keeps only the last `--settings` flag. A launch with a variant and no `--model` is now checked against the default model and starts.
+
+### Patch Changes
+
+- ecc1de0: Interrupting a Claude Code seat now also stops a foreground command when a prompt sent during the turn was still waiting. Before, that command kept running in the background.
+- fcf78b1: Cotal updates finish when the local Claude or Codex plugin marketplace directory is read-only or a broken symbolic link, deferring that plugin refresh and naming the repair command.
+
+## 0.183.1
+
+### Patch Changes
+
+- 372d003: A Claude conversation in T3 Code now stays reachable on Cotal for as long as it is open, not only for the first 30 idle minutes. Claude Code stops a background command after 30 minutes unless it is given a longer timeout, at most 2 hours, so the hold now asks for the 2-hour timeout and ends by itself after 110 minutes with a line that asks Claude to start the next one. Claude did not always start a hold when asked, so while a conversation has a Cotal connection and no hold running, the plugin's Stop hook now keeps its turn going until it starts one. The hold takes the conversation's session id (`monitor.cjs --hold <session>`).
+- 20ad3e8: A Claude conversation in T3 Code now stays reachable on Cotal after it goes idle. T3 Code and other Agent SDK hosts stop an idle session's Claude Code process (T3 Code after 30 minutes), which ended the plugin's connection, so later messages woke nothing. In such a session `cotal_connect` now asks Claude to start a silent hold with the Bash tool in the background. The host keeps a session with a running background task, and each hold ends after 3 hours, inside T3 Code's 4-hour limit, so Claude starts the next.
+
+## 0.183.0
+
+### Patch Changes
+
+- 3cceeab: Name the tools and arguments in `cotal_persona` results instead of spelling out their call syntax.
+- e21aff3: Running `cotal update --self` repairs a moved Codex marketplace even when the CLI packages are already current.
+- 6930623: Resume a signed-in native conversation on the same computer without asking for approval again when the space still accepts its original approval.
+
+## 0.182.1
+
+### Patch Changes
+
+- 2ac846a: Claude seats report the model selected by `--opt model=…` in orientation and in `cotal who`.
+- 8eead0e: The desktop app has an Agent apps screen. It lists the application each connector runs (Claude Code, Codex, OpenCode, pi, Hermes and Jcode) with its logo, version and whether it is signed in, and installs a missing one with its maker's own installer in one click, with no terminal. Before you install, each app says which site it downloads from, and a connector that is not one of Cotal's own also shows its package name. When an installer leaves its folder off PATH, the app adds it, and the background service picks the application up. Claude Code and Codex sign in from the app through their own browser sign-in. A connector declares all this in a new `install` field beside `requires`, which the extensions manifest caches and checks.
+
+## 0.182.0
+
+### Patch Changes
+
+- b67a783: `cotal_dm` now confirms storage without promising delivery when the recipient is offline, and explains that only the original session can receive the message if its inbox still exists.
+- 9f63fee: Keep Windows consoles from opening during background extension installs, updates, and helper commands.
+
+## 0.181.0
+
+### Minor Changes
+
+- b05f907: In ACP clients such as T3 Code, choosing another model or reasoning level on a running thread now switches its agent from the next turn, with no `/despawn`.
+  
+  - The `agent` endpoint advances to revision 6 with the owner-only `set-model`, and presence `agentEndpoint` gains `setModel`. Reconnect clients after the auth callout is updated, so their sign-in carries the new command.
+  - Codex switches with `thread/settings/update`, OpenCode with the model each prompt carries (1.x) or its session model route (2.x), pi 0.84.3 or later with its session setters, Jcode with its model and effort calls, and Claude Code through its command mod for later turns of the session alone. Each checks the model against its own list first. Hermes does not switch yet, and the thread says to use `/despawn`.
+  - A Manager keeps the switch and restarts or resumes the agent on it.
+  - An agent whose role `modelPolicy` governs refuses every switch, since the policy is checked only at launch.
+
+## 0.180.0
+
+No changes in this release.
+
+## 0.179.0
+
+### Minor Changes
+
+- 3b5bde1: T3 Code and other ACP clients now get from every Cotal agent what that harness's own provider shows: replies streamed as they are written, tool calls with their arguments, results and diffs, plans, approvals, questions, the agent's own commands, cancel, later prompts with images, context usage, reasoning, and the model and effort pickers.
+  
+  - Core: the `agent` endpoint is at revision 5, with `turn` (the owner's next prompt, with images) and `usage` (context and cost). Presence gains `agentEndpoint: { interrupt, turn, images, usage }`, which says what a process serves now, so a caller picks one path per agent before it sends anything. `ModelCatalogOpts.envAllow` gives a model catalog read the `spawn.env` names a launch receives.
+  - Manager: cluster revision 56. `spawn` takes the opt-in `askPermissions` (ask before tool use) and `reasoningEvents` (publish the model's reasoning), and every `status.connectors` row says whether its connector takes them. Update Managers and their callers together. `@cotal-ai/workspace` carries the two fields in a managed launch and in the cached connector rows.
+  - connector-core: a delta journal beside each thread's journal streams harness text and reasoning before the harness saves it, merged into the durable source, and a connector may journal records of its own there. `JsonlFileSource.holdsSync` tells whether a cursor is on the file at the path now. A tool result marker may leave out `isError`, and `web` reads one without it.
+  - Claude Code: reply text streams while the command mod runs; the owner's turns take images as files the model reads; usage, both launch fields, `AskUserQuestion` as a question form, and the model list read with the launch's `spawn.env` names. Reply text that Claude Code does not show, such as "No response requested.", is not published. The release plugin tree now ships `hooks/stream.js`. The to-do tools stay off as Claude Code's terminal has them for current models; an operator turns them on with `CLAUDE_CODE_ENABLE_TODO_TOOLS` through `spawn.env`.
+  - Codex: replies and reasoning summaries stream; turns with images and usage; approval requests, questions, permissions requests and MCP elicitations go to the prompt desk; `askPermissions` launches in the approval-required mode; a code-mode script's calls and plan show as their own tool calls while they run. Codex now publishes reasoning only for a launch with `reasoningEvents`, where before it published every summary it recorded.
+  - Hermes: turns, interrupt, usage and the gateway's slash commands on the agent endpoint; streamed replies; reasoning with `reasoningEvents`; `askPermissions` for the commands Hermes stops; `clarify` questions on the prompt desk; the models of the provider a launch's environment selects, with Hermes's reasoning efforts as variants; tools run in the seat's folder; and a run shared by several messages ends with the outcome of the message that ends it.
+  - Jcode: native session commands, interrupt, turns with images, usage and streamed text and reasoning; a failed turn closes its run with the error; the seat's real home, so the shell tool runs on Jcode 1.1; and streaming keeps going across a journal fold that reuses the file's inode.
+  - OpenCode: agent commands and interrupt on 1.x; turns with images and usage, permission asks and questions on the agent endpoint, both launch fields, streamed replies and running tool calls on 2.x and 1.x. On 1.x, usage reads the newest step, and a command whose turn never starts frees the seat after 5 seconds. Before launch, `harness-commands` lists a 1.x install's commands and skills too, from a private server it starts and stops. The 2.x model list read stops its private server's whole process group, reports OpenCode's own error when that server fails to start, and gives up after 10 seconds in all.
+  - Pi: tool arguments and results on the payload rail, turns and usage, `askPermissions`, streamed replies, thinking with `reasoningEvents`, and the model catalog read with the launch's `spawn.env` names.
+  - `cotal acp`: picks each agent's cancel, prompt, image and usage path from its presence; sends a turn's usage before the prompt answers; gives each model's reasoning choices in the session's model state, so T3 shows the effort picker before a thread runs; launches with the two fields where the connector takes them; shows tool details, plans, Codex's change approvals as diffs, and the agent's own commands; asks an agent's approvals and questions, also ones it opens between the thread's turns, and asks a prompt again when its first read fails; keeps a prompt queued behind the agent's other work open until the agent runs it, and a cancel takes it out of the queue; never defaults a thread to another computer's manager; offers a short persona and channel select plus `/persona` and `/join` where the lists are too long for a select; and says what it cannot replay when an agent's tool details cannot be read.
+  - `cli`: the Hermes model remedy no longer suggests `--no-events`.
+- 0413abe: A new agent can now label itself from the first message it gets, using its own session's model, while it keeps its launch name as the name people mention and message. The Manager cluster advances to revision 55: `spawn` takes `autoName: true`, which reaches the seat as `COTAL_AUTO_NAME=1` (`LaunchOpts.autoName`) and is refused on a `once` spawn and on a delegated runtime. The seat's connector makes one tool-less request to its own model, outside its conversation, about the launch prompt or else the first live direct message or mention from the seat's own owner, and shows the cleaned reply as the card's `meta["ai.cotal.label"]` (`AGENT_LABEL_META_KEY`), at most 40 code points. `card.name` never changes, so mentions, direct messages and name lookups keep resolving the launch name, and readers show `meta["ai.cotal.label"] ?? name`. The card carries `meta["ai.cotal.naming"] = "pending"` until naming settles, whatever the outcome, and the label and the key's removal reach presence in one record. An owner `set-name` still changes the name, ends naming when it is out, and drops the label in the record that carries the new name. A failed naming shows no label. Claude Code, Codex and OpenCode 2.x seats have the request; Hermes, Jcode, pi and OpenCode 1.x seats show no label and never show the key. A relaunch never labels the seat again, `COTAL_DISPLAY_NAME` turns naming off, and an agent file cannot set either key. `CotalEndpoint.setCardMeta` sets or removes card meta keys in one presence record, and `setCardName` takes meta changes for the record that carries the new name.
+- c7f487b: Agents on static spaces and open meshes now answer their owner's prompts, commands, turns, interrupts, usage reads and renames, as they do where people sign in. A static `agent` credential now carries the serve rows for the `agent` endpoint and no caller row. A renewal keeps the rows its first issuance recorded, so an agent an older release started keeps running without the endpoint until it is respawned, and its connector says so. Core adds the static `agent-caller` profile: the owner's calls to the agents under its own owner, their replies and its inbox, never minted by the auth callout. `openAgentCaller` in `@cotal-ai/workspace` opens it. `CotalEndpoint.servePrincipal` and `MeshAgent` serve on every mesh mode. On an open mesh any client may call, outside the security claims. The Manager's `status.connectors[].prompts` is the connector's declaration on every mesh mode, with the same schema and cluster revision. Codex accepts an asking `approval_policy` on every space. `cotal acp` calls agents through an in-memory `agent-caller` on a static space and through its observer elsewhere, so questions, the agent's commands, images and `/name` work in a thread on every space. The Manager now accepts a spawn's `firstCommand` on static spaces and open meshes too, and the agent runs it there as its first turn.
+
+### Patch Changes
+
+- 2a51ab9: In ACP clients such as T3 Code, a Claude Code tool call now shows while the tool runs, and the model list no longer offers an application it cannot start.
+  
+  - Claude Code: a tool call shows within about a second of its start while the tool runs.
+  - `cotal acp`: lists an application's default model once when its catalog also has a model named `default`, with that model's name and reasoning choices.
+  - `cotal acp`: refuses an application whose models the manager could not read, with the manager's reason, in place of offering its default alone. Loading or opening a thread on a running agent of that application still works.
+  - Claude Code, OpenCode 2.x and pi: a model catalog read that fails, or that lists no model a seat could run, such as a logged-out Claude Code or a pi without provider credentials, now fails. `cotal models` reports that catalog as unreadable, exiting 4, or 5 with `--harness`, and `cotal acp` leaves the application out with the reason.
+
+## 0.178.0
+
+### Minor Changes
+
+- 59d8306: Claude Code agents can now be launched at a chosen effort level, and the Claude model list tells its aliases apart. `--variant <level>` renders Claude's `--effort` flag, an unknown level is refused before launch, and `cotal models --harness claude` lists each model's effort levels as variants and names an alias with the model it resolves to, such as `Opus 5.5 (claude-opus-5-5)`.
+
+### Patch Changes
+
+- 5935d73: Status names the owning Cotal home and its choices when the shared Claude profile's marketplace belongs to another home, instead of recommending `cotal setup --skills`, and no longer prints equal skills versions as a mismatch.
+
+## 0.177.0
+
+### Minor Changes
+
+- 0bb3186: A launcher can now list the commands and skills a harness offers in a directory before any agent starts, and start an agent with one of them as its first turn. The Manager's new `harness-commands` read (`{ agent, cwd }`) asks Claude Code, Codex, pi or OpenCode 2.x in that directory and answers the entries a seat's `command` takes, or `supported: false` with a reason for a harness whose seats run no commands; it starts no seat and is granted where `list-dir` is. `spawn` takes `firstCommand: { target, name, args? }` and its acceptance names `firstCommand.id`. The agent queues the command under that id before any other and runs it as its first turn through its own command lane once the harness runs commands, and `command-state` reports a refusal. The Manager cluster advances to revision 54.
+
+### Patch Changes
+
+- aefcd66: Self-update keeps the new CLI version when it skips a Claude integration owned by another Cotal home.
+
+## 0.176.6
+
+No changes in this release.
+
+## 0.176.5
+
+No changes in this release.
+
+## 0.176.4
+
+No changes in this release.
+
+## 0.176.3
+
+No changes in this release.
+
+## 0.176.2
+
+No changes in this release.
+
+## 0.176.1
+
+No changes in this release.
+
+## 0.176.0
+
+### Minor Changes
+
+- d4f8140: Claude Code agents on a signed-in space now list, run and interrupt their own `/` commands for their owner, as OpenCode, pi and Codex agents do.
+  
+  `@cotal-ai/connector-claude-code` ships a command mod, `hooks/commands.js`, which needs Claude Code 2.1.330 or later with mods on. The seat's MCP server, and a plain session's, serves a private command socket for its Claude Code process, and the mod's reader connects to it with its connector and Claude versions; the server refuses another connector version or an older Claude. The `agent` endpoint's `commands` lists Claude's own `/` list as `command` entries, without what Claude hides and what cannot run remotely. A command that a person, a plugin or an MCP server added runs, and of Claude's built-ins only `/context`, `/compact`, `/init`, `/security-review`, `/code-review`, `/simplify` and `/verify` do: one that opens a panel or writes settings, such as `/usage` or `/model`, ends `refused` with its reason, and a name Claude does not list, an alias such as `/cost` included, ends `not-found`. A queued command starts only while the seat runs no turn, and one Claude has not started within 30 s, such as one a panel holds, ends `unknown`. After a local Stop a command ends `refused` with "waiting for local input". `interrupt` stops the turn and every tool the stop moved to the background, and the seat then reads idle. While no mod serves the session, `commands` answers `supported: false` and `command` and `interrupt` are `unimplemented` with the cause. `serveClaudeSession` takes `claudePid` to serve one session's command socket. `@cotal-ai/connector-core` adds an optional `unsupported()` to `CommandDispatcher` for that cause, and exports the release version on the `@cotal-ai/connector-core/version` subpath.
+
+## 0.175.3
+
+### Patch Changes
+
+- 450ccb6: Explain when retrying `cotal_spawn` would start a duplicate helper and point callers to `cotal_invoke` to inspect a helper whose model pin could not be audited.
+
+## 0.175.2
+
+No changes in this release.
+
+## 0.175.1
+
+No changes in this release.
+
+## 0.175.0
+
+### Minor Changes
+
+- e91ed5b: T3 Code, Zed and other Agent Client Protocol clients can now spawn and drive Cotal agents through the new `@cotal-ai/acp` extension and its `cotal acp` command.
+  
+  `cotal acp` serves ACP v1 on standard input and output. A client thread is one managed agent: its first prompt spawns the agent through the space's manager in the thread's folder, with the model, reasoning variant, persona, channel and machine the thread chose, and the agent keeps running when the client closes. The thread follows the agent's event channel, so an application without an event plane is not offered. Session list shows the managed agents in a folder, loading one replays what its event channel still holds, deleting one hides that run, and `/despawn`, `/roster` and `/channels` answer in the thread. A later prompt is typed into the agent's terminal through the manager's `input` command, so it arrives as the user's own words, and its turn ends once the agent has started working and stopped again. An agent whose runtime owns no terminal input, such as tmux, refuses it, and the prompt fails with the manager's reason. A client that runs terminals is offered a sign-in that runs `cotal login` or, with no space recorded, `cotal setup`. Stopping a turn interrupts the agent through the manager's new `interrupt` command, and the turn ends as cancelled, also when the agent cannot be stopped. Forwarding an agent's questions is not available yet. `@cotal-ai/cli` names the package when `cotal acp` runs before the extension is added, and `@cotal-ai/workspace` records `acp` as a Cotal home entry and offers the `input` and `interrupt` control calls.
+  
+  The manager serves a new targeted `interrupt` command, contract revision 53. It writes the key a seat's connector declares in the new `Connector.interruptKey` into the seat's terminal, and it is granted as `input` is. The Claude Code and Pi connectors declare Escape.
+  
+  On a space where people sign in, a person now controls every agent under their own owner without the `admin` scope. Their manager view carries `inspect` and `ps` and owner-mode `input`, `interrupt`, `despawn` and `attach`, whatever their scope, and their sign-in reads those agents' event channels live and through its own history reader. These rights come from the ledger row being a person's, never from a scope token, so no agent credential holds them. They ride the person's sign-in, so a program running as that person where they are signed in can use them. `cotal acp` reads through that sign-in, takes your managers from the auth service's `/manager-instances` list, reads your agents from every live one, sends each agent's commands to the manager that holds it, and names each agent `acp_<id>`, a valid actor name there. A thread loaded without a grant that may spawn offers only the agent's own model and cannot start another, and `cotal acp` stops, sending nothing, when the machine's sign-in is granted again or changes account. `@cotal-ai/core` adds a `publisher` filter to `channelHistoryPage` and an optional `AuthProvider.listManagerInstances`, which `@cotal-ai/auth` implements. `@cotal-ai/workspace` adds `ownManagerInstances`, `userSignInAuth`, `signInChange`, an observer `lifecycleUid` option, and a `gone` list on the `ps` reply for registrations whose host is gone. A control call whose own chosen run was replaced is now reported as refused before submission, with `preSubmitRefusal` and `selectedSeatChanged`, so a picker `cotal attach` exits as a refusal (`TARGET_NOT_FOUND`) and `cotal team agent remove` reports refused where they reported a failure or an unknown outcome; nothing was ever sent in that case.
+
+## 0.174.4
+
+No changes in this release.
+
+## 0.174.3
+
+No changes in this release.
+
+## 0.174.2
+
+No changes in this release.
+
+## 0.174.1
+
+No changes in this release.
+
+## 0.174.0
+
+### Minor Changes
+
+- 5053a5e: An agent's owner can now rename the agent, and every client in the space sees the new name while the agent keeps its identity. The `agent` endpoint advances to revision 4 with `set-name` `{ name }`, which only the owner's interactive session may call. The agent checks the name with the shared name rule, refuses the name of another live agent compared lowercased, changes its card's display name and republishes presence at once; refusals are typed with the `ai.cotal.agent.name-refused` detail (`name-invalid` or `name-taken`), and the current name again changes nothing. Messages sent afterwards carry the new `from.name`, and stored history keeps the old one. `CotalEndpoint.setCardName` makes the change, and an endpoint that watches presence reports a changed display name as a `presence` update and a `roster` event. A manager keeps a seat's last shown name apart from its alias and passes it as `COTAL_DISPLAY_NAME` (`LaunchOpts.displayName`) when it starts the seat again after a crash or a preserved resume, so the seat comes back under the same alias and actor with its last name. `ps`, resume commit and name allocation find a renamed seat by its principal, and in user mode a new spawn does not take a renamed agent's actor.
+
+### Patch Changes
+
+- 0b133a3: Cotal can update without changing a read-only Claude profile or plugin directory.
+
+## 0.173.0
+
+No changes in this release.
+
+## 0.172.2
+
+No changes in this release.
+
+## 0.172.1
+
+No changes in this release.
+
+## 0.172.0
+
+### Minor Changes
+
+- de93c7e: A Claude Code seat that Cotal launches on a signed-in space now lets its owner answer Claude's tool permissions from another session, while Claude's own dialog stays open.
+  
+  The plugin registers `PermissionRequest` and `SubagentStop`. The hook relay holds a `PermissionRequest` past its 2-second deadline once a proven connector has it, and the control server passes each handler a signal that aborts when the hook's connection closes. The connector opens each permission as a prompt on the agent's own `agent` endpoint, offered for 7 days, and hands Claude the remote allow or deny. It settles a prompt from what Claude reports later: a closed hook connection, a batch that ran a call with the same scope, tool and input, or the end of that scope's turn. A call the remote deny refused is listed in Claude's batch with the deny's message as its result, and it does not count as a call that ran. `AskUserQuestion` and `ExitPlanMode` stay with Claude's dialog. On Windows the hook answers each permission itself with no decision and the connector warns once. `MeshAgent.prompts` exposes the agent's prompt desk to a connector. A connector can declare `prompts`, and every Manager `status.connectors` row now carries `prompts`, true when the connector declares it and the mesh is user-auth. The Manager cluster advances to revision 52, whose closed status schema a revision-51 reader rejects. `HookHandle` takes a third argument, the hook's connection context, so code that calls a handler typed as `HookHandle` passes one.
+
+### Patch Changes
+
+- 2df89cb: Keep verified Cotal updates installed when a Codex or Claude configuration file is read-only, refresh the connector files that can be updated, and report any remaining configuration work.
+
+## 0.171.5
+
+### Patch Changes
+
+- 8708701: A session on a websocket mesh now reconnects after its connection dies without a reset, such as during a laptop sleep, and `cotal_disconnect` no longer hangs while the mesh is unreachable. When the ping check finds such a connection stale, the client stops waiting for the unanswered closing handshake after 5 seconds and reconnects. A failed websocket dial now names the URL it dialed, whether the socket had opened, how long it had been trying or open, and any reason given, where it used to say only `ConnectionError`. A Claude Code disconnect waits at most 3 seconds for the event plane before it stops the connection, so `cotal_connect` can connect the conversation again. A failed `cotal_reconnect` now advises calling it again, where it used to name `/reconnect`, a command Claude Code does not have.
+
+## 0.171.4
+
+No changes in this release.
+
+## 0.171.3
+
+### Patch Changes
+
+- 14ee1ad: A Claude Code seat whose connector started more than two seconds after the session no longer publishes nothing on the event plane for its whole session. The `SessionStart` hook at launch now keeps dialing the connector's control socket for up to 30 seconds, the time Claude gives an MCP server to connect, instead of giving up at two seconds and losing the only event that says where the transcript starts. A clear or a compaction keeps the two-second budget, and later hooks still fail open at once.
+
+## 0.171.2
+
+### Patch Changes
+
+- 19cc4d2: Fix the CLI setup smoke tests so their Codex stand-ins report the plugin version they installed.
+- da8cb2b: Claude Code and Pi seats return to `idle` after their user interrupts a turn, and the run ends as an interrupt on the event plane. Claude Code fires no hook on an interrupt, so the connector now watches the open turn's transcript for the interrupt record Claude Code writes. That record sets presence to `idle`, clears any approval or input condition, and closes the run with `RUN_FINISHED` carrying an `interrupt` outcome. A Pi turn without a Cotal batch now publishes `idle` when it ends after an abort or an error. An aborted Pi turn, including one stopped during a tool call, ends with an `interrupt` outcome instead of `RUN_ERROR`.
+- a55bdb0: Refuse invalid spawn arguments and inaccessible working directories before provisioning credentials, reject pi resume flags, and remove Hermes launch credentials, sockets and disposable profiles after stopping.
+
+## 0.171.1
+
+### Patch Changes
+
+- c5d830a: Publish Claude Code's final assistant reply before closing its activity run when the transcript write arrives after the Stop hook.
+
+## 0.171.0
+
+No changes in this release.
+
+## 0.170.0
+
+### Patch Changes
+
+- 7e7f28a: Daemon-hosted Managers register the Claude Code wake channel before offering Claude Code installed after startup.
+
+## 0.169.0
+
+### Minor Changes
+
+- a59864f: A connector's local control endpoint no longer trusts whoever holds its name, and sessions launched before this release must be restarted. A hook used to send the endpoint key in its first frame and print whatever came back, so another local user who took the socket or pipe name after the connector's server exited received the key and could answer the hook. Each connection now runs the control exchange: the client and the server each prove with HMAC-SHA256 over fresh nonces that they hold the key, the reply carries a MAC, the hook's delivery receipt carries a MAC over that reply, and neither side sends the key. Every line is bounded in bytes before it is parsed, every reply included. The lifecycle hooks, the Manager's cooperative stop and session calls, and the Hermes Python hooks all move to it. The Hermes bridge adapter now presents a token derived from the key (HMAC-SHA256 over `cotal-hermes-bridge/1`) in place of the key. A client waits at most 1 second for the server's proof, and a server drops a connection that proves nothing within 5 seconds.
+  
+  The exchange has a version, `CONTROL_PROTOCOL_VERSION` (1), that travels with the key: `LaunchSpec.control` is now `{ path, token, version }`. The key moves to new carrier names: the launch material carries `controlKey` and `controlVersion`, and a hand-driven session sets `COTAL_CONTROL_KEY` and `COTAL_CONTROL_VERSION=1`. A hook or connector from an earlier release finds no key in a new launch, so one that requires a control endpoint refuses to start, and this release refuses the old `controlToken` and `COTAL_CONTROL_TOKEN`. An earlier Hermes launcher mints its own key and keeps running its own sidecar and gateway. A key without a version, a version a build does not speak, and a peer of another version are all refused, with no fallback. A hand-set key with whitespace around it and a version set without a key are refused, by the TypeScript and Python readers alike. A Claude Code session that reloads its plugin after the upgrade re-reads launch material written before it, which has no version, so it refuses until the session is restarted. `materialEnv` takes `control` (the endpoint) in place of `controlToken`, and `controlEndpoint` takes the launch's artifact list as its third argument.
+  
+  Off Windows each launch's control socket now sits in a directory of its own, `cotal-ctl-<id>` under the temp directory, named from the key. Minting the endpoint creates it with mode 0700 and refuses one that already exists, the server checks its owner and mode before it binds and never creates it, every client checks it before it connects, and the launcher removes it with the launch's other artifacts. A directory that is missing or fails the check counts as no endpoint, so a hand-driven `COTAL_CONTROL_SOCKET` must point into a private directory that exists. A Hermes stop now waits for the gateway to exit in every mode before it removes that directory, and keeps the directory when it cannot prove the exit. Hermes standalone mode keeps its own `cotal-hermes-*` directory instead, which nothing removes. The Hermes bridge socket moves beside the control socket, and a Hermes adapter whose bridge directory is not private reports a permanent error instead of a connected platform that drops its replies. `@cotal-ai/core` exports the exchange (`clientExchange`, `serverExchange`, `controlCall`, `checkControlSocketDir`, `assertControlSocketDir`, `assertControlEndpoint`), and `clientExchange` and `controlCall` require `maxReplyBytes` as a finite, non-negative whole number; `tokenMatches`, `AUTH_DEADLINE_MS`, `MAX_FRAME_BYTES` and `HANDOFF_RECEIPT` are no longer exported by `@cotal-ai/connector-core`.
+
+### Patch Changes
+
+- a3d78c7: Daemon-hosted Managers install and register the Claude Code wake channel without preparing a local space and report Claude Code as unavailable if setup fails.
+- d032180: Prefer the available Cotal plugin server for signed-in spaces in Desktop instructions, and offer hosted access only when needed or explicitly requested.
+- 80491ef: Keep publishing Claude Code events after a native Cotal plugin wake prompt without republishing its message body.
+
+## 0.168.0
+
+### Patch Changes
+
+- 077325c: Updates leave Claude configuration untouched when no Cotal integration is installed.
+  The refresh checks installation records before taking mutation locks, so a read-only unused Claude directory no longer blocks reconciliation or its rollback.
+
+## 0.167.0
+
+### Patch Changes
+
+- c617991: A Claude spawn now always delivers its initial prompt as the first turn, whatever the prompt's text. The connector passes the prompt to `claude` after one leading space, so a prompt that names a `claude` command or starts with `-` is no longer read as that command or as an option. A resume session id that starts with `-` is refused with a message naming the rule.
+
+## 0.166.3
+
+No changes in this release.
+
+## 0.166.2
+
+No changes in this release.
+
+## 0.166.1
+
+No changes in this release.
+
+## 0.166.0
+
+### Minor Changes
+
+- eb012be: Withdraw harness permission requests, released in 0.165.0. A Claude Code connector no longer holds a permission prompt for its owner to answer from another session, so Claude Code's own dialog is the only way to answer one. This removes the `perm` answer subject, the `cotal_permissions_<space>` bucket and its readers, the `@cotal-ai/core/permissions` export, the `request` field on a presence condition and `permissionRequests` on a Manager `status.connectors` row. The Manager cluster advances to revision 51. A space set up on 0.165 keeps the bucket, which this release neither reads nor writes.
+
+### Patch Changes
+
+- 8168a04: Keep internal Claude connector helpers and types private without changing the public package API.
+
+## 0.165.4
+
+No changes in this release.
+
+## 0.165.3
+
+No changes in this release.
+
+## 0.165.2
+
+No changes in this release.
+
+## 0.165.1
+
+### Patch Changes
+
+- 78aa32d: Pin the NATS client packages (`@nats-io/nats-core`, `transport-node`, `jetstream`, `kv`, `obj`) to 3.4.0, the versions every suite runs against. They were declared as `^3.4.0`, so an install made after their 3.5.0 release ran a client the product was never tested with.
+
+## 0.165.0
+
+### Minor Changes
+
+- 8325513: The owner of a Claude agent launched in a permission mode that asks can now approve or deny its permission prompts from another session, while Claude's own dialog keeps working.
+  
+  The first answer applies, and a denial's note reaches Claude as the reason. The connector holds each prompt on Claude's `PermissionRequest` hook and keeps one record per prompt in the new `cotal_permissions_<space>` bucket, which space setup creates and a restore recreates empty. An owner's interactive principal reads the records by binding its own lifecycle's `perm_` pull consumer, which a provisioner opens with `CotalEndpoint.openPermissionReader`; no principal can create a consumer on the bucket. Answers ride the new `cotal.<space>.perm.<agentOwner>.<agentActor>.<runtimeId>.<owner>.<actor>` rail to the one process that holds the prompt, and only the owner's interactive principals may publish there, so no agent's credential can answer its own prompt or a sibling's. A Yes at the terminal settles only prompts of the scope that ran it, so a background subagent's prompt survives the main thread's turn. `CotalEndpoint` gains `openPermissionHolder`, `openPermissionReader`, `watchPermissions` and `answerPermission`, and the `approval` presence condition can name the held prompt in `request`. Every Manager `status.connectors` row now reports `permissionRequests`, true only on a user-auth mesh, and the Manager cluster advances to revision 50. A static mint refuses to mark a credential interactive, and on an open mesh prompts stay with the terminal. See SPEC §8.2.
+
+### Patch Changes
+
+- 2a07373: The Claude Code plugin no longer rewrites a `cotal_connect` call to add the session. The server uses the one native session it has already bound.
+- a97aade: Report harness work timestamps across the Claude Code, Codex, Hermes, OpenCode and pi connectors.
+  
+  Relay work events into the existing presence `activeAt` field so roster and operator surfaces can date the last reported work separately from heartbeats. No new wire field or progress verdict is added. Boundary-only hosts report less frequently than streaming hosts, and work age cannot distinguish a slow provider from a hung one.
+
+## 0.164.18
+
+No changes in this release.
+
+## 0.164.17
+
+No changes in this release.
+
+## 0.164.16
+
+No changes in this release.
+
+## 0.164.15
+
+No changes in this release.
+
+## 0.164.14
+
+No changes in this release.
+
+## 0.164.13
+
+No changes in this release.
+
+## 0.164.12
+
+No changes in this release.
+
+## 0.164.11
+
+No changes in this release.
+
+## 0.164.10
+
+No changes in this release.
+
+## 0.164.9
+
+No changes in this release.
+
+## 0.164.8
+
+No changes in this release.
+
+## 0.164.7
+
+No changes in this release.
+
+## 0.164.6
+
+No changes in this release.
+
+## 0.164.5
+
+No changes in this release.
+
+## 0.164.4
+
+No changes in this release.
+
+## 0.164.3
+
+No changes in this release.
+
+## 0.164.2
+
+No changes in this release.
+
+## 0.164.1
+
+No changes in this release.
+
+## 0.164.0
+
+### Minor Changes
+
+- 471b464: Publish bounded tool inputs and results to permitted event readers and show them in interactive console details and dashboard Work turns.
+  
+  Payloads use a separate owner-scoped rail. Owners and space admins can read them by default, while another owner needs an explicit concrete event-channel grant. Cotal tool payloads are excluded. Use `--no-event-payloads` or a persona's `eventPayloads: false` to retain names and times without publishing inputs or results. The credential grant enforces withholding. The Manager cluster advances to revision 49 for the optional boolean `spawn.eventPayloads` input.
+  
+  Full backups retain payload frames and their owner-scoped subjects. Registry-only restores leave payloads empty. New backups use format v3, and restore continues to accept the exact v1 and v2 inventories. A space without the payload stream keeps publishing tool names and times and reports that payloads are unavailable until its broker setup is upgraded.
+
+### Patch Changes
+
+- 4f62dd2: Claude Desktop's chat server is named `cotal-desktop`, so it no longer shadows the Claude Code plugin's server. An older entry of ours named `cotal` is renamed.
+
+## 0.163.5
+
+### Patch Changes
+
+- 5dcfb75: A pending `cotal_connect` names the space the connection would join when the host knows it. The approval text and `structuredContent.space` both carry that name.
+
+## 0.163.4
+
+No changes in this release.
+
+## 0.163.3
+
+No changes in this release.
+
+## 0.163.2
+
+No changes in this release.
+
+## 0.163.1
+
+No changes in this release.
+
+## 0.163.0
+
+### Patch Changes
+
+- 2040519: Explain conversation agent limits with safe usage, plan comparison and agent-management links. Stop native approval polling on permanent refusals, distinguish them from a person's denial, and recover stuck unissued requests only after a request-bound terminal refusal.
+
+## 0.162.0
+
+No changes in this release.
+
+## 0.161.1
+
+No changes in this release.
+
+## 0.161.0
+
+No changes in this release.
+
+## 0.160.8
+
+No changes in this release.
+
+## 0.160.7
+
+No changes in this release.
+
+## 0.160.6
+
+No changes in this release.
+
+## 0.160.5
+
+No changes in this release.
+
+## 0.160.4
+
+No changes in this release.
+
+## 0.160.3
+
+### Patch Changes
+
+- 94313d0: Keep recovery commands copyable in narrow terminals and command help examples concise.
+  
+  Mark embedded commands as code spans in daemon diagnostics, update notices, and operator guidance so the terminal renderer keeps each command together.
+
+## 0.160.2
+
+No changes in this release.
+
+## 0.160.1
+
+### Patch Changes
+
+- e6abd96: `cotal models` now lists the Claude Code models your login can use, read from your own `claude` without sending a prompt.
+  
+  The connector asks `claude` with one `initialize` request over its stream-json control protocol, from an empty private directory with no MCP servers, no hooks and no saved session. When `claude` is missing, logged out, refuses or does not answer within 6 seconds, the catalog is reported unavailable with the reason instead of a list.
+
+## 0.160.0
+
+No changes in this release.
+
+## 0.159.1
+
+No changes in this release.
+
+## 0.159.0
+
+No changes in this release.
+
+## 0.158.1
+
+No changes in this release.
+
+## 0.158.0
+
+No changes in this release.
+
+## 0.157.9
+
+No changes in this release.
+
+## 0.157.8
+
+No changes in this release.
+
+## 0.157.7
+
+No changes in this release.
+
+## 0.157.6
+
+No changes in this release.
+
+## 0.157.5
+
+### Patch Changes
+
+- a722365: Enable unused-local checks in the shared TypeScript configuration and remove unused imports and declarations from source and smoke tests. Preserve initialization, validation and build-time inbox compatibility checks.
+
+## 0.157.4
+
+No changes in this release.
+
+## 0.157.3
+
+No changes in this release.
+
+## 0.157.2
+
+No changes in this release.
+
+## 0.157.1
+
+No changes in this release.
+
+## 0.157.0
+
+No changes in this release.
+
+## 0.156.0
+
+### Patch Changes
+
+- c0f99eb: Claude setup and updates refuse to replace registrations belonging to another Cotal home.
+  The error names the existing home and explains how to use a separate Claude profile.
+
+## 0.155.2
+
+No changes in this release.
+
+## 0.155.1
+
+No changes in this release.
+
+## 0.155.0
+
+### Minor Changes
+
+- fb752e3: On an authenticated mesh a sender now learns which holder took an anycast request and can cancel it while it waits. A `cotal_anycast` send names the holders online at send by name and id. Just before a holder's connector shows a role request to its agent, it records its take with the delivery daemon, and the daemon sends the sender a notice naming that holder, with a second notice if the request's ack wait ran out and another holder took it. The Claude Code, Codex, Jcode, OpenCode, Hermes and pi connectors and `cotal_inbox` take only the requests they show, so a request left for a later read can still be cancelled. When more is waiting than one pi turn holds, pi fits role requests into the turn before channel posts. `MeshAgent` gains `inboxPreview` and `takeChosen` for that, and `inboxPending` for a notice that counts held requests without showing them; pi's exported `InboxSource` requires the first two. `cotal_anycast` with `seq` reads the request's status, and with `seq` and `cancel: true` cancels it while it waits; a cancel of a taken request is refused and names the taker. The daemon keeps one CAS-fenced record per request in a new `cotal_anycast_<space>` bucket, serves takes on `cotal.<space>.take.<role>.<owner>.<actor>`, and answers the new `anycastStatus` and `anycastCancel` ops on its control service (SPEC §8.1). A take carries the task stream's creation time, and the daemon refuses one from a stream since recreated. Backups exclude the bucket and `cotal restore` recreates it empty.
+  
+  Two credential shapes change. An agent credential gains a take subject for its role and for each `role:<r>` token it holds, and the delivery credential gains task-stream reads and deletes, the records bucket and a DM publish as itself. Restart the delivery daemon at this version and respawn every seat that holds a role. Until then a holder on the new connector keeps role requests unshown and reports which of the two it needs. A daemon on an older credential keeps serving durable delivery and records no takes. An open mesh is unchanged and refuses status and cancel. docs/UPGRADING.md has the steps.
+
+## 0.154.0
+
+No changes in this release.
+
+## 0.153.1
+
+No changes in this release.
+
+## 0.153.0
+
+No changes in this release.
+
+## 0.152.0
+
+No changes in this release.
+
+## 0.151.3
+
+No changes in this release.
+
 ## 0.151.2
 
 No changes in this release.

@@ -1,7 +1,7 @@
 /**
  * The event emitter's write-ahead log: ONE file per thread, read once at boot.
  *
- * The emitter publishes to a per-principal, per-thread subject under an OPTIMISTIC-CONCURRENCY
+ * The emitter publishes to a shared per-principal subject under an OPTIMISTIC-CONCURRENCY
  * expectation, so it must know the tip it expects (`E`) and the dedup id it froze — and it must
  * know them across a crash. That is all this file is: the durable half of the state machine in
  * of the design, with the transitions kept honest by construction rather than by comment.
@@ -22,7 +22,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile, rename, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, open, readFile, readdir, rename, unlink, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { assertIdToken, type Part } from "@cotal-ai/core";
 import type { BracketState } from "./agui.js";
@@ -40,6 +40,9 @@ import type { SubjectFrontier } from "./subject-frontier.js";
  * generation 0; from v3 on the field is REQUIRED, because "absent" and "zero" would otherwise be
  * the same value and stripping the field would disable the guard silently.
  *
+ * **v4 adds a frozen sibling payload publication and its durable ack.** Older pending public
+ * frames migrate without payloads. Older builds refuse v4 rather than ignoring sibling work.
+ *
  * **THE MIGRATION IS FORWARD-ONLY, AND THAT MAKES THE STATE OUTLIVE A CODE ROLLBACK.** Once a
  * process writes v2, reverting the code does NOT revert the state: the older build refuses the
  * document it now finds. That is the right trade — fail-loud beats silently reading a schema you do
@@ -48,18 +51,30 @@ import type { SubjectFrontier } from "./subject-frontier.js";
  * the refusal below distinguishes NEWER-than-this-code from unknown, and says which migration.
  * There is deliberately no downgrade path: a lossy downgrade is worse than a halt.
  */
-export const EVENT_WAL_VERSION = 3;
+export const EVENT_WAL_VERSION = 4;
 
 export interface WalFrontier {
   /** The `seq` of the last frame FOLDED into the frontier. 0 before the first frame lands. */
   seq: number;
-  /** The subject sequence the next publish must expect (`E`). 0 on a virgin thread. */
+  /** The last subject sequence assigned to a frame of this thread. 0 on a virgin thread. */
   lastSubjectSeq: number;
   /** The durable source position everything up to `seq` was derived from. */
   sourceCursor: string | undefined;
 }
 
+export interface WalPayload {
+  id: string;
+  E: number;
+  body: Part[];
+  ackSeq?: number;
+}
+
 export interface WalPending {
+  /** v4 freezes the sibling publication before either rail can advance. */
+  payload?: WalPayload;
+  payloadCalls?: Record<string, boolean>;
+  /** The open `cotal_run` calls, classified at their start, whose result names the run started. */
+  runCalls?: string[];
   state: "sent_unacked" | "acked";
   /** Frozen at transition 1 and NEVER re-minted — a retry must carry the same id. */
   id: string;
@@ -94,6 +109,8 @@ export interface WalPending {
 }
 
 export interface WalDoc {
+  payloadCalls?: Record<string, boolean>;
+  runCalls?: string[];
   v: number;
   /**
    * How many durable replaces this document has been through (v3).
@@ -220,25 +237,15 @@ export async function openExclusiveNoFollow(path: string): Promise<FileHandle> {
  * store-backed source uses something else (OpenCode's `part.id`, a rollout path, an API token).
  * The relation cannot be stated correctly at this layer, so it is not stated at all.
  *
- * What remains is sufficient and well-defined, because it uses the WAL's OWN monotonic counters
- * rather than a foreign key: an acked frame must be exactly the frontier's successor, and its
- * ackSeq must be ahead of the frontier's. A document whose halves come from different vintages
- * disagrees on those too, since both sides are written by this file.
+ * The pending frame must be the thread frontier's successor. Its expectation is the shared
+ * subject tip, which can be ahead of this thread's last ack but cannot be behind it.
  */
 function assertPendingVintage(path: string, p: WalPending, f: WalFrontier): void {
-  // ── RELATIONS THAT HOLD FOR *EITHER* TAG ──
-  //
-  // `sent_unacked` is the crash window transition 1 exists to survive, so it is held to these as
-  // strictly as `acked`. A document with `E` disagreeing with the frontier's tip, or a `seq` that is
-  // not the frontier's successor, would otherwise LOAD and then retry a frozen expectation that
-  // cannot be the honest successor of this frontier: a permanent CAS halt, or a publish at the
-  // wrong stream position, with no loud corrupt at open.
-  if (p.E !== f.lastSubjectSeq)
+  if (p.E < f.lastSubjectSeq)
     throw new WalCorruptError(
       path,
-      "pending.E === frontier.lastSubjectSeq",
-      `pending.E=${p.E} frontier.lastSubjectSeq=${f.lastSubjectSeq} — the frozen expectation is not ` +
-        `the tip this WAL believes, so retrying it can only CAS-halt or append at the wrong position`,
+      "pending.E >= frontier.lastSubjectSeq",
+      `pending.E=${p.E} is behind this thread's last acknowledgement at ${f.lastSubjectSeq}`,
     );
   if (p.seq !== f.seq + 1)
     throw new WalCorruptError(
@@ -261,13 +268,11 @@ function assertPendingVintage(path: string, p: WalPending, f: WalFrontier): void
 
   if (!isSafeNonNegInt(p.ackSeq))
     throw new WalCorruptError(path, "acked.ackSeq present", `state is "acked" but ackSeq is ${String(p.ackSeq)}`);
-  if (!(p.ackSeq > f.lastSubjectSeq))
+  if (p.ackSeq <= p.E)
     throw new WalCorruptError(
       path,
-      "acked.ackSeq > frontier.lastSubjectSeq",
-      `ackSeq=${p.ackSeq} frontier.lastSubjectSeq=${f.lastSubjectSeq} — the frontier is of a later ` +
-        `vintage than the acked frame, so its sourceCursor may already have passed events that were ` +
-        `never published; resuming would drop them with no gap for a consumer to see`,
+      "acked.ackSeq > pending.E",
+      `ackSeq=${p.ackSeq} did not advance the frozen subject tip ${p.E}`,
     );
   // NO sourceCursor comparison — see the note above. The cursor is opaque; ordering it here is not
   // a thing this layer can do correctly.
@@ -306,6 +311,24 @@ function parseBrackets(path: string, field: string, v: unknown, nullable: boolea
       JSON.stringify(b),
     );
   return { run: b.run, text: b.text as string[], reasoning: b.reasoning as string[], tools: b.tools as string[] };
+}
+
+function parsePayloadCalls(path: string, value: unknown): Record<string, boolean> | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 4096 ||
+      Object.entries(value).some(([id, allowed]) => !id || typeof allowed !== "boolean"))
+    throw new WalCorruptError(path, "payloadCalls is a bounded boolean record", "invalid call classification");
+  return { ...value } as Record<string, boolean>;
+}
+
+// Optional and additive: an emitter that predates it ignores the key, and one that finds it absent
+// starts with no open `cotal_run` call, so a start already published before an upgrade only misses
+// its run reference.
+function parseRunCalls(path: string, value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 4096 || value.some((id) => typeof id !== "string" || !id))
+    throw new WalCorruptError(path, "runCalls is a bounded list of call ids", "invalid run call classification");
+  return [...value] as string[];
 }
 
 function parseDoc(path: string, raw: string, space: string, threadId: string, principal: string): WalDoc {
@@ -441,6 +464,19 @@ function parseDoc(path: string, raw: string, space: string, threadId: string, pr
           `Let the older build settle this frame first, then start the newer one.`,
       );
     (p as { brackets?: unknown }).brackets = parseBrackets(path, "pending.brackets", (p as { brackets?: unknown }).brackets, false);
+    if (p.payload !== undefined) {
+      const payload = p.payload;
+      if (doc.v < 4 || !payload || typeof payload !== "object" || !Array.isArray(payload.body) || payload.body.length === 0 ||
+          !isSafeNonNegInt(payload.E) || (payload.ackSeq !== undefined && (!isSafeNonNegInt(payload.ackSeq) || payload.ackSeq <= payload.E)))
+        throw new WalCorruptError(path, "pending payload is a v4 frozen publication", JSON.stringify(payload));
+      try {
+        assertIdToken(payload.id, "event WAL payload id");
+      } catch (e) {
+        throw new WalCorruptError(path, "pending payload id satisfies the wire id grammar", (e as Error).message);
+      }
+    }
+    p.payloadCalls = parsePayloadCalls(path, p.payloadCalls);
+    p.runCalls = parseRunCalls(path, p.runCalls);
     pending = p as WalPending;
     assertPendingVintage(path, pending, f as WalFrontier);
   }
@@ -461,6 +497,8 @@ function parseDoc(path: string, raw: string, space: string, threadId: string, pr
     principal,
     frontier: f as WalFrontier,
     pending,
+    payloadCalls: parsePayloadCalls(path, doc.payloadCalls),
+    runCalls: parseRunCalls(path, doc.runCalls),
     brackets,
   };
 }
@@ -497,7 +535,12 @@ export class EventWal {
     private doc: WalDoc,
   ) {}
 
+  get payloadCalls(): Record<string, boolean> { return { ...(this.doc.pending?.payloadCalls ?? this.doc.payloadCalls ?? {}) }; }
+  get runCalls(): string[] { return [...(this.doc.pending?.runCalls ?? this.doc.runCalls ?? [])]; }
   get epoch(): string { return this.doc.epoch; }
+  /** The validated space this log belongs to. */
+  get space(): string { return this.doc.space; }
+
   /** The principal this WAL was loaded FOR — exposed so a consumer can prove it is holding its own.
    *  `open()` already refuses a document whose stored principal disagrees, but that check protects
    *  the FILE, not the caller: an emitter handed the wrong WAL object entirely would sail past it. */
@@ -508,6 +551,54 @@ export class EventWal {
   get brackets(): BracketState | null { return this.doc.brackets; }
   get frontier(): WalFrontier { return { ...this.doc.frontier }; }
   get pending(): WalPending | null { return this.doc.pending ? { ...this.doc.pending } : null; }
+
+  /** Unacknowledged logs of earlier threads in this principal's canonical state directory. */
+  async pendingSiblings(): Promise<EventWal[]> {
+    const threadDir = createHash("sha256").update(this.threadId).digest("hex").slice(0, 16);
+    if (dirname(this.path).split(/[\\/]/).pop() !== threadDir) return [];
+    const parent = dirname(dirname(this.path));
+    const siblings: EventWal[] = [];
+    for (const entry of await readdir(parent, { withFileTypes: true })) {
+      if (!/^[a-f0-9]{16}$/.test(entry.name)) continue;
+      const path = join(parent, entry.name, "wal.json");
+      if (path === this.path) continue;
+      if (entry.isSymbolicLink()) throw new WalCorruptError(path, "a real thread directory", "found a symlink");
+      if (!entry.isDirectory()) continue;
+      let bytes: Buffer;
+      try {
+        const st = await lstat(path);
+        if (!st.isFile() || st.nlink !== 1) throw new WalCorruptError(path, "a real thread log with one name", "refusing linked or non-file state");
+        const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try { bytes = await file.readFile(); } finally { await file.close(); }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw e;
+      }
+      let raw: string;
+      let doc: { threadId?: unknown; pending?: { state?: unknown } | null } | null;
+      try {
+        raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        doc = JSON.parse(raw);
+      } catch {
+        process.stderr.write(`[cotal-connector] Skipping sibling event WAL at ${path}: unreadable UTF-8 JSON. The file is unchanged.\n`);
+        continue;
+      }
+      // Acknowledged logs already contribute to subject-frontier recovery. Only uncertain work
+      // needs a network retry, and settled historical logs are not rewritten at a new launch.
+      if (doc?.pending?.state !== "sent_unacked") continue;
+      const threadId = doc.threadId;
+      try {
+        if (typeof threadId !== "string" || createHash("sha256").update(threadId).digest("hex").slice(0, 16) !== entry.name)
+          throw new WalCorruptError(path, "thread id matches its directory", "refusing misplaced state");
+        const sibling = new EventWal(path, parseDoc(path, raw, this.space, threadId, this.principal));
+        if (sibling.pending) siblings.push(sibling);
+      } catch (e) {
+        if (!(e instanceof WalCorruptError)) throw e;
+        process.stderr.write(`[cotal-connector] Skipping sibling event WAL at ${path}: ${e.invariant}. The file is unchanged.\n`);
+      }
+    }
+    return siblings.sort((a, b) => a.pending!.E - b.pending!.E);
+  }
 
   /** Bound by {@link bindSubjectFrontier}; absent for a WAL nothing publishes from. */
   private subject?: SubjectFrontier;
@@ -634,6 +725,9 @@ export class EventWal {
 
   /** Transition 1 — record the frame, with `id` and `E` frozen, BEFORE any publish. */
   async beginSend(frame: {
+    payloadCalls?: Record<string, boolean>;
+    runCalls?: string[];
+    payload?: WalPayload;
     id: string;
     E: number;
     seq: number;
@@ -651,6 +745,8 @@ export class EventWal {
     assertIdToken(frame.id, "event WAL pending id");
     if (frame.E !== this.expectedTip)
       throw new Error(`event WAL ${this.path}: E=${frame.E} is not the subject's tip ${this.expectedTip}`);
+    if (frame.E < this.doc.frontier.lastSubjectSeq)
+      throw new Error(`event WAL ${this.path}: E=${frame.E} is behind this thread's last acknowledgement`);
     if (frame.seq !== this.doc.frontier.seq + 1)
       throw new Error(`event WAL ${this.path}: seq=${frame.seq} is not the frontier's successor ${this.doc.frontier.seq + 1}`);
     // Refuse an unpublishable body HERE rather than freezing it and discovering it on the retry
@@ -658,26 +754,45 @@ export class EventWal {
     // guard and as `multicastExpecting`: non-empty array.
     if (!Array.isArray(frame.body) || frame.body.length === 0)
       throw new Error(`event WAL ${this.path}: a frame body must be a non-empty array of parts`);
+    parsePayloadCalls(this.path, frame.payloadCalls);
+    parseRunCalls(this.path, frame.runCalls);
+    if (frame.payload) {
+      assertIdToken(frame.payload.id, "event WAL payload id");
+      if (!isSafeNonNegInt(frame.payload.E) || !Array.isArray(frame.payload.body) || frame.payload.body.length === 0 || frame.payload.ackSeq !== undefined)
+        throw new Error("event WAL payload must be an unacknowledged frozen publication");
+    }
     await this.write({ ...this.doc, pending: { state: "sent_unacked", ...frame } });
     });
   }
 
-  /**
-   * Transition 2 — a NON-duplicate ack becomes durable before the frontier moves.
+  /** Persist a sibling ack before the public frame can consume the source position. */
+  async recordPayloadAck(ackSeq: number): Promise<void> {
+    return this.serialize(async () => {
+      const p = this.doc.pending;
+      if (!p?.payload || p.state !== "sent_unacked" || p.payload.ackSeq !== undefined)
+        throw new Error("event WAL has no unacknowledged sibling payload");
+      if (!isSafeNonNegInt(ackSeq) || ackSeq <= p.payload.E) throw new Error("payload ack must advance its frozen expectation");
+      await this.write({ ...this.doc, pending: { ...p, payload: { ...p.payload, ackSeq } } });
+    });
+  }
+
+  /** Transition 2 — a NON-duplicate ack becomes durable before the frontier moves.
    * A duplicate ack must never reach here; the caller fails loud on one.
    */
   async recordAck(ackSeq: number): Promise<void> {
     return this.serialize(async () => {
     const p = this.doc.pending;
     if (!p || p.state !== "sent_unacked") throw new Error(`event WAL ${this.path}: no sent_unacked frame to ack`);
+    if (p.payload && p.payload.ackSeq === undefined) throw new Error("event WAL cannot acknowledge public frame before sibling payload");
     // VALIDATE BEFORE THE DURABLE WRITE. An accepted `recordAck(-1)` would let `fold()` persist
     // `frontier.lastSubjectSeq = -1`, and the NEXT open would refuse the file — a single bad ack
     // durably bricking the WAL while every call reported success. Fail-closed has to happen before
     // the write, not on the boot after it.
     if (!isSafeNonNegInt(ackSeq))
       throw new Error(`event WAL ${this.path}: ackSeq must be a safe non-negative integer, got ${String(ackSeq)}`);
-    if (ackSeq <= this.expectedTip)
-      throw new Error(`event WAL ${this.path}: ackSeq=${ackSeq} is not ahead of the subject's tip ${this.expectedTip}`);
+    const tip = Math.max(this.expectedTip, p.E);
+    if (ackSeq <= tip)
+      throw new Error(`event WAL ${this.path}: ackSeq=${ackSeq} is not ahead of the subject tip ${tip}`);
     // TWO RULES ABOUT THE NEXT TWO LINES, AND THEY ARE KEPT TOGETHER SO NO PROSE SITS BETWEEN THEM.
     //
     // A STALE WRITER MAY NOT TOUCH THE SHARED RECORD AT ALL, so the refusal runs here and not only
@@ -731,6 +846,8 @@ export class EventWal {
       // The frame's frozen state becomes the document's, so `brackets` always describes exactly the
       // events that are PUBLISHED AND FOLDED — never a batch that was validated and not yet sent.
       brackets: p.brackets,
+      payloadCalls: p.payloadCalls ?? this.doc.payloadCalls,
+      runCalls: p.runCalls ?? this.doc.runCalls,
     });
     });
   }

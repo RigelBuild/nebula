@@ -1,13 +1,22 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, closeSync, fstatSync, openSync, read } from "node:fs";
 import { hostname, userInfo } from "node:os";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { resolve } from "node:path";
+=======
+import { isAbsolute, resolve } from "node:path";
+import { closeSync, fstatSync, openSync, read } from "node:fs";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { CLI_USER_ACTOR, CommandFailure, agentGrants, codeSpan, connectOrThrow, connectSpace, credsSpace, endpointAuth, findMesh, getSpaceAuth, recordOperationSpace, jsonFlag, plainFlag, presentationOf, writeResult, spaceStreamsExpected, targetFlags, userAuthStateDir, workspaceSecretStore, type Connection, type ConnectFlags, type OutputWarning, concreteChannelProblem, offlineRecipientNotice } from "@cotal-ai/workspace";
 import {
   resolvePeer,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   readsDirectMessages,
+=======
+  sleepingDmNotice,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   assertValidName,
   assertValidRole,
   isPublishPermissionDenied,
@@ -23,6 +32,13 @@ import {
   effectiveReplay,
   readChannelRegistry,
   channelBucket,
+  channelRoute,
+  PLUGIN_CHANNEL_ROOT,
+  dmStream,
+  taskStream,
+  dialerFor,
+  standaloneConnectOpts,
+  subjectMatches,
   AmbiguousPeerError,
   CotalEndpoint,
   mentionsIn,
@@ -34,15 +50,22 @@ import {
   type CompletionResult,
   type ParsedArgs,
 } from "@cotal-ai/core";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+import { CLI_USER_ACTOR, CommandFailure, agentGrants, checkServer, codeSpan, connectOrThrow, connectSpace, endpointAuth, recordOperationSpace, jsonFlag, plainFlag, presentationOf, writeResult, targetFlags, userAuthStateDir, workspaceSecretStore, type Connection, type ConnectFlags, type OutputWarning, concreteChannelProblem, offlineRecipientNotice, payloadRefused, spaceStreamsExpected } from "@cotal-ai/workspace";
+import { DIAL_TIMEOUT_MS } from "@cotal-ai/workspace/control";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { completedFlagValue, completingFlagValue } from "../lib/completion.js";
-import { batchedRead, openTransient } from "../lib/transient.js";
+import { batchedRead, chatRegistryForDisplay, openTransient, streamStateAt } from "../lib/transient.js";
+import { streamsAbsent } from "../lib/space-streams.js";
 import { listDeclaredChannels, listDeclaredRoles } from "../lib/personas.js";
 import { dmEndpointRefusal } from "../lib/dm-refusal.js";
 import { personaCatalog } from "../lib/persona-files.js";
-import { brokerStoreWrite, recordedStore, storeRefusedWrite, storeWriteRepair } from "../lib/broker-store-health.js";
-import { chatStreamGone, streamsAbsent } from "../lib/space-streams.js";
+import { brokerStoreWrite, recordedStoreAtBroker, storeRefusedWrite, storeWriteRepair, storeWriteRestart } from "../lib/broker-store-health.js";
 import { shellWord } from "../lib/endpoint-errors.js";
 import { UnusableFile } from "../lib/unusable-file.js";
+import { displayCmd } from "../lib/self-exec.js";
+import { localDiagnostic, recordTelemetryError } from "../telemetry.js";
 
 /**
  * One explicit --to, --channel or --role chooses the native delivery mode. The command
@@ -56,7 +79,7 @@ export const sendFlags = [
   { name: "file", short: "f", type: "string", value: "<path>", description: "read the message body from this UTF-8 file (- reads stdin), instead of a positional body" },
   { name: "stdin", type: "boolean", description: "read the message body from explicit stdin, instead of a positional body" },
   { name: "mention", type: "string", multiple: true, value: "<agent>", description: "channel: wake this authorized peer; repeat for several peers" },
-  { name: "reply-to", type: "string", value: "<message-id>", description: "direct send: name the message this body answers" },
+  { name: "reply-to", type: "string", value: "<message-id>", description: "direct or channel send: name the message this body answers" },
   { name: "verbose", short: "v", type: "boolean", description: "include the actual sending principal in the receipt" },
 ] as const satisfies readonly FlagSpec[];
 type Values = FlagValues<typeof sendFlags>;
@@ -66,6 +89,15 @@ interface SendInput {
   source: "argument" | "file" | "stdin";
   text?: string;
 }
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+
+function assertPeerAddress(target: string): void {
+  // The lookup trims a display name. Full instance ids have their own grammar.
+  if (!parsePrincipalKey(target)) assertValidName(target.trim());
+}
+
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 /** Resolve the recipient and body-source grammar without reading stdin or opening a connection. */
 export function sendArguments(args: ParsedArgs): SendInput {
   const values = args.values as Values;
@@ -74,22 +106,68 @@ export function sendArguments(args: ParsedArgs): SendInput {
   if (values.to !== undefined) destinations.push({ mode: "dm", target: values.to });
   if (values.channel !== undefined) destinations.push({ mode: "msg", target: values.channel });
   if (values.role !== undefined) destinations.push({ mode: "ask", target: values.role });
-  if (destinations.length !== 1) throw new CommandFailure("refused", "USAGE_INVALID", "choose one destination: --to/-t, --channel/-c, or --role/-r");
+  if (destinations.length !== 1) throw new CommandFailure("refused", "USAGE_INVALID", "choose one destination: --to/-t, --channel/-c, or --role/-r", {
+    remedy: destinations.length === 0
+      ? "add one destination option and its value to the original command before any `--` separator; keep the body and other options"
+      : "keep only the intended destination option and its value in the original command; leave the body and other options unchanged",
+  });
   const destination = destinations[0]!;
   destination.target = destination.target.replace(destination.mode === "msg" ? /^#/ : /^@/, "");
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const bodies = Number(args.positionals.length === 1) + Number(values.file !== undefined) + Number(values.stdin === true);
   const flag = destination.mode === "msg" ? "-c" : destination.mode === "ask" ? "-r" : "-t";
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   if (!destination.target.trim()) {
     const [option, what] = destination.mode === "msg" ? ["--channel/-c", "channel"] : destination.mode === "ask" ? ["--role/-r", "role"] : ["--to/-t", "agent"];
-    throw new CommandFailure("refused", "USAGE_INVALID", `${option} is empty; name one ${what === "agent" ? "agent or full instance id" : what}`, { remedy: `run \`cotal send ${flag} <${what}> "<message>"\`` });
+    throw new CommandFailure("refused", "USAGE_INVALID", `${option} is empty; name one ${what === "agent" ? "agent or full instance id" : what}`, { remedy: `set ${option} in the original command and keep the same message body and options` });
   }
-  const again = (body: string) => sendAgain(destination, body);
+  // Body recovery copies the recipient, so refuse a pasted roster label before offering it.
+  if (destination.mode === "dm" && /[\/\u0000-\u001f\u007f]/u.test(destination.target)) {
+    // Do not copy unchecked broker or credential arguments into an early usage refusal.
+    const space = values.server === undefined && values.creds === undefined ? connectSpace(values) : undefined;
+    const lookup = space ? `run ${codeSpan(`${displayCmd({ fromAnyFolder: true })} who --all --json ${option("space", space)}`)}`
+      : "list all participants with who --all --json in the intended space, using the original broker and credential options";
+    throw new CommandFailure("refused", "USAGE_INVALID", "use an agent name or full instance id, not a roster label", {
+      remedy: `${lookup}. Find the intended participant in result.items and use its id as the recipient in the original send`,
+      selfContained: true,
+    });
+  }
+  if (destination.mode === "ask" && values["reply-to"] !== undefined)
+    throw new CommandFailure("refused", "USAGE_INVALID", "role sends do not take --reply-to", {
+      remedy: "To send to the role, remove --reply-to and its value. To reply, replace the role destination with --to or --channel. Keep the other options and include a message body.",
+    });
+  // Validate the address before offering a body retry that would copy it.
+  try {
+    if (destination.mode === "msg") {
+      const problem = concreteChannelProblem(destination.target);
+      if (problem) throw new Error(problem);
+    } else if (destination.mode === "ask") assertValidRole(destination.target);
+    else assertPeerAddress(destination.target);
+  } catch (error) {
+    recordTelemetryError("invalid send destination");
+    throw new CommandFailure("refused", "USAGE_INVALID", (error as Error).message);
+  }
+  if (values["reply-to"] !== undefined && (!values["reply-to"].trim() || /[\u0000-\u001f\u007f]/u.test(values["reply-to"])))
+    throw new CommandFailure("refused", "USAGE_INVALID", "--reply-to takes a message identifier and requires --to or --channel");
+  if (values.mention?.length && destination.mode !== "msg")
+    throw new CommandFailure("refused", "USAGE_INVALID", "native mention hints belong to channel publications; they do not change a direct or role destination", { remedy: "drop --mention, or send to a channel with -c <channel>" });
+  for (const mention of values.mention ?? []) {
+    try {
+      if (/[\u0000-\u001f\u007f]/u.test(mention)) throw new Error();
+      assertPeerAddress(mention.replace(/^@/, ""));
+    } catch { throw new CommandFailure("refused", "USAGE_INVALID", "each --mention names one agent or full instance id"); }
+  }
+  const bodies = Number(args.positionals.length === 1) + Number(values.file !== undefined) + Number(values.stdin === true);
+  const output = values.json ? "--json " : values.plain ? "--plain " : "";
+  const again = (body: string) => sendAgain(destination, values, `${output}${body}`);
   if (args.positionals.length > 1 || bodies !== 1 || values.file === "")
     throw new CommandFailure("refused", "USAGE_INVALID", "choose exactly one body: a quoted message, --file/-f <path>, or --stdin", { remedy: again('"<message>"') });
   if (args.positionals[0] === "-")
     throw new CommandFailure("refused", "USAGE_INVALID", 'a lone "-" is not read as stdin; send stdin with --stdin or --file -', { remedy: again("--stdin") });
   if (args.positionals.length === 1 && !args.positionals[0]?.trim())
     throw new CommandFailure("refused", "USAGE_INVALID", "the message is empty", { remedy: again('"<message>"') });
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   try {
     if (destination.mode === "msg") {
       const problem = concreteChannelProblem(destination.target);
@@ -185,35 +263,62 @@ function osSenderName(): string {
 /** A remedy's rerun of the destination the caller gave, with another body. */
 function sendAgain(destination: Pick<SendInput, "mode" | "target">, body: string): string {
   return `run ${codeSpan(`cotal send ${destination.mode === "msg" ? "-c" : destination.mode === "ask" ? "-r" : "-t"} ${shellWord(destination.target)} ${body}`)}`;
+=======
+  // `--file -` is stdin, as `persona create --from -` reads it.
+  return { ...destination, source: values.file !== undefined ? (values.file === "-" ? "stdin" : "file") : values.stdin ? "stdin" : "argument", ...(args.positionals[0] === undefined ? {} : { text: args.positionals[0] }) };
+}
+
+const option = (name: string, value: string) => `--${name}${value.startsWith("-") ? "=" : " "}${shellWord(value)}`;
+
+function targetOptions(values: ConnectFlags): string[] {
+  return targetFlags.flatMap(({ name }) => values[name] === undefined ? [] : [option(name, values[name])]);
+}
+
+/** A remedy that replaces the body without changing where or as whom the message is sent. */
+function sendAgain(destination: Pick<SendInput, "mode">, values: Values, body: string, knownSpace?: string): string {
+  // Body grammar is also checked before the dispatcher validates --server. Never echo an unchecked URL.
+  if (values.server !== undefined) {
+    const checked = checkServer(values.server, "--server");
+    if (!checked.ok) return checked.remedy ?? checked.message.replace(/^✗ /, "");
+  }
+  const [long, short] = destination.mode === "msg" ? ["channel", "-c"] : destination.mode === "ask" ? ["role", "-r"] : ["to", "-t"];
+  // Replay the selected option as typed: parsing the retry strips its address prefix again.
+  const address = values.to ?? values.channel ?? values.role!;
+  const recipient = address.startsWith("-") ? option(long, address) : `${short} ${shellWord(address)}`;
+  // An explicit broker or credential selects its own connection path; do not add a space to it.
+  const options = targetOptions(values.space === undefined && values.server === undefined && values.creds === undefined
+    ? { ...values, space: knownSpace ?? connectSpace(values) } : values);
+  options.push(...(values.mention ?? []).map((name) => option("mention", name)));
+  if (values["reply-to"] !== undefined) options.push(option("reply-to", values["reply-to"]));
+  if (values.verbose) options.push("--verbose");
+  return `run ${codeSpan(["cotal send", recipient, ...options, body].join(" "))}`;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 /** How a refused message file is reported: with the mesh the send was aimed at, as a refusal after
- *  connecting names it, and a remedy that keeps the destination with a quoted body instead. */
-interface FileRefusal { target(file: string): { space?: string; file: string }; instead: string }
+ *  connecting names it, and a remedy that replaces the file with a quoted body. */
+type FileRefusal = (file: string) => { target: { space?: string; file: string }; instead: string };
 
 function fileRefusal(input: SendInput, values: Values): FileRefusal {
-  return {
-    target: (file) => { const space = connectSpace(values); return { ...(space === undefined ? {} : { space }), file }; },
-    instead: `or ${sendAgain(input, '"<message>"')}`,
+  return (file) => {
+    const space = values.space || connectSpace(values);
+    const output = values.json ? "--json " : values.plain ? "--plain " : "";
+    return { target: { file, ...(space === undefined ? {} : { space }) }, instead: `or ${sendAgain(input, values, `${output}"<message>"`, space)}` };
   };
 }
 
-/** NATS's default max_payload. A file or stdin body is read up to it, plus one byte, before
- *  connecting, so a usual message is checked with no dial. A longer one is read on only once the
- *  connected broker names its own limit, and never past one byte over that. */
+/** NATS's default max_payload bounds the initial read when the broker's limit is unavailable. */
 const PREREAD_BYTES = 1024 * 1024;
 
 /** An explicit body: the whole text, or an open input past the pre-read whose rest waits for the
  *  broker's limit. `size` is a regular file's length, known without reading it. */
 type Body = { text: string } | { fd: number; file?: string; head: Buffer; size: number | null };
 
-async function bodyOf(input: SendInput, values: Values, refusal: FileRefusal): Promise<Body> {
+async function bodyOf(input: SendInput, values: Values, refusal: FileRefusal, limit = PREREAD_BYTES): Promise<Body> {
   if (input.source === "argument") return { text: input.text! };
-  if (input.source === "stdin" && process.stdin.isTTY)
-    throw new CommandFailure("refused", "USAGE_INVALID", "pipe the message to --stdin, or use a quoted body or --file");
   const file = input.source === "file" ? values.file! : undefined;
   let fd: number | undefined;
-  const head = Buffer.allocUnsafe(PREREAD_BYTES + 1);
+  const head = Buffer.allocUnsafe(limit + 1);
   let held: number;
   let size: number | null;
   try {
@@ -225,7 +330,7 @@ async function bodyOf(input: SendInput, values: Values, refusal: FileRefusal): P
     if (file !== undefined && fd !== undefined) closeSync(fd);
     throw readFailure(error, file, refusal);
   }
-  if (held > PREREAD_BYTES) return { fd, file, head, size };
+  if (held > limit) return { fd, file, head, size };
   if (file !== undefined) closeSync(fd);
   return { text: decoded(head.subarray(0, held), file, refusal) };
 }
@@ -250,6 +355,28 @@ async function bodyRest(body: Body, limit: number, refusal: FileRefusal): Promis
   }
 }
 
+function tooLarge(limit: number, bytes: number | null, target: { space: string; mode: SendInput["mode"]; destination: string }): CommandFailure {
+  return new CommandFailure("refused", "UNSUPPORTED", bytes === null
+    ? `the message is longer than this broker's ${limit}-byte message limit; nothing was sent`
+    : `the message is ${bytes} bytes, and with its envelope it exceeds this broker's ${limit}-byte message limit; nothing was sent`, { target, remedy: "shorten the message, or split it across several sends" });
+}
+
+/** Read the limit without holding a sender connection or roster snapshot while the input is open. */
+async function bodyBudget(values: Values, senderActor: string): Promise<{ space: string; limit: number } | undefined> {
+  try {
+    const conn = await connectOrThrow(values, "operator", { operatorActor: senderActor, readOnly: true });
+    const nc = await dialerFor(conn.server)({
+      servers: conn.server, ...standaloneConnectOpts({ ...endpointAuth(conn), tls: conn.tls }), timeout: DIAL_TIMEOUT_MS, reconnect: false,
+    });
+    try {
+      const limit = nc.info?.max_payload;
+      if (limit !== undefined && limit > 0) return { space: conn.space, limit };
+    } finally { await nc.close(); }
+  } catch {
+    // The broker may come up while the input is open. The send itself checks admission after the read.
+  }
+}
+
 const readInto = promisify(read);
 
 /** Read `fd` into `bytes` from `at` until it is full or the input ends; returns how many it holds.
@@ -271,25 +398,31 @@ async function fill(fd: number, bytes: Buffer, at: number): Promise<number> {
   return at;
 }
 
-function readFailure(error: unknown, file: string | undefined, { target, instead }: FileRefusal): Error {
+function readFailure(error: unknown, file: string | undefined, refusal: FileRefusal): Error {
   const code = (error as NodeJS.ErrnoException).code;
   if (file === undefined) return new CommandFailure("refused", "USAGE_INVALID", "the message on stdin could not be read");
+  const { target, instead } = refusal(file);
   if (code === "ENOENT")
-    return new CommandFailure("refused", "TARGET_NOT_FOUND", `the message file ${JSON.stringify(file)} does not exist`, { target: target(file), remedy: `check the path, ${instead}` });
+    return new CommandFailure("refused", "TARGET_NOT_FOUND", `the message file ${JSON.stringify(file)} does not exist`, { target, remedy: `check the path, ${instead}` });
   if (code === "EACCES" || code === "EPERM")
-    return new CommandFailure("refused", "PERMISSION_DENIED", `the message file ${JSON.stringify(file)} could not be read`, { target: target(file), remedy: `make it readable by this user, ${instead}` });
-  if (code === "EISDIR") return new UnusableFile(`the message file ${JSON.stringify(file)} is a directory; --file reads one file`, target(file), `give --file one file in it, ${instead}`);
-  return new UnusableFile(`the message file ${JSON.stringify(file)} could not be read (${code ?? "no error code"})`, target(file), `check the file, ${instead}`);
+    return new CommandFailure("refused", "PERMISSION_DENIED", `the message file ${JSON.stringify(file)} could not be read`, { target, remedy: `make it readable by this user, ${instead}` });
+  if (code === "EISDIR") return new UnusableFile(`the message file ${JSON.stringify(file)} is a directory; --file reads one file`, target, `give --file one file in it, ${instead}`);
+  return new UnusableFile(`the message file ${JSON.stringify(file)} could not be read (${code ?? "no error code"})`, target, `check the file, ${instead}`);
 }
 
-function decoded(bytes: Buffer, file: string | undefined, { target, instead }: FileRefusal): string {
+function decoded(bytes: Buffer, file: string | undefined, refusal: FileRefusal): string {
   let text: string;
   try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch {
-    if (file !== undefined) throw new UnusableFile(`the message file ${JSON.stringify(file)} is not valid UTF-8`, target(file), `save it as UTF-8 text, ${instead}`);
-    throw new CommandFailure("refused", "USAGE_INVALID", "the message input is not valid UTF-8");
+    if (file === undefined) throw new CommandFailure("refused", "USAGE_INVALID", "the message input is not valid UTF-8");
+    const { target, instead } = refusal(file);
+    throw new UnusableFile(`the message file ${JSON.stringify(file)} is not valid UTF-8`, target, `save it as UTF-8 text, ${instead}`);
   }
-  if (!text.trim()) throw new CommandFailure("refused", "USAGE_INVALID", "the explicit message input is empty");
+  if (!text.trim()) {
+    if (file === undefined) throw new CommandFailure("refused", "USAGE_INVALID", "the explicit message input is empty");
+    const { target, instead } = refusal(file);
+    throw new UnusableFile(`the message file ${JSON.stringify(file)} is empty or contains only whitespace`, target, `write a nonempty message in the file, ${instead}`);
+  }
   return text;
 }
 
@@ -298,7 +431,7 @@ function decoded(bytes: Buffer, file: string | undefined, { target, instead }: F
 function sharedNameRemedy(use: "to" | "mention", identities: readonly string[]): string {
   return use === "to"
     ? `send to one full identity instead: ${identities.join(", ")}`
-    : `a mention carries the name, so it cannot single one of them out; send to one with --to <full identity> instead: ${identities.join(", ")}`;
+    : `to post on the original channel without this hint, remove this --mention and its value. For a direct message instead, keep the body and target options, remove all --mention options, and replace the channel option and its value with --to followed by the intended full identity: ${identities.join(", ")}`;
 }
 
 /** A full identity with what tells it apart from another of the same name: its display name, whose
@@ -310,9 +443,10 @@ function identityLabel(candidate: PeerCandidate, p: Presence | undefined): strin
   return `${candidate.id} (${name}, ${kind}${p.runtime ? `, started ${new Date(p.runtime.startedAt).toLocaleTimeString()}` : ""})`;
 }
 
-async function directPeer(ep: Awaited<ReturnType<typeof openTransient>>["ep"], space: string, name: string, use: "to" | "mention"): Promise<Presence> {
-  // Presence arrives asynchronously. Never turn a partial name into a fuzzy target.
-  for (let attempt = 0; attempt < 20; attempt++) {
+async function directPeer({ ep, space, readOnce }: Awaited<ReturnType<typeof openTransient>>, name: string, use: "to" | "mention", values: Values): Promise<Presence> {
+  // Only a live watch can gain a participant after the initial lookup.
+  for (let attempt = 0; attempt < (readOnce ? 1 : 20); attempt++) {
+    if (attempt > 0) await delay(100);
     try {
       const peer = resolvePeer(ep.getRoster(), name);
       if (peer) return peer;
@@ -321,9 +455,17 @@ async function directPeer(ep: Awaited<ReturnType<typeof openTransient>>["ep"], s
       const roster = ep.getRoster();
       throw new CommandFailure("refused", "TARGET_AMBIGUOUS", "several participants have this name", { target: { space, name, candidates: error.candidates }, remedy: sharedNameRemedy(use, error.candidates.map((candidate) => identityLabel(candidate, roster.find((p) => p.card.id === candidate.id)))) });
     }
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new CommandFailure("refused", "TARGET_NOT_FOUND", "no matching participant was found in the authorized presence view", { target: { space, name }, remedy: `list the participants with \`cotal who --all --space ${space}\`, then use one name or full identity` });
+  const output = presentationOf(values);
+  // Preserve the POSIX path walk: collapsing `..` across a symlink can select a different file.
+  const file = values.creds;
+  const creds = file === undefined ? undefined : process.platform === "win32" ? resolve(file) : isAbsolute(file) ? file : `${process.cwd()}/${file}`;
+  const roster = [displayCmd({ fromAnyFolder: true }), "who --all", ...targetOptions({ ...values, space, creds }), ...(output === "rich" ? [] : [`--${output}`])].join(" ");
+  if (!readOnce) {
+    const { state } = ep.presenceView();
+    if (state !== "current") throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `the live participant list is ${state}, so the recipient could not be confirmed; nothing was sent`, { target: { space, name }, remedy: `check the participant list with ${codeSpan(roster)}, then retry when it is current` });
+  }
+  throw new CommandFailure("refused", "TARGET_NOT_FOUND", "no matching participant was found in the authorized presence view", { target: { space, name }, remedy: `list the participants with ${codeSpan(roster)}, then use one name or full identity` });
 }
 
 /** How long a role send waits for the presence snapshot before it says nothing about holders. */
@@ -335,11 +477,13 @@ const ROSTER_MS = 2_000;
 async function unheldRole(ep: Awaited<ReturnType<typeof openTransient>>["ep"], role: string, target: { space: string }): Promise<OutputWarning | undefined> {
   await ep.waitForPresenceSnapshot(ROSTER_MS);
   if (ep.presenceView().state !== "current") return undefined;
-  const held = [...new Set(ep.getRoster().flatMap((p) => p.status !== "offline" && p.card.role ? [p.card.role] : []))].sort();
+  const roster = ep.getRoster();
+  const held = [...new Set(roster.flatMap((p) => p.status !== "offline" && p.status !== "asleep" && p.card.role ? [p.card.role] : []))].sort();
   if (held.includes(role)) return undefined;
   const nearest = closestRole(role, held);
   const hint = nearest !== undefined ? `Did you mean ${nearest}? It is the closest role a present participant holds.`
-    : held.length ? `Present participants hold ${held.join(", ")}.` : "No participant is present.";
+    : held.length ? `Present participants hold ${held.join(", ")}.`
+    : roster.some((p) => p.status === "asleep") ? "No running participant holds a role." : "No participant is present.";
   return { code: "ROLE_NOT_HELD", target: { ...target, heldRoles: held, nearest: nearest ?? null }, message: `No present participant holds role ${role}; the message waits on that role's queue until one takes it. ${hint}` };
 }
 
@@ -364,45 +508,73 @@ function editDistance(a: string, b: string): number {
   return row[b.length]!;
 }
 
-/** nats.js refuses a frame over the broker's `max_payload` before writing any of it. */
-function payloadRefused(error: unknown): boolean {
-  for (let e: unknown = error; e instanceof Error; e = e.cause) if (e.name === "InvalidArgumentError" && e.message.includes("max_payload")) return true;
-  return false;
-}
-
 /** JetStream answers 10023, insufficient resources, to a write while its file store holds more than
  *  its cap, and stores nothing. The refusal names the store and cap this machine records for the
  *  space's broker. */
-function storeFullRefusal(error: unknown, root: string | undefined, space: string, target: unknown): CommandFailure | undefined {
+function storeFullRefusal(error: unknown, connection: Connection, target: unknown): CommandFailure | undefined {
   if (!storeRefusedWrite(error)) return undefined;
-  let store: ReturnType<typeof recordedStore> | undefined;
-  try { store = root ? recordedStore(root, space) : undefined; } catch { store = undefined; }
-  return new CommandFailure("refused", "DEPENDENCY_UNAVAILABLE", `the broker's JetStream store${store ? ` ${store.path}` : ""} is full${store?.cap !== undefined ? ` at its --max-file-store cap of ${store.cap} bytes` : ""}, so it refused the message; nothing was stored`, {
+  const { root, space, server } = connection;
+  let store: ReturnType<typeof recordedStoreAtBroker>;
+  try { store = root ? recordedStoreAtBroker(root, space, server) : undefined; } catch { store = undefined; }
+  const failure = new CommandFailure("refused", "DEPENDENCY_UNAVAILABLE", `the broker's JetStream store${store ? ` ${store.path}` : ""} is full${store?.cap !== undefined ? ` at its --max-file-store cap of ${store.cap} bytes` : ""}, so it refused the message; nothing was stored`, {
     target, native: { code: "10023" },
-    remedy: `make room with \`cotal history clear --yes\`, which purges this space's channel history (--dms also purges its direct messages), then send again${store?.cap !== undefined ? "; to raise the cap afterwards, run `cotal down` and `cotal up --max-file-store <bytes>`" : ""}`,
+    remedy: "increase JetStream storage capacity on the selected broker, or ask its operator to do so, then retry the original send",
   });
+  return store ? localDiagnostic(failure) : failure;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** The broker refused a channel publication, so it was not stored. The remedy names what this
  *  identity may post to: its grant when this machine holds it, read as `cotal whoami` reads it, the
  *  post grant in the claims of a `--creds` agent file (`credsFile`), and otherwise the space's
  *  registered channels. */
 async function channelDenied(channel: string, target: { space: string }, connection: Connection, registered: readonly string[], credsFile?: string, credsPath?: string): Promise<CommandFailure> {
+=======
+/** An explicit file is never replaced automatically. The default identity only helps if it can
+ *  reach this same space on this broker. */
+function useOperator(space: string): string {
+  return `if this machine has operator access to the same broker, rerun ${codeSpan("cotal send")} without --creds and with ${codeSpan(`--space ${shellWord(space)}`)}`;
+}
+
+const publishRefusal = "the broker refused the message, so it was not stored";
+
+/** Explain the channel grant without inferring the cause of a refusal from the registry. */
+async function channelDenied(channel: string, target: { space: string }, connection: Connection, registered: readonly string[], credsFile?: string): Promise<CommandFailure> {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   let post: string[] | undefined;
-  if (connection.mode === "user" && connection.root) {
+  let profile: "agent" | "observer" | "admin" | undefined;
+  if (credsFile !== undefined) {
+    const claims = credsClaims(credsFile);
+    if (claims.name === "agent" || claims.name === "observer" || claims.name === "admin") {
+      profile = claims.name;
+      post = agentGrants(claims.nats ?? {}, target.space).post;
+    }
+  } else if (connection.mode === "user" && connection.root) {
     try {
       const status = await resolveAuthProvider().userStatus({ store: workspaceSecretStore(connection.root), dir: userAuthStateDir(connection.root, connection.space), space: connection.space, actor: CLI_USER_ACTOR });
       post = status.grant === "not-granted" ? [] : status.grant?.allowPublish;
     } catch { /* the grant stays unknown */ }
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   } else if (credsFile !== undefined) {
     const trusted = await trustedSendCreds(credsFile, target.space, credsPath);
     if (trusted?.profile === "agent") post = agentGrants(credsClaims(trusted.creds).nats ?? {}, target.space).post;
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
   const list = (channels: readonly string[]) => channels.map((name) => `#${name}`).join(", ");
-  const remedy = post === undefined
+  let remedy = post === undefined
     ? `this machine cannot read this identity's post grant${registered.length ? `; the channels registered in ${target.space} are ${list(registered)}` : ""}`
     : post.length ? `post to a channel this identity may post to: ${list(post)}` : `this identity may post to no channel in ${target.space}`;
-  return new CommandFailure("refused", "PERMISSION_DENIED", `#${channel} does not exist in ${target.space} or this identity may not post to it; the broker refused the message, so it was not stored`, { target: { ...target, post: post ?? null }, remedy });
+  if (credsFile !== undefined) {
+    if (profile !== undefined) remedy += `. Credential profile: ${profile}`;
+    remedy += `. ${useOperator(target.space)}, or use a credential that may post to #${channel}`;
+    if (post !== undefined && !post.some((pattern) => subjectMatches(pattern, channel))) {
+      const publish = `--allow-publish${channel.startsWith("-") ? "=" : " "}${shellWord(channel)}`;
+      const mint = codeSpan(`cotal auth mint <label> --space ${shellWord(target.space)} ${publish} --no-persona --out <file>`);
+      remedy += `: on the machine that signs this space's credentials, run ${mint} and pass the new file with --creds`;
+    }
+  }
+  return new CommandFailure("refused", "PERMISSION_DENIED", `#${channel} does not exist in ${target.space} or this identity may not post to it; ${publishRefusal}`, { target: { ...target, post: post ?? null }, remedy });
 }
 
 /** The warning for a post to a channel with no registry entry. Whether the channel already holds
@@ -445,14 +617,29 @@ export async function send(args: ParsedArgs): Promise<void> {
   const values = args.values as Values;
   const presentation = presentationOf(values);
   const refusal = fileRefusal(input, values);
-  const body = await bodyOf(input, values, refusal);
+  if (input.source === "stdin" && process.stdin.isTTY)
+    throw new CommandFailure("refused", "USAGE_INVALID", "pipe the message to --stdin, or use a quoted body or --file");
   const warnings: OutputWarning[] = [];
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const senderSpace = values.space ?? (values.creds && values.server === undefined ? credsSpace(process.cwd())?.space : undefined) ?? connectSpace(values);
   let senderCreds: { creds: string; profile: string | null } | undefined;
   try { if (values.creds && senderSpace) senderCreds = await trustedSendCreds(readFileSync(resolve(values.creds), "utf8"), senderSpace, resolve(values.creds)); } catch { /* fall back to the OS sender */ }
   const senderNameValue = senderName(senderCreds);
   const senderActor = `cli_${createHash("sha256").update(senderNameValue).digest("hex")}`;
   const opened = await openTransient(values, senderNameValue, { throwOnRefusal: true, senderActor, report: (level) => {
+=======
+  // The account signer binds this OS-derived label to a stable operator actor, not a peer seat.
+  // A fresh transport key still authenticates each send. Explicit credentials and user auth keep theirs.
+  const senderActor = `cli_${createHash("sha256").update(senderName()).digest("hex")}`;
+  const budget = input.source === "argument" ? undefined : await bodyBudget(values, senderActor);
+  const body = await bodyOf(input, values, refusal, budget?.limit);
+  if (budget && !("text" in body)) {
+    if (body.file !== undefined) closeSync(body.fd);
+    throw tooLarge(budget.limit, body.size, { space: budget.space, mode: input.mode, destination: input.target });
+  }
+  const reserved = input.mode === "msg" && input.target.split(".", 1)[0] === PLUGIN_CHANNEL_ROOT;
+  const opened = await openTransient(values, senderName(), { throwOnRefusal: true, senderActor, presenceOnly: input.mode !== "msg", readChannelRoutingProjection: reserved, report: (level) => {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     warnings.push({ code: level === "error" ? "SENDER_CONNECTION_WARNING" : "SENDER_WARNING", target: { destination: input.target }, message: "The transient sender reported a connection or delivery warning; its receipt confirms only the stated storage outcome." });
   } });
   const { ep, space, connection } = opened;
@@ -465,21 +652,51 @@ export async function send(args: ParsedArgs): Promise<void> {
     channelPolicy: { registered: boolean; replay: boolean; window: string | null; delivery: string } | null;
   } | undefined;
   let failure: unknown;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const tooLarge = (bytes: number | null) => new CommandFailure("refused", "UNSUPPORTED", bytes === null
     ? `the message is longer than this broker's ${ep.maxPayload}-byte message limit; nothing was sent`
     : `the message is ${bytes} bytes, and with its envelope it exceeds this broker's ${ep.maxPayload}-byte message limit; nothing was sent`, { target, remedy: "shorten the message, or split it across several sends" });
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   try {
+    // Only reserved names depend on the connection's routing decision.
+    const mode = reserved ? ep.channelRoutingMode() : "legacy";
+    if (mode === undefined)
+      throw new CommandFailure("refused", "PERMISSION_DENIED", "the channel route is unknown", { target });
+    let storedOn: string;
+    try {
+      storedOn = input.mode === "msg" ? channelRoute(space, "*", "*", input.target, mode).stream
+        : input.mode === "dm" ? dmStream(space) : taskStream(space);
+    } catch (error) {
+      throw new CommandFailure("refused", "USAGE_INVALID", (error as Error).message, { target });
+    }
+    // If the stream read fails, only the publish can establish storage.
+    if (spaceStreamsExpected(space, connection.mode)) {
+      const state = await streamStateAt(connection, storedOn);
+      if (state === "missing") throw streamsAbsent(connection);
+      if (state === "no-publish-ack") throw new CommandFailure("refused", "UNSUPPORTED", "the destination stream has publish acknowledgements disabled; no message was sent", {
+        target, remedy: "ask the broker operator to enable publish acknowledgements on the destination stream (`no_ack: false`), then retry the original send",
+      });
+    } else if (!connection.creds && !connection.bearer) await ep.ensureOpenSpaceStreams();
     const rest = await bodyRest(body, ep.maxPayload, refusal);
-    if ("over" in rest) throw tooLarge(rest.over);
+    if ("over" in rest) throw tooLarge(ep.maxPayload, rest.over, target);
     const { text } = rest;
     const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > ep.maxPayload) throw tooLarge(bytes);
+    if (bytes > ep.maxPayload) throw tooLarge(ep.maxPayload, bytes, target);
     let policy: NonNullable<typeof receipt>["channelPolicy"] = null;
     let registered: string[] = [];
-    if (input.mode === "msg") {
+    if (input.mode === "msg" && mode === "legacy") {
       try {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         const registry = await readChannelRegistry({ servers: connection.server, space, ...(connection.bearer ? { bearer: connection.bearer, sentinelCreds: connection.sentinelCreds } : { creds: connection.creds }), directGet: batchedRead(connection, channelBucket(space)) });
         registered = Object.keys(registry.channels ?? {});
+=======
+        // One Direct Get where the credential may, as the transient endpoint reads: the default scan's
+        // consumer outlives the send by five minutes (#4091). A user bearer, or a credential with no
+        // Direct Get row, keeps the scan.
+        const registry = await readChannelRegistry({ servers: connection.server, space, tls: connection.tls, ...(connection.bearer ? { bearer: connection.bearer, sentinelCreds: connection.sentinelCreds } : { creds: connection.creds }), directGet: batchedRead(connection, channelBucket(space)) });
+        registered = Object.keys((await chatRegistryForDisplay(connection, registry)).channels ?? {});
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
         const config = Object.hasOwn(registry.channels ?? {}, input.target) ? registry.channels![input.target] : undefined;
         policy = { registered: config !== undefined, replay: effectiveReplay(config, registry.defaults), window: config?.replayWindow ?? registry.defaults?.replayWindow ?? null, delivery: effectiveDeliveryClass(config, registry.defaults) };
         if (!policy.registered) warnings.push(await unregisteredChannel(values, input.target, target, registered));
@@ -489,29 +706,39 @@ export async function send(args: ParsedArgs): Promise<void> {
     }
     const mentions = input.mode === "msg" ? [...mentionsIn(text)] : [];
     for (const name of values.mention ?? []) {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       const peer = await directPeer(ep, space, name.replace(/^@/, ""), "mention");
+=======
+      // A mention travels as the peer's name (SPEC §5), the value a receiver compares with its own.
+      // An instance id is accepted only when its name resolves back to that same peer.
+      const peer = await directPeer(opened, name.replace(/^@/, ""), "mention", values);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       let named: Presence | undefined;
       try { named = resolvePeer(ep.getRoster(), peer.card.name); } catch { named = undefined; }
       if (named?.card.id !== peer.card.id)
-        throw new CommandFailure("refused", "TARGET_AMBIGUOUS", "a mention carries the agent's name, and this name does not name only that participant", { target: { space, name: peer.card.name }, remedy: `send to that participant with \`cotal send -t ${peer.card.id}\` instead` });
+        throw new CommandFailure("refused", "TARGET_AMBIGUOUS", "a mention carries the agent's name, and this name does not name only that participant", { target: { space, name: peer.card.name }, remedy: sharedNameRemedy("mention", [peer.card.id]) });
       mentions.push(peer.card.name);
     }
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     const peer = input.mode === "dm" ? await directPeer(ep, space, input.target, "to") : undefined;
     if (peer && !readsDirectMessages(peer)) throw new CommandFailure("refused", "UNSUPPORTED", dmEndpointRefusal(peer.card.name), { target: { space, agent: peer.card.name } });
+=======
+    const peer = input.mode === "dm" ? await directPeer(opened, input.target, "to", values) : undefined;
+    if (reserved && ep.channelRoutingMode() !== mode)
+      throw new CommandFailure("refused", "TARGET_UNAVAILABLE", "the channel route changed before publication; no message was sent", { target });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     let messageId: string;
     let sequence: number | null = null;
     try {
       if (peer) {
         const { msg, ack } = await ep.unicastAttributed(peer.card.id, text, { replyTo: values["reply-to"] });
         messageId = msg.id; sequence = ack.seq;
-        if (peer.status === "offline") warnings.push({ code: "RECIPIENT_OFFLINE", target, message: offlineRecipientNotice(peer.card.name) });
       } else if (input.mode === "ask") {
         const { msg, ack } = await ep.anycastAttributed(input.target, text);
         messageId = msg.id; sequence = ack.seq;
-        const unheld = await unheldRole(ep, input.target, target);
-        if (unheld) warnings.push(unheld);
-      } else messageId = (await ep.multicast(text, { channel: input.target, mentions })).id;
+      } else messageId = (await ep.multicast(text, { channel: input.target, mentions, replyTo: values["reply-to"] })).id;
     } catch (error) {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       if (payloadRefused(error)) throw tooLarge(bytes);
       if (input.mode === "msg" && isPublishPermissionDenied(error)) throw await channelDenied(input.target, target, connection, registered, values.creds !== undefined ? connection.creds : undefined, values.creds !== undefined ? resolve(values.creds) : undefined);
       const full = storeFullRefusal(error, connection.root, space, target);
@@ -521,8 +748,40 @@ export async function send(args: ParsedArgs): Promise<void> {
       if (store?.state === "write-failed") {
         const repair = storeWriteRepair(store, connection.root, space);
         throw new CommandFailure("unknown", "OPERATION_UNKNOWN", `No storage acknowledgement was established, and the broker logged a store write failure at ${store.at}: ${store.cause}${store.path ? ` (${store.path})` : ""}. The message was probably not stored; it was not retried.`, { target, remedy: `${repair[0]!.toUpperCase()}${repair.slice(1)}, then restart the broker with \`cotal down\` and \`cotal up\` before sending again.${store.jetStreamDisabled ? " The broker disabled JetStream, so if \`cotal down\` refuses because the manager's stop cannot be recorded, it names the manager process to end on this host first." : ""}` });
+=======
+      if (payloadRefused(error)) throw tooLarge(ep.maxPayload, bytes, target);
+      if (isPublishPermissionDenied(error)) {
+        if (mode === "isolated")
+          throw new CommandFailure("refused", "PERMISSION_DENIED", `#${input.target}: ${publishRefusal}`, {
+            target: { ...target, post: null }, remedy: `use a credential authorized to post to #${input.target} in ${space}`,
+          });
+        if (input.mode === "msg") throw await channelDenied(input.target, target, connection, registered, values.creds !== undefined ? connection.creds : undefined);
+        const destination = input.mode === "ask" ? `role ${input.target}` : input.target;
+        const useAuthorized = `use a credential that may send to ${destination} in ${space}`;
+        throw new CommandFailure("refused", "PERMISSION_DENIED", `${destination}: ${publishRefusal}`, {
+          target, remedy: values.creds === undefined ? useAuthorized : `${useOperator(space)}, or ${useAuthorized}`,
+        });
+      }
+      const full = storeFullRefusal(error, connection, target);
+      if (full) throw full;
+      // Later stream absence cannot rule out storage before an acknowledgement was lost.
+      // A broker sends nothing back for a stream it cannot write, so its own log here may name why.
+      const store = connection.root ? brokerStoreWrite(connection.root, space) : undefined;
+      if (store?.state === "write-failed") {
+        const repair = storeWriteRepair(store, connection.root, space);
+        const restart = storeWriteRestart(connection.root, space, connection.server);
+        throw new CommandFailure("unknown", "OPERATION_UNKNOWN", `No storage acknowledgement was established, and the broker logged a store write failure at ${store.at}: ${store.cause}${store.path ? ` (${store.path})` : ""}. The message was probably not stored; it was not retried.`, { target, remedy: `${repair[0]!.toUpperCase()}${repair.slice(1)}, then restart the broker with \`cotal down\` and \`${restart}\` before sending again.${store.jetStreamDisabled ? " The broker disabled JetStream, so if `cotal down` refuses because the manager's stop cannot be recorded, it names the manager process to end on this host first." : ""}` });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       }
       throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "No storage acknowledgement was established. The message may have been stored; it was not retried.", { target, remedy: "Inspect the destination before sending again. The native publisher did not return a message identifier." });
+    }
+    if (peer) {
+      const asleep = sleepingDmNotice(peer.status);
+      if (asleep) warnings.push({ code: "RECIPIENT_ASLEEP", target, message: asleep });
+      if (peer.status === "offline") warnings.push({ code: "RECIPIENT_OFFLINE", target, message: offlineRecipientNotice(peer.card.name) });
+    } else if (input.mode === "ask") {
+      const unheld = await unheldRole(ep, input.target, target);
+      if (unheld) warnings.push(unheld);
     }
     receipt = { kind: "send", messageId, sequence, destination: peer?.card.id ?? input.target, sender: { principal: ep.card.id, kind: ep.card.kind }, stored: true, delivery: null, acceptance: null, completion: null, replyListener: false, replyTo: values["reply-to"] ?? null, bodySource: input.source, mentions: [...new Set(mentions)], channelPolicy: policy };
   } catch (error) { failure = error; }
@@ -534,14 +793,20 @@ export async function send(args: ParsedArgs): Promise<void> {
       ["Space", space], ["To", input.mode === "msg" ? `#${input.target}` : input.mode === "ask" ? `role ${input.target}` : input.target],
       ["Message", result.messageId], ...(result.sequence === null ? [] : [["Stored sequence", String(result.sequence)]] as [string, string][]),
       ["Delivery", "not confirmed"], ...(values.verbose ? [["Sending principal", result.sender.principal], ["Sender kind", result.sender.kind]] as [string, string][] : []),
-    ] }, { kind: "lines", lines: [{ text: "No active reply listener. Storage is not delivery, acceptance or completion.", tone: "hint" }] }] },
+    ] }, { kind: "lines", lines: [
+      { text: "No active reply listener. Storage is not delivery, acceptance or completion.", tone: "hint" },
+    ] }] },
   ] }));
 }
 export function sendComplete(argv: string[]): CompletionResult {
   const flag = completingFlagValue(argv, sendFlags);
   if (flag?.name === "file") return { items: [], directive: "default" };
-  if (flag?.name === "channel") return { items: declaredFrom(argv, listDeclaredChannels).map((value) => ({ value })), directive: "nofiles" };
-  if (flag?.name === "role") return { items: declaredFrom(argv, listDeclaredRoles).map((value) => ({ value })), directive: "nofiles" };
+  const attached = !flag && !argv.slice(0, -1).includes("--") ? /^--(channel|role)=/.exec(argv.at(-1) ?? "") : null;
+  const name = flag?.name ?? attached?.[1];
+  if (name === "channel" || name === "role") {
+    const values = declaredFrom(argv, name === "channel" ? listDeclaredChannels : listDeclaredRoles);
+    return { items: values.map(value => ({ value: `${attached?.[0] ?? ""}${value}` })), directive: "nofiles" };
+  }
   return { items: [], directive: "nofiles" };
 }
 

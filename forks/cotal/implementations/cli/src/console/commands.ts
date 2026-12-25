@@ -4,7 +4,12 @@
 // they are gated on `canWrite` (open mode, or a privileged --creds). Control commands go through
 // `ctx.control` (one per-action call on the CLI's control path, console/control.ts), gated on
 // `canControl`; the observer endpoint never carries control.
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { mentionsIn, readsDirectMessages, resolvePeer, AmbiguousPeerError, peerLabel, type CotalEndpoint, type Presence } from "@cotal-ai/core";
+=======
+import { mentionsIn, resolvePeer, sleepingDmNotice, AmbiguousPeerError, type CotalEndpoint, type Presence } from "@cotal-ai/core";
+import { consoleLabel } from "./label.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import type { MeshSnapshot } from "@cotal-ai/workspace/view";
 import { offlineRecipientNotice } from "@cotal-ai/workspace";
 import type { ManagerReply, ControlOp, ManagedRow, PsReply } from "@cotal-ai/workspace/control";
@@ -13,7 +18,7 @@ import { dmEndpointRefusal } from "../lib/dm-refusal.js";
 export interface CommandCtx {
   ep: CotalEndpoint;
   snapshot: MeshSnapshot;
-  activeChannel: string;
+  activeChannel: string | null;
   setMode: (m: "normal" | "dm" | "topo") => void;
   setActiveChannel: (c: string) => void;
   toggleRail: () => void;
@@ -64,9 +69,10 @@ export const meshWord = (a: Pick<ManagedRow, "mesh">): string => a.mesh === "wor
  *  presence ({@link meshWord}), and they disagree in the common failure (running for days, offline
  *  on the mesh). */
 export function formatManagedRow(a: ManagedRow): string {
-  return `${peerLabel(a)} · ${a.agent} · ${a.mode} · ${a.status} · mesh ${meshWord(a)} · up ${Math.round(a.uptimeMs / 60000)}m`;
+  return `${consoleLabel(a)} · ${a.agent} · ${a.mode} · ${a.status} · mesh ${meshWord(a)} · up ${Math.round(a.uptimeMs / 60000)}m`;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** Resolve an agent/endpoint name (with or without a leading @) to its presence. Fail-loud:
  *  an exact id or a unique name resolves; a same-name collision throws `AmbiguousPeerError`
  *  (the caller renders {@link ambiguityNote}). */
@@ -75,13 +81,23 @@ function idOf(snap: MeshSnapshot, name: string): string | undefined {
 }
 
 /** {@link idOf}, keeping the roster row so a caller can read its status. */
+=======
+/** Resolve a name or instance id, keeping the roster row for the send receipt. */
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 function peerOf(snap: MeshSnapshot, name: string): Presence | undefined {
   return resolvePeer([...snap.agents, ...snap.endpoints], name.replace(/^@/, ""));
 }
 
 /** One-line note for the transient status bar when a name matched several peers. */
 function ambiguityNote(e: AmbiguousPeerError): string {
-  return `"${e.target}" is ambiguous - dm by id: ${e.candidates.map((c) => `${c.name} ${c.id}`).join(", ")}`;
+  return `"${e.target}" is ambiguous - dm by id: ${e.candidates.map((c) => (c.name.trim() ? `${c.name} ${c.id}` : c.id)).join(", ")}`;
+}
+
+/** A name the console's ps list and spawn notice show. A missing or whitespace-only name is the id, then `fallback`. */
+export function consoleShownName(name: string | undefined, id?: string, fallback = ""): string {
+  if (typeof name === "string" && name.trim()) return name;
+  if (typeof id === "string" && id.trim()) return id;
+  return fallback;
 }
 
 export const COMMANDS: ConsoleCommand[] = [
@@ -91,12 +107,12 @@ export const COMMANDS: ConsoleCommand[] = [
     usage: "msg [#channel] <text>",
     write: true,
     run: async (ctx, rest) => {
-      let channel = ctx.activeChannel === "all" ? "general" : ctx.activeChannel;
+      let channel = ctx.activeChannel ?? "general";
       let text = rest;
-      const m = rest.match(/^#(\S+)\s+([\s\S]+)/);
+      const m = rest.match(/^#(\S+)(?:\s+([\s\S]*))?$/);
       if (m) {
         channel = m[1];
-        text = m[2];
+        text = m[2] ?? "";
       }
       if (!text.trim()) return ctx.notify("usage: msg [#channel] <text>");
       if (!(await ctx.ensureParticipant())) return;
@@ -124,7 +140,8 @@ export const COMMANDS: ConsoleCommand[] = [
       if (!(await ctx.ensureParticipant())) return;
       await ctx.ep.unicast(peer.card.id, m[2]);
       const name = m[1].replace(/^@/, "");
-      ctx.notify(peer.status === "offline" ? `→ ${name}  ${offlineRecipientNotice(peer.card.name)}` : `→ ${name}`);
+      const notice = sleepingDmNotice(peer.status) ?? (peer.status === "offline" ? offlineRecipientNotice(peer.card.name) : undefined);
+      ctx.notify(notice ? `→ ${name}  ${notice}` : `→ ${name}`);
     },
   },
   {
@@ -134,20 +151,25 @@ export const COMMANDS: ConsoleCommand[] = [
     write: true,
     run: async (ctx, rest) => {
       const name = rest.replace(/^@/, "").trim().split(/\s+/)[0] ?? "";
-      let id: string | undefined;
+      let peer: Presence | undefined;
       try {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         const peer = peerOf(ctx.snapshot, name);
         id = peer?.card.id;
         if (peer && !readsDirectMessages(peer)) return ctx.notify(dmEndpointRefusal(peer.card.name));
+=======
+        peer = peerOf(ctx.snapshot, name);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       } catch (e) {
         if (e instanceof AmbiguousPeerError) return ctx.notify(ambiguityNote(e));
         throw e;
       }
-      if (!id) return ctx.notify(`no agent "${name}"`);
+      if (!peer) return ctx.notify(`no agent "${name}"`);
       if (!(await ctx.ensureParticipant())) return;
-      await ctx.ep.unicast(id, "👋 ping");
+      await ctx.ep.unicast(peer.card.id, "👋 ping");
       ctx.setMode("dm");
-      ctx.notify(`called ${name}`);
+      const notice = sleepingDmNotice(peer.status);
+      ctx.notify(notice ? `called ${name}  ${notice}` : `called ${name}`);
     },
   },
   {
@@ -177,7 +199,7 @@ export const COMMANDS: ConsoleCommand[] = [
         ...(r.silent.length ? [`${r.silent.length} manager instance(s) gave no answer: ${r.silent.join(", ")}`] : []),
       ];
       const partial = issues.length ? ` (${issues.join("; ")})` : "";
-      ctx.notify((r.rows.length ? "agents: " + r.rows.map((a) => a.name).join(", ") : "no managed agents") + partial);
+      ctx.notify((r.rows.length ? "agents: " + r.rows.map((a) => consoleShownName(a.name, a.id, a.id)).join(", ") : "no managed agents") + partial);
     },
   },
   {
@@ -195,7 +217,10 @@ export const COMMANDS: ConsoleCommand[] = [
       // watched and driven here, and the plane is the connector's own concern.
       const r = await ctx.control("start", identity ? { name: persona, identity, events: false } : { name: persona, events: false });
       if (!r.ok) return ctx.notify("spawn: " + why(r));
-      ctx.notify(`spawned ${(r.data as { name?: string })?.name ?? persona}`);
+      const spawned = (r.data ?? {}) as { name?: unknown; id?: unknown };
+      const spawnedName = typeof spawned.name === "string" ? spawned.name : undefined;
+      const spawnedId = typeof spawned.id === "string" ? spawned.id : undefined;
+      ctx.notify(`spawned ${consoleShownName(spawnedName, spawnedId, persona)}`);
     },
   },
   {
@@ -251,8 +276,9 @@ export const COMMANDS: ConsoleCommand[] = [
 export function runCommand(line: string, ctx: CommandCtx, canWrite: boolean, canControl: boolean): void {
   const trimmed = line.trim();
   if (!trimmed) return;
-  const name = trimmed.split(/\s+/)[0].toLowerCase();
-  const rest = trimmed.slice(trimmed.indexOf(name) + name.length).trim();
+  const verb = trimmed.split(/\s+/)[0];
+  const name = verb.toLowerCase();
+  const rest = trimmed.slice(verb.length).trim();
   const cmd = COMMANDS.find((c) => c.name === name);
   if (!cmd) return ctx.notify(`unknown command: ${name}`);
   if (cmd.write && !canWrite) return ctx.notify("read-only - pass --creds to send");

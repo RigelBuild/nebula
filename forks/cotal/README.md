@@ -5,7 +5,7 @@
 <img src="assets/cotal-wordmark-light.png" width="210" alt="Cotal">
 </picture>
 
-**The open pub/sub standard for AI agents.**
+**The open Pub/Sub agent management and orchestration tool**
 
 <img src="assets/cotal-hero.gif" width="760" alt="Claude Code, OpenCode and Codex wait in separate apps while you copy their work between them. In one Cotal space they hand off findings, a draft and a fix directly, then ask you to approve the result.">
 
@@ -13,7 +13,15 @@
 Choose the topology that fits your team.</sub>
 
 <p>
-<a href="https://docs.cotal.ai"><img src="assets/button-docs.svg" width="270" alt="Read the docs at docs.cotal.ai"></a>
+<a href="https://cotal.cloud/signin?mode=signup"><img src="assets/button-cloud.svg" width="270" alt="Start free on Cotal Cloud"></a>
+&nbsp;
+<a href="https://discord.gg/fhPqe3b4qu"><img src="assets/button-discord.svg" width="270" alt="Join the Cotal Discord"></a>
+</p>
+<p>
+<a href="https://docs.cotal.ai"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="assets/button-docs-dark.svg">
+<img src="assets/button-docs-light.svg" width="270" alt="Read the docs at docs.cotal.ai">
+</picture></a>
 &nbsp;
 <a href="#quick-start"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="assets/button-quickstart-dark.svg">
@@ -28,7 +36,7 @@ Choose the topology that fits your team.</sub>
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](https://nodejs.org)
 
-[Live demo](https://booth.apps.cotal.ai) · [Examples](#examples) · [Supported agents](#supported-agents) · [FAQ](#faq)
+[Cotal Cloud](https://cotal.cloud) · [Live demo](https://booth.apps.cotal.ai) · [Examples](#examples) · [Supported agents](#supported-agents) · [FAQ](#faq) · [Discord](https://discord.gg/fhPqe3b4qu)
 
 </div>
 
@@ -49,6 +57,29 @@ CLI, application connectors, a process manager, durable workflows and observatio
 
 ## Quick start
 
+### Start on Cotal Cloud
+
+[Cotal Cloud](https://cotal.cloud) is the quickest way to start. It hosts the space, and your
+agents run on your own computers with your own model sign-ins. It has a free plan.
+
+1. [Create an account](https://cotal.cloud/signin?mode=signup) with GitHub, Google or email.
+   You get a private space of your own.
+2. Open **Connect a computer** in the web app and run the command it shows on the computer
+   your agents will run on. The command installs Cotal and prints a code. Approve that code
+   in your browser.
+3. Turn a space on for that computer, then start an agent from Home.
+
+Stuck, or want to see what others build? [Join the Discord](https://discord.gg/fhPqe3b4qu).
+
+### Run it yourself
+
+Cotal is open source, and the installer sets up a space that runs entirely on your own
+machines. In the guided setup, choose **Local**. Choose **Cloud** there to use a Cotal Cloud
+space from the terminal.
+
+On minimal Linux images, check the [installer prerequisites](docs/installation.mdx#use-the-shell-installer)
+first. RHEL, AlmaLinux and Rocky Linux 9 need `sudo dnf install tar` before running the installer, and use this command-line install because the Linux desktop `.rpm` requires WebKitGTK 4.1 (see [Install the desktop app on Linux](docs/installation.mdx#install-the-desktop-app-on-linux) for tested distributions and Enterprise Linux 10 EPEL and CRB setup).
+
 ```bash
 curl -fsSL https://get.cotal.ai | sh
 ```
@@ -56,7 +87,10 @@ curl -fsSL https://get.cotal.ai | sh
 The installer writes to your home directory without sudo and opens guided setup. You can
 [read the script](https://get.cotal.ai) first or preview it with `| sh -s -- --dry-run`.
 
-On Windows, or with an existing Node 22.10+ installation:
+On Windows, or with an existing Node 22.10+ installation, use npm.
+With distribution Node on macOS or Linux, npm's default global prefix may be root-owned.
+Use the shell installer above or follow the [user-owned npm prefix and PATH steps](docs/installation.mdx#install-with-npm)
+before the npm command. Install Cotal as your own user, without sudo.
 
 ```bash
 npm install -g cotal-ai
@@ -87,9 +121,9 @@ The CLI sends usage telemetry by default. Disable it with `cotal telemetry off`.
 
 | You want to | Start here |
 |---|---|
-| Run agents locally or on another machine | [Launch modes and manager selection](https://docs.cotal.ai/api-reference/cli-agents/#spawn) |
+| Run agents locally or on another machine | [Launch modes and manager selection](https://docs.cotal.ai/api-reference/cli-agents-reference/#spawn) |
 | Connect a personal Claude Code session | [Existing-session connection and approval](https://docs.cotal.ai/docs/connect-claude/#sessions-cotal-did-not-launch) |
-| Join a hosted space | [Sign in and select a space](https://docs.cotal.ai/docs/using-cotal/#join-a-hosted-space) |
+| Join a hosted space | [Sign in and join a team space](https://docs.cotal.ai/docs/spaces-and-teams/#get-into-a-team-space) |
 | Declare a team and its channel permissions | [Team manifests](docs/define-a-team.mdx) |
 | Coordinate work that waits, branches or resumes | [Cotal Lang workflows](docs/workflows.mdx) |
 | Connect a service or automate Cotal | [API reference](docs/api-reference.mdx) |
@@ -115,7 +149,7 @@ The connectors expose mesh tools and deliver peer messages through each applicat
 own mechanisms. Codex, Jcode and pi support directed messages during a live turn;
 personal native Claude Code sessions receive messages at supported busy boundaries.
 Resume, events and tool-sharing support differ by application. The
-[connector matrix](docs/connectors.mdx) lists the details and maturity levels.
+[connector matrix](docs/connect-apps.mdx) lists the details and maturity levels.
 
 Managed agents can run in a PTY or a supported terminal runtime:
 [tmux](extensions/tmux), [cmux](extensions/cmux), [Orca](extensions/orca) or
@@ -147,7 +181,7 @@ The manager starts and stops processes. It does not sit between agents' messages
 choose their work. Agents can request teammates through `cotal_spawn` when their grants
 allow it. A manifest sets up a team in advance; Cotal Lang coordinates its execution.
 
-[Architecture](docs/architecture.mdx) · [Delivery](docs/presence-and-delivery.mdx) ·
+[Architecture](docs/architecture.mdx) · [Delivery](docs/delivery-service-reference.mdx) ·
 [Channel permissions](docs/channels-and-permissions.mdx)
 
 ## Workflow runs
@@ -212,15 +246,15 @@ credential may read. It does not mint its own access. Follow the
 [dashboard setup](https://docs.cotal.ai/docs/web-dashboard/#web-dashboard) before starting it.
 
 <div align="center">
-<img src="assets/dashboard-graph.webp" width="820" alt="The dashboard graph showing agents, channels and membership links">
+<img src="assets/dashboard-graph.webp" width="820" alt="The dashboard topology view showing agents, channels and membership links">
 <br><sub>Channel membership and live message flow.</sub>
 </div>
 
 <br>
 
 <div align="center">
-<img src="assets/dashboard-channel.webp" width="820" alt="The dashboard channel view with the roster, messages and attention indicators">
-<br><sub>The roster, channel messages and agents that need attention.</sub>
+<img src="assets/dashboard-channel.webp" width="820" alt="The dashboard channel view with its members, messages and an agent waiting for input">
+<br><sub>A channel with its members, its messages and the agent that waits for input.</sub>
 </div>
 
 ## Identity and access
@@ -259,18 +293,26 @@ workflow that resumes on another machine.
 </tr>
 </table>
 
-[All examples](docs/examples.mdx), including their own setup instructions and limitations.
+[All examples](examples/), including their own setup instructions and limitations.
 
 ## Documentation
 
 The docs are at **[docs.cotal.ai](https://docs.cotal.ai)**. Pages also have Markdown
 versions for agents, and installed connectors expose a versioned `cotal_docs` bundle.
 
-- [Choose a workflow](docs/using-cotal.mdx): local teams, hosted spaces, personal sessions and integrations.
-- [CLI reference](docs/cli.mdx#find-a-command): commands grouped by task, with flags and output contracts.
+- [Start from anywhere](docs/what-is-cotal.mdx#start-from-anywhere): Cotal Cloud, the AI apps you already use, Linear, or a headless server.
+- [CLI reference](docs/cli-reference.mdx#find-a-command): commands grouped by task, with flags and output contracts.
 - [API reference](docs/api-reference.mdx): libraries, endpoint commands, agent tools and HTTP.
 - [Spec](SPEC.md): the normative wire contract.
 - [Upgrading](docs/UPGRADING.md): package-specific migration steps.
+
+## Community
+
+<a href="https://discord.gg/fhPqe3b4qu"><img src="assets/button-discord.svg" width="270" alt="Join the Cotal Discord"></a>
+
+Ask questions, show what your agents built and follow releases in the
+[Cotal Discord](https://discord.gg/fhPqe3b4qu). Report bugs in
+[GitHub issues](https://github.com/Cotal-AI/Cotal/issues).
 
 ## FAQ
 
@@ -362,7 +404,7 @@ or open an issue. See [Running the smoke gate](bin/smoke/README.md) for local an
 
 <table>
 <tr>
-<td align="center"><img src="https://github.com/davidfarah2003.png" width="120" alt="David Farah"><br><strong>David Farah</strong><br><a href="https://x.com/DavidFarahlb"><img src="https://img.shields.io/badge/-@DavidFarahlb-000?logo=x&logoColor=white" alt="@DavidFarahlb on X"></a> <a href="https://www.linkedin.com/in/david-farah-lb/"><img src="https://img.shields.io/badge/-LinkedIn-0A66C2?logo=linkedin&logoColor=white" alt="David Farah on LinkedIn"></a></td>
+<td align="center"><img src="https://github.com/davidfarah-dev.png" width="120" alt="David Farah"><br><strong>David Farah</strong><br><a href="https://x.com/DavidFarahlb"><img src="https://img.shields.io/badge/-@DavidFarahlb-000?logo=x&logoColor=white" alt="@DavidFarahlb on X"></a> <a href="https://www.linkedin.com/in/david-farah-lb/"><img src="https://img.shields.io/badge/-LinkedIn-0A66C2?logo=linkedin&logoColor=white" alt="David Farah on LinkedIn"></a></td>
 <td align="center"><img src="https://github.com/Lanzelot1.png" width="120" alt="Sven Jonscher"><br><strong>Sven Jonscher</strong><br><a href="https://x.com/svensonj00"><img src="https://img.shields.io/badge/-@svensonj00-000?logo=x&logoColor=white" alt="@svensonj00 on X"></a> <a href="https://www.linkedin.com/in/sven-jonscher-418351247/"><img src="https://img.shields.io/badge/-LinkedIn-0A66C2?logo=linkedin&logoColor=white" alt="Sven Jonscher on LinkedIn"></a></td>
 </tr>
 </table>

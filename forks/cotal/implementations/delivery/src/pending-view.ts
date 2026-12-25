@@ -1,8 +1,8 @@
 import {
-  CotalEndpoint, dialerFor, dmDurable, dmStream, HISTORY_READERS, historyReaderConsumer, idFromCreds, isConsumerAlreadyExists, isConsumerNotFound,
+  CotalEndpoint, dialerFor, dmDurable, dmStream, HISTORY_READERS, historyReaderConsumer, idFromCreds, isConsumerAlreadyExists, isConsumerNotFound, isStreamNotFound,
   parsePrincipalKey, parseSubject, standaloneConnectOpts, unicastSubject, type FlagSpec, type ParsedArgs, type Presence,
 } from "@cotal-ai/core";
-import { CommandFailure, connectOrThrow, isConnectRefusal, jsonFlag, plainFlag, presentationOf, writeResult, type Report } from "@cotal-ai/workspace";
+import { brokerAddressForDisplay, codeSpan, CommandFailure, connectOrThrow, isConnectRefusal, isWorkspaceTargetError, jsonFlag, oneLine, plainFlag, presentationOf, shellPath, writeResult, type Report } from "@cotal-ai/workspace";
 import { AckPolicy, DeliverPolicy, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { randomUUID } from "node:crypto";
 import { parseDmDurable } from "./pending.js";
@@ -22,19 +22,18 @@ export function validatePendingArguments(args: ParsedArgs): void {
   if (args.values.durable !== undefined && !parseDmDurable(String(args.values.durable))) throw new CommandFailure("refused", "USAGE_INVALID", "--durable needs the exact lifecycle-keyed DM durable printed by a native read");
 }
 
-async function uniquePresence(ep: CotalEndpoint, name: string): Promise<Presence> {
+async function uniquePresence(ep: CotalEndpoint, name: string): Promise<Presence | undefined> {
   for (let attempt = 0; attempt < 20; attempt++) await new Promise((resolve) => setTimeout(resolve, 100));
   const roster = ep.getRoster();
   const byId = roster.filter((peer) => peer.card.id === name);
   if (byId.length === 1) return byId[0]!;
   const byName = roster.filter((peer) => peer.card.name === name);
   if (byName.length > 1 || byId.length > 1) throw new CommandFailure("refused", "TARGET_AMBIGUOUS", "more than one roster entry matches the requested recipient; name its full principal ID or a previously printed durable");
-  if (byName.length === 1) return byName[0]!;
-  throw new CommandFailure("refused", "TARGET_NOT_FOUND", "no recipient with this exact name or principal ID was observed in the bounded roster read; no empty durable was inferred");
+  return byName[0];
 }
 
 /** One finite read receipt. It never acknowledges a DM or claims that candidate IDs prove a hole. */
-export async function pendingView(args: ParsedArgs): Promise<void> {
+export async function pendingView(args: ParsedArgs, command: "pending" | "deliver" = "pending"): Promise<void> {
   validatePendingArguments(args);
   const values = args.values as { space?: string; server?: string; creds?: string; durable?: string; limit?: string };
   const requested = args.positionals[0]!;
@@ -42,7 +41,13 @@ export async function pendingView(args: ParsedArgs): Promise<void> {
   let conn: Awaited<ReturnType<typeof connectOrThrow>>;
   try { conn = await connectOrThrow(values, "admin", { readOnly: true }); }
   catch (error) {
-    if (isConnectRefusal(error)) throw new CommandFailure("refused", error.code, "the selected admin credential could not establish the requested broker read; no other identity or mesh was substituted", { target: { requested } });
+    if (isConnectRefusal(error)) {
+      if (isWorkspaceTargetError(error.cause) && error.cause.code === "not-started") {
+        const failure = error.failure();
+        throw new CommandFailure("refused", error.code, failure.message, { target: { ...error.target, requested }, remedy: failure.remedy });
+      }
+      throw new CommandFailure("refused", error.code, "the selected admin credential could not establish the requested broker read; no other identity or mesh was substituted", { target: { requested } });
+    }
     throw error;
   }
   const { space, server, tls } = conn;
@@ -56,9 +61,17 @@ export async function pendingView(args: ParsedArgs): Promise<void> {
     const ep = new CotalEndpoint({ space, servers: server, creds: conn.creds, tls, channels: [], consume: false, registerPresence: false, watchPresence: true, card: { name: "pending-view", kind: "endpoint" } });
     ep.on("error", () => {});
     await ep.start();
-    let peer: Presence;
+    let peer: Presence | undefined;
     try { peer = await uniquePresence(ep, requested); }
     finally { await ep.stop(); }
+    if (!peer) {
+      const override = values.server === undefined ? "" : ` --server ${brokerAddressForDisplay(values.server) === values.server ? shellPath(values.server) : "<url>"}`;
+      const creds = values.creds === undefined ? "" : ` --creds ${shellPath(oneLine(values.creds))}`;
+      throw new CommandFailure("refused", "TARGET_NOT_FOUND", `no recipient matched ${oneLine(JSON.stringify(requested))} in the bounded roster read for space ${oneLine(JSON.stringify(space))}. Pending count was not checked.`, {
+        target: { space, requested },
+        remedy: `run ${codeSpan(`cotal who --all --space ${shellPath(oneLine(space))}${override}${creds} --json`)} to check the recipient name or full principal ID`,
+      });
+    }
     if (!peer.lifecycleUid) throw new CommandFailure("refused", "TARGET_NOT_FOUND", "the selected roster entry has no lifecycle UID; no DM durable was guessed", { target: { space, requested } });
     recipient = parsePrincipalKey(peer.card.id);
     if (!recipient) throw new CommandFailure("refused", "SCHEMA_INVALID", "the selected roster entry has no usable principal; no other recipient was substituted", { target: { space, requested } });
@@ -74,9 +87,15 @@ export async function pendingView(args: ParsedArgs): Promise<void> {
     try { info = await jsm.consumers.info(stream, durable); }
     catch (error) {
       if (isConsumerNotFound(error)) throw new CommandFailure("refused", "TARGET_NOT_FOUND", "the exact selected DM durable is not present; pending zero was not inferred", { target: { space, durable } });
+      if (isStreamNotFound(error)) throw new CommandFailure("refused", "TARGET_NOT_FOUND", `space ${space} has no DM stream, so ${durable} was not read`, { target: { space, durable } });
       throw error;
     }
-    const streamInfo = await jsm.streams.info(stream);
+    let streamInfo: Awaited<ReturnType<typeof jsm.streams.info>>;
+    try { streamInfo = await jsm.streams.info(stream); }
+    catch (error) {
+      if (isStreamNotFound(error)) throw new CommandFailure("refused", "TARGET_NOT_FOUND", `space ${space} has no DM stream, so ${durable} was not read`, { target: { space, durable } });
+      throw error;
+    }
     result = { kind: "pending-dm-durable", durable, pending: info.num_pending, ackPending: info.num_ack_pending,
       delivered: info.delivered.stream_seq, ackFloor: info.ack_floor.stream_seq, created: info.created,
       frontier: Math.max(0, (info.config.opt_start_seq ?? 1) - 1), maxAge: streamInfo.config.max_age,
@@ -143,7 +162,7 @@ export async function pendingView(args: ParsedArgs): Promise<void> {
   }
   const readFailed = result.candidateRead !== "bounded-from-ack-floor" || warnings.some((warning) => warning.code === "CANDIDATE_READ_UNAVAILABLE" || warning.code === "CANDIDATE_UNREADABLE" || warning.code === "EPHEMERAL_CLEANUP_UNCONFIRMED" || warning.code === "READER_CLOSE_UNCONFIRMED");
   const partialMessage = warnings.find((warning) => warning.code === "EPHEMERAL_CLEANUP_UNCONFIRMED" || warning.code === "READER_CLOSE_UNCONFIRMED" || warning.code === "CANDIDATE_READ_UNAVAILABLE" || warning.code === "CANDIDATE_UNREADABLE")?.message ?? "Candidate message IDs are a bounded read, not proof of complete history, delivery or absence of a hole.";
-  writeResult(presentationOf(args.values), { command: "pending", target: { space, requested, durable }, result,
+  writeResult(presentationOf(args.values), { command, target: { space, requested, durable }, result,
     ...(readFailed ? { completeness: "partial" as const, partial: { message: partialMessage } } : {}), warnings }, (data): Report => ({ sections: [
     { title: "Held DM durable", blocks: [{ kind: "fields", rows: [["Space", space], ["Durable", data.durable], ["Pending", String(data.pending)], ["Ack pending", String(data.ackPending)], ["Delivered sequence", String(data.delivered)], ["Ack floor", String(data.ackFloor)], ["Created", data.created], ["Frontier", String(data.frontier)], ["Retention max age", String(data.maxAge)], ["Per-subject maximum", String(data.maxMsgsPerSubject)], ["Discard", data.discard], ["Candidate read", data.candidateRead]] }, { kind: "lines", lines: ["Broker-reported consumer facts only. A held message is not proof it was delivered or read by the recipient."] }] },
     { title: "Recent candidate IDs", blocks: [{ kind: "lines", lines: data.candidates.length ? data.candidates.map((row) => `${row.id}  from=${row.from}  ts=${row.ts}`) : [data.candidateRead === "bounded-from-ack-floor" ? "No candidates in this bounded read; history completeness is not established." : "Candidate read unavailable or skipped."] }, { kind: "lines", lines: ["Candidates start after the ack floor and do not prove a hole. No DM was acknowledged or native durable deleted."] }] },

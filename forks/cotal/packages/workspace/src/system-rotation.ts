@@ -1,12 +1,11 @@
+import { withAccountClaimLock } from "./broker-revocation.js";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   credsClaims,
   mintConnectionEvictorCreds,
   mintMembershipObserverCreds,
   newIdentity,
   rotateSystemAccount,
-  writeSecretFileAtomic,
   type SpaceAuth,
 } from "@cotal-ai/core";
 import { assertSingleSpaceBroker, authDir, getSpaceAuth, putSpaceAuth } from "./auth-paths.js";
@@ -106,6 +105,12 @@ export async function rotateSystemCreds(root: string, expectedSpace: string): Pr
   // becomes a real hosted seam; until then it is a workstation operation and says so.
   assertSingleSpaceBroker(authDir(root), "a system-account rotation (`cotal up --rotate-sys`)");
   const s = workspaceSecretStore(root);
+  // The space's claim lock, as every writer of its trust records takes it (SPEC 13.1): a broker revocation
+  // re-signs the account record, and this re-writes the trust record from its own read.
+  return withAccountClaimLock(s, expectedSpace, () => rotateUnderClaimLock(s, root, expectedSpace));
+}
+
+async function rotateUnderClaimLock(s: ReturnType<typeof workspaceSecretStore>, root: string, expectedSpace: string): Promise<SystemRotationResult> {
   const auth = await getSpaceAuth(s, expectedSpace);
   if (!auth)
     throw new Error(`rotateSystemCreds: no trust record for space "${expectedSpace}" - there is no system account to rotate`);
@@ -185,13 +190,13 @@ export function staleSystemCreds(root: string, sysPub: string, space: string, op
     // refusal propagates, loudly, rather than being swallowed into a healthy-looking answer.
     const path = migrateLegacyCotalMaterial(root, space, file, options);
     if (!existsSync(path)) continue;
-    let iss: string | undefined;
+    let content: Buffer;
     try {
       if (options.readOnly) {
         const bytes = readLocalRecordSource(path, 1024 * 1024, true);
         if (!bytes) continue;
-        iss = credsClaims(new TextDecoder("utf-8", { fatal: true }).decode(bytes)).iss;
-      } else iss = credsClaims(readFileSync(path, "utf8")).iss;
+        content = bytes;
+      } else content = readFileSync(path);
     } catch (error) {
       if (options.readOnly) {
         if (exposedFile(path)) continue;
@@ -200,6 +205,9 @@ export function staleSystemCreds(root: string, sysPub: string, space: string, op
       stale.push({ file }); // unreadable: cannot be shown to match, so it is not assumed to
       continue;
     }
+    let iss: string | undefined;
+    try { iss = credsClaims(new TextDecoder("utf-8", { fatal: true }).decode(content)).iss; }
+    catch { stale.push({ file }); continue; }
     if (iss !== sysPub) stale.push({ file, iss });
   }
   return stale;

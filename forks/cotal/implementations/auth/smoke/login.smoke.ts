@@ -12,15 +12,18 @@
  * emits it on a faster-than-interval poll this client never sends; the handling is code-reviewed.
  * Loopback HTTP only; broker-free. Run: pnpm smoke:auth-login
  */
-import { execFile } from "node:child_process";
+import "@cotal-ai/smoke-kit";
+import { exec, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { checkBusyCatalog } from "./_catalog-busy.js";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { performance } from "node:perf_hooks";
-import { AGENT_LIFECYCLE_HELD, mintLifecycleUid } from "@cotal-ai/core";
-import { jwtVerify } from "jose";
+import { acquireLock, AGENT_LIFECYCLE_HELD, mintLifecycleUid } from "@cotal-ai/core";
+import { exportJWK, generateKeyPair, jwtVerify } from "jose";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { jwt } from "better-auth/plugins/jwt";
@@ -37,7 +40,9 @@ import {
   establishIdpSession,
   fetchIdpJwt,
   generateSigningKey,
+  IdpDeviceAuthorizationRefusedError,
   IdpLoginCancelled,
+  IdpTokenServerError,
   IdpUnreachableError,
   loadIdpSession,
   normalizeIdpUrl,
@@ -400,6 +405,7 @@ console.log("C2) advertised space catalog cache");
   let credentialRequests = 0;
   let conditional = 0;
   let failCatalog = false;
+  let rejectSession = false;
   let invalidCatalog = false;
   let foreignTrust: "idp" | "issuer" | "endpoint" | undefined;
   let advertiseCatalog = true;
@@ -422,6 +428,7 @@ console.log("C2) advertised space catalog cache");
     if (req.url === "/spaces") {
       catalogRequests++;
       if (req.headers["if-none-match"] === '"v1"') conditional++;
+      if (rejectSession) return void res.writeHead(401).end();
       if (failCatalog) return void res.writeHead(503).end();
       if (invalidCatalog) {
         res.writeHead(200, { "content-type": "application/json", etag: '"bad"' });
@@ -458,6 +465,11 @@ console.log("C2) advertised space catalog cache");
     }
     res.writeHead(404).end();
   });
+  // The forced 100-space refresh below can block this process's event loop for longer than the
+  // default 5 s keep-alive timeout on a loaded machine. The next request then reuses a pooled socket
+  // just as the server's overdue timer closes it (ECONNRESET). This fixture keeps idle sockets open;
+  // `close()` still closes them.
+  catalog.keepAliveTimeout = 0;
   await new Promise<void>((r) => catalog.listen(0, "127.0.0.1", r));
   catalogBase = `http://127.0.0.1:${(catalog.address() as AddressInfo).port}`;
   const catalogIdp = `${catalogBase}/api/auth`;
@@ -481,7 +493,19 @@ console.log("C2) advertised space catalog cache");
   check("a snapshot younger than five seconds makes zero requests", warm[0]?.state === "fresh" && tokenRequests === 1 && catalogRequests === 1, warm);
   const priorHome = process.env.COTAL_HOME;
   process.env.COTAL_HOME = catalogDir;
-  await prepareCatalogTargets({ idpUrl: catalogIdp, force: true });
+  rejectSession = true;
+  const cliEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("COTAL_"))), HOME: catalogDir, USERPROFILE: catalogDir, XDG_CONFIG_HOME: join(catalogDir, "config"), COTAL_HOME: catalogDir, DO_NOT_TRACK: "1", COTAL_SKIP_CONNECTOR_SEED: "1", COTAL_NO_UPDATE_CHECK: "1" };
+  const options = { cwd: catalogDir, env: cliEnv, timeout: 30_000 };
+  const entry = join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts");
+  const rejected = await promisify(execFile)(process.execPath, ["--import", import.meta.resolve("tsx"), entry, "sync", "--idp", catalogIdp, "--json"], options)
+    .then(() => undefined, (e: { code?: number; stdout?: string }) => e.code === 2 ? JSON.parse(e.stdout ?? "{}").error : undefined);
+  const retry = /then run `([^`]+)` again$/.exec(rejected?.remedy ?? "")?.[1];
+  check("sync classifies a real catalog 401 as a rejected sign-in, with a scoped retry", rejected?.code === "AUTH_REQUIRED" && retry?.endsWith(` sync --idp ${catalogIdp} --json`) === true);
+  rejectSession = false;
+  if (!retry) throw new Error("catalog refusal did not provide a retry");
+  const requestsBeforeRetry = catalogRequests;
+  const refreshed = JSON.parse((await promisify(exec)(retry, options)).stdout);
+  check("the complete printed retry refreshes the same account and returns JSON", catalogRequests === requestsBeforeRetry + 1 && refreshed.outcome === "ok" && refreshed.target?.idp === catalogIdp && refreshed.result?.accounts?.length === 1);
   const discoveredRequired = (await import("@cotal-ai/workspace")).findMesh("shared_project");
   check("catalog reconciliation preserves registration.policy.events required",
     discoveredRequired?.policy?.events === "required", discoveredRequired);
@@ -536,12 +560,23 @@ console.log("C2) advertised space catalog cache");
   check("a stale snapshot makes one conditional request and accepts 304 only with prior bytes",
     refresh[0]?.state === "not-modified" && tokenRequests === staleTokenBase && catalogRequests === staleCatalogBase + 1 && conditional >= 1, refresh);
   makeStale();
+  const holder = acquireLock(join(catalogDir, "space-catalogs.lock"));
+  // The holder can release only if the waiting preparation lets the event loop run.
+  const released = new Promise<void>((resolve) => setImmediate(() => {
+    holder.release();
+    resolve();
+  }));
   const beforeConcurrent = catalogRequests;
-  await Promise.all([
+  const [firstWaiting, secondWaiting] = await Promise.all([
     prepareIdpSpaceCatalogs({ dir: catalogDir, idpUrl: catalogIdp, validate, apply }),
     prepareIdpSpaceCatalogs({ dir: catalogDir, idpUrl: catalogIdp, validate, apply }),
+    released,
   ]);
-  check("two concurrent preparations coalesce behind the account lock", catalogRequests === beforeConcurrent + 1, catalogRequests);
+  check("two preparations wait without blocking the lock holder and make one catalog request",
+    firstWaiting[0]?.state === "not-modified" && secondWaiting[0]?.state === "not-modified" && catalogRequests === beforeConcurrent + 1,
+    catalogRequests);
+  await checkBusyCatalog(cacheFile, () => prepareIdpSpaceCatalogs({ dir: catalogDir, idpUrl: catalogIdp, force: true, validate, apply }), () => catalogRequests, () => applied.length);
+  check("a busy catalog save retries only the local file and preserves the application checkpoint", true);
   // An application that never finished. The provider commits a fetched candidate as `applied: false`
   // before the consumer's first registry write and marks it applied after the last, so a process
   // that dies or is paused mid-way leaves exactly this cache. The next preparation must apply that
@@ -700,6 +735,119 @@ console.log("C2) advertised space catalog cache");
     { removed, manual: findMesh("manual_keep"), current: getCurrent() });
   const switched = JSON.parse(readFileSync(join(switchedHome, "space-catalogs.json"), "utf8"));
   check("the previous account's catalog state is gone after switching", Object.keys(switched.accounts).length === 0, switched);
+
+  // An account switch deletes the previous account's discovered-space credential files with their
+  // registrations. Only a regular file in the entry's own catalog custody folder is deleted.
+  const { keptCatalogCredentials, removeCatalogAccount } = await import("@cotal-ai/workspace");
+  const custodyRoot = (owner: string, space: string) => join(switchedHome, "catalog", owner, space);
+  const sentinelIn = (root: string, space: string): string => {
+    const dir = userAuthStateDir(root, space);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, "sentinel.creds");
+    writeFileSync(path, `fixture-sentinel-${space}`, { mode: 0o600 });
+    return path;
+  };
+  const userAuth = (sentinelCredsPath: string) => ({ provider: "cotal", idp: { url: catalogIdp, issuer: "http://127.0.0.1", audience: "http://127.0.0.1" }, endpoints: { url: "http://127.0.0.1/exchange" }, remote: true as const, sentinelCredsPath });
+  const discovered = (space: string, owner: string, sentinelCredsPath: string, root = custodyRoot(owner, space)) =>
+    recordMesh({ space, server: "nats://127.0.0.1:55110", root, catalogRoot: custodyRoot(owner, space), mode: "user", origin: "catalog", catalogOwner: owner, userAuth: userAuth(sentinelCredsPath), ts: new Date().toISOString() });
+  const project = mkdtempSync(join(tmpdir(), "cotal-login-catalog-project-"));
+  const owned = sentinelIn(custodyRoot("account-c", "c_one"), "c_one");
+  discovered("c_one", "account-c", owned);
+  // A discovered space bound to a project keeps its sentinel under the custody root; the project stays.
+  const bound = sentinelIn(custodyRoot("account-c", "c_bound"), "c_bound");
+  discovered("c_bound", "account-c", bound, project);
+  discovered("c_gone", "account-c", join(userAuthStateDir(custodyRoot("account-c", "c_gone"), "c_gone"), "sentinel.creds"));
+  const outside = join(project, "not-a-catalog-credential");
+  writeFileSync(outside, "operator file", { mode: 0o600 });
+  discovered("c_escape", "account-c", outside);
+  const otherAccount = sentinelIn(custodyRoot("account-d", "d_one"), "d_one");
+  discovered("d_one", "account-d", otherAccount);
+  const manualRoot = mkdtempSync(join(tmpdir(), "cotal-login-catalog-manual-"));
+  const manualSentinel = sentinelIn(manualRoot, "manual_creds");
+  recordMesh({ space: "manual_creds", server: "nats://127.0.0.1:55111", root: manualRoot, mode: "user", origin: "manual", userAuth: userAuth(manualSentinel), ts: new Date().toISOString() });
+  setCurrent("c_one");
+  const cleared = removeCatalogAccount("account-c");
+  check("an account switch deletes the previous account's discovered-space credential files",
+    !existsSync(owned) && !existsSync(bound), { owned: existsSync(owned), bound: existsSync(bound) });
+  check("an account switch removes every one of that account's registrations and its selection",
+    cleared.removed.join(",") === "c_bound,c_escape,c_gone,c_one" && ["c_one", "c_bound", "c_gone", "c_escape"].every((s) => findMesh(s) === undefined) && getCurrent() === undefined,
+    { cleared, current: getCurrent() });
+  check("an already absent credential file is not reported", !cleared.credentialsKept.some((k) => k.space === "c_gone"), cleared.credentialsKept);
+  check("a credential path outside the entry's custody folder is reported and left alone",
+    cleared.credentialsKept.length === 1 && cleared.credentialsKept[0]?.space === "c_escape" && cleared.credentialsKept[0].path === outside &&
+    readFileSync(outside, "utf8") === "operator file" && existsSync(project), cleared.credentialsKept);
+  check("another account's and a manual registration's credentials and records stay",
+    existsSync(otherAccount) && findMesh("d_one") !== undefined && existsSync(manualSentinel) && findMesh("manual_creds")?.origin === "manual");
+  const firstOwner = "1".repeat(64);
+  const movedRoot = custodyRoot(firstOwner, "moved");
+  const movedSentinel = sentinelIn(movedRoot, "moved");
+  const moved = { space: "moved", server: "nats://127.0.0.1:55110", root: project, catalogRoot: movedRoot, mode: "user", origin: "catalog", catalogOwner: "next-owner", userAuth: userAuth(movedSentinel), ts: new Date().toISOString() } as const;
+  recordMesh(moved);
+  recordMesh({ ...moved, space: "shared", catalogRoot: undefined, origin: "manual" });
+  const shared = removeCatalogAccount("next-owner");
+  check("account cleanup leaves a sentinel referenced by a retained registration", shared.credentialsKept.length === 0 && existsSync(movedSentinel) && findMesh("shared") !== undefined && findMesh("moved") === undefined, shared);
+  if (process.platform !== "win32") {
+    const alias = join(project, "shared-sentinel");
+    symlinkSync(movedSentinel, alias);
+    recordMesh({ ...findMesh("shared")!, userAuth: userAuth(alias) });
+    recordMesh(moved);
+    const linkedShare = removeCatalogAccount("next-owner");
+    check("account cleanup leaves a sentinel reached through a retained registration's link", linkedShare.credentialsKept.length === 0 && existsSync(alias) && existsSync(movedSentinel) && findMesh("moved") === undefined, linkedShare);
+  }
+  recordMesh({ ...findMesh("shared")!, userAuth: userAuth(manualSentinel) });
+  recordMesh(moved);
+  const unshared = removeCatalogAccount("next-owner");
+  check("a project-bound registration may remove its unshared sentinel under the original owner", unshared.credentialsKept.length === 0 && !existsSync(movedSentinel) && existsSync(project), unshared);
+  const told = keptCatalogCredentials(cleared.credentialsKept);
+  check("the kept-file report names each path and why", told.message.includes(outside) && told.message.includes("outside the space's catalog credential folder") && told.remedy.length > 0, told);
+  if (process.platform !== "win32") {
+    const link = sentinelIn(custodyRoot("account-e", "e_link"), "e_link");
+    const target = join(project, "symlink-target");
+    writeFileSync(target, "target bytes", { mode: 0o600 });
+    rmSync(link);
+    symlinkSync(target, link);
+    discovered("e_link", "account-e", link);
+    const linked = removeCatalogAccount("account-e");
+    check("a symbolic link in place of the credential is reported, and its target is not followed",
+      linked.credentialsKept[0]?.reason === "it is a symbolic link" && readFileSync(target, "utf8") === "target bytes" && findMesh("e_link") === undefined, linked);
+    const otherRoot = join(project, "moved-custody");
+    rmSync(movedRoot, { recursive: true });
+    sentinelIn(otherRoot, "moved");
+    symlinkSync(otherRoot, movedRoot);
+    recordMesh(moved);
+    const movedLink = removeCatalogAccount("next-owner");
+    check("account cleanup refuses symlinked custody after an owner move", movedLink.credentialsKept[0]?.reason === "a folder above it is a symbolic link" && existsSync(movedSentinel) && findMesh("moved") === undefined, movedLink);
+    // A symbolic link above the file passes a lexical containment check and a leaf lstat. The file it
+    // reaches lies outside the catalog, so it stays, both for the credential's own folder and for a
+    // folder higher up, and the registration still goes.
+    for (const [space, linkAt] of [["g_parent", (root: string) => userAuthStateDir(root, "g_parent")], ["g_ancestor", (root: string) => root]] as const) {
+      const root = custodyRoot("account-g", space);
+      const elsewhere = mkdtempSync(join(tmpdir(), `cotal-login-catalog-${space}-`));
+      const linked = linkAt(root);
+      const credential = join(userAuthStateDir(root, space), "sentinel.creds");
+      const reached = join(elsewhere, relative(linked, credential));
+      mkdirSync(dirname(reached), { recursive: true, mode: 0o700 });
+      writeFileSync(reached, "outside bytes", { mode: 0o600 });
+      mkdirSync(dirname(linked), { recursive: true, mode: 0o700 });
+      symlinkSync(elsewhere, linked);
+      discovered(space, "account-g", credential);
+      const through = removeCatalogAccount("account-g");
+      check(`a symbolic link at ${space === "g_parent" ? "the credential's folder" : "the space's custody folder"} is reported, and the file it reaches outside the catalog stays`,
+        existsSync(reached) && readFileSync(reached, "utf8") === "outside bytes" && through.credentialsKept.length === 1 && through.credentialsKept[0]?.space === space && findMesh(space) === undefined, { through, reached: existsSync(reached) });
+    }
+    check("a manual registration's credential stays through every switch above", existsSync(manualSentinel) && findMesh("manual_creds")?.origin === "manual");
+  }
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    const locked = sentinelIn(custodyRoot("account-f", "f_locked"), "f_locked");
+    discovered("f_locked", "account-f", locked);
+    chmodSync(dirname(locked), 0o500);
+    try {
+      const refused = removeCatalogAccount("account-f");
+      check("a credential file that cannot be deleted is reported with its errno and its registration still goes",
+        refused.credentialsKept.length === 1 && refused.credentialsKept[0]?.path === locked && refused.credentialsKept[0].reason === "EACCES" && existsSync(locked) && findMesh("f_locked") === undefined,
+        refused);
+    } finally { chmodSync(dirname(locked), 0o700); }
+  }
   process.env.COTAL_HOME = priorHome;
   catalog.close();
 }
@@ -821,6 +969,81 @@ await rejects("a deny at the verification page is a legible throw, not a retry l
   await rejects("an unapproved device code expires into a legible throw",
     () => deviceLogin({ idpUrl: `${origin2}/api/auth`, clientId: CLIENT_ID, onPrompt: () => {} }), "expired");
   s2.close();
+}
+
+console.log("D2) a poll the provider could not answer waits for the next one, until the code's own expiry");
+{
+  // A scripted IdP whose second /device/token poll fails the way a restarting edge does, then approves.
+  // `http502` fails every poll after the first; the two stalls leave the first poll open.
+  let polls = 0;
+  let failure: "html521" | "drop" | "http502" | "headers" | "body" | "timeout" | "plain" = "plain";
+  const pollStartedAt: number[] = [], pollClosedAt: number[] = [];
+  const jwtFor = (sub: string) =>
+    `${Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url")}.${Buffer.from(JSON.stringify({ sub, iss: "x" })).toString("base64url")}.sig`;
+  const idp = createServer((req, res) => {
+    const route = new URL(req.url!, "http://x").pathname;
+    const send = (status: number, body: unknown) => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+    if (route === "/api/auth/device/code") {
+      const lifetime = failure === "http502" ? 4 : failure === "headers" || failure === "body" ? 3.0005 : 30;
+      return send(200, { device_code: "d", user_code: "u", verification_uri: "v", verification_uri_complete: "vc", expires_in: lifetime, interval: 1 });
+    }
+    if (route === "/api/auth/device/token") {
+      polls++;
+      if (failure === "timeout") {
+        const index = polls - 1;
+        pollStartedAt[index] = performance.now();
+        if (polls <= 2) {
+          res.once("close", () => { pollClosedAt[index] = performance.now(); });
+          req.resume();
+          return;
+        }
+      }
+      if (failure === "headers") return;
+      if (failure === "body") return void res.writeHead(200, { "content-type": "application/json" }).write("{");
+      if (polls >= 2 && failure === "http502") return void res.writeHead(502, { "content-type": "text/html" }).end("<html>Bad gateway</html>");
+      if (polls === 2 && failure === "html521") return void res.writeHead(521, { "content-type": "text/html" }).end("<html>Web server is down</html>");
+      if (polls === 2 && failure === "drop") return void req.socket.destroy();
+      return polls >= 3 ? send(200, { access_token: "opaque-unanswered-session", expires_in: 3600 }) : send(400, { error: "authorization_pending" });
+    }
+    if (route === "/api/auth/token") return send(200, { token: jwtFor("unanswered-user") });
+    send(404, {});
+  });
+  await new Promise<void>((r) => idp.listen(0, "127.0.0.1", r));
+  const uBase = `http://127.0.0.1:${(idp.address() as AddressInfo).port}/api/auth`;
+  for (const kind of ["html521", "drop"] as const) {
+    polls = 0; failure = kind;
+    const session = await deviceLogin({ idpUrl: uBase, clientId: CLIENT_ID, onPrompt: () => {} }).then((r) => r, (e) => e);
+    check(`a ${kind === "html521" ? "proxy's HTTP 521 page" : "dropped connection"} on one poll does not end the sign-in, the next poll completes it`,
+      !(session instanceof Error) && session.token === "opaque-unanswered-session" && polls === 3, { session: String(session?.message ?? session?.token), polls });
+  }
+  polls = 0; failure = "http502";
+  const unavailable = await deviceLogin({ idpUrl: uBase, clientId: CLIENT_ID, onPrompt: () => {} }).then(() => undefined, (e) => e);
+  check("a provider still unanswered when the code expires is refused as unreachable, not as an expiry the person caused",
+    unavailable instanceof IdpUnreachableError && /HTTP 502 while waiting for approval/.test(unavailable.message) && polls >= 2, { err: String(unavailable), polls });
+  const previousTimeout = process.env.COTAL_IDP_TIMEOUT_MS;
+  process.env.COTAL_IDP_TIMEOUT_MS = "12000";
+  try {
+    for (const kind of ["headers", "body"] as const) {
+      polls = 0; failure = kind;
+      let grantedAt = 0;
+      const error = await deviceLogin({ idpUrl: uBase, clientId: CLIENT_ID, onPrompt: () => { grantedAt = performance.now(); } }).then(() => undefined, (e) => e);
+      const elapsed = performance.now() - grantedAt;
+      check(`a device poll stalled at ${kind} is cut off by the grant lifetime`, grantedAt > 0 && elapsed < 8_000 && polls === 1 &&
+        error instanceof IdpUnreachableError && /timed out/.test(error.message), { elapsed, polls, err: String(error) });
+    }
+    process.env.COTAL_IDP_TIMEOUT_MS = "1200";
+    polls = 0; failure = "timeout";
+    const session = await deviceLogin({ idpUrl: uBase, clientId: CLIENT_ID, onPrompt: () => {} }).then((r) => r, (e) => e);
+    const firstWait = (pollStartedAt[1] ?? 0) - (pollClosedAt[0] ?? Infinity);
+    const secondWait = (pollStartedAt[2] ?? 0) - (pollClosedAt[1] ?? Infinity);
+    check("two device poll timeouts double the waits before retry and approval still works", polls === 3 && firstWait >= 1_800 && secondWait >= 3_800 &&
+      !(session instanceof Error) && session.token === "opaque-unanswered-session", { polls, firstWait, secondWait });
+  } finally {
+    if (previousTimeout === undefined) delete process.env.COTAL_IDP_TIMEOUT_MS;
+    else process.env.COTAL_IDP_TIMEOUT_MS = previousTimeout;
+    idp.closeAllConnections();
+    idp.close();
+  }
 }
 
 // ---- a hostile / broken IdP: the client must refuse, never spin or cache ----
@@ -948,9 +1171,19 @@ console.log("E) hostile-IdP responses");
   // so revokeIdpSession must throw loudly — this is the signal `cotal logout` keys off to KEEP the
   // local session for a retry rather than silently dropping the handle.
   let signOuts = 0;
-  const so = createServer((_req, res) => { signOuts++; res.writeHead(503, { "content-type": "application/json" }).end("{}"); });
+  let redirect = false;
+  let maintenance = 0;
+  const so = createServer((req, res) => {
+    if (req.url === "/maintenance") { maintenance++; res.writeHead(200).end("Maintenance"); return; }
+    if (redirect) { res.writeHead(302, { location: "/maintenance" }).end(); return; }
+    signOuts++; res.writeHead(503, { "content-type": "application/json" }).end("{}");
+  });
   await new Promise<void>((r) => so.listen(0, "127.0.0.1", r));
   const soBase = `http://127.0.0.1:${(so.address() as AddressInfo).port}/api/auth`;
+  redirect = true;
+  await rejects("sign-out refuses a redirect to a successful response", () => revokeIdpSession(soBase, "sess"), "HTTP 302");
+  check("the redirect target received nothing", maintenance === 0);
+  redirect = false;
   await rejects("a non-401 sign-out failure is a loud throw (server-side session may still be alive)",
     () => revokeIdpSession(soBase, "sess"), "may still be alive");
   // The command keeps the login on that failure and names `--local`, which clears it here without
@@ -958,13 +1191,13 @@ console.log("E) hostile-IdP responses");
   const logoutHome = mkdtempSync(join(tmpdir(), "cotal-logout-"));
   saveIdpSession(logoutHome, soBase, { token: "cached-login", expiresAt: Date.now() / 1000 + 600 });
   // Asynchronous, so this process's sign-out server can answer the child.
-  const cli = (...args: string[]) => new Promise<{ status: number | null; envelope?: { outcome?: string; result?: { serverRevoked?: boolean; localLoginCleared?: boolean } | null; error?: { code?: string; remedy?: string } }; stderr: string }>((done) => {
-    execFile(process.execPath, ["--import", import.meta.resolve("tsx"), join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts"), "logout", "--idp", soBase, "--json", ...args],
+  const cli = (...args: string[]) => new Promise<{ status: number | null; stdout: string; envelope?: { outcome?: string; noOp?: boolean; result?: { serverRevoked?: boolean; localLoginCleared?: boolean; localLogin?: string; daemonNotice?: string } | null; error?: { code?: string; remedy?: string } }; stderr: string }>((done) => {
+    execFile(process.execPath, ["--import", import.meta.resolve("tsx"), join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts"), "logout", "--idp", soBase, ...(args.includes("--plain") ? [] : ["--json"]), ...args],
       { env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))), HOME: logoutHome, COTAL_HOME: logoutHome, XDG_CONFIG_HOME: join(logoutHome, "xdg"), COTAL_SKIP_CONNECTOR_SEED: "1" }, encoding: "utf8", timeout: 60_000 },
       (error, stdout, stderr) => {
         let envelope;
         try { envelope = JSON.parse(stdout); } catch { envelope = undefined; }
-        done({ status: error ? (typeof error.code === "number" ? error.code : null) : 0, envelope, stderr: stderr.slice(0, 400) });
+        done({ status: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, envelope, stderr: stderr.slice(0, 400) });
       });
   });
   const before = signOuts;
@@ -974,6 +1207,12 @@ console.log("E) hostile-IdP responses");
   const local = await cli("--local");
   check("logout --local clears the login without contacting the provider",
     local.status === 0 && local.envelope?.result?.serverRevoked === false && local.envelope.result.localLoginCleared === true && loadIdpSession(logoutHome, soBase) === undefined && signOuts === before + 1, { local, signOuts, before });
+  const absent = await cli("--local");
+  check("logout cleared omits stale daemonNotice", local.status === 0 && local.envelope?.result?.daemonNotice === undefined, local);
+  check("logout already absent reports no-op without stale daemonNotice", absent.status === 0 && absent.envelope?.outcome === "no-op" && absent.envelope.result?.localLogin === "absent" && absent.envelope.result.daemonNotice === undefined, absent);
+  saveIdpSession(logoutHome, soBase, { token: "cached-login-2", expiresAt: Date.now() / 1000 + 600 });
+  const plainLocal = await cli("--local", "--plain");
+  check("logout --local --plain prints computer sign-out guidance without service-disconnect step", plainLocal.status === 0 && plainLocal.stdout.includes("Signed out on this computer") && plainLocal.stdout.includes("Sign in again to use this computer from your spaces.") && !plainLocal.stdout.includes("service-disconnect"), plainLocal);
   so.close();
 }
 
@@ -1204,6 +1443,14 @@ console.log("H) /token is posted once per (IdP, session) within the hold, never 
 // points to gets no request. A key set served at <base>/jwks itself still passes.
 {
   const hits: string[] = [];
+  const pair = await generateKeyPair("EdDSA", { extractable: true });
+  const key = await exportJWK(pair.publicKey), privateKey = await exportJWK(pair.privateKey);
+  const other = await exportJWK((await generateKeyPair("ES256")).publicKey);
+  const keys: Record<string, unknown[]> = {
+    "/d/jwks": [other, key], "/empty/jwks": [], "/wrong-alg/jwks": [other, { ...key, alg: "ES256" }],
+    "/malformed/jwks": [{ ...key, x: "bad" }], "/private/jwks": [privateKey], "/encryption/jwks": [{ ...key, use: "enc" }],
+    "/missing-verify/jwks": [{ ...key, key_ops: ["sign"] }],
+  };
   const elsewhere = createServer((req, res) => { hits.push(`elsewhere ${req.url}`); res.writeHead(200, { "content-type": "application/json" }).end('{"keys":[]}'); });
   await new Promise<void>((r) => elsewhere.listen(0, "127.0.0.1", r));
   const elsewhereBase = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
@@ -1211,7 +1458,7 @@ console.log("H) /token is posted once per (IdP, session) within the hold, never 
     hits.push(`pinned ${req.url}`);
     if (req.url === "/x/jwks") res.writeHead(302, { location: `${elsewhereBase}/jwks` }).end();
     else if (req.url === "/s/jwks") res.writeHead(302, { location: "/real/jwks" }).end();
-    else res.writeHead(200, { "content-type": "application/json" }).end('{"keys":[]}');
+    else res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: keys[req.url ?? ""] ?? [] }));
   });
   await new Promise<void>((r) => pinned.listen(0, "127.0.0.1", r));
   const pinnedBase = `http://127.0.0.1:${(pinned.address() as AddressInfo).port}`;
@@ -1222,8 +1469,89 @@ console.log("H) /token is posted once per (IdP, session) within the hold, never 
   const same = await preflight("/s");
   check("  and one to the same origin, whose target gets no request",
     !same.ok && same.reason === "unavailable" && same.message.includes("HTTP 302, a redirect; redirects are refused") && !hits.includes("pinned /real/jwks"), { same, hits });
-  check("  a key set served at <base>/jwks still passes", (await preflight("/d")).ok, hits);
+  check("  a key set with an Ed25519 verification key and other algorithms passes", (await preflight("/d")).ok, hits);
+  for (const path of ["/empty", "/wrong-alg", "/malformed", "/private", "/encryption", "/missing-verify"]) {
+    const verdict = await preflight(path);
+    check(`  ${path} refuses when its set has no usable Ed25519 key`, !verdict.ok && verdict.reason === "unavailable"
+      && verdict.message.includes("did not return a usable Ed25519 signing key"), verdict);
+  }
   pinned.close();
+  elsewhere.close();
+}
+
+// The provider's token and device routes carry the saved session token, the client id and the
+// device code, so none of them follows a redirect, and the place a redirect points to gets no request.
+// Each site is its own block of cells, so a failure at one does not hide the others.
+console.log("Z) the token and device routes refuse a redirect");
+{
+  type Route = "token" | "code" | "poll";
+  const first: Record<Route, number> = { token: 0, code: 0, poll: 0 };
+  const second = { hits: 0, methods: [] as string[], bytes: [] as number[], withDeviceCode: 0, withClientId: 0, withAuthorization: 0 };
+  let redirect: { route: Route; status: number } | undefined;
+  const elsewhere = createServer(async (req, res) => {
+    let raw = ""; for await (const chunk of req) raw += chunk;
+    second.hits++; second.methods.push(req.method ?? ""); second.bytes.push(raw.length);
+    if (raw.includes("fixture-device-code")) second.withDeviceCode++;
+    if (raw.includes(CLIENT_ID)) second.withClientId++;
+    if (req.headers.authorization !== undefined) second.withAuthorization++;
+    res.writeHead(404, { "content-type": "application/json" }).end("{}");
+  });
+  await new Promise<void>((r) => elsewhere.listen(0, "127.0.0.1", r));
+  const elsewhereBase = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
+  const paths: Record<string, Route> = { "/api/auth/token": "token", "/api/auth/device/code": "code", "/api/auth/device/token": "poll" };
+  const idp = createServer((req, res) => {
+    req.resume();
+    const path = new URL(req.url!, "http://x").pathname;
+    const route = paths[path];
+    if (!route) return void res.writeHead(404).end();
+    first[route]++;
+    if (redirect?.route === route) return void res.writeHead(redirect.status, { location: `${elsewhereBase}${path}` }).end();
+    const json = (body: unknown) => void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (route === "token") return json({ token: "fixture-redirect-proof" });
+    if (route === "code") return json({ device_code: "fixture-device-code", user_code: "u", verification_uri: "v", verification_uri_complete: "vc", expires_in: 30, interval: 1 });
+    json({ access_token: "opaque-redirect-session", expires_in: 3600 });
+  });
+  await new Promise<void>((r) => idp.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(idp.address() as AddressInfo).port}/api/auth`;
+  const attempt = async (site: string, route: Route, status: number | undefined, act: () => Promise<unknown>) => {
+    first.token = first.code = first.poll = 0;
+    second.hits = 0; second.methods = []; second.bytes = []; second.withDeviceCode = 0; second.withClientId = 0; second.withAuthorization = 0;
+    redirect = status === undefined ? undefined : { route, status };
+    const outcome = await act().then((value) => ({ value, error: undefined as unknown }), (error: unknown) => ({ value: undefined as unknown, error }));
+    redirect = undefined;
+    console.log(`  ${site} answered ${status ?? 200}: first listener ${first[route]} request(s), second listener ${second.hits} request(s) (methods ${second.methods.join(",") || "-"}, body bytes ${second.bytes.join(",") || "-"}, bodies carrying the device code ${second.withDeviceCode}, the client id ${second.withClientId}, requests with an authorization header ${second.withAuthorization})`);
+    return outcome;
+  };
+  const refusal = (error: unknown, status: number, path: string): error is Error =>
+    error instanceof Error && error.message.includes(`${path} answered ${status} with redirect Location`) && error.message.includes("redirects are refused");
+
+  const proof = await attempt("session token route", "token", undefined, () => fetchIdpJwt(base, "sess-control"));
+  check("the token route control still returns the proof and reaches nothing else", proof.value === "fixture-redirect-proof" && first.token === 1 && second.hits === 0, { first, second });
+  const signIn = await attempt("device sign-in", "poll", undefined, () => deviceLogin({ idpUrl: base, clientId: CLIENT_ID, onPrompt: () => {} }));
+  check("the device sign-in control still returns the session and reaches nothing else",
+    (signIn.value as { token?: string } | undefined)?.token === "opaque-redirect-session" && first.code === 1 && first.poll === 1 && second.hits === 0, { first, second });
+
+  for (const status of [307, 308, 302]) {
+    const token = await attempt("session token route", "token", status, () => fetchIdpJwt(base, `sess-${status}`));
+    check(`token route ${status}: the route is reached once`, first.token === 1, first);
+    check(`token route ${status}: the redirect's target gets no request`, second.hits === 0, second);
+    check(`token route ${status}: refused by name, as neither an outage nor a retry`, refusal(token.error, status, "/token") &&
+      !(token.error instanceof IdpTokenServerError) && !(token.error instanceof IdpUnreachableError) && (token.error as { httpStatus?: number }).httpStatus === status, String(token.error));
+  }
+  for (const status of [307, 308, 302]) {
+    const code = await attempt("device code route", "code", status, () => deviceLogin({ idpUrl: base, clientId: CLIENT_ID, onPrompt: () => {} }));
+    check(`device code route ${status}: the route is reached once`, first.code === 1, first);
+    check(`device code route ${status}: the redirect's target gets no request`, second.hits === 0, second);
+    check(`device code route ${status}: refused by name, as a refused device authorization`, refusal(code.error, status, "/device/code") &&
+      code.error instanceof IdpDeviceAuthorizationRefusedError && first.poll === 0, String(code.error));
+  }
+  for (const status of [307, 308, 302]) {
+    const poll = await attempt("device token route", "poll", status, () => deviceLogin({ idpUrl: base, clientId: CLIENT_ID, onPrompt: () => {} }));
+    check(`device token route ${status}: the route is reached once, and the poll stops there`, first.poll === 1 && first.code === 1, first);
+    check(`device token route ${status}: the redirect's target gets no request`, second.hits === 0, second);
+    check(`device token route ${status}: refused by name`, refusal(poll.error, status, "/device/token") && !(poll.error instanceof IdpUnreachableError), String(poll.error));
+  }
+  idp.close();
   elsewhere.close();
 }
 

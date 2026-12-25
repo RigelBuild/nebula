@@ -9,12 +9,16 @@
  *      format-then-verdict rail peer messages ride. An undelivered reply re-surfaces the turn on
  *      the next frame instead of arming a `done` for work the model never saw.
  *   2. Once delivered, the coming `Stop` auto-yields `done` through the presence funnel.
- *   3. Non-injectable frames (`PreToolUse`, `Notification`, `Stop`) never surface a turn: they
- *      have no vehicle to the model, and consuming one there would be a silent drop.
+ *   3. `PreToolUse`, `Notification` and `Stop` never surface an ordinary run turn.
+ *   4. A turn that ends on `StopFailure` yields `blocked` with claude's error as the note, never `done`.
  *
  * No broker and no relay process: the shipped handle + onReply are driven directly with
  * synthesized frames over a scripted endpoint. Run: pnpm smoke:claude-turn-frames
  */
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MeshAgent } from "@cotal-ai/connector-core";
 import type { AgentConfig, HookEvent } from "@cotal-ai/connector-core";
 import { createClaudeHandle } from "../src/hooks.js";
@@ -32,13 +36,16 @@ const cfg: AgentConfig = {
 };
 
 const yields: Record<string, unknown>[] = [];
+const conditions: unknown[] = [];
 let pending = [{ goalId: "g1", payload: JSON.stringify({ run: "r1", step: "/turn#0", context: "fix the flaky test", noticeIds: [] }), acceptedAt: Date.now(), deadlineAt: Date.now() + 300_000 }];
 const agent = new MeshAgent(cfg);
 (agent as unknown as { ep: unknown }).ep = {
   principal: { owner: "local", actor: "seat" },
   setStatus: async () => {},
+  noteActivity() {},
   setActivity: async () => {},
   setAttention: async () => {},
+  setCondition: async (condition: unknown) => { conditions.push(condition); },
   joinedChannels: () => [],
   getChannelConfig: () => undefined,
   invokeService: async (_ep: string, command: string, args: unknown) => {
@@ -81,7 +88,7 @@ console.log("2 — the delivered turn's Stop auto-yields done through the presen
   check("Stop yields done for the surfaced turn", yields.some((y) => y.goalId === "g1" && y.status === "done"), JSON.stringify(yields));
 }
 
-console.log("3 — non-injectable frames never consume a turn");
+console.log("3 — tool and notification frames leave ordinary run turns pending");
 {
   pending = [{ goalId: "g2", payload: JSON.stringify({ run: "r1", step: "/turn#1", context: "next task", noticeIds: [] }), acceptedAt: Date.now(), deadlineAt: Date.now() + 300_000 }];
   await (agent as unknown as { pollTurns(): Promise<void> }).pollTurns();
@@ -96,7 +103,63 @@ console.log("3 — non-injectable frames never consume a turn");
   check("SessionStart is an injectable frame too", contextOf(r).includes("next task") && agent.peekPendingTurns() === undefined, contextOf(r).slice(0, 120));
 }
 
-const EXPECTED_CELLS = 9;
+console.log("4 — a turn that ends on StopFailure yields blocked with claude's error, never done");
+{
+  pending = [{ goalId: "g3", payload: JSON.stringify({ run: "r1", step: "/turn#2", context: "carry out this task with gpt sol 6.1", noticeIds: [] }), acceptedAt: Date.now(), deadlineAt: Date.now() + 300_000 }];
+  await (agent as unknown as { pollTurns(): Promise<void> }).pollTurns();
+  const ev = frame("UserPromptSubmit");
+  await claude.handle(agent, ev);
+  claude.onReply(ev, true);
+  // What claude 2.1.340 sends for a model its API does not serve: the error text rides
+  // `last_assistant_message`, and the payload carries no `error_details`.
+  const text = "There's an issue with the selected model (gpt sol 6.1). It may not exist or you may not have access to it. Run --model to pick a different model.";
+  await claude.handle(agent, { hook_event_name: "StopFailure", transcript_path: "/tmp/none.jsonl", error: "model_not_found", last_assistant_message: text });
+  await tick();
+  const failed = yields.find((y) => y.goalId === "g3");
+  check("StopFailure yields blocked for the surfaced turn, not done", failed?.status === "blocked", JSON.stringify(yields));
+  check("...with claude's error code and text as its note", typeof failed?.note === "string" && failed.note.includes("model_not_found") && failed.note.includes(text), failed);
+  const condition = conditions.at(-1) as { code?: string; source?: string; message?: string } | undefined;
+  check("...and presence carries the same text in a model condition", condition?.code === "model" && condition.source === "model_not_found" && condition.message === text, conditions);
+}
+
+// A turn end settled after its hook was answered, as a linked conversation's is. A fault while it
+// is settled must not leave the run open, the seat busy or the queue waiting.
+{
+  const dir = mkdtempSync(join(tmpdir(), "turn-frames-"));
+  const path = join(dir, "session.jsonl");
+  writeFileSync(path, [
+    { type: "user", uuid: "u", promptId: "p-1", message: { content: "prompt" } },
+    { type: "assistant", uuid: "a", message: { id: "m", content: [{ type: "text", text: "done" }] } },
+  ].map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+  const ep = (agent as unknown as { ep: { setStatus: (...a: unknown[]) => Promise<void> } }).ep;
+  const statuses: unknown[] = [];
+  const prior = ep.setStatus;
+  ep.setStatus = async (...a) => { statuses.push(a[0]); };
+  const closes: unknown[] = [];
+  let faulty = false;
+  let idles = 0;
+  const holder = {
+    adopt() {},
+    flush() { if (faulty) { faulty = false; throw new Error("fault"); } },
+    closeRun: async (_timestamp: number, _error?: unknown, position?: string) => { closes.push(position); },
+    sourceEnd: () => Promise.resolve("at-1"),
+  };
+  const linked = createClaudeHandle({ events: () => holder, delivery: false, turns: true, replyFirst: true, idle: () => { idles++; } });
+  await linked.handle(agent, { hook_event_name: "SessionStart", transcript_path: path, source: "resume" });
+  await linked.handle(agent, { hook_event_name: "UserPromptSubmit", transcript_path: path, prompt_id: "p-1" });
+  faulty = true;
+  const answered = await linked.handle(agent, {
+    hook_event_name: "Stop", transcript_path: path, prompt_id: "p-1", last_assistant_sha256: createHash("sha256").update("done").digest("hex"),
+  });
+  await linked.handle(agent, { hook_event_name: "PostToolUse", transcript_path: path }); // waits for the turn end before it
+  check("a fault while a deferred turn end is settled still closes the run at the checked position",
+    JSON.stringify(answered) === "{}" && closes.length === 1 && closes[0] === "at-1", closes);
+  check("...and leaves the seat idle and the queue told", idles === 1 && statuses.at(-1) === "idle", { idles, statuses });
+  ep.setStatus = prior;
+  rmSync(dir, { recursive: true, force: true });
+}
+
+const EXPECTED_CELLS = 14;
 const ran = pass + fail;
 console.log(`\nturn-frames.smoke: ${pass} passed, ${fail} failed`);
 if (ran !== EXPECTED_CELLS) {

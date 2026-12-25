@@ -7,30 +7,41 @@ import {
   type EpAttributedReply, type ParsedArgs,
 } from "@cotal-ai/core";
 import {
-  parseCommaList, CommandFailure, canonicalRoot, isCommandFailure, isConnectRefusal, presentationOf,
+  parseCommaList, CommandFailure, brokerAddressForDisplay, canonicalRoot, isCommandFailure, isConnectRefusal, isWorkspaceTargetError, presentationOf,
   readLocalRecordSource, writeResult, type OutputWarning, type Report,
   recordOperationSpace,
   nativeEndpointRefusal,
 } from "@cotal-ai/workspace";
 import { openEndpointConnection } from "../lib/endpoint-client.js";
-import { onInstance } from "../lib/control.js";
-import { managerPin } from "../lib/manager-choice.js";
+import { onInstance, type ManagerRetry } from "../lib/control.js";
+import { managerPin, managerRosterHint } from "../lib/manager-choice.js";
+import { targetWords } from "../lib/confirmation-required.js";
 import { openTransient } from "../lib/transient.js";
 import { PERSONA_LIMIT, reservedPersonaName } from "../lib/persona-files.js";
 import type { PersonaValues } from "./persona.js";
 
 const CONTENT_FLAGS = ["file", "prompt", "from", "role", "model", "subscribe", "harness", "allow-subscribe", "allow-publish", "announce"] as const;
 
-/** The command an `--on` refusal tells the caller to rerun with `--on <instance>` added. */
-function personaVerb(mode: string | undefined, name: string | undefined): string {
-  return mode === undefined || mode === "list" || name === undefined ? "cotal persona" : `cotal persona ${mode} ${name}`;
+function personaPinRetry(mode: string | undefined, name: string | undefined, values: PersonaValues) {
+  const output = presentationOf(values);
+  const route = `${targetWords({ space: values.space, server: values.server })}${output === "rich" ? "" : ` --${output}`}`;
+  const lookup = `cotal ps${route}`;
+  const roster = managerRosterHint(values, lookup);
+  const read = mode === undefined || mode === "list" ? "cotal persona"
+    : mode === "show" && name && /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(name) ? `cotal persona show ${name}` : undefined;
+  const retry: ManagerRetry = read && (values.server === undefined || brokerAddressForDisplay(values.server) === values.server)
+    ? `${read}${route}` : {
+      remedy: `find the full manager instance id using ${roster}, then replace only the --on value in the original command` +
+        (mode === "create" && (values.file === "-" || values.from === "-") ? "; pipe the original input into the command again" : ""),
+    };
+  return { retry, roster, lookup };
 }
 
 export function validateRemotePersonaArguments(args: ParsedArgs): void {
-  presentationOf(args.values);
   const values = args.values as PersonaValues;
   const [mode, name, ...extra] = args.positionals;
-  onInstance(values.on!, personaVerb(mode, name));
+  const { retry, roster } = personaPinRetry(mode, name, values);
+  onInstance(values.on!, retry, roster);
   if (mode !== undefined && !["list", "show", "create"].includes(mode)) throw new CommandFailure("refused", "UNSUPPORTED", "remote persona operations support list, show and create only; no local edit or removal was substituted");
   if (extra.length || (mode === undefined || mode === "list" ? name !== undefined : !name)) throw new CommandFailure("refused", "USAGE_INVALID", "use persona --on <full-manager-instance>, persona show <name> --on <id>, or persona create <name> --on <id>");
   if (name !== undefined) {
@@ -57,8 +68,8 @@ export function validateRemotePersonaArguments(args: ParsedArgs): void {
 function definitionInput(values: PersonaValues, name: string): string {
   let bytes: Buffer;
   if (values.prompt !== undefined) bytes = Buffer.from(values.prompt, "utf8");
-  else if (values.from === "-") {
-    if (process.stdin.isTTY) throw new CommandFailure("refused", "USAGE_INVALID", "pipe the explicit --from - input instead of reading an interactive terminal");
+  else if (values.file === "-" || values.from === "-") {
+    if (process.stdin.isTTY) throw new CommandFailure("refused", "USAGE_INVALID", `pipe the explicit --${values.file === "-" ? "file" : "from"} - input instead of reading an interactive terminal`);
     const chunks: Buffer[] = [];
     let total = 0;
     for (;;) {
@@ -101,10 +112,14 @@ function definitionInput(values: PersonaValues, name: string): string {
 
 /** The failure a persona reply carries. `notFoundRemedy` is the refusal's remedy when the manager
  *  answers not-found, as it does for a card this caller may not read. */
-function failedReply(response: EpAttributedReply, target: unknown, mutation: boolean, notFoundRemedy?: string): CommandFailure {
+function failedReply(response: EpAttributedReply, target: unknown, mutation: boolean, notFoundRemedy?: string, editRemedy?: string): CommandFailure {
   const error = response.reply.error;
   const code = nativeEndpointRefusal(error?.code);
   const native = { code: error?.code, outcome: error?.outcome, detail: { requestId: response.reply.id, responder: response.responder } };
+  const ownership = error?.details?.find((detail) => detail.kind === "ai.cotal.persona-ownership-refused");
+  if (mutation && code === "PERMISSION_DENIED" && error?.outcome === "not-executed" && ownership) return new CommandFailure("refused", code,
+    ownership.operatorOwned === true ? "this caller cannot redefine the operator-owned persona; no file was changed" : "this caller does not own the existing persona and cannot redefine it; no file was changed",
+    { target, native, remedy: editRemedy ?? "ask the persona's owner or the operator on the manager's host to edit it" });
   if ((!mutation || error?.outcome === "not-executed") && code) return new CommandFailure("refused", code, "the selected manager refused this persona operation; its message and input contents were not copied", { target, native, ...(code === "TARGET_NOT_FOUND" && notFoundRemedy ? { remedy: notFoundRemedy } : {}) });
   return new CommandFailure(mutation && error?.outcome !== "executed" ? "unknown" : "failed", mutation && error?.outcome !== "executed" ? "OPERATION_UNKNOWN" : "OPERATION_FAILED", "the native persona operation did not return success; it was not retried", { target, native });
 }
@@ -115,7 +130,8 @@ export async function remotePersona(args: ParsedArgs): Promise<void> {
   const values = args.values as PersonaValues;
   const [mode = "list", name] = args.positionals;
   const input = mode === "create" ? definitionInput(values, name!) : undefined;
-  const instanceId = (await managerPin(values, personaVerb(mode, name)))!;
+  const { retry, lookup } = personaPinRetry(mode, name, values);
+  const instanceId = (await managerPin(values, retry, lookup))!;
   const requestId = randomUUID();
   let connection: Awaited<ReturnType<typeof openEndpointConnection>> | undefined;
   let sender: Awaited<ReturnType<typeof openTransient>> | undefined;
@@ -144,7 +160,8 @@ export async function remotePersona(args: ParsedArgs): Promise<void> {
     // A manager in this root writes and reads this root's own catalog file.
     const localFile = connection.root === undefined || name === undefined ? undefined : agentFilePath(connection.root, name);
     if (!response.reply.ok) throw failedReply(response, target, mode === "create",
-      mode === "show" && localFile !== undefined && existsSync(localFile) ? `a persona file of that name is in this root's catalog, which the manager does not show this caller: read it here with \`cotal p show ${name}\`` : undefined);
+      mode === "show" && localFile !== undefined && existsSync(localFile) ? `a persona file of that name is in this root's catalog, which the manager does not show this caller: read it here with \`cotal p show ${name}\`` : undefined,
+      mode === "create" && localFile !== undefined && existsSync(localFile) ? `edit it on the manager's host with \`cotal persona edit ${name}\`` : undefined);
     const raw = response.reply.data as Record<string, unknown>;
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("persona reply shape");
     if (mode === "create" && (raw.name !== name || typeof raw.path !== "string")) throw new Error("persona write reply identity");
@@ -166,7 +183,7 @@ export async function remotePersona(args: ParsedArgs): Promise<void> {
       }
     }
   } catch (error) {
-    if (isCommandFailure(error)) fatal = error;
+    if (isCommandFailure(error) || (!connection && isWorkspaceTargetError(error))) fatal = error;
     else if (isConnectRefusal(error)) fatal = error.failure();
     else if (error instanceof EpEnvelopeError && (!submitted || error.outcome === "not-executed") && nativeEndpointRefusal(error.code)) fatal = new CommandFailure("refused", nativeEndpointRefusal(error.code)!, "the selected manager's native persona boundary refused the operation", { target, native: { code: error.code, outcome: error.outcome } });
     else fatal = new CommandFailure(submitted ? "unknown" : "failed", submitted ? "OPERATION_UNKNOWN" : "OPERATION_FAILED", submitted ? "the remote persona write outcome is unconfirmed; its original request was retained and not retried" : "the remote persona view or announcement preparation could not be established; no local catalog was used", { target });

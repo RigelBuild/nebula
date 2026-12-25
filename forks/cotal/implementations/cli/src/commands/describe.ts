@@ -1,22 +1,25 @@
 import { randomUUID } from "node:crypto";
 import {
-  BASELINE_LIFECYCLE_ENDPOINT, EpEnvelopeError, assertCommandToken,
+  BASELINE_LIFECYCLE_ENDPOINT, EpEnvelopeError, assertCommandToken, assertLifecycleToken,
   epCast, invokeCommand, invokeRepairingSplit, parsePrincipalKey, resolveService, unansweredRequest,
   type CompletionResult, type EpAttributedReply, type EpVerbTarget, type FlagSpec,
   type FlagValues, type ParsedArgs, type ResolvedService,
 } from "@cotal-ai/core";
 import { type NatsConnection } from "@nats-io/transport-node";
 import {
-  CommandFailure, codeSpan, commandFailureReport, exitCode, failureEnvelope, jsonFlag, plainFlag, presentationOf, renderReport, streamRecord, writeEnvelope, writeResult, writeStreamRecord,
+  CommandFailure, brokerAddressForDisplay, codeSpan, commandFailureReport, exitCode, failureEnvelope, jsonFlag, plainFlag, presentationOf, renderReport, streamRecord, writeEnvelope, writeResult, writeStreamRecord,
   loadMeshes, targetFlags, type Report,
-  recordOperationSpace,
+  recordOperationSpace, resolveMeshTarget,
 } from "@cotal-ai/workspace";
+import { presenceSeat, type ManagerPin } from "@cotal-ai/workspace/control";
 import { followEndpointAction, type AcceptedEndpointGoal } from "../lib/endpoint-goal.js";
 import { endpointResolution, resolveEndpointSelection, validateEndpointSelector } from "../lib/endpoint-selection.js";
-import { endpointFailure, NativeReplyError, shellWord, withPairedCallerRemedy } from "../lib/endpoint-errors.js";
+import { endpointFailure, NativeReplyError, serviceInventory, shellWord, verifyPinnedEndpoint, withPairedCallerRemedy } from "../lib/endpoint-errors.js";
 import { refuseUnmappedHandle } from "../lib/endpoint-capability-gates.js";
 import { invokeEndpointScatter, writeEndpointScatter } from "../lib/endpoint-scatter.js";
-import { onInstanceId, onFlag } from "../lib/control.js";
+import { onFlag } from "../lib/control.js";
+import { targetWords } from "../lib/confirmation-required.js";
+import { managerRosterHint, rosterOf } from "../lib/manager-choice.js";
 import { openEndpointConnection as epConnection, pairedCallerCommand } from "../lib/endpoint-client.js";
 
 const endpointTargetFlags = targetFlags.map((flag) => flag.name === "creds" ? { ...flag, description: "explicit credential file; native calls require its paired standalone context and registered static root" } : flag);
@@ -39,6 +42,20 @@ export function describeComplete(argv: string[]): CompletionResult {
   return { items: [{ value: BASELINE_LIFECYCLE_ENDPOINT }], directive: "nofiles" };
 }
 
+function validateEndpointPin(args: ParsedArgs, operation: "describe" | "invoke"): void {
+  const { on, server } = args.values;
+  if (on === undefined) return;
+  try { assertLifecycleToken(String(on), "instanceId"); } catch {
+    const manager = args.positionals[0] === BASELINE_LIFECYCLE_ENDPOINT || args.positionals[0] === `ep:${BASELINE_LIFECYCLE_ENDPOINT}`;
+    const lookup = manager && args.values.creds === undefined ? ` For the native Manager, use ${managerRosterHint(args.values)}.` : "";
+    const simple = Object.keys(args.values).every((key) => ["on", "space", "server", "json", "plain"].includes(key))
+      && (server === undefined || typeof server === "string" && brokerAddressForDisplay(server) === server);
+    const retry = simple ? `Retry with ${codeSpan(`cotal endpoint ${operation} ${args.positionals.map(shellWord).join(" ")}${targetWords(args.values)} --on <instance>${args.values.json ? " --json" : args.values.plain ? " --plain" : ""}`)}.`
+      : "Replace only the --on value in the original command.";
+    throw new CommandFailure("refused", "USAGE_INVALID", `--on needs the full instance ID of the selected endpoint.${lookup} ${retry}`, { selfContained: true });
+  }
+}
+
 export function validateEndpointArguments(args: ParsedArgs, operation: "describe" | "invoke"): void {
   presentationOf(args.values);
   if (args.positionals.length !== (operation === "describe" ? 1 : 2)) throw new CommandFailure("refused", "USAGE_INVALID", operation === "describe" ? "describe needs one native endpoint class" : "invoke needs one native endpoint class and one command");
@@ -47,7 +64,7 @@ export function validateEndpointArguments(args: ParsedArgs, operation: "describe
     if (operation === "invoke") assertCommandToken(args.positionals[1]!);
   } catch { throw new CommandFailure("refused", "USAGE_INVALID", "use a valid native endpoint class and command token"); }
   if (args.values.creds !== undefined && (typeof args.values.creds !== "string" || !args.values.creds || args.values.creds.length > 4096 || /[\u0000-\u001f\u007f]/u.test(args.values.creds))) throw new CommandFailure("refused", "USAGE_INVALID", "--creds needs one bounded protected file reference without terminal controls");
-  if (args.values.on !== undefined) onInstanceId(String(args.values.on), `cotal ${operation}`);
+  validateEndpointPin(args, operation);
   if (operation === "describe") return;
   const values = args.values as FlagValues<typeof invokeFlags>;
   if (values.all && (values.cast || values.wait || values.on !== undefined || values.self || values.name !== undefined)) throw new CommandFailure("refused", "USAGE_INVALID", "--all is an untargeted class scatter and cannot combine with --on, --self, --name, --cast or --wait");
@@ -71,7 +88,8 @@ function parsedInput(text: string | undefined): Record<string, unknown> | undefi
 
 export async function describeCmd(args: ParsedArgs, commandName = "describe"): Promise<void> {
   validateEndpointArguments(args, "describe");
-  const requestedInstance = args.values.on === undefined ? undefined : onInstanceId(String(args.values.on), "cotal endpoint describe");
+  const presentation = presentationOf(args.values);
+  const requestedInstance = (args.values as FlagValues<typeof describeFlags>).on;
   const selection = resolveEndpointSelection(args.positionals[0]!, args.values as { space?: string; server?: string; creds?: string }, requestedInstance);
   const { endpoint, instanceId: on } = selection;
   recordOperationSpace(selection.space);
@@ -84,7 +102,13 @@ export async function describeCmd(args: ParsedArgs, commandName = "describe"): P
     const { nc, space, auth, callerCredential } = connection;
     if (on !== undefined && auth.managerInstanceId !== undefined && on !== auth.managerInstanceId) throw new CommandFailure("refused", "CONFLICT", "the explicit pin differs from this credential's instance authority", { target });
     const instanceId = on ?? auth.managerInstanceId;
-    const service = await resolveService(nc, space, endpoint, auth.epCaller!, { deadlineMs: 10_000, ...(instanceId === undefined ? {} : { instanceId }) });
+    const service = await resolveService(nc, space, endpoint, auth.epCaller!, { deadlineMs: 10_000, ...(instanceId === undefined ? {} : { instanceId }) }).catch((error: unknown) => {
+      if (instanceId === undefined || !unansweredRequest(error) || !(error instanceof EpEnvelopeError)) throw error;
+      throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `pinned instance ${instanceId} of ${endpoint} did not answer its contract read`, {
+        native: { code: error.code, outcome: error.outcome }, cause: error,
+        remedy: verifyPinnedEndpoint(space, typeof args.values.server === "string" ? args.values.server : undefined, presentation),
+      });
+    });
     result = { kind: "endpoint-contract", contractSource: "fresh-native-resolution", endpoint: service.endpoint, owner: service.owner, responder: service.responder,
       resolution: endpointResolution(selection, service.responder),
       ...(callerCredential ? { callerCredential: callerCredential } : {}),
@@ -94,9 +118,9 @@ export async function describeCmd(args: ParsedArgs, commandName = "describe"): P
         input: command.contract.input.validate.schema, output: command.contract.output.validate.schema,
       })),
     };
-  } catch (error) { throw endpointFailure(error, target, false); }
+  } catch (error) { throw endpointFailure(error, target, false, presentation); }
   finally { try { if (connection) await connection.nc.close(); } finally { selection.release(); } }
-  writeResult(presentationOf(args.values), { command: commandName, target, result }, (data): Report => ({ sections: [
+  writeResult(presentation, { command: commandName, target, result }, (data): Report => ({ sections: [
     { title: "Verified endpoint contract", blocks: [{ kind: "fields", rows: [["Endpoint", data.endpoint], ["Owner", data.owner], ["Answering instance", data.responder.instanceId], ["Epoch", String(data.responder.epoch)]] }, data.commands.length ? { kind: "table", columns: [{ key: "command", label: "Command" }, { key: "capability", label: "Capability" }, { key: "class", label: "Class" }, { key: "target", label: "Target modes" }, ...(data.callerCredential ? [{ key: "scope", label: "File scope" }] : [])], rows: data.commands.map((command) => ({ command: { text: command.command, tone: "command" }, capability: command.capability, class: `${command.class}${command.action ? " · action" : ""}`, target: command.targeted ? command.modes.join(", ") : "untargeted", ...(command.callerFileScope ? { scope: command.callerFileScope === "native-synchronous-scope" ? "in file scope" : command.callerFileScope === "not-in-file-scope" ? "not in file" : "shape changed; unsupported" } : {}) })) } : { kind: "lines", lines: ["No commands in this caller's described surface."] }, { kind: "lines", lines: [{ text: "Contracts were fetched and digest-verified by the native resolver. Discovery grants no additional command authority and does not prove task completion.", tone: "hint" }] }] },
     ...(data.callerCredential ? [{ title: "Explicit caller", blocks: [{ kind: "fields" as const, rows: [["Private file", data.callerCredential.path], ["Caller", data.callerCredential.identity], ["Lifecycle", data.callerCredential.lifecycleUid], ["Broker admission", "connection established"], ["Local request", data.callerCredential.localRequestId], ["Scope", "native static out-of-band; class-one synchronous commands"]] as const }, { kind: "lines" as const, lines: ["The paired local intent supplies selection coordinates, not authority. Signed native permission rows and principal tags matched the native builder before connection. No generation, live lifecycle currency, operator identity or instance authority was inferred. Described methods can exceed this file's invocation scope."] }] }] : []),
     { title: "Next", blocks: [{ kind: "commands", items: [{ command: data.callerCredential ? "cotal ep describe <target> --creds <same-private-file> --json" : "cotal ep describe <target> --json", description: "Read the returned contracts and their closure digests" }, { command: data.callerCredential ? "cotal ep invoke <target> <command> --creds <same-private-file> --args '<json>'" : "cotal ep invoke <target> <command> --args '<json>'", description: "Retain the same caller and native capability rules" }] }] },
@@ -107,11 +131,13 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
   validateEndpointArguments(args, "invoke");
   refuseUnmappedHandle(args);
   const values = args.values as FlagValues<typeof invokeFlags>;
+  const presentation = presentationOf(values);
   const [selector, command] = args.positionals as [string, string];
   const input = parsedInput(values.args);
-  const requestedInstance = values.on === undefined ? undefined : onInstanceId(values.on, "cotal endpoint invoke");
+  const requestedInstance = values.on;
   const selection = resolveEndpointSelection(selector, values, requestedInstance);
-  const { endpoint, instanceId: on } = selection;
+  const { endpoint } = selection;
+  let on = selection.instanceId;
   recordOperationSpace(selection.space);
   let connection: Awaited<ReturnType<typeof epConnection>> | undefined;
   const requestId = randomUUID();
@@ -120,6 +146,7 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
   let accepted: AcceptedEndpointGoal | undefined;
   let streamStarted = false;
   let pairedCaller = false;
+  let selectedSeat: ManagerPin["expectedSeat"];
   let interrupted: "SIGINT" | "SIGTERM" | undefined;
   const follow = new AbortController();
   const onInterrupt = () => { interrupted = "SIGINT"; follow.abort(); };
@@ -127,6 +154,20 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
   let result;
   try {
     selection.check();
+    const seatName = command === "inspect" && typeof input?.name === "string" ? input.name
+      : command === "attach" ? values.name : undefined;
+    if (endpoint === BASELINE_LIFECYCLE_ENDPOINT && seatName !== undefined && (values.creds !== undefined || selection.credentialRef !== undefined))
+      throw new CommandFailure("refused", "PERMISSION_DENIED", "a named seat read requires its holding manager's instance rail; this paired caller mode carries only class-one calls, so no request was sent", { target });
+    if (endpoint === BASELINE_LIFECYCLE_ENDPOINT && seatName !== undefined && values.creds === undefined &&
+        resolveMeshTarget(process.cwd(), { space: selection.space, readOnly: true }).mode !== "user") {
+      const roster = await rosterOf({ space: selection.space, ...(values.server === undefined ? {} : { server: String(values.server) }) });
+      const seat = presenceSeat(roster, seatName, { instanceId: on });
+      on ??= seat.instanceId;
+      selectedSeat = seat.expectedSeat;
+      if (command === "inspect") input!.name = selectedSeat.name;
+      else values.name = selectedSeat.name;
+      target.requestedInstanceId = on;
+    }
     connection = await epConnection({ ...args.values, space: selection.space, ...(selection.credentialRef ? { creds: selection.credentialRef.path } : {}) }, values.admin ? "control-caller-admin" : "control-caller-privileged", endpoint, on);
     const { nc, space, auth, callerCredential } = connection;
     if (on !== undefined && auth.managerInstanceId !== undefined && on !== auth.managerInstanceId) throw new CommandFailure("refused", "CONFLICT", "the explicit pin differs from this credential's instance authority", { target });
@@ -136,7 +177,7 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
     const budgetMs = values.timeout === undefined ? 10_000 : Number(values.timeout);
     const deadlineAt = performance.now() + budgetMs;
     const longer = budgetMs < 10_000 ? 10_000 : Math.min(budgetMs * 2, 2_147_483_647);
-    const longerTimeout = `rerun it with a longer --timeout and the same other flags, such as ${codeSpan(`cotal ${commandName === "endpoint" ? "endpoint invoke" : "invoke"} ${shellWord(selector)} ${shellWord(command)} --timeout ${longer}`)}`;
+    const longerTimeout = `rerun the original command with ${codeSpan(`--timeout ${longer}`)}, keeping all other arguments and flags unchanged`;
     const remainingMs = (): number => {
       const left = Math.floor(deadlineAt - performance.now());
       if (left <= 0) throw new CommandFailure("failed", "OPERATION_FAILED", `the ${budgetMs}ms --timeout ran out before the command was published`, { target, remedy: longerTimeout });
@@ -149,10 +190,18 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
     // contract is fetched with the command's.
     const commands = values.name !== undefined && endpoint === BASELINE_LIFECYCLE_ENDPOINT ? [...new Set([command, "inspect"])] : [command];
     const service = await resolveService(nc, space, endpoint, auth.epCaller!, { deadlineMs: budgetMs, commands, ...(instanceId === undefined ? {} : { instanceId }) }).catch((error: unknown) => {
+      if (selectedSeat && unansweredRequest(error))
+        throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `manager instance ${on} did not answer the named seat's contract read`, { target, cause: error });
+      if (instanceId !== undefined && unansweredRequest(error) && error instanceof EpEnvelopeError) {
+        throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `pinned instance ${instanceId} of ${endpoint} did not answer its contract read within the ${budgetMs}ms ${values.timeout === undefined ? "deadline" : "--timeout"}; no invocation was sent`, {
+          native: { code: error.code, outcome: error.outcome }, cause: error,
+          remedy: `${verifyPinnedEndpoint(space, values.server, presentation)}, or ${longerTimeout} if you expect that instance to answer`,
+        });
+      }
       if (!(error instanceof EpEnvelopeError) || error.code !== "deadline-exceeded" || unansweredRequest(error) && values.timeout === undefined) throw error;
       if (unansweredRequest(error)) throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `no instance of ${endpoint} answered its contract read within the ${budgetMs}ms --timeout, so nothing is serving it, none could be reached, or the deadline was too short`, {
         native: { code: error.code, outcome: error.outcome }, cause: error,
-        remedy: `start the service that serves ${endpoint}, then run the command again, or rerun it with a longer --timeout such as \`cotal ${commandName === "endpoint" ? "endpoint invoke" : "invoke"} ${shellWord(selector)} ${shellWord(command)} --timeout ${longer}\`; \`cotal service --space ${shellWord(selection.space)}\` lists this space's services`,
+        remedy: `start the service that serves ${endpoint}, then run the command again, or ${longerTimeout}. ${serviceInventory(selection.space, presentation)} lists this space's services`,
       });
       throw new CommandFailure("failed", "OPERATION_FAILED", `the ${budgetMs}ms ${values.timeout === undefined ? "deadline" : "--timeout"} ran out during the endpoint contract read; no command was published`, {
         native: { code: error.code, outcome: error.outcome }, cause: error, remedy: longerTimeout,
@@ -164,6 +213,9 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
     if (values.cast && declaration.class !== "ephemeral") throw new CommandFailure("refused", "USAGE_INVALID", "journaled commands cannot be cast; no command was published", { target });
     if (values.wait && declaration.action !== true) throw new CommandFailure("refused", "USAGE_INVALID", "--wait belongs to a command declared as a native action; no command was submitted", { target });
     const nativeTarget = await resolveTarget(nc, space, service, values, remainingMs, selection.reference !== undefined);
+    if (selectedSeat && nativeTarget && nativeTarget.mode !== "self" &&
+        (`${nativeTarget.owner}.${nativeTarget.actor}` !== selectedSeat.id || nativeTarget.lifecycleUid !== selectedSeat.lifecycleUid))
+      throw new CommandFailure("refused", "TARGET_NOT_FOUND", "the seat changed lifecycle after owner resolution, so nothing was sent", { target });
     if (declaration.targeted !== (nativeTarget !== undefined) || nativeTarget && !declaration.modes.includes(nativeTarget.mode)) throw new CommandFailure("refused", "USAGE_INVALID", "the selected targeting mode does not match the endpoint's declared command", { target });
     const canonicalInput = input === undefined && !declaration.contract.input.validate(null) && declaration.contract.input.validate({}) ? {} : input ?? null;
     // The fetched contract refused the body before publication, so the command did not run. An
@@ -189,7 +241,7 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
     if (values.all) {
       if (declaration.class !== "ephemeral") throw new CommandFailure("refused", "UNSUPPORTED", "the installed native scatter helper supports ephemeral commands only; no journaled command was published", { target });
       beforeSubmit();
-      result = await invokeEndpointScatter(nc, space, service, command, input, requestId, deadlineMs);
+      result = await invokeEndpointScatter(nc, space, service, command, input, requestId, deadlineMs, auth.creds);
     } else if (values.cast) {
       beforeSubmit();
       try {
@@ -215,6 +267,11 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
       } });
       else { beforeSubmit(); response = await invoke(nc, space, service, command, input, { ...(nativeTarget ? { target: nativeTarget } : {}), deadlineMs, id: requestId }); }
       if (!response.reply.ok) throw new NativeReplyError(response, "invocation");
+      if (selectedSeat && command === "inspect") {
+        const row = response.reply.data as { id?: string; lifecycleUid?: string };
+        if ((row.id !== selectedSeat.id && `${service.caller.owner}.${row.id}` !== selectedSeat.id) || row.lifecycleUid !== selectedSeat.lifecycleUid)
+          throw new CommandFailure("refused", "TARGET_NOT_FOUND", "the seat changed lifecycle after owner resolution; no current row was accepted", { target });
+      }
       result = { kind: "endpoint-reply" as const, command, requestId: response.reply.id, responder: response.responder,
         resolution: endpointResolution(selection, response.responder),
         ...(callerCredential ? { callerCredential: callerCredential } : {}),
@@ -222,7 +279,7 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
       };
     }
   } catch (error) {
-    const refused = endpointFailure(error, { ...target, accepted: accepted ?? null }, mayHaveInvoked);
+    const refused = endpointFailure(error, { ...target, accepted: accepted ?? null }, mayHaveInvoked, presentation);
     const failure = pairedCaller && mayHaveInvoked ? withPairedCallerRemedy(refused, endpoint, { space: selection.space, ...(values.server === undefined ? {} : { server: values.server }) }) : refused;
     if (streamStarted) {
       writeStreamRecord(streamRecord("goal", "error", target, { outcome: failure.outcome, error: failure.detail(), accepted: accepted ?? null }));
@@ -240,9 +297,9 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
     throw failure;
   }
   finally { process.off("SIGINT", onInterrupt); process.off("SIGTERM", onTerminate); try { if (connection) await connection.nc.close(); } finally { selection.release(); } }
-  if (result.kind === "endpoint-scatter") { writeEndpointScatter(presentationOf(values), commandName, target, result); return; }
+  if (result.kind === "endpoint-scatter") { writeEndpointScatter(presentation, commandName, target, result); return; }
   if (result.kind === "endpoint-cast") {
-    writeResult(presentationOf(values), { command: commandName, target, result }, (data): Report => ({ sections: [
+    writeResult(presentation, { command: commandName, target, result }, (data): Report => ({ sections: [
       { title: "Cast flushed to broker", blocks: [{ kind: "fields", rows: [["Endpoint", data.endpoint], ["Command", data.command], ["Request", data.requestId], ["Route", data.route], ["Describe binding", data.binding.instanceId], ["Binding epoch", String(data.binding.epoch)], ["Execution", { text: "not confirmed", tone: "waiting" }], ...(data.callerCredential ? ([["Caller file", data.callerCredential.path], ["Caller lifecycle", data.callerCredential.lifecycleUid]] as const) : [])] }, { kind: "lines", lines: [{ text: "The native publisher observed the broker flush without a publish denial. No endpoint reply was requested. This proves neither handler execution nor task completion, and a class cast is not repaired or retried after a binding mismatch.", tone: "hint" }] }] },
     ] }));
     return;
@@ -257,7 +314,7 @@ export async function invokeCmd(args: ParsedArgs, commandName = "invoke"): Promi
   }
   const output = result.dataPresent ? JSON.stringify(result.data, null, 2).split("\n") : ["No return value."];
   const shown = output.slice(0, 60);
-  writeResult(presentationOf(values), { command: commandName, target, result }, (data): Report => ({ sections: [
+  writeResult(presentation, { command: commandName, target, result }, (data): Report => ({ sections: [
     { title: data.waited ? "Native goal succeeded" : "Endpoint answered", blocks: [{ kind: "fields", rows: [["Endpoint", data.responder.endpoint], ["Command", data.command], ["Request", data.requestId], ["Answering instance", data.responder.instanceId], ["Epoch", String(data.responder.epoch)], ...(data.callerCredential ? ([["Caller file", data.callerCredential.path], ["Caller lifecycle", data.callerCredential.lifecycleUid]] as const) : [])] }, { kind: "lines", lines: [{ text: data.waited ? "The native helper observed the accepted goal succeed. Result content is endpoint-provided, not a secret-redacted log." : "The native command returned success. An action acceptance is not proof that its external work completed. Result content is endpoint-provided, not a secret-redacted log.", tone: "hint" }] }] },
     { title: "Native result", blocks: [{ kind: "lines", lines: shown }, ...(output.length > shown.length ? [{ kind: "lines" as const, lines: [`${output.length - shown.length} result lines are not shown in this report. Choose --json before invoking to retain the full value; do not resubmit a mutation just to view it.`] }] : [])] },
   ] }));

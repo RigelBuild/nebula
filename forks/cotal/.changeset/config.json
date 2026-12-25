@@ -7,6 +7,7 @@
       "cotal-ai",
       "@cotal-ai/core",
       "@cotal-ai/workspace",
+      "@cotal-ai/owner-session",
       "@cotal-ai/lang",
       "@cotal-ai/seat",
       "@cotal-ai/runtime",
@@ -15,6 +16,7 @@
       "@cotal-ai/delivery",
       "@cotal-ai/web",
       "@cotal-ai/linear",
+      "@cotal-ai/acp",
       "@cotal-ai/cmux",
       "@cotal-ai/orca",
       "@cotal-ai/tmux",
@@ -44,6 +46,7 @@
   },
   "ignore": [
     "@cotal-ai/example-01-lateral-coordination",
-    "@cotal-ai/example-02-self-improving-console"
+    "@cotal-ai/example-02-self-improving-console",
+    "@cotal-ai/reference-direct-store"
   ]
 }

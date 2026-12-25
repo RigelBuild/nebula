@@ -20,7 +20,7 @@
  * error comes back in line order. Unknown types, unknown fields and malformed values refuse with
  * USAGE_INVALID and never reach the session.
  */
-import { assertValidRole, MAX_NAME_LENGTH } from "@cotal-ai/core";
+import { assertValidRole, MAX_NAME_LENGTH, sleepingDmNotice } from "@cotal-ai/core";
 import type { AttentionMode, ChannelMode } from "@cotal-ai/core";
 import type { AdmittedChatSession, CloseReport, PublishResult, Result, SessionEvent, SessionMessage } from "@cotal-ai/workspace/chat";
 import { concreteChannelProblem } from "@cotal-ai/workspace";
@@ -95,7 +95,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 function validId(v: unknown): v is string {
-  return typeof v === "string" && v.length > 0 && v.length <= MAX_REQUEST_ID && /^[\x21-\x7e]+$/.test(v);
+  return typeof v === "string" && v.length > 0 && v.length <= MAX_REQUEST_ID && !/[^\x20-\x7e]/.test(v);
 }
 
 /** A concrete, policy-valid channel, or the refusal for it. A string gets the sentence `cotal send -c`
@@ -265,7 +265,8 @@ export function serializeRecord(record: OutputRecord): string {
 function fromPublish(id: string, r: PublishResult): ResultRecord {
   if (r.outcome === "stored") {
     const { outcome: _o, ...result } = r;
-    return { schemaVersion: 1, type: "result", id, outcome: "stored", result };
+    const warning = sleepingDmNotice(r.recipientStatusAtSend);
+    return { schemaVersion: 1, type: "result", id, outcome: "stored", result: { ...result, ...(warning ? { warning } : {}) } };
   }
   if (r.outcome === "refused")
     return { schemaVersion: 1, type: "result", id, outcome: "refused", error: { code: r.code, message: r.message, ...(r.native ? { cause: r.native } : {}) } };

@@ -6,8 +6,18 @@
  * The caller owns serialization: every scan over one literal name runs on its scanner's
  * module-level per-space chain, so two scans never share, steal or delete each other's read.
  */
-import { AckPolicy, DeliverPolicy, type JetStreamClient, type JetStreamManager } from "@nats-io/jetstream";
+import { AckPolicy, DeliverPolicy, jetstreamManager, type JetStreamClient, type JetStreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/transport-node";
 import { EpEnvelopeError, isConsumerNotFound } from "@cotal-ai/core";
+
+/** Fail the current scan on an account check error and let the next scan try again. */
+export function lazyScannerManager(nc: NatsConnection): () => Promise<JetStreamManager> {
+  let managerPromise: Promise<JetStreamManager> | undefined;
+  return () => (managerPromise ??= jetstreamManager(nc).catch((error: unknown) => {
+    managerPromise = undefined;
+    throw error;
+  }));
+}
 
 /** Bounded inactivity (ns): a leaked orphan (a run that crashed before its unconditional delete)
  *  is broker-collected within this window, and the next run's pre-clean removes it by name. */
@@ -50,14 +60,16 @@ export interface LiteralConsumerProbe {
 
 /** One subject's newest delivered row, WITH its KV operation so the caller's parse layer can treat
  *  a DEL/PURGE marker as corruption (a bucket's own `keys()`/`watch()` would filter markers out). */
-export interface DrainedRow {
+interface DrainedRow {
   data: Uint8Array;
   seq: number;
   op: string | undefined;
+  /** The `Nats-Marker-Reason` header: a per-message TTL expiry leaves a marker that carries it. */
+  markerReason: string | undefined;
 }
 
 /** One scan over a literal consumer: what it reads, and the scanner its refusals name. */
-export interface LiteralConsumerScan {
+interface LiteralConsumerScan {
   /** The scanner every refusal names, such as "the records scanner". */
   label: string;
   stream: string;
@@ -154,6 +166,7 @@ export async function drainLiteralConsumer(jsm: JetStreamManager, js: JetStreamC
       signal?.addEventListener("abort", stop, { once: true });
       if (signal?.aborted) stop();
       let got = 0;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       try {
         for await (const m of iter) {
           signal?.throwIfAborted();
@@ -169,6 +182,22 @@ export async function drainLiteralConsumer(jsm: JetStreamManager, js: JetStreamC
       } finally {
         signal?.removeEventListener("abort", stop);
         if (signal?.aborted) await iter.close().catch(() => undefined);
+=======
+      for await (const m of iter) {
+        got++;
+        // CLOSED subject validation, PER MESSAGE against THIS scan's exact filter: a foreign
+        // subject never enters the result, and a literal-name consumer swapped to a different
+        // config under the scan is refused loud instead of contaminating it.
+        if (!matchesFilter(m.subject, filter))
+          throw new EpEnvelopeError("internal", `${label} received subject ${m.subject} outside its requested filter ${filter}; refusing (a foreign re-resolution of the literal consumer name never feeds a scan, SPEC 13.9)`);
+        // Safe positive stream sequence before any ordering decision (a garbled/zero seq never
+        // wins a last-write-wins comparison).
+        if (!Number.isSafeInteger(m.seq) || m.seq <= 0)
+          throw new EpEnvelopeError("internal", `${label} received a non-positive/unsafe sequence ${m.seq} for ${m.subject}; refusing (SPEC 13.9)`);
+        const prev = latest.get(m.subject);
+        if (prev === undefined || m.seq > prev.seq)
+          latest.set(m.subject, { data: m.data, seq: m.seq, op: m.headers?.get("KV-Operation") || undefined, markerReason: m.headers?.get("Nats-Marker-Reason") || undefined });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       }
       if (round === 0 && probe?.afterFirstFetch) await probe.afterFirstFetch(signal);
       if (got === 0) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
 
 const logPath = process.env.FAKE_JCODE_LOG;
@@ -58,12 +58,44 @@ if (process.argv[2] === "mcp") {
   setInterval(() => {}, 1000);
   await new Promise(() => {});
 }
+if (process.argv[2] === "respawned-server") {
+  // Stand-in for the server a real TUI starts when its own goes away. The smoke kills it; the
+  // timeout only bounds a leak when a cell fails before it can.
+  log({ ev: "respawned_server", pid: process.pid });
+  setTimeout(() => process.exit(0), 60_000);
+  await new Promise(() => {});
+}
 if (process.argv.includes("--resume")) {
   // The foreground client is an observer of the Harness API socket. It must be created while the
   // mandatory readiness request is running, rather than leaving an operator at a blank terminal.
-  log({ ev: "tui", argv: process.argv.slice(2) });
+  log({
+    ev: "tui",
+    argv: process.argv.slice(2),
+    companionAutostart: process.env.JCODE_COMPANION_AUTOSTART ?? null,
+    jcodeHome: process.env.JCODE_HOME ?? null,
+    runtimeDir: process.env.JCODE_RUNTIME_DIR ?? null,
+  });
   process.on("SIGTERM", () => process.exit(0));
   setInterval(() => {}, 1_000);
+  if (process.env.FAKE_JCODE_TUI_RESPAWN === "1") {
+    // From Jcode 0.99.1 a TUI that loses its server starts a detached new one on the seat's socket.
+    // Watch the API socket; when an established connection closes, start the stand-in server.
+    const api = join(process.env.JCODE_RUNTIME_DIR ?? "", "jcode-api.sock");
+    const watch = () => {
+      let connected = false;
+      const socket = connect(api);
+      socket.on("connect", () => {
+        connected = true;
+        log({ ev: "tui_watching" });
+      });
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        if (!connected) return void setTimeout(watch, 50);
+        spawn(process.execPath, [process.argv[1], "respawned-server"], { detached: true, stdio: "ignore" }).unref();
+      });
+    };
+    watch();
+  }
 } else if (process.argv[2] !== "api-bridge") {
   process.stderr.write(`fake-jcode: expected api-bridge, got ${process.argv.slice(2).join(" ")}\n`);
   process.exit(2);
@@ -106,6 +138,7 @@ let attachedExisting;
 let createdFresh = false;
 let sessionWorkingDir;
 let orientationTurns = 0;
+let failOnceOn = process.env.FAKE_JCODE_FAIL_ONCE_ON_CONTENT;
 let heldSteer = false;
 // Busy model, opt-in via FAKE_JCODE_BUSY_MODEL=1 so every existing suite keeps its exact
 // behaviour. What it encodes was MEASURED against real jcode 0.81.5 (R1, 2026-09-09), not invented:
@@ -119,6 +152,17 @@ let busyOwner;
 const queuedTurns = [];
 const initialSessionModel = process.env.FAKE_JCODE_DEFAULT_MODEL ?? "deepseek-v4-pro";
 let sessionModel = initialSessionModel;
+// The reasoning effort `set_reasoning_effort` last took, which a model switch leaves in place here.
+let sessionEffort;
+let serviceTier = null;
+const extraCapabilities = (process.env.FAKE_JCODE_CAPABILITIES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+const bridgeCapabilities = [...new Set(["sessions", "streaming", ...extraCapabilities])];
+const emitMcpReady = (event, sessionId) => {
+  if (!bridgeCapabilities.includes("mcp_ready") || process.env.FAKE_JCODE_WITHHOLD_MCP_READY === "1") return;
+  const failed = (process.env.FAKE_JCODE_MCP_FAILED ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const tools = Number(process.env.FAKE_JCODE_MCP_TOOLS ?? "18");
+  event({ ev: "mcp_ready", session_id: sessionId, tool_count: tools, failed_servers: failed });
+};
 const sessionStatePath = process.env.FAKE_JCODE_SESSION_STATE;
 const journalPath = process.env.FAKE_JCODE_JOURNAL;
 const sessionJournalPaths = (sessionId) => [...new Set([
@@ -207,8 +251,9 @@ function runTurn(frame, socket) {
   // A turn that is actually EXECUTED, as distinct from a frame that merely arrived. Every frame is
   // logged on arrival, so the request log alone cannot tell "the session ran this" from "the session
   // was handed this and dropped it" — which is exactly the distinction between a late delivery and a
-  // lost one. Carries the content so a fixture can ask whether ITS message ever ran.
-  log({ ev: "turn_run", session_id: frame.session_id, content: String(frame.content ?? "") });
+  // lost one. Carries the content so a fixture can ask whether ITS message ever ran, and the model
+  // and effort the session ran it on.
+  log({ ev: "turn_run", session_id: frame.session_id, content: String(frame.content ?? ""), model: sessionModel, effort: sessionEffort ?? null });
   appendTurnRecord?.(frame);
   // Where the deferred persistence failure lands. Real jcode logs SESSION_PERSISTENCE at this
   // point, fails to persist the session close state, and the session dies under the turn. Ordered
@@ -283,12 +328,33 @@ function runTurn(frame, socket) {
   // The delay knob keeps a failure-path test observable: a host that tears down on the
   // refusal is faster than a 100ms poll, so the turn must outlast the observer's window.
   setTimeout(() => {
+    if (failOnceOn && String(frame.content).includes(failOnceOn)) {
+      failOnceOn = undefined;
+      turnBusy = false;
+      busyOwner = undefined;
+      event({ ev: "error", session_id: frame.session_id, code: "internal", message: "synthetic turn failure" });
+      return;
+    }
     if (String(frame.content).includes("cotal_orientation") && process.env.FAKE_JCODE_FAIL_READINESS !== "1") {
       const readyAfter = Number(process.env.FAKE_JCODE_ORIENTATION_DELAY_TURNS ?? "0");
       orientationTurns++;
       if (process.env.FAKE_JCODE_NEVER_ORIENTATION !== "1" && orientationTurns > readyAfter) {
         log({ ev: "orientation_done", turn: orientationTurns });
-        event({ ev: "tool_done", session_id: frame.session_id, call_id: "orientation", name: "mcp__cotal__cotal_orientation", output: "ok" });
+        // FAKE_JCODE_ORIENTATION_VIA reaches orientation through Jcode's deferred MCP wrapper, as a
+        // model does when no direct tool is listed: `mcp_call` up to Jcode 0.99.0, `mcp` with action
+        // "call" from 0.99.1. `mcp-search` sends an `mcp` call naming the tool with another action.
+        const via = process.env.FAKE_JCODE_ORIENTATION_VIA;
+        if (via) {
+          const name = via === "mcp_call" ? "mcp_call" : "mcp";
+          const action = via === "mcp" ? { action: "call" } : via === "mcp-search" ? { action: "search" } : {};
+          const input = JSON.stringify({ ...action, server: "cotal", tool: "cotal_orientation", arguments: {}, intent: "readiness" });
+          const call_id = `orientation-${orientationTurns}`;
+          event({ ev: "tool_start", session_id: frame.session_id, call_id, name });
+          event({ ev: "tool_input_delta", session_id: frame.session_id, call_id, delta: input.slice(0, 20) });
+          event({ ev: "tool_input_delta", session_id: frame.session_id, call_id, delta: input.slice(20) });
+          event({ ev: "tool_exec", session_id: frame.session_id, call_id, name });
+          event({ ev: "tool_done", session_id: frame.session_id, call_id, name, output: "ok" });
+        } else event({ ev: "tool_done", session_id: frame.session_id, call_id: "orientation", name: "mcp__cotal__cotal_orientation", output: "ok" });
         if (process.env.FAKE_JCODE_WITHHOLD_TURN_DONE === "1") {
           // #1440: the required orientation call has arrived; keep the turn open so a host
           // that still waits for turn_done times out and kills a functional seat.
@@ -385,7 +451,7 @@ const server = createServer((socket) => {
               reply({ ev: "error", code: "unsupported_version", message: "synthetic permanent reconnect refusal" });
             break;
           }
-          reply({ ev: "hello_ok", version: 1, server: "fake-jcode/1", capabilities: ["sessions", "streaming"] });
+          reply({ ev: "hello_ok", version: 1, server: "fake-jcode/1", capabilities: bridgeCapabilities });
           break;
         // A prior session is offered only when the harness is told to have one, so the same fake
         // covers both a first launch (nothing to resume) and a restart (exactly one candidate).
@@ -441,6 +507,7 @@ const server = createServer((socket) => {
           saveSession({ session_id: frame.session_id, working_dir: sessionWorkingDir, transcript_bytes: 1 });
           writeJournal(frame.session_id);
           reply({ ev: "attached", session: { session_id: frame.session_id, working_dir: sessionWorkingDir, status: process.env.FAKE_JCODE_REATTACH_BUSY === "1" && turnBusy ? "working" : "idle" } });
+          emitMcpReady(event, frame.session_id);
           break;
         case "create_session":
           createdFresh = true;
@@ -454,6 +521,7 @@ const server = createServer((socket) => {
           saveSession({ session_id: "fake-session", working_dir: sessionWorkingDir, transcript_bytes: 1 });
           writeJournal("fake-session");
           reply({ ev: "attached", session: { session_id: "fake-session", working_dir: sessionWorkingDir, status: "idle" } });
+          emitMcpReady(event, "fake-session");
           break;
         case "set_model":
           if (process.env.FAKE_JCODE_REFUSE_MODEL === frame.model) {
@@ -480,6 +548,7 @@ const server = createServer((socket) => {
               message: process.env.FAKE_JCODE_EFFORT_ERROR ?? `Reasoning effort '${frame.effort}' is not supported (available: low, medium, high)`,
             });
           } else {
+            sessionEffort = frame.effort;
             reply({ ev: "ok" });
           }
           break;
@@ -546,6 +615,38 @@ const server = createServer((socket) => {
           }
           break;
         }
+        case "runtime_command": {
+          if (!bridgeCapabilities.includes("runtime_commands")) {
+            reply({ ev: "error", code: "unknown_request", message: "daemon does not support runtime commands" });
+            break;
+          }
+          if (frame.command === "fast") {
+            const arg = Array.isArray(frame.args) && frame.args.length ? frame.args[0] : undefined;
+            if (arg && process.env.FAKE_JCODE_REFUSE_FAST === arg) {
+              reply({ ev: "error", code: "internal", message: `service tier '${arg}' is not supported by fake-provider` });
+              break;
+            }
+            if (arg === undefined) serviceTier = serviceTier === "priority" ? null : "priority";
+            else if (arg === "on" || arg === "fast" || arg === "priority") serviceTier = "priority";
+            else if (arg === "ultra" || arg === "ultrafast" || arg === "ultra-fast") serviceTier = "ultrafast";
+            else if (arg === "off") serviceTier = null;
+            else if (arg === "flex" || arg === "auto") serviceTier = arg;
+            else if (arg !== "status" && arg !== "show") {
+              reply({ ev: "error", code: "internal", message: "Usage: /fast [on|ultra|off|priority|flex|auto|status]" });
+              break;
+            }
+            reply({
+              ev: "runtime_command_result",
+              session_id: frame.session_id,
+              command: "fast",
+              data: { service_tier: serviceTier, provider: "fake-provider" },
+              message: JSON.stringify({ service_tier: serviceTier }),
+            });
+            break;
+          }
+          reply({ ev: "error", code: "unknown_request", message: `unsupported fake runtime command ${String(frame.command)}` });
+          break;
+        }
         case "get_runtime_info": {
           // Measured Jcode can persist setModel to the session journal while RuntimeInfo.model still
           // reports the old session default. The active provider and route list do identify the
@@ -562,6 +663,7 @@ const server = createServer((socket) => {
             session_id: frame.session_id,
             provider,
             model,
+            ...(sessionEffort ? { reasoning_effort: sessionEffort } : {}),
             routes,
           });
           break;

@@ -10,6 +10,7 @@
  * Refuses a body with no `## What changed` section rather than posting something else.
  * `--self-test` runs the suite at the bottom of this file.
  */
+import { isMainEntry } from "./main-entry.mjs";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { isMainEntry } from "./main-entry.mjs";

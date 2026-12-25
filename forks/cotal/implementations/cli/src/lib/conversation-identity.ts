@@ -11,15 +11,19 @@ export interface ConversationAuthority {
   selection: boolean;
   /** The authority advertises connection approval v1: a person decides every new request. */
   approval: boolean;
+  /** The authority advertises conversation suggestions v1, so a creation request may carry `suggested`. */
+  suggestions: boolean;
+  resume?: boolean;
 }
 
 /** Discover without human proof, then bind every returned trust pin to the selected registration. */
-export async function discoverConversationAuthority(target: MeshTarget): Promise<ConversationAuthority> {
+export async function discoverConversationAuthority(target: Pick<MeshTarget, "space" | "server" | "tlsRequired" | "userAuth">, signal?: AbortSignal): Promise<ConversationAuthority> {
   const pinned = target.userAuth;
   if (!pinned?.endpoints?.url) throw new Error("the selected mesh has no pinned user-auth exchange");
   const url = discoveryDocumentUrl(new URL(pinned.endpoints.url));
   secureUrl(url.href);
-  const response = await fetch(url, { redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(5_000) });
+  const timeout = AbortSignal.timeout(5_000);
+  const response = await fetch(url, { redirect: "manual", credentials: "omit", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!response.ok) throw new Error(`conversation identity discovery answered HTTP ${response.status}; no identity was requested`);
   const raw = await response.text();
   const checked = checkUserBundle(raw);
@@ -37,7 +41,7 @@ export async function discoverConversationAuthority(target: MeshTarget): Promise
   if (authority.origin !== url.origin || authority.pathname !== `/api/spaces/${encodeURIComponent(target.space)}/conversation-identities` || authority.search)
     throw new Error("conversation identity authority does not name the selected origin and space");
   return { url: authority.href, bundle, selection: capabilities?.conversationIdentitySelection?.version === 1,
-    approval: capabilities?.connectionApproval?.version === 1 };
+    approval: capabilities?.connectionApproval?.version === 1, suggestions: capabilities?.conversationIdentitySuggestions?.version === 1, resume: capabilities?.conversationResume?.version === 1 };
 }
 
 /** A signed-in space with the hosted connector its discovery document advertises, read the way
@@ -73,7 +77,7 @@ export interface ConversationMaterial {
   actor: string;
   lifecycleUid: string;
   grant: ConversationGrant;
-  policy?: { events: "required" };
+  policy?: { events?: "required"; eventPayloads?: "withheld" };
   sentinelCreds: string;
   exchangeUrl: string;
   retire: { url: string };
@@ -100,7 +104,7 @@ function secureUrl(value: string): URL {
  *  client saw. */
 export function checkConversationMaterial(
   value: unknown, authority: ConversationAuthority, requestId: string, selection?: ConversationSelection,
-  approval?: { required: true; id?: string },
+  approval?: { required: true; id?: string }, use: "connect" | "retire" = "connect",
 ): ConversationMaterial {
   const body = object(value);
   const known = ["v", "requestId", "space", "owner", "actor", "lifecycleUid", "grant", "policy", "sentinelCreds", "exchangeUrl", "retire", "approval"];
@@ -122,7 +126,8 @@ export function checkConversationMaterial(
     if (canonicalJson(object(body.grant)) !== canonicalJson(conversationGrant(principal, decision.approved)))
       throw new Error("conversation identity grant is not the exact grant the person approved");
   }
-  if (JSON.stringify(body.policy ?? null) !== JSON.stringify(authority.bundle.policy ?? null))
+  // Ending an exact lifecycle does not adopt its event policy. Every grant and trust pin still binds it.
+  if (use === "connect" && canonicalJson(body.policy ?? null) !== canonicalJson(authority.bundle.policy ?? null))
     throw new Error("conversation identity response changed the selected event policy");
   if (body.sentinelCreds !== authority.bundle.sentinelCreds || body.exchangeUrl !== authority.bundle.userAuth.endpoints.url)
     throw new Error("conversation identity response changed the sentinel or exchange pin");
@@ -154,6 +159,59 @@ export function selectionRefusal(status: number, value: unknown): string | undef
   });
   const more = body.refused.length - items.length;
   return `the selection exceeds your own access: ${items.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
+
+/** Only a request-bound, terminal name refusal proves that this unissued request can be dropped. */
+export function nameTakenRefusal(status: number, value: unknown, requestId: string): boolean {
+  if (status !== 409 || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const body = value as Record<string, unknown>;
+  const keys = ["v", "requestId", "status", "error"];
+  if (Object.keys(body).length !== keys.length || keys.some((key) => !Object.hasOwn(body, key)) ||
+      body.v !== 1 || body.requestId !== requestId || body.status !== "refused" || body.error !== "name-taken") return false;
+  return true;
+}
+
+/** An older name conflict explains the refusal but does not prove that the saved request is terminal. */
+export function legacyNameTakenRefusal(status: number, value: unknown): boolean {
+  if (status !== 409 || !value || typeof value !== "object" || Array.isArray(value)) return false;
+  const body = value as Record<string, unknown>;
+  return body.error === "name-taken" && Object.keys(body).every((key) => ["error", "reason", "agentsUrl"].includes(key));
+}
+
+/** A request-bound, terminal agent-cap refusal. Only this versioned answer proves that a replay
+ *  cannot issue later. Display our explanation and pinned action URLs, never server prose. */
+export function agentCapRefusal(status: number, value: unknown, authority: ConversationAuthority, requestId: string): string | undefined {
+  if (status !== 409 || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const body = value as Record<string, unknown>;
+  const known = ["v", "requestId", "status", "error", "message", "cap", "tier", "limit", "current", "upgradeUrl", "agentsUrl"];
+  if (Object.keys(body).some((key) => !known.includes(key)) || body.v !== 1 || body.requestId !== requestId ||
+      body.status !== "refused" || body.error !== "agent-cap" || body.cap !== "agents" ||
+      !Number.isSafeInteger(body.limit) || (body.limit as number) < 1 ||
+      !Number.isSafeInteger(body.current) || (body.current as number) < (body.limit as number)) return undefined;
+  const action = (value: unknown): string | undefined => {
+    if (typeof value !== "string" || value.length > 2048 || /[\s\x00-\x1f\x7f]/.test(value)) return undefined;
+    try {
+      const url = secureUrl(value);
+      return url.origin === new URL(authority.url).origin ? url.href : undefined;
+    } catch { return undefined; }
+  };
+  const agents = action(body.agentsUrl);
+  const upgrade = body.upgradeUrl === null ? null : action(body.upgradeUrl);
+  if (!agents || upgrade === undefined) return undefined;
+  return `You have ${body.current} agents counted in this space; the per-person limit is ${body.limit}. No identity was issued. ` +
+    `Manage or revoke agents you no longer need: ${agents}. Offline agents may still be resumable; do not revoke them just because they are offline.` +
+    (upgrade ? ` Compare plans or upgrade for a higher limit: ${upgrade}.` : "") +
+    " After changing capacity, connect again to start a new approval request.";
+}
+
+/** Older authorities supplied only this fixed cap sentence. Explain it without printing arbitrary
+ *  error text, but do not treat it as proof of a terminal request or discard recovery state. */
+export function legacyAgentCapRefusal(status: number, value: unknown): string | undefined {
+  if (status !== 409 || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const body = value as Record<string, unknown>;
+  if (Object.keys(body).length !== 1 || typeof body.error !== "string") return undefined;
+  const match = /^you already have ([1-9][0-9]{0,8}) agents enrolled, which is the per-person limit in this space\. Revoke one you are not using and try again\.$/.exec(body.error);
+  return match ? `This space's per-person limit of ${match[1]} enrolled agents has been reached. Manage unused agents or compare plans at this space's website; the original request was retained because this authority did not confirm a terminal refusal` : undefined;
 }
 
 /** The phase a retirement reached, `terminal` once it is complete. Pending, malformed and unconfirmed

@@ -41,7 +41,7 @@ console.log("2. the open lists follow a spawn's rules");
 {
   const sealTo = new SealRecipient().publicKey;
   const lists = (input: { subscribe?: string[]; allowSubscribe?: string[]; allowPublish?: string[]; label?: string; sealTo?: string }) =>
-    chatOpenLists({ label: "alice", sealTo, ...input });
+    chatOpenLists({ label: "alice", sealTo, ...input }, false);
   const dmOnly = lists({});
   check("no lists at all is a DM-only session: no initial channels, no read ceiling, no post list",
     !("error" in dmOnly) && dmOnly.subscribe.length === 0 && dmOnly.allowSubscribe.length === 0 && dmOnly.allowPublish.length === 0, dmOnly);
@@ -138,7 +138,11 @@ console.log("4. the served contract");
   const shipped = managerShippedSurface();
   const doc = managerClusterDocument();
   const rows = doc.commands.filter((c) => c.name.startsWith("chat-session-"));
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   check("revision 54 retains chat-session-open and chat-session-retire", shipped.revision === 54 && shipped.names.includes("chat-session-open") && shipped.names.includes("chat-session-retire"));
+=======
+  check("revision 67 retains chat-session-open and chat-session-retire", shipped.revision === 67 && shipped.names.includes("chat-session-open") && shipped.names.includes("chat-session-retire"));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   check("both rows are untargeted, ephemeral and in the manager.chat class", rows.length === 2 && rows.every((r) => r.targeted === false && r.class === "ephemeral" && r.capability === "manager.chat" && r.modes === undefined), rows);
   const open = MANAGER_CONTRACTS["chat-session-open"];
   const retire = MANAGER_CONTRACTS["chat-session-retire"];

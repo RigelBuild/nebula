@@ -76,16 +76,21 @@ try {
   // ── a failed seed beside an absent package: repair, remove, reset ────────────────────────────────
   {
     const { cfg, dir } = fixture(false);
-    // `node` and nothing else on PATH, so the seed child's `npm install` cannot start.
-    const bin = track(mkdtempSync(join(tmpdir(), "cotal-seed-no-npm-")));
+    // Fail the installer without depending on how the running Node was distributed.
+    const bin = track(mkdtempSync(join(tmpdir(), "cotal-seed-failing-npm-")));
     symlinkSync(process.execPath, join(bin, "node"));
+    writeFileSync(join(bin, "npm"), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
     const failed = boot(cfg, { PATH: bin });
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     check("absent extension recovery: a seed without npm fails and keeps its cursor", failed.status !== 0 && existsSync(cursorPath(cfg)), failed.stderr);
     const refused = cotal(cfg, ["ext", "remove", PKG], { PATH: bin });
     check("absent extension recovery: remove retries the failed seed under the locks, and is refused while npm is missing",
       refused.status !== 0 && /recovering from a failed seed \(package "claude"\)/.test(refused.stderr) && /failed to seed connector "claude"/.test(refused.stderr) && recorded(cfg).includes(PKG), refused.stderr);
+=======
+    check("absent extension recovery: a failing npm keeps the seed cursor", failed.status !== 0 && existsSync(cursorPath(cfg)), failed.stderr);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     const repair = cotal(cfg, ["ext", "seed", "--repair"]);
-    check("absent extension recovery: --repair exits 0 and names the absent package, never its spec", repair.status === 0 && warned(repair, dir), repair.stderr);
+    check("absent extension recovery: --repair names the absent package, never its spec", repair.status === 0 && warned(repair, dir), repair.stderr);
     check("absent extension recovery: --repair seeds all seven built-ins and clears the cursor", seededAll(cfg), recorded(cfg));
     const remove = cotal(cfg, ["ext", "remove", PKG]);
     check("absent extension recovery: remove then drops the entry", remove.status === 0 && !recorded(cfg).includes(PKG), remove.stderr);

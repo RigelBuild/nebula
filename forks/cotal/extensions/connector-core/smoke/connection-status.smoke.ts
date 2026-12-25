@@ -82,6 +82,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MeshAgent, AUTOMATIC_QUEUE_STALL_MS, type InboxItem } from "../src/agent.js";
 import type { AgentConfig } from "../src/config.js";
 import { registerCotalTools } from "../src/tools.js";
+import { DOCS_VERSION } from "../src/docs.js";
 
 let pass = 0;
 let fail = 0;
@@ -122,7 +123,7 @@ const item = (id: string): InboxItem => ({
   historical: false,
   text: `message ${id}`,
 });
-(agent as unknown as { inbox: Array<{ item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number }> }).inbox = [
+((agent as unknown as { inboxState: unknown }).inboxState as unknown as { inbox: Array<{ item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number }> }).inbox = [
   { item: item("one"), ack: () => acked.push("one"), pullOnly: false, receivedAt: oldestAutomaticReceivedAt },
   { item: item("two"), ack: () => acked.push("two"), pullOnly: true, receivedAt: Date.now() - 1_000 },
 ];
@@ -169,6 +170,7 @@ const status = async (): Promise<Record<string, unknown>> => JSON.parse(await te
 
 const initial = await status();
 check("the real MCP route reports the MeshAgent's live connected=true state", initial.connected === true, initial);
+check("the status route reports the connector version this session runs", initial.connectorVersion === DOCS_VERSION, initial);
 check("the first status has no synthesized lastDrainedAt", !("lastDrainedAt" in initial), initial);
 check("a session that has evicted nothing reports no ambientEvictions", !("ambientEvictions" in initial), initial);
 check("the status route reports the live buffered count before the drain", initial.bufferedCount === 2, initial);
@@ -299,7 +301,7 @@ check(
   };
 
   type Slot = { item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number };
-  const slots = wedgedAgent as unknown as { inbox: Slot[] };
+  const slots = (wedgedAgent as unknown as { inboxState: unknown }).inboxState as unknown as { inbox: Slot[] };
   // Well past the ten-minute bound, at the scale the issue reports: an oldest entry over two hours old.
   const wedgedSince = Date.now() - AUTOMATIC_QUEUE_STALL_MS - 2 * 60 * 60_000;
 

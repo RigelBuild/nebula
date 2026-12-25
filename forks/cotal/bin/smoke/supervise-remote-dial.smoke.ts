@@ -28,8 +28,8 @@
  *      lists each one by name with its host and gives the command again with `--on` for each, by
  *      name where the name picks it; `ps --on <name>` is answered and `who --all` shows the name.
  *      With no manager answering, `ps` lists presence.
- *      On a terminal a bare `spawn` asks where the agent runs, this terminal first, and a launch
- *      pinned to a manager whose presence reports this host asks no folder.
+ *      On a terminal a bare `spawn` lists the `--on` alternatives and runs here without asking.
+ *      A launch pinned to a manager whose presence reports this host asks no folder.
  *      `stop` and `attach` naming an agent that one manager runs act there and ask nothing; a name
  *      no answering manager runs is asked about among the managers that did not answer only, and
  *      `--json` refuses with the command again on each of them instead of asking.
@@ -41,7 +41,7 @@
  */
 import { spawn as spawnProc, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, teardownPathOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, teardownPathOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
@@ -49,7 +49,11 @@ import { hostname, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { clean, cotalPty } from "../../implementations/cli/smoke/_console-pty.js";
 import { approveDevice } from "../../implementations/auth/smoke/_device-approval.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { openRegistrationFixture, type RegistrationFixture } from "../../implementations/auth/smoke/_registration-family-fixture.js";
+=======
+privateUserHome();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const awaitExit = (child: ChildProcess, ms = 5_000): Promise<void> =>
@@ -105,7 +109,7 @@ const { makeManagerEndpointHolderEvictor } = await import("../../implementations
 const { registerRemoteManagerAuthority } = await import("../../implementations/manager/src/remote-register.js");
 const { superviseTarget } = await import("../../implementations/manager/src/commands.js");
 const { runWorkflow } = await import("../../implementations/runtime/src/run-command.js");
-const { Manager } = await import("../../implementations/manager/src/manager.js");
+await import("../../implementations/manager/src/manager.js");
 const { loadOrCreateRemoteManagerIdentity } = await import("../../implementations/manager/src/remote-authority.js");
 
 const auth = await createSpaceAuth(space);
@@ -174,6 +178,12 @@ let idpServer: ReturnType<typeof createHttpServer> | undefined;
 let authServiceKid: ChildProcess | undefined;
 let registrationFixture: RegistrationFixture | undefined;
 const releaseRoots: string[] = [];
+const rootRoles = new Map<string, string>();
+const keepRoot = (path: string, role: string): string => {
+  releaseRoots.push(path);
+  rootRoles.set(path, role);
+  return path;
+};
 /** Kill the broker and remove every artifact this suite made. Idempotent: cell D asserts on it
  *  where the banner can still count the verdict, and the `finally` repeats it for the paths that
  *  never reach the cell. */
@@ -284,9 +294,9 @@ try {
     return env;
   };
   const trustHome = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-signin-${fixtureId}-`));
-  releaseRoots.push(trustHome);
+  keepRoot(trustHome, "signed-in home the trust cells copy");
   const hostRoot = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-hostroot-${fixtureId}-`));
-  releaseRoots.push(hostRoot);
+  keepRoot(hostRoot, "trust rig host root");
   const trustJsStore = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-trustjs-${fixtureId}-`));
   releaseBrokerStoreTrust = teardownPathOnSignal(trustJsStore);
   const hostDir = userAuthStateDir(hostRoot, space);
@@ -398,9 +408,9 @@ try {
   const trustOutcomes = new Map<string, string>();
   const trustCell = async (label: string, prepare: (cellRoot: string) => Promise<void>): Promise<void> => {
     const cellRoot = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-trust-${fixtureId}-`));
-    releaseRoots.push(cellRoot);
+    keepRoot(cellRoot, `trust cell ${label} project root`);
     const cellHome = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-home-${fixtureId}-`));
-    releaseRoots.push(cellHome);
+    keepRoot(cellHome, `trust cell ${label} home`);
     mkdirSync(join(cellRoot, ".cotal", "auth"), { recursive: true });
     await prepare(cellRoot);
     recordMesh({ space, server: trustServer, root: cellRoot, mode: "user", userAuth: trustUserAuth, policy: { events: "required" }, origin: "manual", ts: new Date().toISOString() });
@@ -491,8 +501,7 @@ try {
   const jGrant = grantActor(hostDir, { owner, actor: "cli", scope: ["spawn", "supervise", "admin"], allowSubscribe: ["general"], allowPublish: ["general"] });
   const scratch = (label: string): string => {
     const path = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}supervise-${label}-${fixtureId}-`));
-    releaseRoots.push(path);
-    return path;
+    return keepRoot(path, `scratch ${label}`);
   };
   const twoManagers: ChildProcess[] = [];
   const twoIds: string[] = [];
@@ -531,9 +540,9 @@ try {
     child.on("close", (code) => resolveRun({ code, out, err }));
   });
   // A command run on a terminal, with `keys` typed once `until` shows, or with nothing typed.
-  const inTerminal = async (args: string[], until: RegExp | undefined, keys: string | undefined, extra: Record<string, string> = {}) => {
+  const inTerminal = async (args: string[], until: RegExp | undefined, keys: string | undefined, extra: NodeJS.ProcessEnv = {}, cwd = callerRoot) => {
     const env = Object.fromEntries(Object.entries({ ...childHomeEnv(callerHome), TERM: "xterm-256color", ...extra }).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const pty = cotalPty(args, { cwd: callerRoot, env });
+    const pty = cotalPty(args, { cwd, env });
     let raw = "", code: number | undefined;
     pty.onData((data) => { raw += data; });
     pty.onExit((e) => { code = e.exitCode; });
@@ -596,13 +605,23 @@ try {
     /\d+ of your managers are live\. Which one should run this\?/.test(picked.out) && picked.out.includes("most recent"), picked.out.slice(-1200));
   ok("J: Enter runs it on the most recently started manager, and a receipt names that manager",
     new RegExp(`Manager chosen[\\s\\S]*Instance:\\s+${twoIds[1]}`).test(picked.out), picked);
-  // A bare spawn on a terminal asks where the agent runs, with this terminal first and the default,
-  // and Ctrl-C does nothing. A launch pinned to a manager whose presence reports this host asks no
-  // folder; it is refused for the persona its catalog lacks, so nothing is launched.
-  const place = await inTerminal(["spawn", "--space", space], /Where should the agent run/, "\x03");
-  ok("J: on a terminal, a bare spawn asks where the agent runs, with this terminal first and the managers after it",
-    /\d+ of your managers are live\. Where should the agent run\?/.test(place.out) && /This terminal[\s\S]*j-one/.test(place.out), place.out.slice(-1200));
-  ok("J: cancelling that question does nothing and exits 0", place.code === 0 && place.out.includes("nothing was done - no place was chosen"), place);
+  // The host can provision a foreground seat locally. Give its default persona a short-lived
+  // connector so the terminal exits without input and without a real harness dependency.
+  recordMesh({ space, server: trustServer, root: hostRoot, mode: "user", userAuth: { provider: trustUserAuth.provider, idp: trustUserAuth.idp, endpoints: trustUserAuth.endpoints }, policy: { events: "required" }, origin: "manual", ts: new Date().toISOString() });
+  const nativeExt = join(trustHome, "xdg", "cotal", "extensions");
+  const nativePkg = join(nativeExt, "node_modules", "@fixture", "terminal-connector");
+  mkdirSync(nativePkg, { recursive: true });
+  writeFileSync(join(nativePkg, "package.json"), JSON.stringify({ name: "@fixture/terminal-connector", version: "1.0.0", type: "module", main: "index.js", peerDependencies: { "@cotal-ai/core": "*" } }));
+  writeFileSync(join(nativePkg, "index.js"), 'import { eventChannel, registry } from "@cotal-ai/core";\nregistry.register({ kind: "connector", name: "terminal-probe", requires: ["node"], eventChannel, buildLaunch: () => ({ command: process.execPath, args: ["-e", "console.log(\'LOCAL_TERMINAL_CHILD\')"], env: {} }) });\n');
+  writeFileSync(join(nativeExt, "extensions.json"), JSON.stringify({ extensions: [{ pkg: "@fixture/terminal-connector", version: "1.0.0", spec: ".", provides: [{ kind: "connector", name: "terminal-probe" }], commands: [], connectors: [{ name: "terminal-probe", requires: ["node"] }] }] }));
+  mkdirSync(join(hostRoot, ".cotal", "agents"), { recursive: true });
+  writeFileSync(join(hostRoot, ".cotal", "agents", "default.md"), "---\nname: terminal_probe\nagent: terminal-probe\n---\n");
+  const place = await inTerminal(["spawn", "--space", space], undefined, undefined, childHomeEnv(trustHome), hostRoot);
+  const hint = place.out.split(/\r?\n/).find((line) => line.startsWith("Running in this terminal. To run it on one of your Managers: "));
+  ok("J: on a terminal, a bare spawn lists the Manager selectors without asking where to run",
+    hint?.includes("--on j-one") === true && [`${hostname()}/pty`, twoIds[1]].some((selector) => hint.includes(`--on ${selector}`)) && !/Where should the agent run|Which one should run this/.test(place.out), place.out);
+  ok("J: a bare spawn runs the local child without input and exits 0", place.code === 0 && place.out.includes("LOCAL_TERMINAL_CHILD"), place);
+  // A pinned launch on this host asks no folder. Its manager has no default persona.
   const local = await inTerminal(["spawn", "-d", "--space", space, "--on", "j-one"], /Request refused|Which folder/, undefined);
   ok("J: a launch pinned to a manager whose presence reports this host asks no folder",
     local.code === 2 && /Managed launch/.test(local.out) && !/Which folder/.test(local.out), local.out.slice(-900));
@@ -779,7 +798,8 @@ try {
   const nothingHome = scratch("nothing-home"), nothingCwd = scratch("nothing-cwd");
   const nothingSelected = await homeCli(nothingHome, nothingCwd, "use");
   must("P: nothing is selected, and no folder above the empty one holds a .cotal",
-    /no space is selected/.test(nothingSelected.out) && findCotalRoot(nothingCwd) === resolve(nothingCwd), { use: nothingSelected.out, root: findCotalRoot(nothingCwd) });
+    nothingSelected.code === 0 && nothingSelected.out.trim() === "no spaces are known here - sign in to Cotal Cloud with `cotal login`"
+      && findCotalRoot(nothingCwd) === resolve(nothingCwd), { use: nothingSelected.out, root: findCotalRoot(nothingCwd) });
   const nothingBefore = listing(nothingCwd);
   const nothing = await homeCli(nothingHome, nothingCwd, "supervise");
   ok("P: a bare supervise there is refused TARGET_NOT_FOUND, exit 2, saying the folder holds no space, with the commands that name or host one",
@@ -848,8 +868,13 @@ try {
     none.code === 0 && /No manager answered/.test(none.out) && none.out.includes("cotal manager start") && !/PERMISSION_DENIED|Authorization Violation|timeout/i.test(none.out + none.err), none);
 
   await teardown();
-  const remainingArtifacts = [brokerStore, root, home, xdg, ...releaseRoots].filter((path) => existsSync(path)).length;
-  ok("D: broker store, project root, COTAL_HOME, and XDG artifacts remaining after teardown = 0", remainingArtifacts === 0, remainingArtifacts);
+  const artifacts: Array<[string, string]> = [
+    ["brokerStore", brokerStore], ["root", root], ["home", home], ["xdg", xdg],
+    ...releaseRoots.map((path, index): [string, string] => [`releaseRoots[${index}] (${rootRoles.get(path)})`, path]),
+  ];
+  const surviving = artifacts.filter(([, path]) => existsSync(path)).map(([role]) => role);
+  const remainingArtifacts = surviving.length;
+  ok("D: broker store, project root, COTAL_HOME, and XDG artifacts remaining after teardown = 0", remainingArtifacts === 0, surviving);
   console.log(`\nsupervise remote dial: ${pass} passed, ${fail} failed`);
   // The trust cells' supervise children hold runtime handles past their kills; the suite exits
   // DETERMINISTICALLY here, after the teardown cell has verified the disk.

@@ -9,18 +9,37 @@ import {
   readLocalRecordSource, readMaintenanceJournal, readPidfile, readProcessRecord, readServiceStopReceipts, removePidPair, readServiceStopRequest, releaseRetainedServiceStop, clearRetainedRefusedServiceStopRequest,
   clearAbandonedServiceStopRequest, connectUserControlOrThrow, credentialRefusalMessage, disarmManagerShutdownIntent, isCommandFailure, managerShutdownIntentArmedBy, protectedLocalDirectory,
   releaseExitedServiceStopReservation, requestLocalStop, reserveNativeServiceStop, resolveNativeServiceTarget, serviceAdapterAttempt, serviceMetadataDigest,
-  stopReservationPath, userViewAuth, type LocalProcess, type NativeServiceStopRequest, type ProcessIdentityRecord, type ServiceAdapterAttempt, type ServiceAdapterContext,
+  seatCapText, stopReservationPath, userViewAuth, type LocalProcess, type NativeServiceStopRequest, type ProcessIdentityRecord, type ServiceAdapterAttempt, type ServiceAdapterContext,
   type ServiceAdapterStopAbandonment, type ServiceAdapterStopContext, type ServiceAdapterStopPlan, type ServiceAdapterStopRefusal, type ServiceAdapterStopResult,
   type ServicePreset,
 } from "@cotal-ai/workspace";
 import { managerServiceLaunchSpec, managerServicePreservedExitScope, managerServiceStopScope } from "./service-child.js";
 import { managerServiceReadiness, observeManagerService } from "./service-observation.js";
+import { ptyPlatformRefusal } from "./runtime/pty-platform.js";
 
-export const managerPreset: ServicePreset = {
+const managerPreset: ServicePreset = {
   kind: "service-preset", name: "manager", adapter: "manager-service", timeoutMs: 60000,
   summary: "the manager that starts and keeps your agents running in this space",
   defaults: { root: { space: "root" }, runtime: { value: "pty" } },
 };
+
+/** Refuse occupied or unreadable PID records before launch. Only a proven dead PID may be retired. */
+function deadManagerPid(path: string): number | undefined {
+  let raw: string | undefined, state: ReturnType<typeof readProcessRecord>;
+  try {
+    raw = readPidfile(path);
+    state = readProcessRecord(path, commandIsCotalSupervisor);
+  } catch (error) {
+    const code = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined)?.code : undefined;
+    if (code === "EACCES" || code === "EPERM") throw new CommandFailure("refused", "PERMISSION_DENIED", "the Manager PID record cannot be read by this account", { remedy: "ask the record owner to restore read access before retrying" });
+    if (code === "EISDIR") throw new CommandFailure("refused", "SCHEMA_INVALID", "the Manager PID record is a directory", { remedy: "check the PID record with the original Manager operator; do not remove the directory or start another Manager while ownership is unknown" });
+    throw error;
+  }
+  if (raw !== "" && (state.state === "absent" || state.state === "dead")) return state.state === "dead" ? state.pid : undefined;
+  const reason = raw === "" ? "is empty" : state.state === "unattributable" ? "does not contain a valid PID"
+    : state.state === "foreign" ? "names a live process that is not the Manager" : state.state === "alive" ? "names a live process" : "has unresolved process liveness";
+  throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", `the Manager PID record ${reason}; no Manager was adopted, stopped or replaced`, { remedy: "check the original Manager launch before retrying; leave the record and any running process in place until ownership is known" });
+}
 
 /** Journal states in which a controller attempt starts or relaunches its manager. */
 const ATTEMPT_LAUNCH_STATES: readonly string[] = ["resume-intent", "commit-intent", "resume-committed", "manager-committed"];
@@ -129,13 +148,14 @@ async function stop(context: ServiceAdapterStopContext & { requestId: string; pl
         throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "the native manager refused the changed request or impact before stopping; inspect again before a new confirmation");
       }
       if (phases.some((row) => row.phase === "failed")) throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the native manager reported a failed stop; process and cleanup completion remain unconfirmed and the original request was retained");
-      const completed = phases.find((row) => row.phase === "completed");
       const identity = assertRecordIdentity(context.process);
-      if (completed && (identity.kind === "gone" || identity.kind === "mismatch")) {
+      if (identity.kind === "gone" || identity.kind === "mismatch") {
+        // The manager can publish completion and exit after the phase read above.
+        const completed = phases.find((row) => row.phase === "completed") ?? readServiceStopReceipts(context, request).find((row) => row.phase === "completed");
+        if (!completed) throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the original manager process exited without its native returned receipt; disappearance was not treated as a completed stop or cleanup");
         releasable = true;
         return { requestId: request.requestId, scopeSha256: request.scopeSha256, process: { ...request.target }, nativeStop: request.preserved ? "preserved-exit-returned" : "returned", cleanup: "not-checked", observedAt: completed.observedAt };
       }
-      if (!completed && (identity.kind === "gone" || identity.kind === "mismatch")) throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the original manager process exited without its native returned receipt; disappearance was not treated as a completed stop or cleanup");
       await delay(100, undefined, { signal: context.signal });
     }
     throw new CommandFailure("unknown", "OPERATION_UNKNOWN", "the original native manager stop did not confirm both return and process exit; its request/reservation were retained, without force kill or restart");
@@ -183,10 +203,10 @@ function abandonStop(context: ServiceAdapterContext & { readonly process: Proces
   if (!request || request.requestId !== context.requestId || request.target.pid !== context.process.pid || request.target.token !== context.process.token) return refuse("this launch holds no published stop request with that ID for its recorded process");
   if (request.preserved) return refuse("the request is a preserved-exit stop, which its own maintenance attempt decides");
   const phases = readServiceStopReceipts(context, request);
-  if (phases.some((row) => row.phase === "completed" || row.phase === "refused")) return refuse("the manager wrote a terminal receipt for this request, so a bare `cotal up` or `cotal down` settles it");
+  if (phases.some((row) => row.phase === "completed" || row.phase === "refused")) return refuse("the manager wrote a terminal receipt for this request, so its next start or stop settles it");
   const live = (record: ProcessIdentityRecord) => !["gone", "mismatch"].includes(assertRecordIdentity(record).kind);
   if (live(request.target)) return refuse("the manager process this request names still runs, and it may still act on the request");
-  if (live(request.stopper)) return refuse("the `cotal down` that published this request still runs");
+  if (live(request.stopper)) return refuse("the command that published this request still runs");
   const root = String(context.options.root), local = { root, space: context.space };
   const marker = stopReservationPath(canonicalLocalProcessPath(MANAGER_PIDFILE, local));
   const reservation = readLocalRecordSource(marker, 128, true)?.toString("utf8");
@@ -216,19 +236,25 @@ export const managerService: LocalProcess = {
       launch: { type: "string", minLength: 1, maxLength: 4096, description: "existing private resolved native launch spec for the selected space" },
       "launch-sha256": { type: "string", minLength: 64, maxLength: 64, description: "full SHA-256 of the exact resolved launch file; required with launch" },
       roster: { type: "string", minLength: 1, maxLength: 4096, description: "existing roster file whose agents the manager starts at each launch; a resumed manager takes none" },
-      name: { type: "string", minLength: 1, maxLength: 128, description: "manager name for presence and --on; recorded for this root, so later launches keep it" },
+      name: { type: "string", minLength: 1, maxLength: 128, description: "manager name for presence and, on user-auth spaces only, --on. On open and static spaces, use the instance ID from `cotal ps`. Later launches in this root keep the name" },
     } },
   },
   buildServiceLaunch(context) {
     if (!context.cliInvocation?.length) throw new CommandFailure("refused", "UNSUPPORTED", "the manager service requires the verified cotal entry; no PATH binary was selected");
     if (context.credentialRef) throw new CommandFailure("refused", "UNSUPPORTED", "the native manager uses its selected root's supported service authority; a generic credential reference was not substituted");
+    if (context.options.runtime === "pty" || context.options.runtime === "auto") {
+      const refusal = ptyPlatformRefusal();
+      if (refusal) throw new CommandFailure("refused", "UNSUPPORTED", refusal);
+    }
     const root = String(context.options.root), target = resolveNativeServiceTarget(root, context.space, context.options.server as string | undefined);
     const path = localProcessPath(MANAGER_PIDFILE, { root: target.root, space: context.space });
-    const raw = readPidfile(path), state = readProcessRecord(path, commandIsCotalSupervisor);
-    if (raw === "" || !["absent", "dead"].includes(state.state)) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "a native manager record is live, foreign or unresolved; no legacy manager was adopted, stopped or replaced");
+    const deadPid = deadManagerPid(path);
     if (typeof context.options["console-host"] === "string" && /[\u0000- \u007f]/u.test(context.options["console-host"])) throw new CommandFailure("refused", "USAGE_INVALID", "the declared console host contains whitespace or controls; no native child was launched");
     const extra: string[] = [];
     for (const name of ["console-port", "console-host", "ws-port", "max-sessions"] as const) if (context.options[name] !== undefined) extra.push(`--${name}`, String(context.options[name]));
+    if (context.managerSeatCap !== undefined) extra.push("--seat-cap", seatCapText(context.managerSeatCap));
+    if (context.managerMaxAgents !== undefined) extra.push("--max-agents", String(context.managerMaxAgents));
+    if (context.managerIdleExit !== undefined) extra.push("--idle-exit", String(context.managerIdleExit));
     // A controller resume passes only its attempt and, when present, the protected token handoff
     // path and digest. Never the token, and never with a launch spec.
     const attempt = context.attempt === undefined ? undefined : serviceAdapterAttempt(context.attempt, ["resumeCommit"]);
@@ -246,7 +272,7 @@ export const managerService: LocalProcess = {
     // A killed child leaves its custody record, and the next child claims the slot create-only and
     // never reclaims. A record whose pid is dead is retired here, under the controller's definition
     // lock, after every refusal above; a live, foreign or unreadable one refused there.
-    if (state.state === "dead") removePidPair(path, String(state.pid));
+    if (deadPid !== undefined) removePidPair(path, String(deadPid));
     // A root that only `space add --root` registered has no `.cotal` until a command writes there,
     // and the child requires one. It is made here after every refusal above, in the root registered
     // for this space and only once that root is protected, as a 0700 directory through no link.

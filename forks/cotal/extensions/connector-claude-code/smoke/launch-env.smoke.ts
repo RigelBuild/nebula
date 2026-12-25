@@ -1,5 +1,6 @@
 /**
  * Claude seat env: the documented auth vars must reach the child; host-session markers must not.
+ * No seat launch turns Claude's mods off, so the command mod runs.
  *
  * THE BLOCKER THIS GRADES. After launchEnv stopped inheriting, CLAUDE_CODE_OAUTH_TOKEN (the name
  * docs/deploy.mdx and deploy/ tell operators a container Claude authenticates with) was silently
@@ -18,10 +19,16 @@
  *
  * Run: pnpm smoke:claude-launch-env
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { discardLaunchArtifacts, LAUNCH_MATERIAL_ENV, readLaunchMaterial } from "@cotal-ai/core";
 import { claudeConnector, CLAUDE_PROVIDER_KEYS } from "../src/extension.js";
+
+// Each launch makes its private directories under the temp dir, and nothing here starts a child to
+// remove them, so they go in a scratch temp dir this suite removes.
+const scratch = mkdtempSync(join(tmpdir(), "claude-launch-env-"));
+process.env.TMPDIR = scratch;
 
 let pass = 0;
 let fail = 0;
@@ -179,9 +186,11 @@ check(
   opted.CLAUDE_CODE_OAUTH_TOKEN === "smoke-CLAUDE_CODE_OAUTH_TOKEN",
 );
 
-// A managed seat has nobody at its terminal to answer a permission prompt, so the launch bypasses
-// prompts unless the operator's launch options name a permission flag themselves. The manager marks
-// a managed launch with its `cwd`; a foreground launch has none and keeps Claude's own mode.
+// The cells below are about Claude's terminal, which a managed seat on Windows has only when its launch asks for it.
+// Its headless seats are structured-launch.smoke.ts's.
+const windows = process.platform === "win32";
+const terminal = windows ? { "seat-mode": "interactive" } : {};
+// A managed launch (cwd set) must work without accepting Full access. Foreground keeps Claude's own mode.
 const permissionModes = (args: string[]): string[] =>
   args.flatMap((a, i) => (a === "--permission-mode" ? [args[i + 1] ?? ""] : []));
 // A managed launch needs a declared cotal server: this project's .mcp.json names one, so the cells
@@ -194,38 +203,38 @@ const bareCwd = join(managedRoot, "bare"); mkdirSync(bareCwd);
 const savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
 process.env.CLAUDE_CONFIG_DIR = emptyProfile;
 let refusal = "";
-try { claudeConnector.buildLaunch({ space: "smoke", name: "claude-7", events: false, cwd: bareCwd } as never); } catch (e) { refusal = (e as Error).message; }
+try { claudeConnector.buildLaunch({ space: "smoke", name: "claude-7", events: false, cwd: bareCwd, launchOptions: terminal } as never); } catch (e) { refusal = (e as Error).message; }
 if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
 check("a managed launch with no declared cotal server refuses and names the remedy", /server:cotal/.test(refusal) && /cotal setup/.test(refusal), refusal);
-const defaultArgs = claudeConnector.buildLaunch({ space: "smoke", name: "claude-3", events: false, cwd: managedCwd } as never).args;
+const managed = claudeConnector.buildLaunch({ space: "smoke", name: "claude-3", events: false, cwd: managedCwd, launchOptions: terminal } as never), defaultArgs = managed.args;
 check(
-  "a managed launch with no permission option bypasses permission prompts",
-  JSON.stringify(permissionModes(defaultArgs)) === JSON.stringify(["bypassPermissions"]),
+  "a managed launch defaults to Auto without requesting bypass",
+  JSON.stringify(permissionModes(defaultArgs)) === JSON.stringify(["auto"]) && !defaultArgs.includes("--dangerously-skip-permissions"),
   permissionModes(defaultArgs),
 );
-const foregroundArgs = claudeConnector.buildLaunch({ space: "smoke", name: "claude-6", events: false } as never).args;
+const foreground = claudeConnector.buildLaunch({ space: "smoke", name: "claude-6", events: false } as never), foregroundArgs = foreground.args;
+check("a managed launch names the folder its seat starts in, and a foreground launch names none",
+  managed.env?.COTAL_SEAT_CWD === managedCwd && foreground.env?.COTAL_SEAT_CWD === undefined, managed.env?.COTAL_SEAT_CWD);
 check(
   "a foreground launch with no permission option keeps Claude's own mode",
   permissionModes(foregroundArgs).length === 0 && !foregroundArgs.includes("--dangerously-skip-permissions"),
   foregroundArgs.filter((a) => a.includes("permission")),
 );
-const promptedArgs = claudeConnector.buildLaunch({
-  space: "smoke",
-  name: "claude-4",
-  events: false,
-  cwd: managedCwd,
-  launchOptions: { "permission-mode": "default" },
-} as never).args;
-check(
-  "an operator permission-mode option replaces the bypass default rather than adding to it",
-  JSON.stringify(permissionModes(promptedArgs)) === JSON.stringify(["default"]),
-  permissionModes(promptedArgs),
-);
+for (const mode of ["default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"]) {
+  const launch = claudeConnector.buildLaunch({
+    space: "smoke", name: "claude-4", events: false, cwd: managedCwd, launchOptions: { ...terminal, "permission-mode": mode },
+  } as never);
+  try {
+    check(`an explicit ${mode} replaces the managed default exactly once`,
+      JSON.stringify(permissionModes(launch.args)) === JSON.stringify([mode]) && !launch.args.includes("--dangerously-skip-permissions"), permissionModes(launch.args));
+  } finally { discardLaunchArtifacts(launch.artifacts ?? []); }
+}
 const skippedArgs = claudeConnector.buildLaunch({
   space: "smoke",
   name: "claude-5",
   events: false,
-  launchOptions: { "dangerously-skip-permissions": "" },
+  cwd: managedCwd,
+  launchOptions: { ...terminal, "dangerously-skip-permissions": "" },
 } as never).args;
 check(
   "an operator skip-permissions option keeps the launch to that one flag",
@@ -233,7 +242,109 @@ check(
   skippedArgs.filter((a) => a.includes("permission")),
 );
 
+// The opt-in launch fields. askPermissions launches in Claude's asking mode, managed or foreground, and
+// refuses an operator permission option; reasoningEvents turns on Claude's thinking summaries. Both
+// reach the launch material, and a launch without them carries neither.
+{
+  const launch = (extra: Record<string, unknown>) =>
+    claudeConnector.buildLaunch({ space: "smoke", name: "claude-8", events: false, cwd: managedCwd, launchOptions: terminal, ...extra } as never);
+  const refusalOf = (extra: Record<string, unknown>): string => {
+    try {
+      discardLaunchArtifacts(launch(extra).artifacts ?? []);
+      return "";
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const material = (spec: { env?: Record<string, string> }) => readLaunchMaterial(spec.env![LAUNCH_MATERIAL_ENV]!);
+  // Claude's terminal on Windows can't send its permission requests to Cotal, so there it refuses askPermissions.
+  const asks = windows ? {} : { askPermissions: true };
+  const asking = launch({ ...asks, reasoningEvents: true });
+  const plain = launch({});
+  const foreground = claudeConnector.buildLaunch({ space: "smoke", name: "claude-9", events: false, ...asks } as never);
+  const settings = (args: string[]): string[] => args.flatMap((a, i) => (a === "--settings" ? [args[i + 1] ?? ""] : []));
+  if (windows) {
+    const said = refusalOf({ askPermissions: true });
+    check("a terminal seat on Windows refuses askPermissions and says how to be asked", /cannot send its permission requests to Cotal/.test(said) && /without seat-mode=interactive/.test(said), said);
+  }
+  if (!windows) check("askPermissions launches a managed seat in Claude's default mode, not bypass", JSON.stringify(permissionModes(asking.args)) === JSON.stringify(["default"]), permissionModes(asking.args));
+  if (!windows) check("askPermissions launches a foreground seat in the default mode too", JSON.stringify(permissionModes(foreground.args)) === JSON.stringify(["default"]), permissionModes(foreground.args));
+  if (!windows) for (const option of [{ "permission-mode": "plan" }, { "dangerously-skip-permissions": "" }]) {
+    const why = refusalOf({ askPermissions: true, launchOptions: option });
+    check(`askPermissions with the launch option ${Object.keys(option)[0]} refuses the launch`, /askPermissions/.test(why) && why.includes(Object.keys(option)[0]!), why);
+  }
+  check("reasoningEvents turns on Claude's thinking summaries", JSON.stringify(settings(asking.args)) === JSON.stringify(['{"showThinkingSummaries":true}']), settings(asking.args));
+  const why = refusalOf({ reasoningEvents: true, launchOptions: { ...terminal, settings: "{}" } });
+  check("reasoningEvents with a settings launch option refuses the launch", /reasoningEvents/.test(why), why);
+  check(windows ? "reasoningEvents reaches the launch material" : "both fields reach the launch material", (windows || material(asking).askPermissions === true) && material(asking).reasoningEvents === true, material(asking));
+  check(
+    "a launch without the fields uses Auto, passes no --settings and carries neither field",
+    JSON.stringify(permissionModes(plain.args)) === JSON.stringify(["auto"]) && settings(plain.args).length === 0 &&
+      material(plain).askPermissions === undefined && material(plain).reasoningEvents === undefined,
+    plain.args,
+  );
+  check(
+    "the connector declares askPermissions where it serves prompts, and reasoningEvents",
+    claudeConnector.supportsAskPermissions === true && claudeConnector.prompts === true && claudeConnector.supportsReasoningEvents === true,
+  );
+  // The command mod serves agent commands and set-model, and these turn mods off.
+  const modsOff = (args: string[]) => args.includes("--bare") || args.includes("--safe-mode") || settings(args).some((v) => v.includes("disableAllHooks"));
+  check("no seat launch turns Claude's mods off: no --bare, --safe-mode or disableAllHooks, and the plugin loads",
+    [defaultArgs, foregroundArgs, asking.args, plain.args, foreground.args].every((args) => !modsOff(args) && args.includes("--plugin-dir")),
+    [defaultArgs, asking.args].map((args) => args.filter((a) => a.startsWith("--"))));
+  for (const spec of [asking, plain, foreground]) discardLaunchArtifacts(spec.artifacts ?? []);
+}
+
+// A turn's images go to a folder the launch makes for the seat: private, removed with the launch's
+// artifacts, and readable by the model without a permission prompt.
+if (process.platform !== "win32") {
+  const spec = claudeConnector.buildLaunch({ space: "smoke", name: "claude-10", events: false, cwd: managedCwd, askPermissions: true } as never);
+  const dir = spec.env!.COTAL_CLAUDE_TURN_IMAGES ?? "";
+  const rules = spec.args.flatMap((a, i) => (a === "--allowedTools" ? [spec.args[i + 1] ?? ""] : []));
+  check("the launch names a private image folder that is one of its artifacts",
+    dir !== "" && (statSync(dir).mode & 0o777) === 0o700 && (spec.artifacts ?? []).includes(dir), { dir, artifacts: spec.artifacts });
+  check("the model may read that folder without asking", rules.includes(`Read(/${dir}/**)`), rules);
+  discardLaunchArtifacts(spec.artifacts ?? []);
+  check("discarding the launch's artifacts removes the folder", !existsSync(dir));
+}
+
+// A step after the mint that throws (here the carried transcript is gone when it is placed) leaves
+// none of the launch's artifacts behind: not the control socket's directory, not the launch material.
+// The stand-in `claude` only reports a version, so this runs where a shell script can.
+if (process.platform !== "win32") {
+  const work = mkdtempSync(join(managedRoot, "carried-"));
+  const claude = join(work, "claude");
+  writeFileSync(claude, "#!/bin/sh\necho '2.1.300 (Claude Code)'\n", { mode: 0o755 });
+  mkdirSync(join(work, "home"), { mode: 0o700 });
+  const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "smoke-carried";
+  const before = new Set(readdirSync(tmpdir()));
+  let thrown = "";
+  try {
+    claudeConnector.buildLaunch({
+      space: "smoke",
+      name: "carried-gone",
+      events: false,
+      resolvedBinaries: { claude },
+      resume: "gone-session",
+      carried: { home: join(work, "home"), transcript: join(work, "missing.jsonl"), cwd: work },
+    } as never);
+  } catch (e) {
+    thrown = (e as Error).message;
+  }
+  if (token === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  else process.env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  const left = readdirSync(tmpdir()).filter((n) => n.startsWith("cotal-") && !before.has(n));
+  check(
+    "a carried launch that fails to place its transcript leaves no control directory or launch material behind",
+    /ENOENT/.test(thrown) && left.length === 0,
+    { thrown, left },
+  );
+  for (const n of left) rmSync(join(tmpdir(), n), { recursive: true, force: true });
+}
+
 rmSync(managedRoot, { recursive: true, force: true });
+rmSync(scratch, { recursive: true, force: true });
 if (fail) {
   console.log(`SUITE COMPLETE: ${pass} passed, ${fail} failed`);
   process.exit(1);

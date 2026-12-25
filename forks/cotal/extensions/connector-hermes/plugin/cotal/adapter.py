@@ -20,8 +20,10 @@ no delivered message (``send_message``, cron delivery) are unchanged.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
+import sys
 import uuid
 from typing import Any, Optional
 
@@ -30,13 +32,17 @@ from gateway.platforms.base import (
     MessageEvent,
     MessageType,
     SendResult,
+    cache_image_from_bytes,
 )
 from gateway.config import Platform, PlatformConfig
+from gateway.session import build_session_key
 
-from . import hooks, replies
+from . import approvals, clarify, hooks, journal, mcp_control, model_switch, models, native, replies, session_controls, streams
 from .bridge_client import get_client
+from .commands import operator_commands
+from .permissions import widening_turn
 from .resume import seed_chat
-from .framing import format_injection
+from .framing import format_injection, shown_sender
 
 logger = logging.getLogger(__name__)
 # How many delivered messages a turn reply can still name as the one it answers.
@@ -52,11 +58,29 @@ CHANNEL_QUIET_NOTE = (
 
 
 
+# The chats the delivery daemon's notices run in, one per notice kind. They have no mesh target, so a
+# turn's reply to a notice is not sent: a notice wants no answer, and its sender is the daemon, not a
+# peer.
+NOTICE_KINDS = ("anycast", "mention")
+# The chat a turn in the user's own words runs in. It has no mesh target either, so its reply shows on
+# the event plane and is not sent.
+OPERATOR_CHAT = journal.OPERATOR
+# The message id of each ``/stop`` an interrupt sends. The gateway answers a ``/stop`` in its chat, and
+# that answer is not sent: the owner stopped the turn, not the peer the chat is with.
+STOP_ID_PREFIX = "cotal-stop:"
+# The file extension the gateway's image cache gets for each image type a turn may carry.
+IMAGE_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
+
 def chat_type_for(chat_id: str) -> Optional[str]:
     """The chat type of a chat_id minted on inbound, or None for an id this adapter did not mint."""
     if chat_id.startswith("channel:"):
         return "group"
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     if chat_id.startswith("dm:") or chat_id == SINGLE_CHAT_ID:
+=======
+    if chat_id.startswith("dm:") or chat_id == OPERATOR_CHAT or chat_id in tuple(f"notice:{k}" for k in NOTICE_KINDS):
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
         return "dm"
     return None
 
@@ -71,6 +95,10 @@ def _target_for(chat_id: str) -> dict:
 
 
 class CotalAdapter(BasePlatformAdapter):
+    # Set by the gateway once it created the adapter: on every adapter from Hermes 0.19, and on a
+    # plugin adapter that declares it on 0.18. ``usage`` reads the operator chat's agent through it.
+    gateway_runner = None
+
     def __init__(self, config: PlatformConfig) -> None:
         super().__init__(config, Platform("cotal"))
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -78,6 +106,7 @@ class CotalAdapter(BasePlatformAdapter):
         # message id -> the contextId of a message delivered into its sender's own chat, for the
         # turn reply that names it (the gateway's ``reply_to``).
         self._answering: dict[str, Optional[str]] = {}
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         extra = getattr(config, "extra", None) or {}
         self._single = extra.get("single_session") is True
         # Only an explicit false turns channel replies off, so an absent or malformed value keeps
@@ -100,6 +129,19 @@ class CotalAdapter(BasePlatformAdapter):
         # one lock admits them in order.
         self._held: dict[str, asyncio.Future] = {}
         self._admit = asyncio.Lock()
+=======
+        # id(event) -> (source, the event journal's key) for each Cotal message the gateway is
+        # processing, and each turn it took and has not finished. The gateway holds the event until
+        # its processing completes, so the id is not reused. The sidecar starts the owner's next
+        # turn only while this is empty (``busy``).
+        self._busy: dict[int, tuple[Any, Optional[str]]] = {}
+        # How many operator turns the gateway has started, so a live fork read can tell that none
+        # started and finished while it read.
+        self._operator_turns = 0
+        self._operator_resumed = False
+        self._listing_models = False
+        self._session_control = asyncio.Lock()
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the bridge and start receiving.
@@ -125,6 +167,14 @@ class CotalAdapter(BasePlatformAdapter):
         is therefore reopened explicitly before the reader is started.
         """
         self._loop = asyncio.get_running_loop()
+        # A bridge socket in a directory that exists and is not private to this user is never dialed,
+        # and no retry repairs that. Report it as a permanent fatal instead of calling the platform
+        # connected with a reader that will never connect.
+        refused = self._client.refusal()
+        if refused:
+            self._set_fatal_error("cotal_bridge_not_private", refused, retryable=False)
+            await self._notify_fatal_error()
+            return False
         if is_reconnect:
             # Clear the latched stop and drop the dead reader, so start() below really starts one.
             #
@@ -136,7 +186,10 @@ class CotalAdapter(BasePlatformAdapter):
             # reader, which is exactly the kind of pause an operator would report as the gateway
             # hanging on reconnect. `to_thread` keeps the loop free while the join runs.
             await asyncio.to_thread(self._client.reopen)
-        self._client.start(self._on_incoming)  # reader thread → _on_incoming
+        self._client.start(
+            self._on_incoming, self._on_bridge_refused, self._on_turn, self._on_request, approvals.answered,
+            lambda frame: clarify.answered(self._client, frame),
+        )  # reader thread
 
         # THE BRIDGE MUST BE PROVED LIVE BEFORE THE PLATFORM IS CALLED CONNECTED.
         #
@@ -164,6 +217,20 @@ class CotalAdapter(BasePlatformAdapter):
         hooks.relay("gateway_startup")  # present + free
         return True
 
+    def _on_bridge_refused(self, reason: str) -> None:
+        """The reader found the bridge socket's directory not private after connect (reader thread):
+        report the same permanent fatal on the gateway's loop, since the bridge will not dial again."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+
+        def report() -> None:
+            self._set_fatal_error("cotal_bridge_not_private", reason, retryable=False)
+            self._mark_disconnected()
+            asyncio.ensure_future(self._notify_fatal_error())
+
+        loop.call_soon_threadsafe(report)
+
     async def disconnect(self) -> None:
         hooks.relay("gateway_shutdown")
         self._client.close()
@@ -175,6 +242,13 @@ class CotalAdapter(BasePlatformAdapter):
         # The gateway delivers a turn's reply here → route it back to the message's mesh origin. A
         # reply to a message delivered here names it and copies its contextId (it belongs to the
         # asker); otherwise the sidecar pairs a DM reply with its peer's oldest unanswered message.
+        refused = self._client.refusal()
+        if refused:
+            raise RuntimeError(refused)  # never report a reply delivered over a bridge that will not dial
+        if reply_to is not None and str(reply_to).startswith(STOP_ID_PREFIX):
+            return SendResult(success=True, message_id=uuid.uuid4().hex)
+        if chat_id == OPERATOR_CHAT and journal.operator_reply(content):
+            await asyncio.to_thread(hooks.journal_wake)
         answered = str(reply_to) if reply_to is not None else None
         if self._single and chat_id == SINGLE_CHAT_ID:
             # The shared chat names no peer: the reply goes to where the answered message came from.
@@ -204,6 +278,7 @@ class CotalAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=uuid.uuid4().hex)
         if answered not in self._answering:
             answered = None
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         self._client.reply(target, content, answered, self._answering.get(answered) if answered else None)
         return SendResult(success=True, message_id=uuid.uuid4().hex)
 
@@ -242,6 +317,99 @@ class CotalAdapter(BasePlatformAdapter):
             # On its own unindented line, so a peer body (always indented) cannot imitate it.
             text += "\n" + CHANNEL_QUIET_NOTE
         return text
+=======
+        # Trimmed as Hermes trims a reply it does not stream: a streamed one keeps the blank lines the
+        # model wrote around it.
+        self._client.reply(
+            _target_for(chat_id), content.strip(), answered, self._answering.get(answered) if answered else None
+        )
+        return SendResult(success=True, message_id=uuid.uuid4().hex)
+
+    def supports_draft_streaming(self, chat_type: Any = None, metadata: Any = None, **_: Any) -> bool:
+        """Hermes streams a reply here as drafts when its streaming is on (streams.py). Hermes 0.21
+        also passes the chat id."""
+        return True
+
+    def streaming_overflow_limit(self) -> Optional[int]:
+        """No limit: a streamed reply is sent whole, as an unstreamed one is, never split into
+        several messages."""
+        return sys.maxsize
+
+    async def send_draft(self, chat_id: str, draft_id: int, content: str, metadata: Any = None) -> SendResult:
+        """The reply so far: the event plane streams the text it adds. Nothing goes to the mesh, which
+        gets the reply when the gateway sends it."""
+        if journal.armed():
+            streams.draft(self._client, chat_id, draft_id, content)
+        return SendResult(success=True)
+
+    @classmethod
+    def supports_exec_approval_buttons(cls) -> bool:
+        """Hermes 0.21 calls ``send_exec_approval`` only for an adapter that says it renders approvals;
+        0.18 and 0.19 call it whenever the class defines it."""
+        return approvals.asks()
+
+    async def send_exec_approval(
+        self, chat_id: str, command: str, session_key: str, description: Optional[str] = None, metadata: Any = None, **flags: Any
+    ) -> SendResult:
+        """A command waits for approval: behind the agent's prompt desk for a seat launched with
+        ``askPermissions`` (approvals.py). Any other seat leaves it to the gateway's text prompt."""
+        if not approvals.asks():
+            return SendResult(success=False, error="this seat does not ask the agent's owner")
+        sent = approvals.request(self._client, command, session_key, description or "", flags)
+        return SendResult(success=True, message_id=uuid.uuid4().hex) if sent else SendResult(success=False, error="the sidecar is not connected")
+
+    async def send_clarify(
+        self, chat_id: str, question: str, choices: Optional[list], clarify_id: str, session_key: str, metadata: Any = None
+    ) -> SendResult:
+        """The model asks a clarify question: on the agent's prompt desk in the operator chat
+        (clarify.py), and as Hermes's own text prompt in any other chat."""
+        if chat_id != OPERATOR_CHAT:
+            return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
+        if clarify.ask(self._client, chat_id, question, choices, clarify_id, session_key):
+            return SendResult(success=True, message_id=uuid.uuid4().hex)
+        return SendResult(success=False, error="the sidecar is not connected")
+
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        """The gateway began processing a message: a turn starts (journal.py)."""
+        if getattr(event.source, "chat_id", None) == OPERATOR_CHAT:
+            self._operator_turns += 1
+            journal.operator_turn_started()
+        key = uuid.uuid4().hex
+        logged = journal.processing_started(key)
+        self._set_busy(event, key if logged else None)
+        if logged:
+            await asyncio.to_thread(hooks.journal_wake)
+
+    async def on_processing_complete(self, event: MessageEvent, outcome: Any) -> None:
+        """The gateway finished a message, however it ended, its reply delivered or not. The journal
+        is written before the busy count, which can end the turn's presence (src/hermes-hooks.ts)."""
+        entry = self._busy.pop(id(event), None)
+        key = entry[1] if entry else None
+        ended = str(getattr(outcome, "value", outcome))
+        chat_id = str(getattr(event.source, "chat_id", ""))
+        streams.turn_done(self._client, chat_id)
+        clarify.turn_done(self._client, chat_id)
+        operator = chat_id == OPERATOR_CHAT
+        wake = operator and journal.operator_done(ended)
+        if key and journal.processing_done(key, ended):
+            wake = True
+        if wake:
+            await asyncio.to_thread(hooks.journal_wake)
+        # Hermes has persisted this turn before calling the processing completion hook.
+        self._client.busy(len(self._busy), checkpoints_changed=entry is not None and operator and ended == "success")
+
+    def _set_busy(self, event: MessageEvent, key: Optional[str]) -> None:
+        self._busy[id(event)] = (event.source, key)
+        self._client.busy(len(self._busy))
+
+    def _session_key(self, source: Any) -> str:
+        """The key the adapter holds a session under, built as ``handle_message`` builds it."""
+        return build_session_key(
+            source,
+            group_sessions_per_user=self.config.extra.get("group_sessions_per_user", True),
+            thread_sessions_per_user=self.config.extra.get("thread_sessions_per_user", False),
+        )
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
     async def get_chat_info(self, chat_id: str) -> dict:
         if chat_id.startswith("channel:"):
@@ -257,6 +425,228 @@ class CotalAdapter(BasePlatformAdapter):
             return
         fut = asyncio.run_coroutine_threadsafe(self._inject(msg), loop)
         fut.add_done_callback(lambda f: self._maybe_ack(msg, f))
+
+    def _on_turn(self, frame: dict) -> None:
+        """A turn in the user's own words, off-loop like _on_incoming. It runs in the operator chat,
+        whose reply has no mesh target and is not sent."""
+        loop = self._loop
+        turn_id = str(frame.get("id") or "")
+        if loop is None:
+            self._client.turn_taken(turn_id, "the gateway is not running")
+            return
+        images = frame.get("images") if isinstance(frame.get("images"), list) else []
+        fut = asyncio.run_coroutine_threadsafe(self._inject_turn(str(frame.get("text") or ""), images), loop)
+        fut.add_done_callback(lambda f: self._turn_done(turn_id, f))
+
+    def _turn_done(self, turn_id: str, fut: Any) -> None:
+        error = "cancelled" if fut.cancelled() else fut.exception()
+        self._client.turn_taken(turn_id, None if error is None else str(error))
+
+    def _operator_source(self) -> Any:
+        return self.build_source(
+            chat_id=OPERATOR_CHAT, chat_name=OPERATOR_CHAT, chat_type="dm", user_id=OPERATOR_CHAT, user_name=OPERATOR_CHAT
+        )
+
+    async def _inject_turn(self, text: str, images: list) -> None:
+        # The base adapter drops a message it has no handler for yet, and a dropped turn would hold
+        # the seat busy for good.
+        if not self._message_handler:
+            raise RuntimeError("the gateway has not finished starting")
+        if self._session_control.locked():
+            raise RuntimeError("wait for the Hermes session control to finish")
+        # The launch fixed how this seat asks before a command; the owner's turn does not widen it.
+        widening = widening_turn(text)
+        if widening:
+            raise RuntimeError(f"{widening} widens the approvals this seat's launch set, so the seat does not run it")
+        # The gateway's own image cache checks each image's size and bytes, and refuses before the
+        # turn starts.
+        paths = [cache_image_from_bytes(base64.b64decode(i["data"], validate=True), IMAGE_EXTENSIONS[i["mimeType"]]) for i in images]
+        source = self._operator_source()
+        fork = os.environ.get("COTAL_HERMES_FORK_SESSION")
+        if fork and not self._operator_resumed:
+            seed_chat(getattr(self, "_session_store", None), source, fork)
+        event = MessageEvent(
+            text=text,
+            message_type=MessageType.PHOTO if paths else MessageType.TEXT,
+            source=source,
+            media_urls=paths,
+            media_types=[i["mimeType"] for i in images],
+        )
+        # Busy from here, so the sidecar holds the next turn until this one is done.
+        self._set_busy(event, None)
+        try:
+            await self.handle_message(event)
+        except BaseException:
+            self._busy.pop(id(event), None)
+            self._client.busy(len(self._busy))
+            raise
+
+    def _on_request(self, frame: dict) -> None:
+        """Run a request from the sidecar on the gateway loop, then answer the bridge."""
+        request_id = str(frame.get("id") or "")
+        if os.name == "nt" and frame.get("t") == "shutdown":
+            if self._loop is not None and self.gateway_runner is not None:
+                asyncio.run_coroutine_threadsafe(self.gateway_runner.stop(), self._loop)
+            return
+        work = {"interrupt": self._interrupt, "usage": self._usage, "commands": self._commands}.get(str(frame.get("t")))
+        if frame.get("t") == "model":
+            work = lambda: self._switch_model(frame)  # noqa: E731
+        elif frame.get("t") == "model_choices":
+            work = self._model_choices
+        elif frame.get("t") in ("native", "native_act"):
+            work = lambda: self._native(frame)  # noqa: E731
+        elif frame.get("t") == "fork_source":
+            work = lambda: self._fork_source(frame)  # noqa: E731
+        elif frame.get("t") in ("session_command", "busy_mode"):
+            work = lambda: self._session_request(frame)  # noqa: E731
+        loop = self._loop
+        if work is None or loop is None:
+            self._client.answer(request_id, error="the gateway is not running" if work else f"unknown request {frame.get('t')!r}")
+            return
+        fut = asyncio.run_coroutine_threadsafe(work(), loop)
+        fut.add_done_callback(lambda f: self._client.answer(request_id, *_outcome(f)))
+
+    async def _interrupt(self) -> dict:
+        """Stop every session that has a Cotal message in progress with the gateway's own ``/stop``,
+        which interrupts its agent and cancels its processing. The journal then ends the run as
+        cancelled."""
+        sessions: dict[str, Any] = {}
+        for source, _ in list(self._busy.values()):
+            sessions.setdefault(self._session_key(source), source)
+        for source in sessions.values():
+            stop = MessageEvent(text="/stop", message_type=MessageType.TEXT, source=source, message_id=f"{STOP_ID_PREFIX}{uuid.uuid4().hex}")
+            await self.handle_message(stop)
+        return {"state": "interrupted" if sessions else "idle"}
+
+    async def _usage(self) -> dict:
+        """The operator chat's context window and cost, as the agent holding that session reports
+        them, read the way the gateway's own ``/usage`` reads them. A field it has not reported is
+        left out."""
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner, so usage cannot be read")
+        key = runner._session_key_for_source(self._operator_source())
+        agent = runner._running_agents.get(key)
+        if not hasattr(agent, "context_compressor"):
+            with runner._agent_cache_lock:
+                cached = runner._agent_cache.get(key)
+            agent = cached[0] if cached else None
+        usage: dict = {}
+        ctx = getattr(agent, "context_compressor", None)
+        used = int(getattr(ctx, "last_prompt_tokens", 0) or 0)
+        size = int(getattr(ctx, "context_length", 0) or 0)
+        if used > 0 and size > 0:
+            usage["context"] = {"used": used, "size": size}
+        if agent is not None and getattr(agent, "session_cost_status", "unknown") != "unknown":
+            usage["cost"] = {"amount": float(agent.session_estimated_cost_usd), "currency": "USD"}
+        return usage
+
+    async def _commands(self) -> dict:
+        """The slash commands the operator chat may run (commands.py)."""
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner, so its commands cannot be read")
+        return {"commands": await asyncio.to_thread(operator_commands, runner.config, self._operator_source())}
+
+    async def _model_choices(self) -> dict:
+        """Keep at most one provider catalog request in flight without blocking the gateway."""
+        if self.gateway_runner is None or self._listing_models:
+            raise RuntimeError("the gateway cannot list models right now")
+        self._listing_models = True
+        try:
+            return await asyncio.to_thread(models.live_catalog)
+        except Exception:
+            raise RuntimeError("the gateway could not list its live model choices") from None
+        finally:
+            self._listing_models = False
+
+    async def _switch_model(self, frame: dict) -> dict:
+        """The owner's set-model: the model and reasoning effort the whole gateway runs from its next
+        turn (model_switch.py). It runs on the gateway loop, so no turn starts while it writes."""
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner, so its model cannot be switched")
+        model = frame.get("model") if isinstance(frame.get("model"), str) else None
+        variant = frame.get("variant") if isinstance(frame.get("variant"), str) else None
+        if os.environ.get("COTAL_HERMES_ADOPTED") == "1":
+            async with self._session_control:
+                self._require_operator_idle()
+                source = self._operator_source()
+                if not runner._is_user_authorized(source):
+                    raise native.NativeRefused("failed-precondition", "Hermes does not authorize the operator chat")
+                return await model_switch.switch_session(runner, source, model, variant)
+        # The provider's model list is a network read, so it runs off the loop. The write runs on it.
+        listed = await asyncio.to_thread(models.catalog) if model is not None else {}
+        return model_switch.switch(runner, model, variant, catalog=lambda: listed)
+
+    def _require_operator_idle(self) -> None:
+        source = self._operator_source()
+        key = self.gateway_runner._session_key_for_source(source)
+        if self._operator_busy() or key in self._active_sessions or key in self.gateway_runner._running_agents:
+            raise native.NativeRefused("failed-precondition", "wait for the operator chat to finish its turn")
+
+    async def _session_request(self, frame: dict) -> dict:
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner")
+        if frame.get("t") == "busy_mode":
+            return session_controls.busy_mode(runner, self, frame)
+        if self._session_control.locked():
+            raise native.NativeRefused("failed-precondition", "wait for the Hermes session control to finish")
+        async with self._session_control:
+            self._require_operator_idle()
+            source = self._operator_source()
+            if not runner._is_user_authorized(source):
+                raise native.NativeRefused("failed-precondition", "Hermes does not authorize the operator chat")
+            fork = os.environ.get("COTAL_HERMES_FORK_SESSION")
+            if fork and not self._operator_resumed:
+                seed_chat(getattr(self, "_session_store", None), source, fork)
+            before = native.current_session(runner, source)
+            result = await session_controls.run(runner, source, frame)
+            after = native.current_session(runner, source)
+            if frame.get("name") == "resume" and after is not None and after != before:
+                self._operator_resumed = True
+            if after is not None:
+                self._client.busy(len(self._busy), checkpoints_changed=True)
+            return result
+
+    async def _native(self, frame: dict) -> dict:
+        """A native read or session write (native.py). The database calls block, so they run off the
+        loop; the gateway's session database serializes its own writes."""
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner, so its native controls cannot be read")
+        if frame.get("t") == "native_act" and frame.get("action") in mcp_control.ACTIONS:
+            async with self._session_control:
+                if self._busy or self._active_sessions or runner._running_agents:
+                    raise native.NativeRefused("failed-precondition", "wait for the Hermes gateway to finish its turns")
+                result = await asyncio.to_thread(mcp_control.act, frame)
+                # The next turn must build its tools from the updated registry.
+                with runner._agent_cache_lock:
+                    keys = list(runner._agent_cache)
+                for key in keys:
+                    runner._evict_cached_agent(key)
+                return result
+        call = native.act if frame.get("t") == "native_act" else native.read
+        return await asyncio.to_thread(call, runner, self._operator_source(), frame)
+
+    async def _fork_source(self, frame: dict) -> dict:
+        """The operator session's export for a live fork (native.fork_source), refused while an
+        operator message is in progress or when an operator turn started during the read."""
+        runner = self.gateway_runner
+        if runner is None:
+            raise RuntimeError("the gateway gave the cotal adapter no runner, so its session cannot be read")
+        source = self._operator_source()
+        turns = self._operator_turns
+        if self._operator_busy():
+            raise native.NativeRefused("failed-precondition", "wait for the Hermes turn to finish")
+        export = await asyncio.to_thread(native.fork_source, runner, source, frame.get("directory"))
+        if self._operator_turns != turns or self._operator_busy():
+            raise native.NativeRefused("failed-precondition", "the Hermes session changed during the fork read")
+        return export
+
+    def _operator_busy(self) -> bool:
+        return any(getattr(source, "chat_id", None) == OPERATOR_CHAT for source, _ in self._busy.values())
 
     def _maybe_ack(self, msg: dict, fut: Any) -> None:
         """Ack a message on the mesh stream once it has been surfaced into a turn.
@@ -278,13 +668,21 @@ class CotalAdapter(BasePlatformAdapter):
             self._client.delivered(recv_key)
 
     async def _inject(self, msg: dict) -> None:
+        # A profile-level MCP write stays exclusive until its registry read-back finishes.
+        if self._session_control.locked():
+            raise InjectionRefused("the gateway is applying an owner control")
         kind = msg.get("kind")
-        sender = msg.get("fromName") or "peer"
+        sender = shown_sender(msg)
 
         if kind == "channel":
             ch = msg.get("channel") or "general"
             chat_id, chat_name = f"channel:{ch}", f"#{ch}"
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
             target = {"channel": ch}
+=======
+        elif msg.get("notice") in NOTICE_KINDS:
+            chat_id, chat_name = f"notice:{msg['notice']}", f"{msg['notice']} notices"
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
         else:  # dm / anycast → a turn whose reply goes straight back to the sender
             chat_id, chat_name = f"dm:{msg.get('fromId')}", sender
             target = {"peerId": msg.get("fromId")}
@@ -302,24 +700,33 @@ class CotalAdapter(BasePlatformAdapter):
         # context id uses the ordinary session keyed by its sender.
         asker = replies.asking_session(msg.get("contextId")) if msg.get("answersQuestion") is True else None
         if asker:
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
             # The asking turn's origin is not needed: an answer's turn replies to the answerer.
             asker.pop("origin", None)
             if asker.get("chat_type") == "dm" and asker.get("chat_id"):
                 # A DM session is keyed by chat id, so the turn can name the peer that answered.
                 asker.update(user_id=msg.get("fromId"), user_name=sender)
             source = self.build_source(**asker)
+=======
+            source_fields = asker
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
         else:
             if msg.get("id"):
                 self._answering[msg["id"]] = msg.get("contextId")
                 if len(self._answering) > MAX_ANSWERING:
                     del self._answering[next(iter(self._answering))]
-            source = self.build_source(
+            source_fields = dict(
                 chat_id=chat_id,
                 chat_name=chat_name,
                 chat_type=chat_type,
                 user_id=msg.get("fromId"),
                 user_name=sender,
             )
+        # Hermes keys groups on the alternate participant ID first. Use the channel for that
+        # part of the key, including answers routed back here, and keep the real sender for auth.
+        if source_fields["chat_type"] == "group":
+            source_fields["user_id_alt"] = source_fields["chat_id"]
+        source = self.build_source(**source_fields)
         event = MessageEvent(
             # Peers are agents: `/approve`, bare `yes`, and `/restart` must reach the model as text.
             # Never let a peer run gateway commands or approve a tool call.
@@ -345,6 +752,7 @@ class CotalAdapter(BasePlatformAdapter):
         fork = os.environ.get("COTAL_HERMES_FORK_SESSION")
         if fork:
             seed_chat(getattr(self, "_session_store", None), source, fork)
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         if not self._single:
             await self.handle_message(event)
             return
@@ -372,3 +780,18 @@ class CotalAdapter(BasePlatformAdapter):
             raise
         finally:
             del self._held[key]
+=======
+        await self.handle_message(event)
+
+
+def _outcome(fut: Any) -> tuple[Optional[dict], Optional[str], Optional[str]]:
+    """A finished request's answer: its data, or why it failed, with the refusal's code when the
+    gateway refused it and changed nothing."""
+    if fut.cancelled():
+        return None, "cancelled", None
+    exc = fut.exception()
+    if exc is None:
+        return fut.result(), None, None
+    code = exc.code if isinstance(exc, (model_switch.SwitchRefused, native.NativeRefused)) else None
+    return None, str(exc) or type(exc).__name__, code
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de

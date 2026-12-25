@@ -10,9 +10,11 @@
  * it (the text the model reads). A future MCP resource can JSON-stringify the object directly.
  */
 import { isConcreteChannel, parsePrincipalKey, peerLabel, type AttentionMode, type PresenceStatus } from "@cotal-ai/core";
-import { presenceReadCondition, type MeshAgent, type RosterRead } from "./agent.js";
+import type { MeshAgent, RosterRead } from "./agent.js";
+import { presenceReadCondition } from "./agent-messaging.js";
 import { isAuthed, type AgentConfig } from "./config.js";
-import { DOCS_VERSION } from "./docs.js";
+import { DELEGATION_GUIDANCE } from "./delegation.js";
+import { connectorVersion } from "./connector-version.js";
 
 /** One-line connector bootstrap that points a joining agent at `cotal_orientation`. Folded into each
  *  connector's system prompt / MCP instructions so every agent — Claude Code, OpenCode, Hermes — is
@@ -20,6 +22,15 @@ import { DOCS_VERSION } from "./docs.js";
 export const ORIENTATION_BOOTSTRAP =
   "Start with cotal_orientation — it shows your identity, the recorded model pin if one was set, the channels you can read and post to, " +
   "your capabilities, the tools available to you, and who's present.";
+
+/** Tool guidance, folded in beside {@link ORIENTATION_BOOTSTRAP} for every connector. Tells agents
+ *  to use their cotal_* tools within their own grants rather than reaching for the cotal command line,
+ *  which runs with the operator's credentials. */
+export const TOOL_STEER =
+  "Use your cotal_* tools for work on the mesh. They act as you, within your own grants. " +
+  "Don't run the `cotal` command line unless the user says you may. It runs with the user's " +
+  "credentials, so it can see and do things you can't, and what it posts goes out under the " +
+  "user's name. If no tool gives you what you need, tell the user what's missing.";
 
 /** Mesh-first steer, folded in alongside {@link ORIENTATION_BOOTSTRAP} for every connector. Keeps
  *  multi-agent work on the mesh instead of inside the harness's own hidden subagents, so it stays
@@ -29,9 +40,8 @@ export const MESH_FIRST_STEER =
   "Keep multi-agent work on the mesh. Prefer it to your harness's own subagents, Task tool, or any " +
   "built-in parallel-agent feature: spawn or delegate to a real peer (cotal_spawn if you have it, " +
   "otherwise cotal_dm or cotal_anycast to reach one) so the work stays visible to the user and " +
-  "addressable by peers rather than hidden inside a private subagent. Use a harness subagent only for " +
-  "a self-contained job nobody else needs to follow. For a single task, cotal_spawn with once: true " +
-  "starts a Claude Code, jcode, OpenCode or pi helper that is stopped when the task ends.";
+  `addressable by peers rather than hidden inside a private subagent. ${DELEGATION_GUIDANCE} ` +
+  "For a single task, cotal_spawn with once: true starts a helper that is stopped when the task ends.";
 
 /** Workflow-run steer, folded in beside {@link MESH_FIRST_STEER} for every connector. Points agents
  *  at durable cotal-lang runs for coordination that must outlive their own session, so the reflex is
@@ -39,7 +49,7 @@ export const MESH_FIRST_STEER =
 export const WORKFLOW_STEER =
   "Coordination that must survive restarts (multi-step plans, human checkpoints, timed waits, " +
   "fan-out over agents) belongs in a durable workflow run: a cotal-lang program driven with " +
-  "`cotal run start`, resumable on any host from its step journal. Read the `workflows` page via " +
+  "`cotal_run`, resumable on any host from its step journal. Read the `workflows` page via " +
   "cotal_docs before improvising such a loop in your own context.";
 
 /** Where to talk, folded in beside {@link ORIENTATION_BOOTSTRAP} for every connector. Leads with
@@ -57,7 +67,8 @@ export const CHANNEL_GUIDANCE =
   "On a channel that replays history, agents who join later are shown it. Channel history defaults " +
   "to no age limit and 1000 posts per sender per channel; an operator can change those limits with " +
   "cotal history limit, so older posts may no longer be available. A post " +
-  "wakes an idle agent unless it set dnd or focus or made the channel quiet. @mention a peer only when " +
+  "wakes an idle agent unless it set dnd or focus or made the channel quiet. Leave a channel with " +
+  "cotal_leave when its task is finished or your part is done. @mention a peer only when " +
   "that peer must act now, since a mention wakes it even in dnd, and a mention in an acknowledgement " +
   "or sign-off starts a wake-up loop. When you are " +
   "asked to tell a peer about shared work, such as a status or a result, post it on the channel you " +
@@ -120,6 +131,9 @@ export interface Orientation {
   };
   /** Control-plane capabilities (e.g. `spawn`). Empty ⇒ none beyond the defaults granted to all. */
   capabilities: string[];
+  /** Endpoint commands this session was handed at launch, `<endpoint> <command>` (plus the instance
+   *  for a pinned entry). Launch metadata: `cotal_endpoints` lists what the credential's grants cover. */
+  endpoints: string[];
   /** The tools available to you, grouped so the surface reads small: `core` is the everyday loop. */
   tools: { core: OrientationTool[]; more: OrientationTool[] };
   peers: { present: number; summary: string };
@@ -131,6 +145,15 @@ export interface Orientation {
   /** A factual map from intent → tool. Not a prescribed sequence. */
   actions: { read: string; replyChannel: string; replyPrivate: string; askRole: string };
 }
+
+/** The tool for each intent, as the card shows it. The three that are not `read` are the ways a
+ *  reply reaches a peer. */
+export const MESH_ACTIONS = {
+  read: "cotal_inbox",
+  replyChannel: "cotal_send",
+  replyPrivate: "cotal_dm",
+  askRole: "cotal_anycast",
+} as const;
 
 /** The everyday loop (the `core` group); every other tool falls into `more`. Keep in sync with the
  *  reply/loop tools an agent reaches for each turn. An unknown/new tool defaults to `more`. */
@@ -184,9 +207,10 @@ export function buildOrientation(
   }
 
   const peers = read.roster.filter((p) => p.card.id !== agent.id);
-  const shown = peers
-    .slice(0, 8)
-    .map((p) => `${peerLabel(p.card)} (${honestStatus(p.status)})`);
+  const shown = peers.slice(0, 8).map((p) => {
+    const name = p.card.name.trim() ? p.card.name : p.card.id;
+    return `${peerLabel({ name, ...(p.card.role ? { role: p.card.role } : {}) })} (${honestStatus(p.status)})`;
+  });
   const summary = peers.length
     ? shown.join(", ") + (peers.length > shown.length ? `, +${peers.length - shown.length} more` : "")
     : "no other peers present";
@@ -197,18 +221,18 @@ export function buildOrientation(
     generatedAt,
     identity: {
       state: agent.connected ? "bound" : "unbound",
-      display: { name: config.name, role: config.role ?? "unknown" },
+      display: { name: agent.displayName, role: config.role ?? "unknown" },
       principal: principal ?? { owner: "unknown", actor: "unknown" },
       lifecycleUid: config.lifecycleUid ?? "unknown",
       replacement: {
         state: "unknown",
         predecessorLifecycleUid: "unknown",
       },
-      name: config.name,
+      name: agent.displayName,
       role: config.role,
       space: config.space,
       id: agent.id,
-      cotalVersion: DOCS_VERSION,
+      cotalVersion: connectorVersion(),
       ...(config.model ? { model: config.model } : {}),
     },
     access: {
@@ -227,24 +251,21 @@ export function buildOrientation(
         }),
     },
     capabilities: config.capabilities ?? [],
+    endpoints: (config.endpoints ?? []).flatMap((e) => e.commands.map((c) => `${e.endpoint} ${c}${e.instanceId !== undefined ? ` (instance ${e.instanceId})` : ""}`)),
     tools: { core, more },
     peers: { present: peers.length, summary },
     presence: presenceLiveness(agent, read),
     status: agent.status,
     attention: agent.attention,
     unread: { total: agent.inboxCount() },
-    actions: {
-      read: "cotal_inbox",
-      replyChannel: "cotal_send",
-      replyPrivate: "cotal_dm",
-      askRole: "cotal_anycast",
-    },
+    actions: { ...MESH_ACTIONS },
   };
 }
 
 /** Render the card as compact, glanceable text — the view the model reads. */
 export function renderOrientation(o: Orientation): string {
   const fmt = (cs: string[]) => (cs.length ? cs.map((c) => `#${c}`).join(", ") : "—");
+  const tools = new Set([...o.tools.core, ...o.tools.more].map((t) => t.name));
   const who = peerLabel(o.identity);
   const aclDiffers =
     o.access.readAcl.length !== o.access.read.length ||
@@ -257,8 +278,10 @@ export function renderOrientation(o: Orientation): string {
     `  • principal: ${o.identity.principal.owner}.${o.identity.principal.actor}`,
     `  • lifecycle UID: ${o.identity.lifecycleUid}`,
     `  • replacement: ${o.identity.replacement.state} · predecessor lifecycle UID: ${o.identity.replacement.predecessorLifecycleUid}`,
-    `Cotal v${o.identity.cotalVersion} — call cotal_docs for the version-exact spec, schema, and guides. ` +
-      "Consult it before answering about Cotal or writing code against it; don't rely on training memory.",
+    tools.has("cotal_docs")
+      ? `Cotal v${o.identity.cotalVersion} — call cotal_docs for the version-exact spec, schema, and guides. ` +
+        "Consult it before answering about Cotal or writing code against it; don't rely on training memory."
+      : `Cotal v${o.identity.cotalVersion}.`,
     o.identity.model
       ? `Model pin: ${o.identity.model} (from COTAL_MODEL; the harness default is not knowable from here when this line is absent).`
       : "Model pin: none recorded (COTAL_MODEL was unset; the harness default is not knowable from here).",
@@ -268,10 +291,15 @@ export function renderOrientation(o: Orientation): string {
   ];
   if (aclDiffers) lines.push(`  • may join (read ACL): ${fmt(o.access.readAcl)}`);
   if (o.access.joinable.length)
-    lines.push(`  • not on yet: ${o.access.joinable.map((j) => `#${j.channel}${j.note ? ` (${j.note})` : ""}`).join(", ")} · join one with cotal_join`);
+    lines.push(`  • not on yet: ${o.access.joinable.map((j) => `#${j.channel}${j.note ? ` (${j.note})` : ""}`).join(", ")}${tools.has("cotal_join") ? " · join one with cotal_join" : ""}`);
+  const endpointHelp = tools.has("cotal_endpoints") ? "cotal_endpoints lists what your credential's grants cover" : "";
+  const pinHelp = o.endpoints.some((e) => e.includes("(instance ")) && tools.has("cotal_describe") && tools.has("cotal_invoke")
+    ? "pass a command's instance to cotal_describe and cotal_invoke as instance" : "";
+  const endpointAdvice = [endpointHelp, pinHelp].filter(Boolean).join("; ");
   lines.push(
     `  • post: ${o.access.post.length ? fmt(o.access.post) : "— (read-only; no post channels)"}`,
     `  • capabilities: ${o.capabilities.length ? o.capabilities.join(", ") : "none beyond defaults"}`,
+    ...(o.endpoints.length ? [`  • endpoint commands handed at launch: ${o.endpoints.join(", ")}${endpointAdvice ? ` (${endpointAdvice})` : ""}`] : []),
     "",
     `Tools — core loop: ${o.tools.core.map((t) => t.name).join(", ") || "—"}`,
     `Tools — more: ${o.tools.more.map((t) => t.name).join(", ") || "—"}`,
@@ -281,9 +309,11 @@ export function renderOrientation(o: Orientation): string {
     `  • peers present: ${o.peers.present} — ${o.peers.summary}`,
     `  • presence view: ${o.presence.live ? "live" : `NOT LIVE — ${o.presence.detail}`}`,
     `  • unread: ${o.unread.total}`,
-    "",
-    `Act → read: ${o.actions.read} · reply on a channel: ${o.actions.replyChannel} · ` +
-      `private: ${o.actions.replyPrivate} · ask a role: ${o.actions.askRole}`,
   );
+  const actions = ([
+    ["read", o.actions.read], ["reply on a channel", o.actions.replyChannel],
+    ["private", o.actions.replyPrivate], ["ask a role", o.actions.askRole],
+  ] as const).filter(([, tool]) => tools.has(tool)).map(([action, tool]) => `${action}: ${tool}`);
+  if (actions.length) lines.push("", `Act → ${actions.join(" · ")}`);
   return lines.join("\n");
 }

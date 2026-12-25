@@ -6,7 +6,7 @@ audience: "HTTP client authors"
 ---
 Source: [OpenAPI description](../implementations/auth/openapi.json).
 
-HTTP interface of the stock auth public listener: 11 paths and 12 operations. Public means reachable through the configured listener, not unauthenticated. This implementation surface uses Cotal native contracts and does not establish a stable cloud API. Description version 1.0.0 identifies this document, not the wire or npm package version.
+HTTP interface of the stock auth public listener: 12 paths and 13 operations. Public means reachable through the configured listener, not unauthenticated. This implementation surface uses Cotal native contracts and does not establish a stable cloud API. Description version 1.0.0 identifies this document, not the wire or npm package version.
 
 Credentials are JSON body proofs, with no loopback capability required. No CORS headers are sent. All POST routes and service authority GET reject any Origin header. Health, JWKS and mesh discovery GET permit Origin headers.
 
@@ -21,6 +21,176 @@ The [interactive reference](https://docs.cotal.ai/api/auth/) and [downloadable O
 Schema references in the sections below resolve inside the downloadable specification.
 
 See [API reference](api-reference.mdx) for the other integration interfaces.
+
+## Remove one departed Manager registration [#auth-endpoint-deregister]
+
+```http
+POST /endpoint-deregister
+```
+
+A fresh IdP proof derives the same-account owner. The current cli grant needs supervise. Both stored spec and manager gate must belong to that account. A pinned describe answer, silence without broker-affirmed absence, unavailable probe or in-flight registration refuses. Status precedes spec with both revisions pinned. The issuance gate is unchanged. Native refused and unknown results also answer HTTP 200, so inspect state. No static credential or operator claim is accepted from the client. Origin is refused.
+
+### Parameters
+
+No operation parameters.
+
+### Request body
+
+The request uses the schema below.
+
+Required: yes.
+
+Content type: `application/json`.
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "idpToken",
+    "request"
+  ],
+  "properties": {
+    "idpToken": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request": {
+      "$ref": "#/components/schemas/EndpointDeregisterRequest"
+    }
+  }
+}
+```
+
+### Responses
+
+#### HTTP 200
+
+Native guard result, including refused and unknown outcomes.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/EndpointDeregisterResult"
+}
+```
+
+#### HTTP 400
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 403
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 405
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 413
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 415
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 422
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 429
+
+JSON error from a named request refusal. Route guards run before proof evaluation; parser failures are 400 and byte overflow is 413.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+#### HTTP 500
+
+Server failure. An unexpected failure reaching the listener boundary returns only \{"error":"internal server error"}; details are logged server-side. A route's named server failure may include its error code and outcome.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
+Example:
+
+```json
+{
+  "error": "internal server error"
+}
+```
+
+#### HTTP 503
+
+Public admission cap (64 in flight), 10 second request deadline, or a route-specific unavailable read/effect. A service authority 503 may follow a binding; retain the request identity.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
 
 ## Read auth service health [#auth-health]
 
@@ -350,7 +520,7 @@ Content type: `application/json`.
 POST /manager-service-authority
 ```
 
-Fresh JSON idpToken derives the owner; request.actor is checked against its current interactive ledger grant. Native request kinds and phase-specific results are not a stable cloud API. Manager lifecycle prepare/activate/renew/retire, enrollment, retirement preparation, retained validation, goal-index scan, admin authorization and run operations dispatch to their native contracts. Stock runtime-create/runtime-status and delegated intent kinds require host interception; the HTTP wrapper currently reports those refusals as 403 (not 501). Missing IdP proof is 400; a native conflict, such as a name another lifecycle holds or a stale serve epoch, is 409; failed proof, native parser/authority/unsupported failures are 403. A 403 or 409 refusal is 429 instead when the peer is throttled. Origin is refused. Credential verification and native dispatch failures share the public peer refusal budget.
+Fresh JSON idpToken derives the owner; request.actor is checked against its current interactive ledger grant. Native request kinds and phase-specific results are not a stable cloud API. Manager lifecycle prepare/activate/renew/retire, presence keeper issuance, enrollment, retirement preparation, retained validation, goal-index scan, admin authorization and run operations dispatch to their native contracts. The keepPresence operation requires the Manager's current serve epoch, registration proof, and a fresh public user nkey for a same-owner active lifecycle. The result echoes the keeper and serve epoch and returns only credentials.presenceKeeper. Stock runtime-create/runtime-status and delegated intent kinds require host interception; the HTTP wrapper currently reports those refusals as 403 (not 501). Missing IdP proof is 400; a native conflict, such as a name another lifecycle holds or a stale serve epoch, is 409; failed proof, native parser/authority/unsupported failures are 403. When prepare is refused because the actor's grant lacks the supervise scope or the instance is registered to another member, the 403 names that reason in refusal: scope-missing or instance-owned-by-another. Other 403s can omit the field, also for the same two reasons, so a client treats an absent or unknown value as no reason given. A 403 or 409 refusal is 429 instead when the peer is throttled. A temporarily unavailable run credential issuer answers 503 and does not spend the refusal budget. Origin is refused. Credential verification and other native dispatch failures share the public peer refusal budget.
 
 ### Parameters
 
@@ -1817,6 +1987,190 @@ Content type: `application/json`.
 
 These schemas describe the HTTP request and response wrappers. The downloadable specification includes the referenced definitions.
 
+### EndpointDeregisterRequest
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "kind",
+    "space",
+    "endpoint",
+    "instanceId"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "kind": {
+      "const": "endpoint-deregister"
+    },
+    "space": {
+      "type": "string",
+      "minLength": 1
+    },
+    "endpoint": {
+      "const": "manager"
+    },
+    "instanceId": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
+```
+
+### EndpointDeregisterResult
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "kind",
+    "space",
+    "endpoint",
+    "instanceId",
+    "state"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "kind": {
+      "const": "endpoint-deregister"
+    },
+    "space": {
+      "type": "string",
+      "minLength": 1
+    },
+    "endpoint": {
+      "const": "manager"
+    },
+    "instanceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state": {
+      "enum": [
+        "removed",
+        "refused",
+        "unknown"
+      ]
+    },
+    "removedSpecRevision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "removedStatusRevision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    },
+    "condition": {
+      "enum": [
+        "instance-answered",
+        "instance-not-affirmed-gone",
+        "liveness-unestablishable",
+        "not-registered",
+        "registration-in-flight",
+        "permission-denied",
+        "unavailable",
+        "superseded"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "state": {
+          "const": "removed"
+        }
+      },
+      "required": [
+        "removedSpecRevision",
+        "removedStatusRevision"
+      ],
+      "not": {
+        "required": [
+          "condition"
+        ]
+      }
+    },
+    {
+      "properties": {
+        "state": {
+          "const": "refused"
+        },
+        "condition": {
+          "enum": [
+            "instance-answered",
+            "instance-not-affirmed-gone",
+            "liveness-unestablishable",
+            "not-registered",
+            "registration-in-flight",
+            "permission-denied",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "condition"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "removedSpecRevision"
+            ]
+          },
+          {
+            "required": [
+              "removedStatusRevision"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "properties": {
+        "state": {
+          "const": "unknown"
+        },
+        "condition": {
+          "enum": [
+            "superseded",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "condition"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "removedSpecRevision"
+            ]
+          },
+          {
+            "required": [
+              "removedStatusRevision"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
 ### Error
 
 ```json
@@ -1836,6 +2190,10 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
         "executed",
         "unknown"
       ]
+    },
+    "refusal": {
+      "type": "string",
+      "description": "Optional reason of a manager-service-authority 403: scope-missing or instance-owned-by-another. An absent or unknown value means no reason was given."
     }
   },
   "required": [
@@ -2339,6 +2697,23 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
       "required": [
         "actor"
       ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "manager-service-authority"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "$ref": "#/components/schemas/ManagerAuthorityRequest"
+          }
+        }
+      ],
       "description": "Transport envelope only. Nested native fields and operation-specific constraints are defined by RemoteManagerAuthorityRequest and dispatchManagerAuthorityRequest request union in the linked source; this schema is not a complete native command contract.",
       "x-native-contract": {
         "name": "RemoteManagerAuthorityRequest and dispatchManagerAuthorityRequest request union",
@@ -2350,6 +2725,116 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
     "idpToken",
     "request"
   ]
+}
+```
+
+### ManagerAuthorityRequest
+
+```json
+{
+  "type": "object",
+  "description": "The manager-service-authority arm of ManagerRequest. The native parser checks the full registration envelope and each operation's fields.",
+  "properties": {
+    "operation": {
+      "type": "string",
+      "enum": [
+        "prepare",
+        "activate",
+        "renew",
+        "session",
+        "retire",
+        "keepPresence",
+        "renewStandingBundle",
+        "renewRunDriver",
+        "transferReader"
+      ]
+    },
+    "registrationProof": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "serveEpoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The current Manager serve epoch. This top-level field is for keepPresence only."
+    },
+    "keeper": {
+      "$ref": "#/components/schemas/ManagerPresenceKeeper"
+    }
+  },
+  "required": [
+    "operation"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "keepPresence"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "registrationProof",
+          "serveEpoch",
+          "keeper"
+        ]
+      },
+      "else": {
+        "properties": {
+          "serveEpoch": false,
+          "keeper": false
+        }
+      }
+    }
+  ]
+}
+```
+
+### ManagerPresenceKeeper
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "target"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^U[A-Z2-7]{55}$",
+      "description": "A fresh public user nkey. The caller keeps its seed."
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner",
+        "actor",
+        "lifecycleUid"
+      ],
+      "properties": {
+        "owner": {
+          "type": "string",
+          "pattern": "^u_[a-z2-7]{26}$",
+          "description": "Must equal the owner authenticated for the HTTP request."
+        },
+        "actor": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$"
+        },
+        "lifecycleUid": {
+          "type": "string",
+          "pattern": "^[a-z0-9]{26,32}$",
+          "description": "Must be the current active lifecycle for the target alias."
+        }
+      }
+    }
+  }
 }
 ```
 
@@ -2391,6 +2876,15 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
     "requestId": {
       "type": "string",
       "minLength": 1
+    },
+    "serveEpoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "The serve epoch echoed by keepPresence."
+    },
+    "keeper": {
+      "$ref": "#/components/schemas/ManagerPresenceKeeper"
     },
     "issuedAt": {
       "type": "integer",
@@ -2556,6 +3050,25 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
             }
           }
         },
+        "presenceKeeper": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "jwt",
+            "exp"
+          ],
+          "properties": {
+            "jwt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "exp": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "JWT expiry in Unix seconds."
+            }
+          }
+        },
         "transferReader": {
           "type": "object",
           "required": [
@@ -2585,7 +3098,39 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
   "x-native-contract": {
     "name": "dispatchManagerAuthorityRequest return union; RemoteManagerAuthorityMaterial and native result types",
     "url": "https://github.com/Cotal-AI/Cotal/blob/main/implementations/auth/src/service.ts"
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "manager-service-authority"
+          },
+          "operation": {
+            "const": "keepPresence"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      },
+      "then": {
+        "required": [
+          "serveEpoch",
+          "keeper",
+          "credentials"
+        ],
+        "properties": {
+          "credentials": {
+            "required": [
+              "presenceKeeper"
+            ],
+            "maxProperties": 1
+          }
+        }
+      }
+    }
+  ]
 }
 ```
 

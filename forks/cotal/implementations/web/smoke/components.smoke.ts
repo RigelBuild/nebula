@@ -24,6 +24,8 @@ import { CopyCommand } from "../client/src/ui/CopyCommand.tsx";
 import { MessageRow } from "../client/src/ui/MessageRow.tsx";
 import { StaleMarker } from "../client/src/ui/StaleMarker.tsx";
 import { StatusDot, StatusWord } from "../client/src/ui/Status.tsx";
+import * as alertDialog from "../client/src/ui/shadcn/alert-dialog.tsx";
+import * as button from "../client/src/ui/shadcn/button.tsx";
 import { errorsDuring, mount } from "./mount.js";
 import { inShell } from "./providers.js";
 import { parseHtml, renderShell, staleMarker, startTags, unescapeHtml } from "./render-shell.js";
@@ -34,6 +36,11 @@ const ok = (name: string, cond: unknown, detail?: unknown) => {
   console.log(`  ok ${++n} ${name}`);
 };
 const same = (name: string, got: unknown, want: unknown) => ok(name, JSON.stringify(got) === JSON.stringify(want), { got, want });
+
+ok("shared UI modules expose their consumed components, not local helpers or unused parts",
+  typeof alertDialog.AlertDialogContent === "function" && typeof button.Button === "function"
+    && !["AlertDialogMedia", "AlertDialogOverlay", "AlertDialogPortal"].some((name) => name in alertDialog)
+    && !("buttonVariants" in button));
 
 const entry = (id: string, name: string, status: RosterEntry["status"], connector?: string, role?: string): RosterEntry =>
   ({ card: { id, name, kind: "agent", role, meta: connector ? { connector } : {} }, status, ts: 1 }) as RosterEntry;
@@ -208,9 +215,9 @@ const TIP = "Anycast: one free agent with this role takes it.";
   await shown.unmount();
   ok("6.1 the stale marker is a note that names the sources in its title, reads each reason to a screen reader, and shows them a line each in its Tooltip",
     drawn?.role === "note" && drawn.text === staleLabel(marks) && drawn.content.includes(reasons) && tip === reasons, { drawn, tip });
-  const cmd = renderToString(createElement(CopyCommand, { command: 'cotal send msg review "<text>"' }));
+  const cmd = renderToString(createElement(CopyCommand, { command: 'cotal send -c review "<text>"' }));
   ok("6.2 the command is shown as code beside a Copy button",
-    unescapeHtml(/<code>([^<]*)<\/code>/.exec(cmd)?.[1] ?? "") === 'cotal send msg review "<text>"' && text(/<button[\s\S]*<\/button>/.exec(cmd)?.[0] ?? "") === "Copy"
+    unescapeHtml(/<code>([^<]*)<\/code>/.exec(cmd)?.[1] ?? "") === 'cotal send -c review "<text>"' && text(/<button[\s\S]*<\/button>/.exec(cmd)?.[0] ?? "") === "Copy"
       && startTags(cmd, "span")[0]?.class === "ui-cmd", cmd);
   const written: string[] = [];
   const nav = globalThis.navigator as unknown as { clipboard?: unknown };

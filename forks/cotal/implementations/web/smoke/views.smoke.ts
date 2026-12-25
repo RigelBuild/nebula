@@ -120,6 +120,19 @@ const chipsIn = (root: Element) => all(root, 'header span[data-variant="outline"
 const days = (root: Element) => all(root, '[data-slot="marker"][data-variant="separator"]').map(textOf);
 /** Every message a view draws, in order. */
 const rowsIn = (root: Element) => all(root, '[data-slot="message"]');
+
+{
+  const open = { channel: "review", messages: reviewMessages, olderRetained: true };
+  const view = centre(shellDom(channelSeed({ space: "review-space", open }), channelRoute));
+  const notice = "Earlier messages are retained.";
+  const hint = all(view, "code").find((code) => textOf(code).startsWith("cotal history"));
+  same("the history notice names the channel and space in the existing CLI command", textOf(hint), "cotal history '#review' --limit 2000 --space review-space");
+  ok("the retained history notice appears before the first message", textOf(view).indexOf(notice) >= 0 && textOf(view).indexOf(notice) < textOf(view).indexOf("Pushed the presence TTL change."));
+  const complete = centre(shellDom(channelSeed({ open: { ...open, olderRetained: false } }), channelRoute));
+  const other = centre(shellDom(channelSeed({ open }), { view: "channel", channel: "general" }));
+  ok("a complete window and a different channel do not show the notice", !textOf(complete).includes(notice) && !textOf(other).includes(notice));
+}
+
 /** A message's body, as its bubble shows it. */
 const bodyOf = (r: Element) => textOf(r.querySelector('[data-slot="bubble-content"]'));
 /** The sender's name, which opens a message's header. */
@@ -486,10 +499,13 @@ const dmRows: StoredMessage[] = [
     textOf(lonely.querySelector("header h1")) === "scout" && textOf(lonely.querySelector('[data-slot="empty"]')) === "No direct messages with scout yet.", textOf(lonely));
   const stranger = view({ view: "dm", peer: "local.ghost" });
   ok("7.8 a peer off the roster is named by its id and drawn offline", textOf(stranger.querySelector("header h1")) === "local.ghost" && stranger.querySelector("header .ui-av.ui-av-off") !== null);
-  same("7.9 a conversation draws the working line for its working party only, after its messages",
-    [all(c, ".ox-typing .ox-wline").map((l) => [textOf(l.querySelector(".ox-wline-c")), textOf(l.querySelector("a")), l.querySelector("a")?.getAttribute("href")]),
-      all(c.querySelector('[role="log"]') ?? none(), ':scope > [data-slot="message-scroller-item"]').at(-1)?.querySelector(':scope > [role="status"]') === c.querySelector(".ox-typing")],
-    [[["david is working Editing packages/core/src/presence.ts", "View work", formatRoute({ view: "agent", id: "local.dav", tab: "work" })]], true]);
+  const workingLines = all(c, ".ox-typing .ox-wline").map((l) => [textOf(l.querySelector(".ox-wline-c")), textOf(l.querySelector("a")), l.querySelector("a")?.getAttribute("href")]);
+  ok("7.9 a conversation draws the working line for its working party only, after its messages",
+    c.querySelector('section[data-view="dm"]') !== null
+      && JSON.stringify(workingLines) === JSON.stringify([["david is working Editing packages/core/src/presence.ts", "View work", formatRoute({ view: "agent", id: "local.dav", tab: "work" })]])
+      && all(c.querySelector('[role="log"]') ?? none(), ':scope > [data-slot="message-scroller-item"]').at(-1)?.querySelector(':scope > [role="status"]') === c.querySelector(".ox-typing")
+      && c.querySelector(".ox-typing .ui-dots") === null,
+    workingLines);
 }
 
 // ── 8. Empty space ───────────────────────────────────────────────────────────────────────────────
@@ -869,4 +885,3 @@ const workLink = (r: Element | undefined) => (r ? all(r, "a").find((a) => textOf
 
 await closeDom();
 console.log(`views: ${n} checks passed`);
-

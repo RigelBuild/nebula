@@ -144,7 +144,7 @@ try {
       for await (const key of await kv.keys()) if ((await kv.get(key))?.operation === "PUT") return true;
       return false;
     };
-    const add = cotal("meshes", "add", DRIFT, "--server", proxyUrl, "--mode", "open");
+    const add = cotal("meshes", "add", DRIFT, "--server", proxyUrl, "--mode", "open", "--force");
     ok("drift space registered", (await within(add.exit, "meshes add")) === 0, add.out());
     const jsm = await jetstreamManager(nc);
     await jsm.streams.add({
@@ -178,7 +178,7 @@ try {
 
   console.log(`\nMANAGER-SINGLETON LIVE SMOKE OK ✅ (${pass} checks)`);
 } finally {
-  cli("down");
+  cli("down", "--yes");
   await sleep(500);
   // Belt-and-suspenders: `down` should stop the broker; if it didn't, free the port SURGICALLY (by
   // port, never a broad pkill — a co-running broker on another port is untouched).

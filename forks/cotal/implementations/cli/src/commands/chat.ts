@@ -18,6 +18,7 @@ import { shellWord } from "../lib/endpoint-errors.js";
 import { cliControl } from "../lib/control.js";
 import { declaredFrom } from "./send.js";
 import { loadChatFrontEnd, selectFrontEnd, type FrontEnd } from "../chat/frontend.js";
+import { recordTelemetryError, recordTelemetryFailure } from "../telemetry.js";
 import { USER_CHAT_TTL_SEC, closeSummary, nameInUse, nameInUseText, openChatSession, resolveChatName, type AdmittedChatSession, type ChatAdmission, type ChatWords, type CloseReport, type Recipient } from "@cotal-ai/workspace/chat";
 
 export const chatFlags = [
@@ -65,7 +66,7 @@ export function chatArguments(args: ParsedArgs): ChatInput {
       values.kind === "agent" ? "--kind agent is refused because a chat session never presents as an agent" : "--kind accepts only endpoint",
       { remedy: "run `cotal chat` without --kind" });
   for (const [flag, reason] of NOT_YET)
-    if (values[flag] !== undefined) throw new CommandFailure("refused", "UNSUPPORTED", `--${flag} is not available for chat yet: ${reason}`, { remedy: `run \`cotal chat\` without --${flag}` });
+    if (values[flag] !== undefined) throw new CommandFailure("refused", "UNSUPPORTED", `--${flag} is not available for chat yet: ${reason}`, { remedy: `remove only ${codeSpan(`--${flag}`)} and its value, then rerun the original command` });
   const picked = selectFrontEnd({ stdio: values.stdio, plain: values.plain });
   if (!picked.ok) throw new CommandFailure("refused", "USAGE_INVALID", picked.message);
   return { ...(channel === undefined ? {} : { channel }), ...(values.name === undefined ? {} : { label: values.name }), frontEnd: picked.frontEnd };
@@ -83,7 +84,7 @@ export function chatAdmission(mode: MeshTarget["mode"], label: string, channel: 
  *  `--stdio` and `--space`, so a refusal that names it keeps the session's front end and mesh. */
 export function reopenCommand(args: Pick<ParsedArgs, "raw" | "positionalIndices">): (channel: string) => string {
   const flags = args.raw.filter((_, index) => !args.positionalIndices?.includes(index));
-  return (channel) => ["cotal", "chat", channel, ...flags].map(shellWord).join(" ");
+  return (channel) => ["cotal", "chat", channel.startsWith("-") ? `#${channel}` : channel, ...flags].map(shellWord).join(" ");
 }
 
 /** How `cotal chat`'s session refusals end: the command that reopens on a channel with this
@@ -137,7 +138,7 @@ export function channelDisclosure(channel: string, registered: boolean | undefin
 async function discloseChannel(target: MeshTarget, channel: string): Promise<string> {
   const connection = await connectTargetOrThrow(target, "operator");
   try {
-    const registry = await readChannelRegistry({ servers: connection.server, space: target.space, ...(connection.bearer ? { bearer: connection.bearer, sentinelCreds: connection.sentinelCreds } : { creds: connection.creds }) });
+    const registry = await readChannelRegistry({ servers: connection.server, space: target.space, tls: connection.tls, ...(connection.bearer ? { bearer: connection.bearer, sentinelCreds: connection.sentinelCreds } : { creds: connection.creds }) });
     return channelDisclosure(channel, Object.hasOwn(registry.channels ?? {}, channel));
   } catch {
     return channelDisclosure(channel, undefined);
@@ -161,6 +162,11 @@ async function prepareChat(values: Values, channel: string | undefined): Promise
   }
 }
 
+function interruptedBeforeAdmission(exit: number): void {
+  process.stderr.write("cotal chat: interrupted before admission; no session was opened\n");
+  process.exitCode = exit;
+}
+
 export async function chat(args: ParsedArgs): Promise<void> {
   const input = chatArguments(args);
   const start = await loadChatFrontEnd(input.frontEnd);
@@ -168,6 +174,7 @@ export async function chat(args: ParsedArgs): Promise<void> {
   let target: MeshTarget;
   let notice: string | undefined;
   let session: AdmittedChatSession;
+  let admitting = false;
   const words = cliWords(args);
   try {
     ({ target, notice } = await prepareChat(args.values as Values, input.channel));
@@ -180,13 +187,15 @@ export async function chat(args: ParsedArgs): Promise<void> {
     const before = signals.caught();
     if (before !== undefined) {
       signals.release();
-      process.stderr.write("cotal chat: interrupted before admission; no session was opened\n");
-      process.exitCode = before;
-      return;
+      return interruptedBeforeAdmission(before);
     }
-    session = await openChatSession(target, chatAdmission(target.mode, name.name, input.channel), { words, control: cliControl });
+    const admission = chatAdmission(target.mode, name.name, input.channel);
+    admitting = true;
+    session = await openChatSession(target, admission, { words, control: cliControl });
   } catch (e) {
     signals.release();
+    const before = signals.caught();
+    if (!admitting && before !== undefined) return interruptedBeforeAdmission(before);
     throw e;
   }
   // Signals are still held, so one that arrives during this read is handled below.
@@ -223,7 +232,19 @@ export async function chat(args: ParsedArgs): Promise<void> {
   // The terminal view leaves its screen with nothing on it; `--plain` and `--stdio` report their own end.
   if (input.frontEnd === "tui" && close) console.log(oneLine(closeSummary(session.identity(), close)));
   // A signal the front end handled already set 129, 130 or 143.
-  process.exitCode ??= closeExitCode(close);
+  if (process.exitCode !== undefined) return;
+  const exit = closeExitCode(close);
+  if (exit === 3) {
+    // The detailed close report stays local; telemetry only needs the unconfirmed step.
+    recordTelemetryError(!close ? "no chat session close report was observed"
+      : close.connectionClosed !== "confirmed" ? "the chat session connection close was not confirmed"
+      : "the chat session retirement was not confirmed");
+  } else if (exit === 4) {
+    recordTelemetryError("the chat session retirement was requested but not confirmed");
+  } else if (exit === 5) {
+    recordTelemetryFailure("failed", "OPERATION_FAILED", "the chat session could not continue");
+  }
+  process.exitCode = exit;
 }
 
 /** Complete the channel from the target mesh's persona catalog, offline. Other values have nothing

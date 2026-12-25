@@ -252,6 +252,19 @@ const work = (root: ParentNode) => root.querySelector('[role=tabpanel][data-stat
   same("2.9 with the plane on, Work holds no note about the plane, only the work", { notes, list }, { notes: 0, list: true });
 }
 
+// Each WorkList mount has to retain the presence footer, including the refusal and plane-off paths.
+for (const [load, plane] of [["ok", "on"], ["refused", "on"], ["ok", "off"], ["failed", "on"]] as const) {
+  const { root, m } = await open({
+    roster: [entry("working", plane)],
+    sessions: { [ENGINE]: session({ load, reason: "read refused", frames: [said("held", "Retained work")] }) },
+  });
+  const list = work(root)?.querySelector(".ox-work");
+  ok("2.10 every work-list branch renders the held work and its reported working footer",
+    text(list).includes("Retained work") && text(list?.querySelector(".ox-foot")) === "engine is working",
+    { load, plane, output: text(list) });
+  await m.unmount();
+}
+
 // ── 3. The tabs ─────────────────────────────────────────────────────────────────────────────────
 const messagesSeed = (): Partial<DashboardState> => ({
   operatorId: "local.op",
@@ -321,7 +334,7 @@ const messagesSeed = (): Partial<DashboardState> => ({
   };
   same("3.5 Profile says whether the agent publishes work events: published for on, not published for off, not reported when the card is silent",
     [await workEvents("on"), await workEvents("off"), await workEvents()],
-    [["Published. Tool names, status and times only.", ""], ["Not published", ""], ["not reported", "ui-nr"]]);
+    [["Published. Tool inputs and results appear when payload access is permitted.", ""], ["Not published", ""], ["not reported", "ui-nr"]]);
 }
 {
   const { root, m } = await open({ roster: [entry("working", "on")], sessions: { [ENGINE]: session() } }, { tab: "profile" });

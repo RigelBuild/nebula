@@ -1,40 +1,174 @@
 /**
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  * Guards release-branch push concurrency. Reads top-level groups only; trigger detection is indentation-based.
  * PR superseding is not asserted; unknown expressions fail closed.
  * Run: pnpm smoke:workflow-concurrency; prove: pnpm mutation-proof --config bin/smoke/mutations/workflow-concurrency.json.
+=======
+ * Every workflow that can be pushed to `main` must QUEUE its runs, never evict them.
+ *
+ * #976 measured the defect: a concurrency group holds ONE pending run by default, so with a run in
+ * flight and a run queued, a third push CANCELS the queued one rather than making it wait. Thirteen
+ * of twenty-nine consecutive main runs finished with zero jobs. `cancel-in-progress: false` does not
+ * prevent that and is what made it look intended. `queue: max` is the part that makes them wait.
+ *
+ * #980 fixed `ci.yml`. This file exists because that was not enough and could not have been noticed
+ * by reading `ci.yml`: `windows.yml` carried the identical shape while its own comment claimed to
+ * follow ci.yml's rule, and `changesets.yml` and `installer.yml` carried it in a DIFFERENT shape,
+ * the short `concurrency: <string>` form, which silently selects the evicting defaults. The release
+ * workflow was one of them. Three identical defects in two spellings, one fixed, is a state a
+ * comment cannot hold and a check can.
+ *
+ * WHAT THIS DOES NOT CLAIM. It reads the workflow text and evaluates the two expression forms this
+ * repo uses. It does not run GitHub's expression engine, does not talk to the API, and cannot tell
+ * you a queued run actually waited. That property is only observable on `main` after a merge, which
+ * is exactly why it needs a static guard: the behaviour it protects cannot be tested on the pull
+ * request that changes it.
+ *
+ * ONE DELIBERATE EXCEPTION. `docs.yml` keeps a single pending slot on a push to main and queues
+ * only a release. A docs deploy publishes the whole site at its commit, so the newest waiting
+ * deploy covers every push before it, while a queue of one deploy per push cannot keep up on a
+ * day with many merges. The deploy in progress is never cancelled on a push, so main still
+ * completes a build between pushes. The exception is named in `MAIN_SINGLE` with that reason, and
+ * a release of that workflow must still queue.
+ *
+ * It also refuses rather than guesses. An expression it does not recognise is a FAILURE, not a skip,
+ * because a skip is how a reader turns into a green that means nothing.
+ *
+ * TWO HOLES, NAMED because an unnamed limit gets rediscovered as a surprise. Neither can produce a
+ * pass while a workflow is broken, which is the property that matters, and both fail in the safe
+ * direction:
+ *
+ *   - `on:` detection is indentation-driven, so a workflow writing its triggers in a shape this
+ *     reader does not follow is misclassified. That moves the population counts in section A rather
+ *     than passing quietly, so the failure is loud and lands on the count cell.
+ *   - The PR half of the rule is unasserted. Section B requires `max` on push and says nothing about
+ *     whether a pull_request supersedes, so a workflow could stop superseding without reddening
+ *     anything here. That is a scope limit of this test, not a defect in the workflows.
+ *
+ * Run: pnpm smoke:workflow-concurrency
+ * Prove: pnpm mutation-proof --config bin/smoke/mutations/workflow-concurrency.json
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DIR = join(ROOT, ".github", "workflows");
 
-let pass = 0;
-let fail = 0;
-function check(name: string, cond: boolean, extra?: unknown): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-}
+const { check, finish, passed, failed } = createSuite();
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** Pin the active workflow population and push-policy coverage. */
 const EXPECTED_WORKFLOWS = 11;
 const EXPECTED_PUSH_TO_MAIN = 6;
 // Rigel merges land on rigel-release; upstream main remains a mirrored branch.
 const RELEASE_BRANCH = "rigel-release";
 const EXPECTED_GROUPED = 4;
+=======
+/** The population this file is asserting over. A count that drifts is a workflow added or removed,
+ *  and either deserves a human deciding whether it needs the queue rule, so the numbers are exact
+ *  rather than floors. Without them a rename makes every check below vacuously true.
+ *
+ *  Bumped for `mutation-reproof.yml` (#1272, closing #1217): the mutation-reproof gate that re-proves
+ *  fixtures whose guarded source changed. It is the 7th workflow and is push-to-main startable (its
+ *  `changed` job runs on push to main), so both the total and the push-to-main count move by one.
+ *  It declares NO concurrency group, so EXPECTED_GROUPED is unchanged — see the note below for why a
+ *  group was considered and deliberately not added here.
+ *
+ *  Bumped for `attribution.yml` (the 8th): it runs on pull_request only, so it is not push-to-main
+ *  startable and neither of the other two counts moves. Its group keys on the PR ref and cancels
+ *  in progress, which is the only policy a PR-only workflow needs.
+ *
+ *  Bumped for four more (the 9th to 12th). `cold-setup.yml` starts on a pull request, a dispatch or
+ *  a call from `changesets.yml`, and `workspace-native.yml` only on a call, so neither is
+ *  push-to-main startable and neither declares a group of its own. `custody-lifetime.yml` starts on a
+ *  schedule or a dispatch, and its group already queues. `windows-identity.yml` IS push-to-main
+ *  startable, so the push-to-main count moves by one, and it declares no group, so it cannot evict
+ *  and EXPECTED_GROUPED is unchanged.
+ *
+ *  Lowered to 11 when `attribution.yml` was removed (9cc9117c6). It was pull_request only, so it
+ *  never counted toward push-to-main or EXPECTED_GROUPED, and only the total moves.
+ *
+ *  Bumped to 12 for `cli-startup.yml` (a649d6eae): it starts on a dispatch only, so it is not
+ *  push-to-main startable and declares no group; only the total moves.
+ *
+ *  Bumped to 13, and push-to-main to 8, for `remotion.yml` (760f39c3c): a path-filtered push to main
+ *  starts its typecheck, and it declares no group, so EXPECTED_GROUPED is unchanged.
+ *
+ *  `changesets.yml` moved its group from the workflow to its `version-pr` and `publish` jobs
+ *  (5046e8632), so a publication waits only for the previous upload and not for its install check.
+ *  It still counts as grouped: a job's own group evicts its pending job the same way. */
+// desktop.yml, desktop-mac-updater.yml and native-cell.yml run on pull requests,
+// workflow_call or dispatch only, so neither push-to-main population changes.
+// Upgrade matrix adds one PR/workflow-run/manual workflow, not a main-push workflow.
+// windows-setup-proof.yml runs on pull requests or dispatch only.
+// control-exchange-windows.yml also runs on a push to main that touches the exchange core, and
+// declares a concurrency group, so it adds one to each of the three counts.
+// mac-app-deleted-daemon.yml starts on a dispatch or a push to its own measurement branches, so
+// only the total moves.
+// macos-hosted-manager-update.yml starts on a dispatch only, and windows-hosted-update-proof.yml on
+// a dispatch or a push to its own proof branch, so only the total counts them.
+// windows-setup-proof.yml declares a group so that a newer pull-request head replaces the run of
+// the older one. It is not push-to-main startable, so EXPECTED_GROUPED does not count it.
+// deb-over-running-service.yml starts on a dispatch only and declares no group, so only the total
+// counts it.
+// linux-cell.yml starts on a dispatch only, so only the total counts it.
+// macos-service-pickup.yml starts on a dispatch only and declares no group, so only the total counts it.
+// claude-load.yml starts only when a Changesets run completes, and declares no group, so only the
+// total counts it.
+// first-hop-0.206.0.yml starts on a dispatch only and declares no group, so only the total counts it.
+// transition-0206-workflow.yml (#13116) starts on a dispatch only and declares no group, so only the
+// total counts it.
+// agents-server-canary.yml (#13127) starts on a dispatch only and declares no group, so only the
+// total counts it.
+// linux-repository-refresh.yml (#13353) starts on a schedule or a dispatch only. Its one job declares
+// a group that queues, and it is not push-to-main startable, so only the total counts it.
+// desktop-release-rerun.yml (#13530) starts only when a Desktop apps run completes, and declares no
+// group, so only the total counts it.
+const EXPECTED_WORKFLOWS = 31;
+const EXPECTED_PUSH_TO_MAIN = 9;
+/** Of those, the ones that declare a concurrency group and therefore CAN evict. Every push-to-main
+ *  workflow but `windows-identity.yml` and `remotion.yml` carries one: `docs.yml` and `mutation-reproof.yml` were groupless until 2026-09-10,
+ *  when every pushed pull-request head kept its own 12-shard reproof matrix and its own docs build
+ *  queued against the org's 20 concurrent-job cap. Both now use the CI policy: a pull-request push
+ *  supersedes the run already going for that ref, a merge to main queues (`queue: max`) instead of
+ *  evicting, which the checks below hold them to. The scheduled reproof sweep keys its group on
+ *  `refs/heads/main` like a merge, so a sweep and a merge queue behind each other rather than
+ *  running side by side; a manual `workflow_dispatch` sweep joins the same queue. */
+const EXPECTED_GROUPED = 7;
+
+/** Workflows whose push to main deliberately keeps the single pending slot, with the reason. Every
+ *  other grouped workflow must resolve to `max` there. A release of these must still resolve to `max`. */
+const MAIN_SINGLE: Record<string, string> = {
+  "docs.yml": "a deploy publishes the whole site at its commit, so the newest waiting deploy covers every earlier push",
+};
+
+/** The events that reach these workflows and the GitHub name each resolves against. */
+const EVENTS = [
+  { label: "pull_request", name: "pull_request" },
+  { label: "push", name: "push" },
+  { label: "release", name: "release" },
+] as const;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** What a concurrency key can be: absent, a literal, or one of the expressions this repo uses.
  *  `unknown` is deliberately terminal. */
-type Resolved = { kind: "literal"; value: string } | { kind: "byEvent"; pr: string; push: string } | { kind: "unknown"; raw: string };
+type Resolved =
+  | { kind: "literal"; value: string }
+  | { kind: "byEvent"; event: string; then: string; otherwise: string }
+  | { kind: "unknown"; raw: string };
+
+/** The value a resolved key takes for one GitHub event name. Not defined for `unknown`. */
+function valueOn(r: Exclude<Resolved, { kind: "unknown" }>, eventName: string): string {
+  if (r.kind === "literal") return r.value;
+  return eventName === r.event ? r.then : r.otherwise;
+}
 
 /**
- * Evaluate a concurrency value for the two events that reach these workflows.
+ * Evaluate a concurrency value for the events that reach these workflows: a pull request, a push
+ * and a release.
  *
  * Only the forms actually present are understood. Anything else returns `unknown` and fails its
  * cell, which is the point: a future edit that introduces a third form gets a red here instead of
@@ -43,13 +177,12 @@ type Resolved = { kind: "literal"; value: string } | { kind: "byEvent"; pr: stri
 function resolve(raw: string): Resolved {
   const v = raw.trim();
   if (!v.startsWith("${{")) return { kind: "literal", value: v };
-  // `${{ github.event_name == 'pull_request' }}` -> true on PR, false on push.
-  if (/^\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*\}\}$/.test(v)) {
-    return { kind: "byEvent", pr: "true", push: "false" };
-  }
-  // `${{ github.event_name == 'pull_request' && 'a' || 'b' }}` -> 'a' on PR, 'b' on push.
-  const m = v.match(/^\$\{\{\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}$/);
-  if (m) return { kind: "byEvent", pr: m[1], push: m[2] };
+  // `${{ github.event_name == 'E' }}` -> true on event E, false on every other.
+  const bare = v.match(/^\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*\}\}$/);
+  if (bare) return { kind: "byEvent", event: bare[1], then: "true", otherwise: "false" };
+  // `${{ github.event_name == 'E' && 'a' || 'b' }}` -> 'a' on event E, 'b' on every other.
+  const m = v.match(/^\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\s*\}\}$/);
+  if (m) return { kind: "byEvent", event: m[1], then: m[2], otherwise: m[3] };
   return { kind: "unknown", raw: v };
 }
 
@@ -167,8 +300,24 @@ for (const g of grouped.flatMap((w) => w.groups)) {
   check(`${g.where}: declares \`queue\``, q !== undefined);
   if (!q) continue;
   check(`${g.where}: \`queue\` is a form this check understands`, q.kind !== "unknown", { raw: g.queue });
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const onPush = q.kind === "literal" ? q.value : q.kind === "byEvent" ? q.push : undefined;
   check(`${g.where}: resolves to max on a push to ${RELEASE_BRANCH} (got ${onPush ?? "unresolvable"})`, onPush === "max");
+=======
+  const onPush = q.kind === "unknown" ? undefined : valueOn(q, "push");
+  const reason = MAIN_SINGLE[g.where];
+  if (reason !== undefined) {
+    // A named exception: the push keeps one pending slot, and a release still queues in order.
+    const onRelease = q.kind === "unknown" ? undefined : valueOn(q, "release");
+    check(`${g.where}: resolves to \`single\` on a push to main, by design: ${reason} (got ${onPush ?? "unresolvable"})`, onPush === "single");
+    check(`${g.where}: resolves to \`max\` on a release (got ${onRelease ?? "unresolvable"})`, onRelease === "max");
+    const cancel = g.cancel === undefined ? undefined : resolve(g.cancel);
+    const cancelOnPush = g.cancel === undefined ? "false" : cancel?.kind === "unknown" ? undefined : cancel && valueOn(cancel, "push");
+    check(`${g.where}: does not cancel the deploy in progress on a push to main (got ${cancelOnPush ?? "unresolvable"})`, cancelOnPush === "false");
+    continue;
+  }
+  check(`${g.where}: resolves to \`max\` on a push to main (got ${onPush ?? "unresolvable"})`, onPush === "max");
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 console.log("\nC. nothing can resolve to the forbidden pairing");
@@ -184,19 +333,20 @@ for (const g of all.flatMap((w) => w.groups)) {
     check(`${g.where}: both concurrency keys are resolvable`, false, { queue: g.queue, cancel: g.cancel });
     continue;
   }
-  for (const ev of ["pr", "push"] as const) {
-    const qv = q.kind === "literal" ? q.value : q[ev];
-    const cv = c.kind === "literal" ? c.value : c[ev];
-    check(`${g.where}: on ${ev === "pr" ? "pull_request" : "push"}, not (queue=max AND cancel-in-progress=true)`,
+  for (const ev of EVENTS) {
+    const qv = valueOn(q, ev.name);
+    const cv = valueOn(c, ev.name);
+    check(`${g.where}: on ${ev.label}, not (queue=max AND cancel-in-progress=true)`,
       !(qv === "max" && cv === "true"), { queue: qv, cancel: cv });
   }
 }
 
-console.log(`\n${fail === 0 ? "WORKFLOW CONCURRENCY SMOKE OK ✅" : "WORKFLOW CONCURRENCY SMOKE FAILED ❌"}  (${pass} passed, ${fail} failed)`);
+console.log(`\n${failed() === 0 ? "WORKFLOW CONCURRENCY SMOKE OK ✅" : "WORKFLOW CONCURRENCY SMOKE FAILED ❌"}  (${passed()} passed, ${failed()} failed)`);
 // Printed on BOTH outcomes, deliberately, and this is not cosmetic. The marker means the suite
 // REACHED ITS END, not that it passed, which is what lets mutation-proof tell a real named red from
 // a run that died in the middle and reddened for an unrelated reason. Gating it on success graded
 // all three mutations INCONCLUSIVE: each was red and correctly named, and each was refused for
 // having stopped early, because the only evidence it had not was the line this print withheld.
-console.log(`SUITE COMPLETE: ${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(`SUITE COMPLETE: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

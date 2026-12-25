@@ -2,11 +2,11 @@
 import nodeAssert from "node:assert/strict";
 import { countedAssert, emitSentinel } from "@cotal-ai/smoke-kit";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ArtifactFileFault, createArtifactWriter, inspectBackupArtifact, stageArtifact } from "../src/lib/backup-artifact.js";
+import { ArtifactFileFault, artifactStreams, BACKUP_MANIFEST_FORMAT, BACKUP_MANIFEST_FORMAT_V1, BACKUP_MANIFEST_FORMAT_V2, createArtifactWriter, inspectBackupArtifact, snapshotFileName, stageArtifact, type BackupManifest } from "../src/lib/backup-artifact.js";
 import { backupRead } from "../src/commands/backup-read.js";
 import { down } from "../src/commands/down.js";
 import { clean } from "../src/commands/clean.js";
@@ -16,22 +16,444 @@ import { createAttemptClone, ensurePrivateAttemptsDir } from "../src/lib/isolate
 import { isManagerCommitResult, isManagerFinalizeResult, movedFolderRefusal, prepareRestore, preservedSourceState } from "../src/lib/restore.js";
 import { authorityFingerprint } from "../src/lib/maintenance-files.js";
 import { assertEndpointUnreachable } from "../src/lib/endpoint-cut.js";
-import { consumerConfigFromCheckpoint, createSpaceAuth, dmStream, rotateSystemAccount, taskStream } from "@cotal-ai/core";
-import { acquireMaintenanceLock, authDir, beginMaintenanceCut, completeMaintenanceCut, ensureStoreIdentity, isCommandFailure, readMaintenanceJournal, recordPreservationManagerCommit, releaseMaintenanceLock, saveSpaceAuth, writeMaintenanceResumeDocument } from "@cotal-ai/workspace";
+import { consumerConfigFromCheckpoint, createSpaceAuth, dmStream, eventPayloadStream, rotateSystemAccount, spaceBackupInventory, taskStream } from "@cotal-ai/core";
+import { acquireMaintenanceLock, authDir, beginMaintenanceCut, claimMaintenanceReady, completeMaintenanceCut, ensureStoreIdentity, isCommandFailure, readMaintenanceJournal, recordMaintenanceClaimResources, recordPreparedSpace, recordPreservationManagerCommit, releaseMaintenanceLock, saveSpaceAuth, writeMaintenanceResumeDocument, type JsonValue } from "@cotal-ai/workspace";
 import { DeliverPolicy, type ConsumerInfo } from "@nats-io/jetstream";
 const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
 const cells = counted.cells;
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 // Staging refuses a path through a symlink, and macOS's /tmp is one.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "cotal-backup-cli-")));
+=======
+async function labelArtifact(root: string): Promise<string> {
+  const path = join(root, "label-artifact");
+  const writer = createArtifactWriter(path);
+  const name = "KV_cotal_display_labels_demo";
+  const snapshot = await writer.writeFile(snapshotFileName(name), "snapshot", Uint8Array.of(42), name);
+  const checkpoints = await writer.writeFile("checkpoints.json", "checkpoints", "[]\n");
+  writer.publish({
+    space: "demo", selection: "full", mode: "open", displayLabels: "snapshot",
+    source: { path: join(root, "source"), dev: "1", ino: "2", generation: "00000000-0000-4000-8000-000000000000" },
+    sourceCutAt: "2026-03-05T00:00:00.000Z", displayLabelCutAt: "2026-03-03T00:00:00.000Z",
+    streams: [{ stream: name, snapshot: snapshot.path, config: {}, state: { messages: 0, bytes: 0, first_seq: 0, last_seq: 0, consumer_count: 0 } }],
+    checkpoints: checkpoints.path,
+  }, [snapshot, checkpoints]);
+  return path;
+}
+
+async function checkLabelReadReceipt(root: string): Promise<void> {
+  const path = await labelArtifact(root);
+  const original = readFileSync(join(path, "manifest.json"));
+  const manifest: BackupManifest = JSON.parse(original.toString());
+  let observed = 0;
+  for (const verb of ["inspect", "verify"]) {
+    for (const presentation of ["json", "plain"]) {
+      let output = "";
+      const write = process.stdout.write;
+      process.stdout.write = ((chunk: string) => { output += chunk; return true; }) as typeof write;
+      try { backupRead({ positionals: [verb, path], values: { [presentation]: true }, raw: [] }); }
+      finally { process.stdout.write = write; }
+      if (presentation === "json") {
+        const { result } = JSON.parse(output);
+        assert.equal(result.displayLabels, "snapshot");
+        assert.equal(result.sourceCutAt, manifest.sourceCutAt);
+        assert.equal(result.displayLabelCutAt, manifest.displayLabelCutAt);
+      } else {
+        assert.match(output, /Display labels:\s+snapshot; cut 2026-03-03T00:00:00\.000Z/);
+      }
+      observed++;
+    }
+  }
+  assert.equal(observed, 4);
+  assert.deepEqual(readFileSync(join(path, "manifest.json")), original);
+  const read = (directory: string, presentation: "json" | "plain") => {
+    let output = "";
+    const write = process.stdout.write;
+    process.stdout.write = ((chunk: string) => { output += chunk; return true; }) as typeof write;
+    try { backupRead({ positionals: ["inspect", directory], values: { [presentation]: true }, raw: [] }); }
+    finally { process.stdout.write = write; }
+    return presentation === "json" ? JSON.parse(output).result : output;
+  };
+  const variant = (name: string, change: (m: BackupManifest) => void): string => {
+    const copy = join(root, `read-${name}`);
+    mkdirSync(copy, { mode: 0o700 });
+    const edited: BackupManifest = structuredClone(manifest);
+    change(edited);
+    for (const file of edited.files) writeFileSync(join(copy, file.path), readFileSync(join(path, file.path)), { mode: 0o600 });
+    writeFileSync(join(copy, "manifest.json"), JSON.stringify(edited), { mode: 0o600 });
+    return copy;
+  };
+  const noFile = (m: BackupManifest) => { m.streams = []; m.files = m.files.filter(({ kind }) => kind !== "snapshot"); delete m.displayLabelCutAt; };
+  const absent = variant("absent", (m) => { m.displayLabels = "absent"; noFile(m); });
+  assert.equal(read(absent, "json").displayLabels, "absent");
+  assert.equal(read(absent, "json").displayLabelCutAt, undefined);
+  assert.match(read(absent, "plain"), /Display labels:\s+absent/);
+  const omitted = variant("omitted", (m) => { m.selection = "registry"; m.displayLabels = "omitted"; noFile(m); });
+  assert.equal(read(omitted, "json").displayLabels, "omitted");
+  assert.match(read(omitted, "plain"), /Display labels:\s+omitted/);
+  const undated = variant("undated", (m) => { delete m.displayLabelCutAt; delete m.sourceCutAt; });
+  assert.equal(read(undated, "json").displayLabelCutAt, null);
+  assert.match(read(undated, "plain"), /Display labels:\s+snapshot; cut not recorded/);
+  const v3 = variant("v3", (m) => { m.format = "cotal-space-backup/v3"; delete m.displayLabels; delete m.displayLabelCutAt; delete m.sourceCutAt; noFile(m); });
+  const v3Json = read(v3, "json");
+  assert.ok(!("displayLabels" in v3Json) && !("displayLabelCutAt" in v3Json) && !("sourceCutAt" in v3Json));
+  assert.doesNotMatch(read(v3, "plain"), /Display labels/);
+}
+
+function checkNoncanonicalCuts(root: string): void {
+  const path = join(root, "label-artifact");
+  const file = join(path, "manifest.json");
+  const bytes = readFileSync(file);
+  const accepted: string[] = [];
+  const refused: Array<[string, unknown]> = [];
+  for (const field of ["sourceCutAt", "displayLabelCutAt"] as const)
+    for (const cut of ["1", "2026", "March 3", "2026-03-05T00:00:00Z", "2026-03-05T01:00:00.000+01:00", "2026-03-05T00:00:00.000+01:00", "2026-03-05T00:00:00.000+00:00"])
+      refused.push([field, cut]);
+  refused.push(["sourceCutAt", null]);
+  let observed = 0;
+  try {
+    for (const [field, cut] of refused) {
+      const archive = JSON.stringify({ ...JSON.parse(bytes.toString()), [field]: cut });
+      writeFileSync(file, archive);
+      try { inspectBackupArtifact(path, false); accepted.push(`${field}=${String(cut)}`); }
+      catch (error) {
+        assert.ok(error instanceof ArtifactFileFault && error.file === "manifest.json" && error.message.includes(`invalid ${field}`), `${field}=${String(cut)} is refused by name`);
+      }
+      assert.equal(readFileSync(file, "utf8"), archive);
+      observed++;
+    }
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(bytes.toString()), displayLabelCutAt: null }));
+    assert.equal(inspectBackupArtifact(path, false).displayLabelCutAt, null, "an explicit null label cut is accepted");
+  } finally { writeFileSync(file, bytes); }
+  assert.equal(observed, 15);
+  assert.deepEqual(accepted, []);
+}
+
+function checkLabelManifestNearMisses(root: string): void {
+  const valid = JSON.parse(readFileSync(join(root, "label-artifact", "manifest.json"), "utf8")) as BackupManifest;
+  const label = valid.streams[0]!;
+  const other = "KV_cotal_display_labels_other";
+  const dropSnapshotFile = (m: BackupManifest) => { m.files = m.files.filter(({ kind }) => kind !== "snapshot"); };
+  const olderFormat = (format: BackupManifest["format"]) => (m: BackupManifest) => { m.format = format; delete m.displayLabels; delete m.displayLabelCutAt; delete m.sourceCutAt; };
+  const cases: Array<[string, (manifest: BackupManifest) => void, RegExp]> = [
+    ["missing-state", (m) => { delete m.displayLabels; }, /KV_cotal_display_labels_demo.*missing displayLabels/],
+    ["registry-snapshot", (m) => { m.selection = "registry"; }, /KV_cotal_display_labels_demo.*displayLabels/],
+    ["cut-without-snapshot", (m) => { m.displayLabels = "absent"; m.streams = []; m.files = m.files.filter(({ kind }) => kind !== "snapshot"); }, /invalid displayLabelCutAt/],
+    ["bad-cut", (m) => { m.displayLabelCutAt = "not a date"; }, /invalid displayLabelCutAt/],
+    ["v3-stream", (m) => { m.format = "cotal-space-backup/v3"; delete m.displayLabels; delete m.displayLabelCutAt; delete m.sourceCutAt; }, /KV_cotal_display_labels_demo.*not declared/],
+    ["v3-field", (m) => { m.format = "cotal-space-backup/v3"; m.displayLabels = "absent"; delete m.displayLabelCutAt; delete m.sourceCutAt; m.streams = []; m.files = m.files.filter(({ kind }) => kind !== "snapshot"); }, /unknown fields/],
+    ["file-but-absent", (m) => { m.displayLabels = "absent"; delete m.displayLabelCutAt; }, /KV_cotal_display_labels_demo.*not declared/],
+    ["registry-absent-with-files", (m) => { m.selection = "registry"; m.displayLabels = "absent"; delete m.displayLabelCutAt; }, /displayLabels/],
+    ["full-omitted-with-files", (m) => { m.displayLabels = "omitted"; delete m.displayLabelCutAt; }, /displayLabels/],
+    ["other-space-stream", (m) => { m.streams[0]!.stream = "KV_cotal_display_labels_other"; for (const file of m.files) if (file.stream) file.stream = "KV_cotal_display_labels_other"; }, /KV_cotal_display_labels_demo.*matching stream and snapshot/],
+    ["wrong-kind", (m) => { m.files.find(({ path }) => path === label.snapshot)!.kind = "checkpoints"; }, /KV_cotal_display_labels_demo.*matching stream and snapshot/],
+    ["duplicate-stream", (m) => { m.streams.push({ ...label }); }, /KV_cotal_display_labels_demo.*matching stream and snapshot/],
+    ["snapshot-no-file", dropSnapshotFile, /KV_cotal_display_labels_demo.*requires one matching stream and snapshot file declaration/],
+    ["snapshot-no-stream", (m) => { m.streams = []; }, /KV_cotal_display_labels_demo.*requires one matching stream and snapshot file declaration/],
+    ["absent-with-file", (m) => { m.displayLabels = "absent"; delete m.displayLabelCutAt; m.streams = []; }, /KV_cotal_display_labels_demo.*is not declared for this format and selection/],
+    ["absent-with-stream", (m) => { m.displayLabels = "absent"; delete m.displayLabelCutAt; dropSnapshotFile(m); }, /KV_cotal_display_labels_demo.*is not declared for this format and selection/],
+    ["two-streams", (m) => { m.streams.push({ ...label, stream: other, snapshot: snapshotFileName(other) }); }, /KV_cotal_display_labels_demo.*requires one matching stream and snapshot file declaration/],
+    ["other-stream", (m) => { m.streams[0]!.stream = other; }, /KV_cotal_display_labels_demo.*requires one matching stream and snapshot file declaration/],
+    ["v1-stream", olderFormat(BACKUP_MANIFEST_FORMAT_V1), /KV_cotal_display_labels_demo.*is not declared for this format and selection/],
+    ["v2-stream", olderFormat(BACKUP_MANIFEST_FORMAT_V2), /KV_cotal_display_labels_demo.*is not declared for this format and selection/],
+    ["registry-absent", (m) => { m.selection = "registry"; m.displayLabels = "absent"; delete m.displayLabelCutAt; m.streams = []; dropSnapshotFile(m); }, /invalid or missing displayLabels for this selection/],
+    ["full-omitted", (m) => { m.displayLabels = "omitted"; delete m.displayLabelCutAt; m.streams = []; dropSnapshotFile(m); }, /invalid or missing displayLabels for this selection/],
+  ];
+  for (const [fixture, change, reason] of cases) {
+    const path = join(root, `labels-${fixture}`);
+    mkdirSync(path, { mode: 0o700 });
+    const manifest = structuredClone(valid);
+    change(manifest);
+    for (const file of manifest.files)
+      writeFileSync(join(path, file.path), readFileSync(join(root, "label-artifact", file.path)), { mode: 0o600 });
+    const bytes = JSON.stringify(manifest);
+    const file = join(path, "manifest.json");
+    writeFileSync(file, bytes, { mode: 0o600 });
+    assert.throws(() => inspectBackupArtifact(path, false), (error: unknown) =>
+      error instanceof ArtifactFileFault && error.file === "manifest.json" && reason.test(error.message), fixture);
+    assert.equal(readFileSync(file, "utf8"), bytes);
+  }
+  assert.equal(cases.length, 22);
+}
+
+type ReceiptFixture = {
+  displayLabels: "absent" | "snapshot" | "omitted";
+  selection?: "full" | "registry";
+  cuts?: { sourceCutAt?: string; displayLabelCutAt?: string | null };
+  v3?: true;
+};
+
+async function receiptArtifact(root: string, name: string, fixture: ReceiptFixture): Promise<string> {
+  const path = join(root, `receipt-${name}`);
+  const writer = createArtifactWriter(path);
+  const label = "KV_cotal_display_labels_demo";
+  const files: BackupManifest["files"] = [];
+  const streams: BackupManifest["streams"] = [];
+  if (fixture.displayLabels === "snapshot") {
+    const snapshot = await writer.writeFile(snapshotFileName(label), "snapshot", Uint8Array.of(42), label);
+    files.push(snapshot);
+    streams.push({ stream: label, snapshot: snapshot.path, config: {}, state: { messages: 0, bytes: 0, first_seq: 0, last_seq: 0, consumer_count: 0 } });
+  }
+  const checkpoints = await writer.writeFile("checkpoints.json", "checkpoints", "[]\n");
+  writer.publish({
+    space: "demo", selection: fixture.selection ?? "full", mode: "open", displayLabels: fixture.displayLabels,
+    source: { path: join(root, "source"), dev: "1", ino: "2", generation: "00000000-0000-4000-8000-000000000000" },
+    ...fixture.cuts, streams, checkpoints: checkpoints.path,
+  }, [...files, checkpoints]);
+  if (fixture.v3) {
+    const manifestPath = join(path, "manifest.json");
+    const manifest: BackupManifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.format = "cotal-space-backup/v3";
+    delete manifest.displayLabels;
+    delete manifest.sourceCutAt;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+  }
+  return path;
+}
+
+async function checkLabelReadReceipts(root: string): Promise<void> {
+  const source = "2026-03-05T00:00:00.000Z", cut = "2026-03-03T00:00:00.000Z";
+  const cases: Array<[string, ReceiptFixture, string | null, Record<string, unknown>]> = [
+    ["absent", { displayLabels: "absent", cuts: { sourceCutAt: source } }, "absent", { displayLabels: "absent", sourceCutAt: source }],
+    ["omitted", { displayLabels: "omitted", selection: "registry", cuts: { sourceCutAt: source } }, "omitted", { displayLabels: "omitted", sourceCutAt: source }],
+    ["null-cut", { displayLabels: "snapshot", cuts: { sourceCutAt: source, displayLabelCutAt: null } }, "snapshot; cut not recorded", { displayLabels: "snapshot", sourceCutAt: source, displayLabelCutAt: null }],
+    ["no-cuts", { displayLabels: "snapshot" }, "snapshot; cut not recorded", { displayLabels: "snapshot", displayLabelCutAt: null }],
+    ["source-cut", { displayLabels: "snapshot", cuts: { sourceCutAt: source } }, `snapshot; cut ${source}`, { displayLabels: "snapshot", sourceCutAt: source, displayLabelCutAt: source }],
+    ["own-cut", { displayLabels: "snapshot", cuts: { sourceCutAt: source, displayLabelCutAt: cut } }, `snapshot; cut ${cut}`, { displayLabels: "snapshot", sourceCutAt: source, displayLabelCutAt: cut }],
+    ["v3", { displayLabels: "absent", v3: true }, null, {}],
+  ];
+  const names = ["displayLabels", "sourceCutAt", "displayLabelCutAt"];
+  let observed = 0;
+  for (const [name, fixture, row, json] of cases) {
+    const path = await receiptArtifact(root, name, fixture);
+    const original = readFileSync(join(path, "manifest.json"));
+    for (const verb of ["inspect", "verify"] as const) {
+      const { result } = JSON.parse(readReceipt(path, verb, "json"));
+      assert.deepEqual(Object.fromEntries(Object.entries(result).filter(([key]) => names.includes(key))), json, `${name} ${verb} JSON`);
+      const rows = readReceipt(path, verb, "plain").split("\n").filter((line) => line.includes("Display labels"));
+      assert.equal(rows.length, row === null ? 0 : 1, `${name} ${verb} prints ${row === null ? "no" : "one"} display label row`);
+      if (row !== null) assert.equal(rows[0]!.replace(/^\s*Display labels:\s+/, "").trim(), row, `${name} ${verb} row text`);
+      observed += 2;
+    }
+    assert.deepEqual(readFileSync(join(path, "manifest.json")), original);
+  }
+  assert.equal(observed, 28);
+}
+
+function readReceipt(path: string, verb: "inspect" | "verify", presentation: "json" | "plain"): string {
+  let output = "";
+  const write = process.stdout.write;
+  process.stdout.write = ((chunk: string) => { output += chunk; return true; }) as typeof write;
+  try { backupRead({ positionals: [verb, path], values: { [presentation]: true }, raw: [] }); }
+  finally { process.stdout.write = write; }
+  return output;
+}
+
+function checkUnreadableArtifactFile(directory: string, file: string, stagingParent: string): void {
+  const path = join(directory, file);
+  const before = readFileSync(path);
+  chmodSync(path, 0o200);
+  try {
+    assert.equal(inspectBackupArtifact(directory, false).integrity, "not-checked");
+    assert.throws(() => backupRead({ positionals: ["verify", directory], values: {}, raw: [] }), (error: unknown) => {
+      if (!isCommandFailure(error)) return false;
+      assert.equal(error.outcome, "refused");
+      assert.equal(error.code, "PERMISSION_DENIED");
+      assert.equal(error.message, `this account cannot read backup artifact file ${file}`);
+      assert.deepEqual(error.target, { directory, file, fault: "unreadable" });
+      assert.match(error.native?.code ?? "", /^(EACCES|EPERM)$/);
+      assert.match(error.remedy ?? "", /restore read access.*or use a readable copy/);
+      return true;
+    }, `verify refuses unreadable ${file} as a permission denial`);
+    assert.throws(() => stageArtifact(directory, stagingParent), (error: unknown) =>
+      error instanceof ArtifactFileFault && error.file === file && error.fault === "unreadable",
+    `staging reports the same unreadable file as verify`);
+    assert.deepEqual(readdirSync(stagingParent), [], "denied source read leaves no partial stage");
+  } finally {
+    chmodSync(path, 0o600);
+  }
+  assert.equal(inspectBackupArtifact(directory, true).integrity, "matched-declared-sizes-and-sha256");
+  assert.deepEqual(readFileSync(path), before);
+}
+
+async function checkUnreadableRestore(root: string, directory: string, file: string): Promise<void> {
+  const path = join(directory, file);
+  const journal = join(root, ".cotal", "maintenance", "v1", "journal.json");
+  const before = readFileSync(journal);
+  chmodSync(path, 0o200);
+  try {
+    await assert.rejects(prepareRestore(root, { restore: directory }), {
+      outcome: "refused", code: "PERMISSION_DENIED", target: { root, directory, file, fault: "unreadable" },
+      message: `this account cannot read backup artifact file ${file}; nothing was restored`,
+    });
+    assert.deepEqual(readFileSync(journal), before, "a denied restore leaves the cut unchanged");
+    assert.deepEqual(readdirSync(join(root, ".cotal", "maintenance", "attempts")), [], "a denied restore leaves no partial stage");
+  } finally {
+    chmodSync(path, 0o600);
+  }
+}
+
+/** A restore of a cut whose resume document the CLI refuses is refused before it stages, claims or starts anything.
+ *  Brokers are counted where the restore itself records them: every isolated broker writes its run files under the
+ *  root's attempts directory, and a claim lists its broker owners in the journal. The artifact here would be refused
+ *  later on its own manifest, so only the refusal's identity tells this check from that one. */
+async function checkRefusedRestore(base: string, directory: string, cut: { name: string; inventory: JsonValue }, message: string): Promise<void> {
+  const root = join(base, `${cut.name}-root`), store = join(root, ".cotal", "nats"), attemptId = `preserve-${cut.name}`;
+  mkdirSync(store, { recursive: true });
+  const lock = acquireMaintenanceLock(root);
+  try {
+    const resume = writeMaintenanceResumeDocument(lock, { version: 1, inventory: cut.inventory, launch: { runtime: "pty" } });
+    beginMaintenanceCut(lock, { attemptId, space: "demo", mode: "open", sourcePath: store, resume, launch: { server: "nats://127.0.0.1:43248" } });
+    const managerCommit = { operation: "commitPreservation" as const, attemptId, state: "preserved" as const };
+    recordPreservationManagerCommit(lock, managerCommit);
+    completeMaintenanceCut(lock, { attemptId, observedAt: new Date().toISOString(), managerCommit, stopped: { manager: true, broker: true, localProcesses: true }, listener: { endpoint: "nats://127.0.0.1:43248", unreachable: true } });
+  } finally { releaseMaintenanceLock(lock); }
+  const journalPath = join(root, ".cotal", "maintenance", "v1", "journal.json");
+  const attempts = join(root, ".cotal", "maintenance", "attempts");
+  const before = readFileSync(journalPath);
+  let refusal: unknown;
+  try { await prepareRestore(realpathSync(root), { restore: realpathSync(directory) }); } catch (error) { refusal = error; }
+  const journal = readMaintenanceJournal(root);
+  const claimOwners = journal && "claim" in journal ? (journal.claim as { owners?: readonly unknown[] }).owners?.length ?? 0 : 0;
+  const runFiles = existsSync(attempts) ? readdirSync(attempts).length : 0;
+  assert.ok(isCommandFailure(refusal) && refusal.code === "LIFECYCLE_BLOCKED" && refusal.message === message
+    && refusal.remedy === "Restore the exact resume document before using this maintenance cut.",
+    `a restore of the ${cut.name} cut is refused by name: ${isCommandFailure(refusal) ? `${refusal.code} ${refusal.message}` : String(refusal)}`);
+  assert.deepEqual(readFileSync(journalPath), before, `the refused ${cut.name} restore leaves the journal unchanged`);
+  assert.equal(journal?.state, "ready", `the refused ${cut.name} restore leaves the cut ready`);
+  assert.equal(runFiles, 0, `the refused ${cut.name} restore staged nothing and started no isolated broker`);
+  assert.equal(claimOwners, 0, `the refused ${cut.name} restore recorded no broker owner`);
+  assert.ok(existsSync(store) && statSync(store).isDirectory(), `the refused ${cut.name} restore left the preserved store at its path`);
+}
+
+/** A retained agent with no lifecycle uid, in an inventory shaped as the Manager writes it. */
+async function checkUnidentifiedRestore(base: string, directory: string): Promise<void> {
+  const root = join(base, "unidentified-root");
+  const entry = { space: "demo", name: "seat-a", identity: { mode: "open", id: "seat_a" }, launch: { connector: "none", runtime: "pty", cwd: join(root, "seat"), source: { kind: "persona", ref: "seat-ref", configPath: join(root, "seat.json"), configSha256: "a".repeat(64) }, allowSubscribe: [] }, dependencies: [], spawner: "smoke", startedAt: new Date().toISOString() };
+  await checkRefusedRestore(base, directory, { name: "unidentified", inventory: { version: "cotal-manager-resume/v2", space: "demo", createdAt: new Date().toISOString(), agents: [entry] } },
+    `Retained agent "seat-a" has no recorded identity, so it cannot be resumed. No retained agent was started.`);
+}
+
+/** An inventory no Manager writes: it names no version. */
+async function checkUnreadableInventoryRestore(base: string, directory: string): Promise<void> {
+  await checkRefusedRestore(base, directory, { name: "unversioned", inventory: { agents: [] } },
+    "The resume document kept with this maintenance cut does not hold a readable agent inventory, so its retained agents cannot be resumed. No retained agent was started.");
+}
+
+async function checkDeniedRestoreFolder(root: string, directory: string): Promise<void> {
+  const journal = join(root, ".cotal", "maintenance", "v1", "journal.json");
+  const before = readFileSync(journal), originalMode = statSync(directory).mode & 0o777;
+  for (const mode of [0o100, 0o400]) {
+    chmodSync(directory, mode);
+    try {
+      await assert.rejects(prepareRestore(root, { restore: directory }), (error: unknown) => {
+        if (!isCommandFailure(error)) return false;
+        assert.equal(error.outcome, "refused");
+        assert.equal(error.code, "PERMISSION_DENIED");
+        assert.deepEqual(error.target, { directory, root });
+        assert.match(error.native?.code ?? "", /^(EACCES|EPERM)$/);
+        return true;
+      });
+      assert.deepEqual(readFileSync(journal), before);
+      assert.deepEqual(readdirSync(join(root, ".cotal", "maintenance", "attempts")), []);
+    } finally { chmodSync(directory, originalMode); }
+  }
+}
+
+async function checkUnreadableManifest(root: string, directory: string): Promise<void> {
+  const path = join(directory, "manifest.json");
+  const journal = join(root, ".cotal", "maintenance", "v1", "journal.json");
+  const before = readFileSync(journal);
+  const denied = (error: unknown) => isCommandFailure(error) && error.outcome === "refused"
+    && error.code === "PERMISSION_DENIED" && error.message.includes(path)
+    && error.remedy?.includes("make it readable by you") === true;
+  chmodSync(path, 0o200);
+  try {
+    for (const verb of ["inspect", "verify"])
+      assert.throws(() => backupRead({ positionals: [verb, directory], values: {}, raw: [] }), denied);
+    await assert.rejects(prepareRestore(root, { restore: directory }), denied);
+    assert.deepEqual(readFileSync(journal), before, "an unreadable manifest leaves the ready cut unchanged");
+    assert.deepEqual(readdirSync(join(root, ".cotal", "maintenance", "attempts")), [], "an unreadable manifest leaves no stage");
+  } finally {
+    chmodSync(path, 0o600);
+  }
+}
+
+function checkLinkedInterruptedBackup(root: string): void {
+  const parent = join(root, "backups"), alias = join(root, "backup-link");
+  mkdirSync(parent);
+  symlinkSync(realpathSync.native(parent), alias, "junction");
+  const named = join(alias, "interrupted");
+  const attemptId = "backup-00000000-0000-4000-8000-000000000000";
+  const now = new Date().toISOString();
+  const lock = acquireMaintenanceLock(root);
+  const real = join(realpathSync.native(parent), "interrupted");
+  const destination = { label: "destination" as const, path: named };
+  const check = (mode: "verify" | "inspect", path: string, recover: boolean) => {
+    assert.throws(() => backupRead({ positionals: [mode, path], values: {}, raw: [] }), (error: unknown) => {
+      if (!isCommandFailure(error)) return false;
+      const target = error.target as { directory?: unknown; fault?: unknown } | null;
+      return error.code === "SCHEMA_INVALID" && target?.directory === real && target.fault === "manifest-missing"
+        && error.remedy === (recover ? `run \`cotal backup recover ${attemptId} --yes\` from the original project once the attempt has stopped, then create a new backup`
+          : "verify another intact copy, or create a new backup from a stopped preserved cut");
+    }, `${mode} diagnoses ${path} with ${recover ? "claim recovery" : "the ordinary remedy"}`);
+  };
+  try {
+    claimMaintenanceReady(lock, { attemptId, deadline: now, coordinator: { pid: process.pid, host: hostname(), startedAt: now, id: attemptId }, owners: [], ownedPaths: [destination] });
+    const { dev, ino } = createArtifactWriter(named).identity;
+    check("verify", named, false);
+    recordMaintenanceClaimResources(lock, { ownedPaths: [{ ...destination, dev: dev.toString(), ino: ino.toString() }] });
+  } finally { releaseMaintenanceLock(lock); }
+  check("verify", named, true);
+  check("inspect", real, true);
+  writeFileSync(join(real, "checkpoints.json"), "[]\n");
+  check("verify", named, true);
+  check("inspect", real, true);
+
+  // Keep the old directory allocated so the replacement cannot reuse its inode.
+  const moved = join(parent, "moved");
+  renameSync(real, moved);
+  mkdirSync(real);
+  assert.throws(() => backupRead({ positionals: ["verify", named], values: {}, raw: [] }), (error: unknown) =>
+    isCommandFailure(error) && error.code === "TARGET_NOT_FOUND", "an empty replacement directory is not the interrupted artifact");
+  writeFileSync(join(real, "checkpoints.json"), "[]\n");
+  check("verify", named, false);
+
+  renameSync(real, join(parent, "replacement"));
+  symlinkSync(moved, real, "junction");
+  assert.throws(() => backupRead({ positionals: ["verify", named], values: {}, raw: [] }), (error: unknown) =>
+    isCommandFailure(error) && error.code === "SCHEMA_INVALID" && !(error.remedy ?? "").includes("backup recover"),
+  "recovery will not remove a symlink occupying the recorded destination");
+}
+
+for (const mode of ["open", "auth", "user"] as const) {
+  const inventory = spaceBackupInventory("versioned");
+  for (const format of [BACKUP_MANIFEST_FORMAT_V1, BACKUP_MANIFEST_FORMAT_V2, "cotal-space-backup/v3", BACKUP_MANIFEST_FORMAT] as const) {
+    const expected = ["KV_cotal_channels_versioned", "CHAT_versioned", "DM_versioned", "TASK_versioned", "INBOX_versioned", "DLV_versioned", "KV_cotal_acl_versioned", "KV_cotal_members_versioned"];
+    if (format === "cotal-space-backup/v3" || format === BACKUP_MANIFEST_FORMAT) expected.splice(2, 0, eventPayloadStream("versioned"));
+    if (format !== BACKUP_MANIFEST_FORMAT_V1 && mode !== "user")
+      expected.push(...inventory.backedUp.filter((entry) => entry.class === "workflow").map((entry) => entry.name));
+    assert.deepEqual(artifactStreams({ format, space: "versioned", selection: "full", mode }), expected);
+    assert.deepEqual(artifactStreams({ format, space: "versioned", selection: "registry", mode }), inventory.registry);
+  }
+}
+
+const root = mkdtempSync(join(tmpdir(), "cotal-backup-cli-"));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 try {
+  await checkLabelReadReceipt(root);
+  await checkLabelReadReceipts(root);
+  checkNoncanonicalCuts(root);
+  checkLabelManifestNearMisses(root);
   const destination = join(root, "artifact");
   const writer = createArtifactWriter(destination);
   const snapshot = await writer.writeFile("stream-a.snap", "snapshot", new Uint8Array([1, 2, 3]), "CHAT_demo");
   const checkpoints = await writer.writeFile("checkpoints.json", "checkpoints", "[]\n");
   writer.publish({
     space: "demo",
+    displayLabels: "omitted",
     selection: "registry",
     mode: "open",
     source: { path: join(root, "source"), dev: "1", ino: "2", generation: "00000000-0000-4000-8000-000000000000" },
@@ -43,6 +465,7 @@ try {
     }],
     checkpoints: checkpoints.path,
   }, [snapshot, checkpoints]);
+  assert.equal(JSON.parse(readFileSync(join(destination, "manifest.json"), "utf8")).format, "cotal-space-backup/v4");
   // POSIX mode bits only: on Windows the create mode is a no-op (Node honors just the read-only
   // bit) and privacy comes from the NTFS ACL `createArtifactWriter` sets via `hardenPrivate`, which
   // fails closed — reaching here at all is the win32 proof. `icacls` output is not asserted.
@@ -53,9 +476,26 @@ try {
   }
   assert.throws(() => createArtifactWriter(destination), /already exists/);
   const originalManifest = readFileSync(join(destination, "manifest.json"), "utf8");
-
   const stagingParent = join(root, "staging");
   mkdirSync(stagingParent, { mode: 0o700 });
+  if (process.geteuid && process.geteuid() !== 0) {
+    const directory = realpathSync(destination);
+    for (const file of [snapshot.path, checkpoints.path]) checkUnreadableArtifactFile(directory, file, stagingParent);
+    const originalMode = statSync(directory).mode & 0o777;
+    for (const mode of [0o400, 0o100]) {
+      chmodSync(directory, mode);
+      try {
+        for (const verb of ["inspect", "verify"])
+          assert.throws(() => backupRead({ positionals: [verb, directory], values: {}, raw: [] }), (error: unknown) => {
+            if (!isCommandFailure(error)) return false;
+            assert.deepEqual(error.target, { directory });
+            return error.code === "PERMISSION_DENIED" && /^(EACCES|EPERM)$/.test(error.native?.code ?? "") &&
+              error.remedy?.includes("read and search access") === true;
+          });
+      } finally { chmodSync(directory, originalMode); }
+    }
+    assert.equal(inspectBackupArtifact(directory, true).integrity, "matched-declared-sizes-and-sha256");
+  }
   const staged = stageArtifact(destination, stagingParent);
   assert.deepEqual(readFileSync(join(staged.directory, "stream-a.snap")), Buffer.from([1, 2, 3]));
   staged.cleanup();
@@ -82,11 +522,15 @@ try {
   writeFileSync(join(destination, "stream-a.snap"), "changed");
   assert.throws(() => stageArtifact(destination, stagingParent), (error: unknown) => error instanceof ArtifactFileFault && error.file === "stream-a.snap" && error.fault === "mismatch");
   // `backup verify` names the failing file and its fault, so an operator knows which copy is damaged.
+  const artifactLink = join(root, "artifact-link");
+  const realArtifact = realpathSync.native(destination);
+  symlinkSync(realArtifact, artifactLink, "junction");
   const verifyFault = (file: string | null, fault: string, text: RegExp) => (error: unknown) => {
-    const target = isCommandFailure(error) ? error.target as { file?: unknown; fault?: unknown } : undefined;
-    return isCommandFailure(error) && error.code === "SCHEMA_INVALID" && text.test(error.message) && target?.file === file && target.fault === fault;
+    if (!isCommandFailure(error)) return false;
+    const target = error.target as { directory?: unknown; file?: unknown; fault?: unknown } | null;
+    return error.code === "SCHEMA_INVALID" && text.test(error.message) && target?.directory === realArtifact && target.file === file && target.fault === fault;
   };
-  assert.throws(() => backupRead({ positionals: ["verify", realpathSync(destination)], values: {}, raw: [] }),
+  assert.throws(() => backupRead({ positionals: ["verify", artifactLink], values: {}, raw: [] }),
     verifyFault("stream-a.snap", "mismatch", /^backup artifact file stream-a\.snap does not match its declared size and SHA-256/));
   writeFileSync(join(destination, "stream-a.snap"), Buffer.from([1, 9, 3]));
   assert.throws(() => backupRead({ positionals: ["verify", realpathSync(destination)], values: {}, raw: [] }),
@@ -94,13 +538,21 @@ try {
   rmSync(join(destination, "stream-a.snap"));
   assert.throws(() => backupRead({ positionals: ["verify", realpathSync(destination)], values: {}, raw: [] }),
     verifyFault("stream-a.snap", "missing", /^backup artifact is missing its declared file stream-a\.snap/));
-  // An interrupted create leaves snapshots with no manifest: verify names it an incomplete artifact.
+  // Snapshots with no manifest identify an incomplete artifact, not an attempt to recover.
   const partial = join(root, "partial-artifact");
   mkdirSync(partial);
   writeFileSync(join(partial, "stream-0123456789abcdef01234567.snap"), Buffer.from([1, 2, 3]));
-  assert.throws(() => backupRead({ positionals: ["verify", realpathSync(partial)], values: {}, raw: [] }), (error: unknown) =>
-    isCommandFailure(error) && error.code === "SCHEMA_INVALID" && error.message === `${realpathSync(partial)} has no manifest.json, so it is an incomplete artifact, as an interrupted backup create leaves one; nothing in it was checked`
-      && (error.target as { fault?: unknown }).fault === "manifest-missing" && (error.remedy ?? "").includes("cotal backup recover <attempt> --yes"));
+  const linkedPartial = join(root, "partial-link");
+  const realPartial = realpathSync.native(partial);
+  symlinkSync(realPartial, linkedPartial, "junction");
+  for (const [mode, path] of [["verify", realPartial], ["verify", linkedPartial], ["inspect", linkedPartial]] as const)
+    assert.throws(() => backupRead({ positionals: [mode, path], values: {}, raw: [] }), (error: unknown) => {
+      if (!isCommandFailure(error)) return false;
+      const target = error.target as { directory?: unknown; fault?: unknown } | null;
+      return error.code === "SCHEMA_INVALID" && error.message === `${realPartial} has no manifest.json, so it is an incomplete artifact; nothing in it was checked`
+        && target?.directory === realPartial && target.fault === "manifest-missing"
+        && error.remedy === "verify another intact copy, or create a new backup from a stopped preserved cut";
+    }, `${mode} names the real incomplete artifact for ${path}`);
   // A folder that holds nothing a create writes, or a file, is not an artifact, not an interrupted one,
   // and the refusal says which it is.
   const plain = join(root, "not-a-backup");
@@ -121,12 +573,20 @@ try {
   // A path through a linked folder names the artifact create published there, and verify reads it at
   // its real path, as restore stages it.
   const linkParent = mkdtempSync(join(tmpdir(), "cotal-backup-cli-link-"));
+  const write = process.stdout.write;
+  let output = "";
   try {
-    symlinkSync(realpathSync(root), join(linkParent, "via"));
-    const throughLink = inspectBackupArtifact(join(linkParent, "via", "artifact"), true);
-    assert.equal(throughLink.directory, realpathSync(destination), "verify through a linked folder reads the artifact at its real path");
-    assert.equal(throughLink.integrity, "matched-declared-sizes-and-sha256", "and its files match");
-  } finally { rmSync(linkParent, { recursive: true, force: true }); }
+    const via = join(linkParent, "via");
+    symlinkSync(realpathSync.native(root), via, "junction");
+    process.stdout.write = ((chunk: string) => (output += chunk, true)) as typeof write;
+    backupRead({ positionals: ["verify", join(via, "artifact")], values: { json: true }, raw: [] });
+  } finally {
+    process.stdout.write = write;
+    rmSync(linkParent, { recursive: true, force: true });
+  }
+  const throughLink = JSON.parse(output);
+  assert.equal(throughLink.result.directory, realArtifact, "verify through a linked folder reads the artifact at its real path");
+  assert.equal(throughLink.result.integrity, "matched-declared-sizes-and-sha256", "and its files match");
   const traversing = JSON.parse(originalManifest) as { checkpoints: string };
   traversing.checkpoints = "../checkpoints.json";
   writeFileSync(join(destination, "manifest.json"), `${JSON.stringify(traversing)}\n`);
@@ -138,6 +598,11 @@ try {
   assert.throws(verify, verifyFault(null, "invalid-name", /^backup manifest declares a file name that is not a plain name in the artifact folder.*; the name was not printed/), "verify names a traversing file name as its fault");
   writeFileSync(join(destination, "manifest.json"), `${"[".repeat(100_000)}${"]".repeat(100_000)}`);
   assert.throws(verify, verifyFault("manifest.json", "manifest-invalid", /^backup artifact manifest\.json is not a valid cotal-space-backup manifest: it is not a JSON object/), "verify names a deeply nested manifest as invalid");
+  writeFileSync(join(destination, "manifest.json"), Buffer.from([0x22, 0xff, 0x22]));
+  assert.throws(verify, verifyFault("manifest.json", "manifest-invalid", /it is not UTF-8 JSON/));
+  assert.throws(() => stageArtifact(destination, stagingParent), {
+    file: "manifest.json", fault: "manifest-invalid", message: /it is not UTF-8 JSON/,
+  });
   const inventory = (edit: (manifest: { space: string; files: { path: string }[]; streams: { stream: string }[] }) => void) => {
     const manifest = JSON.parse(originalManifest) as { space: string; files: { path: string }[]; streams: { stream: string }[] };
     edit(manifest);
@@ -374,8 +839,8 @@ try {
   mkdirSync(bare);
   await assert.rejects(
     prepareRestore(bare, { restore: destination }),
-    (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "LIFECYCLE_BLOCKED" && error.message.endsWith("found none") && (error.remedy ?? "").includes("cotal down --preserve-state"),
-    "a restore with no maintenance journal is a refusal that names the preserve",
+    (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "LIFECYCLE_BLOCKED" && error.message.endsWith("found none") && (error.remedy ?? "").includes("start a stopped stack with `cotal up` first, then stop it with `cotal down --preserve-state`"),
+    "a restore with no maintenance journal is a refusal that names the start a stopped stack needs before the preserve",
   );
   assert.equal(existsSync(join(bare, ".cotal")), false, "the refused restore created no .cotal state");
 
@@ -389,10 +854,21 @@ try {
   try {
     await assert.rejects(
       backup({ positionals: ["create", join(root, "create-artifact")], values: {}, raw: [] }),
-      (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "LIFECYCLE_BLOCKED" && error.message.includes("records none") && (error.remedy ?? "").includes("cotal down --preserve-state"),
-      "a create with no preserved cut says so and names the preserve",
+      (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "LIFECYCLE_BLOCKED" && error.message.includes("records none") && (error.remedy ?? "").includes("start the stack with `cotal up`, stop it with `cotal down --preserve-state`, then create the backup"),
+      "a create with no preserved cut on a stopped stack says so and names the start before the preserve",
     );
     assert.equal(existsSync(join(createRoot, ".cotal", "maintenance")), false, "that refusal created no maintenance state");
+    const preparedRoot = join(root, "prepared-restore-root");
+    mkdirSync(join(preparedRoot, ".cotal"), { recursive: true });
+    recordPreparedSpace({ space: "prepared-restore", root: realpathSync(preparedRoot), ts: new Date().toISOString() });
+    process.chdir(preparedRoot);
+    await assert.rejects(
+      backup({ positionals: ["restore", destination], values: {}, raw: [] }),
+      (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "LIFECYCLE_BLOCKED" && error.message === "restore requires stable ready maintenance state, found none" && error.remedy === "run `cotal space show` to inspect this prepared space. Its first `cotal up` uses the stack controller, which does not support preservation or restore in this release",
+      "backup restore on a prepared controller root points to space show instead of down --preserve-state",
+    );
+    assert.equal(existsSync(join(preparedRoot, ".cotal", "maintenance")), false, "prepared-root restore refusal created no maintenance state");
+    process.chdir(createRoot);
     const createStore = join(createRoot, ".cotal", "nats");
     mkdirSync(createStore, { recursive: true });
     const createLock = acquireMaintenanceLock(createRoot);
@@ -430,6 +906,22 @@ try {
       (error: unknown) => isCommandFailure(error) && error.code === "LIFECYCLE_BLOCKED" && error.message.endsWith("maintenance state is cut-intent") && (error.target as { space?: string }).space === "create",
       "a create on an unfinished cut names its state and space",
     );
+    const retryLock = acquireMaintenanceLock(createRoot);
+    try {
+      for (const [artifact, store, quote] of [
+        [join(createRoot, "backup\u2019 destination"), undefined, "\u2019"],
+        [join(createRoot, "backup destination"), join(createRoot, "store\u201C path"), "\u201C"],
+      ] as const) {
+        await assert.rejects(
+          backup({ positionals: ["create", artifact], values: { json: true, ...(store ? { "store-dir": store } : {}) }, raw: [] }),
+          (error: unknown) => isCommandFailure(error) && error.code === "LIFECYCLE_BLOCKED" &&
+            (process.platform === "win32"
+              ? error.remedy?.includes("rerun your original backup command from the same folder") === true && !error.remedy.includes(quote) && !error.remedy.includes("backup create")
+              : error.remedy?.includes("`cotal backup create ") === true && error.remedy.includes(quote)),
+          `a retry with ${quote} offers a command only when the shell preserves that path`,
+        );
+      }
+    } finally { releaseMaintenanceLock(retryLock); }
     // A recover or cleanup refusal shows the id format and why it found nothing to act on.
     await assert.rejects(
       backup({ positionals: ["recover", "00000000-0000-4000-8000-000000000000"], values: {}, raw: [] }),
@@ -448,9 +940,17 @@ try {
     );
     await assert.rejects(
       backup({ positionals: ["cleanup-fallback", "restore-00000000-0000-4000-8000-000000000000"], values: {}, raw: [] }),
-      (error: unknown) => isCommandFailure(error) && error.code === "TARGET_NOT_FOUND" && (error.remedy ?? "").includes("finds nothing to do"),
-      "a cleanup-fallback on a root with no restore attempt says why it found nothing",
+      (error: unknown) => isCommandFailure(error) && error.code === "TARGET_NOT_FOUND" && (error.remedy ?? "").includes("original project folder"),
+      "a cleanup-fallback on a root with no restore attempt says to check the project folder",
     );
+    for (const [mode, attempt] of [["recover", "restore"], ["recover", "backup"], ["cleanup-fallback", "restore"]] as const) {
+      await assert.rejects(
+        backup({ positionals: [mode, `${attempt}-00000000-0000-4000-8000-000000000000`], values: { "dry-run": true, yes: true }, raw: [] }),
+        (error: unknown) => isCommandFailure(error) && error.outcome === "refused" && error.code === "USAGE_INVALID"
+          && error.remedy === "use --dry-run to review or --yes to apply",
+        `${mode} refuses conflicting preview and confirmation before looking up a ${attempt} attempt`,
+      );
+    }
   } finally {
     process.chdir(previousCwd);
     if (previousHome === undefined) delete process.env.COTAL_HOME;
@@ -464,7 +964,8 @@ try {
     mkdirSync(cleanStore, { recursive: true });
     const lock = acquireMaintenanceLock(cleanRoot);
     try {
-      const resume = writeMaintenanceResumeDocument(lock, { version: 1, inventory: { agents: [] }, launch: { runtime: "pty" } });
+      const inventory = { version: "cotal-manager-resume/v2", space: "clean", createdAt: new Date().toISOString(), agents: [] };
+      const resume = writeMaintenanceResumeDocument(lock, { version: 1, inventory, launch: { runtime: "pty" } });
       beginMaintenanceCut(lock, { attemptId: "preserve-clean", space: "clean", mode: "open", sourcePath: cleanStore, resume, launch: { server } });
       const managerCommit = { operation: "commitPreservation" as const, attemptId: "preserve-clean", state: "preserved" as const };
       recordPreservationManagerCommit(lock, managerCommit);
@@ -478,6 +979,14 @@ try {
             && / or resume with bare .*up`; once the root holds no maintenance state and its mesh is stopped, run .*clean (store|all) --force` again$/.test(error.remedy ?? ""),
         `clean ${target} on a preserved cut names the step status shows for it`);
       assert.ok(existsSync(cleanStore) && readMaintenanceJournal(cleanRoot)?.state === "ready", "the refused clean removed nothing and kept the cut");
+      await checkUnidentifiedRestore(root, destination);
+      if (process.geteuid && process.geteuid() !== 0) {
+        await checkUnreadableRestore(realpathSync(cleanRoot), realpathSync(destination), snapshot.path);
+        await checkUnreadableManifest(realpathSync(cleanRoot), realpathSync(destination));
+        await checkDeniedRestoreFolder(realpathSync(cleanRoot), realpathSync(destination));
+      }
+      await checkUnreadableInventoryRestore(root, destination);
+      checkLinkedInterruptedBackup(cleanRoot);
     } finally { process.chdir(previousCwd); }
   }
 

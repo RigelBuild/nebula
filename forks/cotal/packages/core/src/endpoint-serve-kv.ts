@@ -14,9 +14,9 @@
 import { liveKvEntries, walkKvLatest } from "./kv-scan.js";
 import { contractDigest } from "./canonical.js";
 import { parseServiceRegistrationIdentity, serviceGateApprovalLive } from "./service-gate.js";
-import type { KV } from "@nats-io/kv";
+import type { KV, KvEntry } from "@nats-io/kv";
 import { EpEnvelopeError } from "./endpoint-envelope.js";
-import { isCasLoss as isRawCasLoss } from "./endpoint-records.js";
+import { isCasLoss as isRawCasLoss, writeRefusal } from "./endpoint-records.js";
 import { assertLifecycleToken } from "./endpoint-subjects.js";
 import { epgateKey, epcredFamilyPrefix, epcredRowKey, eprepairKey, parseEndpointGate, parseLedgerRow, parseEndpointRepairCursor, type CredentialLedgerRow, type EndpointGateRow, type EndpointRepairCursor } from "./lifecycle-state.js";
 import type { EpGateState, EpIssuanceGate, EpServeLedgerRow } from "./endpoint-service.js";
@@ -37,8 +37,13 @@ export async function createRowByteIdempotent(kv: KV, key: string, value: unknow
     await kv.put(key, enc.encode(bytes), { previousSeq: 0 });
   } catch (e) {
     if (!isRawCasLoss(e))
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       throw new EpEnvelopeError("unavailable", `creating the row ${key} is ambiguous; the mint fails closed (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
     const existing = await read(key);
+=======
+      throw writeRefusal(e, key, `creating the row ${key} is ambiguous; the mint fails closed (SPEC 13.1)`);
+    const existing = await kv.get(key);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     if (!existing || existing.operation !== "PUT" || dec.decode(existing.value) !== bytes)
       throw new EpEnvelopeError("conflict", `the row ${key} exists with FOREIGN content; a staged name never silently re-binds (SPEC 13.1)`);
   }
@@ -46,10 +51,20 @@ export async function createRowByteIdempotent(kv: KV, key: string, value: unknow
 
 /** CAS a credential-ledger row `active` -> `revoked` at its observed revision (retrying on a CAS
  *  loss). Idempotent on an already-revoked row; FAILS LOUD on an absent/DEL row — a vanished
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  *  never-delete ledger row is corruption, never a "never staged" idempotence case. */
 export async function markLedgerRowRevoked(kv: KV, key: string, read: KvRead = key => kv.get(key)): Promise<"revoked" | "already-revoked"> {
   for (let attempt = 0; attempt < 4; attempt++) {
     const entry = await read(key);
+=======
+ *  never-delete ledger row is corruption, never a "never staged" idempotence case. A caller that has
+ *  just read the row passes that entry as `observed` and saves the first read. The write stays pinned
+ *  to the entry's revision, so a row that has changed since loses the CAS and is read again. A failure
+ *  says what happened to the row; only a `barrier` caller has a barrier to name as what retries. */
+export async function markLedgerRowRevoked(kv: KV, key: string, observed?: KvEntry, caller?: "barrier"): Promise<"revoked" | "already-revoked"> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const entry = attempt === 0 && observed ? observed : await kv.get(key);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     if (!entry)
       throw new EpEnvelopeError("failed-precondition", `no credential-ledger row exists at ${key}; a revocation mark needs its row (SPEC 13.1)`);
     if (entry.operation !== "PUT")
@@ -61,10 +76,38 @@ export async function markLedgerRowRevoked(kv: KV, key: string, read: KvRead = k
       return "revoked";
     } catch (e) {
       if (isRawCasLoss(e)) continue;
-      throw new EpEnvelopeError("unavailable", `revoking the row ${key} is ambiguous; the barrier retries (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
+      throw writeRefusal(e, key, `revoking the row ${key} is ambiguous${caller ? "; the barrier retries" : ""} (SPEC 13.1)`);
     }
   }
-  throw new EpEnvelopeError("unavailable", `revoking the row ${key} kept losing its pin; retry the barrier (SPEC 13.1)`);
+  throw new EpEnvelopeError("unavailable", `revoking the row ${key} kept losing its pin${caller ? "; retry the barrier" : ""} (SPEC 13.1)`);
+}
+
+/** Record, on a ledger row written before keys were recorded, the user key and issue time of its credential, once the
+ *  broker has confirmed that key revoked (SPEC 13.1). Later takeovers then see a keyed row whose key is already
+ *  revoked, rather than an unkeyed row nothing binds any more. Revision-pinned and idempotent: a row already carrying
+ *  this key is left as it is; a row carrying another key refuses (corruption); the row's state is never changed. */
+export async function recordLedgerRowKey(kv: KV, key: string, credentialKey: string, iat: number): Promise<"recorded" | "already-recorded"> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const entry = await kv.get(key);
+    if (!entry)
+      throw new EpEnvelopeError("failed-precondition", `no credential-ledger row exists at ${key}; a key record needs its row (SPEC 13.1)`);
+    if (entry.operation !== "PUT")
+      throw new EpEnvelopeError("failed-precondition", `the credential-ledger row ${key} carries a ${entry.operation} marker; ledger rows are never deleted (corruption, not absence, SPEC 13.12)`);
+    const row: CredentialLedgerRow = parseLedgerRow(entry.value, key);
+    if (row.credentialKey === credentialKey) return "already-recorded";
+    if (row.credentialKey !== undefined)
+      throw new EpEnvelopeError("internal", `the credential-ledger row ${key} already records another key; refusing to overwrite it (SPEC 13.1)`);
+    const next = { ...row, credentialKey, iat };
+    parseLedgerRow(enc.encode(JSON.stringify(next)), key);
+    try {
+      await kv.update(key, enc.encode(JSON.stringify(next)), entry.revision);
+      return "recorded";
+    } catch (e) {
+      if (isRawCasLoss(e)) continue;
+      throw writeRefusal(e, key, `recording the key on the row ${key} is ambiguous; the barrier retries (SPEC 13.1)`);
+    }
+  }
+  throw new EpEnvelopeError("unavailable", `recording the key on the row ${key} kept losing its pin; retry the barrier (SPEC 13.1)`);
 }
 
 /** Read and parse the endpoint gate at `key`: `null` when absent, and a DEL marker THROWS. The one
@@ -147,6 +190,7 @@ export function serveIssuanceGateKv(kv: KV, space: string, args: { endpoint: str
         credentialId: row.credentialId, holderPrincipal: row.holderPrincipal,
         lifecycleUid: instanceId, endpoint, sourceChain: [...row.sourceChain], state: "active", exp: row.exp,
         ...(row.serviceConnection ? { serviceConnection: row.serviceConnection } : {}),
+        ...(row.iat !== undefined ? { credentialKey: row.credentialKey, iat: row.iat } : {}),
       };
       const rowKey = epcredRowKey(endpoint, instanceId, row.credentialId);
       // Round-trip the writer's own bytes through the consuming parser BEFORE the create: a row
@@ -182,7 +226,7 @@ export function serveIssuanceGateKv(kv: KV, space: string, args: { endpoint: str
         return true;
       } catch (e) {
         if (isRawCasLoss(e)) return false; // a barrier froze/reopened since observation; the mint loses
-        throw new EpEnvelopeError("unavailable", `the serve-issuance gate touch for ${key} is ambiguous; the mint fails closed (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
+        throw writeRefusal(e, key, `the serve-issuance gate touch for ${key} is ambiguous; the mint fails closed (SPEC 13.1)`);
       }
     },
     revoke: async (row: EpServeLedgerRow) => {
@@ -318,8 +362,13 @@ export async function saveEndpointRepairCursor(
       return await kv.put(key, bytes, { previousSeq });
     } catch (e) {
       if (!isRawCasLoss(e))
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         throw new EpEnvelopeError("unavailable", `creating the repair cursor ${key} is ambiguous; the repair stays frozen (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
       const existing = await read(key);
+=======
+        throw writeRefusal(e, key, `creating the repair cursor ${key} is ambiguous; the repair stays frozen (SPEC 13.1)`);
+      const existing = await kv.get(key);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       if (!existing || existing.operation !== "PUT" || dec.decode(existing.value) !== JSON.stringify(cursor))
         throw new EpEnvelopeError("conflict", `the repair cursor ${key} exists with FOREIGN content; refusing to reuse another repair's progress`);
       return existing.revision;
@@ -330,7 +379,7 @@ export async function saveEndpointRepairCursor(
   } catch (e) {
     if (isRawCasLoss(e))
       throw new EpEnvelopeError("conflict", `the repair cursor ${key} lost its CAS; re-observe before skipping any holder`);
-    throw new EpEnvelopeError("unavailable", `writing the repair cursor ${key} is ambiguous; the repair stays frozen (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
+    throw writeRefusal(e, key, `writing the repair cursor ${key} is ambiguous; the repair stays frozen (SPEC 13.1)`);
   }
 }
 
@@ -348,20 +397,23 @@ export async function deleteEndpointRepairCursor(
   } catch (e) {
     if (isRawCasLoss(e))
       throw new EpEnvelopeError("conflict", `the repair cursor ${key} changed before cleanup; its freeze binding remains required before any later skip`);
-    throw new EpEnvelopeError("unavailable", `cleaning up the repair cursor ${key} is ambiguous; its freeze binding remains required before any later skip: ${(e as Error)?.message ?? String(e)}`);
+    throw writeRefusal(e, key, `cleaning up the repair cursor ${key} is ambiguous; its freeze binding remains required before any later skip`);
   }
 }
 
 /** True only when the stored cursor is the SAME freeze op, freeze token, and holder set. */
 export function repairCursorMatches(
   cursor: EndpointRepairCursor,
-  binding: { opId: string; freezeToken: number; holders: readonly string[] },
+  binding: { opId: string; freezeToken: number; holders: readonly string[]; userKeys?: readonly string[] },
 ): boolean {
   const holders = [...new Set(binding.holders)].sort();
+  const keys = binding.userKeys === undefined ? undefined : [...new Set(binding.userKeys)].sort();
   return cursor.opId === binding.opId
     && cursor.freezeToken === binding.freezeToken
     && cursor.holders.length === holders.length
-    && cursor.holders.every((h, i) => h === holders[i]);
+    && cursor.holders.every((h, i) => h === holders[i])
+    && (keys === undefined ? cursor.userKeys === undefined
+      : cursor.userKeys !== undefined && cursor.userKeys.length === keys.length && cursor.userKeys.every((k, i) => k === keys[i]));
 }
 
 /** Provision the endpoint's issuance gate OPEN (create-only), the §13.1 pre-registration a
@@ -407,15 +459,28 @@ export function endpointRegistrationBarrier(
   space: string,
   args: { endpoint: string; instanceId: string; opId: string;
     serviceRegistration?: { requestId: string; requestDigest: string };
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     evict?: (holderPrincipals: readonly string[]) => Promise<boolean[]> | boolean[];
     enumerateFamily?: () => Promise<EpServeLedgerRow[]>; read?: KvRead },
+=======
+    evict?: (holderPrincipals: readonly string[], userKeys?: readonly string[]) => Promise<boolean[]> | boolean[];
+    revokeAtBroker?: (keys: readonly { key: string; at: number; raise?: true }[]) => Promise<void>;
+    recoverLegacyKey?: (row: import("./endpoint-service-grant.js").EpServeLedgerRow) => Promise<import("./endpoint-service-grant.js").RecoveredLegacyKey | undefined> | import("./endpoint-service-grant.js").RecoveredLegacyKey | undefined },
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 ): import("./endpoint-service.js").EpIssuanceBarrier {
   const { endpoint } = args;
   const instanceId = assertLifecycleToken(args.instanceId, "instanceId");
   const opId = assertLifecycleToken(args.opId, "opId");
   const key = epgateKey(endpoint, instanceId);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const evict = args.evict ?? ((holderPrincipals: readonly string[]) => holderPrincipals.map(() => false)); // FAIL-CLOSED: no evictor ⇒ eviction not verified (a takeover fails closed)
   const observed = () => readEndpointGate(kv, key, args.read);
+=======
+  const evict = args.evict ?? ((holderPrincipals: readonly string[], _userKeys?: readonly string[]) => holderPrincipals.map(() => false)); // FAIL-CLOSED: no evictor ⇒ eviction not verified (a takeover fails closed)
+  const observed = () => readEndpointGate(kv, key);
+  // The active rows the last enumerate() read, so that revoking each costs one write and no second read.
+  const enumerated = new Map<string, KvEntry>();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const assertEmptyServiceFamily = async () => {
     const current = await observed();
     if (!current?.row.serviceAuthority || current.row.state !== "frozen" || current.row.op.kind !== "registration" || current.row.op.opId !== opId)
@@ -459,10 +524,11 @@ export function endpointRegistrationBarrier(
         return token;
       } catch (e) {
         if (isRawCasLoss(e)) return null; // a concurrent barrier froze first
-        throw new EpEnvelopeError("unavailable", `the endpoint gate freeze CAS for ${key} is ambiguous; the registration fails closed (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
+        throw writeRefusal(e, key, `the endpoint gate freeze CAS for ${key} is ambiguous; the registration fails closed (SPEC 13.1)`);
       }
     },
-    enumerate: async () => {
+    enumerate: async (onProgress) => {
+      enumerated.clear();
       if ((await observed())?.row.serviceAuthority) {
         await assertEmptyServiceFamily();
         return [];
@@ -472,16 +538,18 @@ export function endpointRegistrationBarrier(
       const prefix = `${epcredFamilyPrefix(endpoint, instanceId)}.`;
       // Read the retained family in one complete value pass, not one round trip per historical
       // credential. The shared scanner collapses revisions/tombstones and refuses partial reads.
-      for (const entry of await liveKvEntries(kv, `${prefix}>`)) {
+      for (const entry of await liveKvEntries(kv, `${prefix}>`, { onProgress })) {
         if (!entry.key.startsWith(prefix)) continue;
         const led = parseLedgerRow(entry.value, entry.key);
+        if (led.state === "active") enumerated.set(entry.key, entry);
         // Reconstruct the EpServeLedgerRow the barrier consumers need: revoke keys by credentialId,
         // evict by holderPrincipal, the revoke loop reads state. The gate-coordinate fields and the
         // ordinary holder nkey are not persisted. Service rows retain their authenticated user
         // nkey in serviceConnection. Gate coordinates below are placeholders, not fresh authority;
         // the barrier revokes by credentialId and evicts by holderPrincipal.
         rows.push({
-          credentialId: led.credentialId, credentialKey: led.serviceConnection?.userNkey ?? "", holderPrincipal: led.holderPrincipal,
+          credentialId: led.credentialId, credentialKey: led.credentialKey ?? led.serviceConnection?.userNkey ?? "", holderPrincipal: led.holderPrincipal,
+          ...(led.iat !== undefined ? { iat: led.iat } : {}),
           ...(led.serviceConnection ? { serviceConnection: led.serviceConnection } : {}),
           endpoint, lifecycleUid: instanceId, sourceChain: led.sourceChain, state: led.state, exp: led.exp,
           generation: 0, processEpoch: 0, registrationRevision: 0, nameAuthorityRevision: 0,
@@ -490,9 +558,21 @@ export function endpointRegistrationBarrier(
       return rows;
     },
     revoke: async (row) => {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       await markLedgerRowRevoked(kv, epcredRowKey(endpoint, instanceId, row.credentialId), args.read);
+=======
+      const rowKey = epcredRowKey(endpoint, instanceId, row.credentialId);
+      const entry = enumerated.get(rowKey);
+      enumerated.delete(rowKey);
+      await markLedgerRowRevoked(kv, rowKey, entry, "barrier");
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     },
-    evict: async (holderPrincipals: readonly string[]) => evict(holderPrincipals),
+    recordRecoveredKey: async (credentialId: string, credentialKey: string, iat: number) => {
+      await recordLedgerRowKey(kv, epcredRowKey(endpoint, instanceId, credentialId), credentialKey, iat);
+    },
+    evict: async (holderPrincipals: readonly string[], userKeys?: readonly string[]) => evict(holderPrincipals, userKeys),
+    ...(args.revokeAtBroker ? { revokeAtBroker: args.revokeAtBroker } : {}),
+    ...(args.recoverLegacyKey ? { recoverLegacyKey: args.recoverLegacyKey } : {}),
     reopen: async (token: number, successor) => {
       const cur = await observed();
       // Token-pinned: only THIS barrier (still holding its freeze at `token`) reopens; a reconciler
@@ -528,7 +608,7 @@ export function endpointRegistrationBarrier(
         return true;
       } catch (e) {
         if (isRawCasLoss(e)) return false;
-        throw new EpEnvelopeError("unavailable", `the endpoint gate reopen CAS for ${key} is ambiguous; leave frozen for reconciliation (SPEC 13.1): ${(e as Error)?.message ?? String(e)}`);
+        throw writeRefusal(e, key, `the endpoint gate reopen CAS for ${key} is ambiguous; leave frozen for reconciliation (SPEC 13.1)`);
       }
     },
     progress: {

@@ -1,6 +1,14 @@
 import { CotalEndpoint, durableCovers, subjectMatches, type DeliveryClass, type FlagValues, type MembershipChange, type MembershipSnapshot } from "@cotal-ai/core";
-import { brokerAddressForDisplay, CommandFailure, exitCode, streamRecord, writeStreamRecord, writeResult, renderReport, type ConnectRefusal, type Presentation, type Report } from "@cotal-ai/workspace";
-import { connectOrThrow, credentialEnded, userViewAuthOrExit } from "../lib/connect.js";
+import { brokerAddressForDisplay, codeSpan, CommandFailure, exitCode, isCommandFailure, isConnectRefusal, isMeshRegistryError, streamRecord, writeStreamRecord, writeResult, renderReport, userViewAuthOrThrow, type ConnectRefusal, type Presentation, type Report } from "@cotal-ai/workspace";
+import { targetWords } from "../lib/confirmation-required.js";
+import { connectOrThrow, credentialEnded } from "../lib/connect.js";
+import { onRerun } from "../lib/control.js";
+import { dialEnded } from "../lib/dial-ended.js";
+import { shellWord } from "../lib/endpoint-errors.js";
+import { exitAfterStreamSetupFailure, membershipSetupFailureRecords } from "../lib/stream-setup-failure.js";
+import { registryFailure } from "../lib/registry-errors.js";
+import { missingStreams } from "../lib/transient.js";
+import { recordTelemetryFailure } from "../telemetry.js";
 import { refuseUnknownChannel, type channelFlags } from "./channels.js";
 
 type Values = FlagValues<typeof channelFlags>;
@@ -13,16 +21,36 @@ interface Members {
 
 /** An invisible reader of the broker-derived feed, never an input to channel authorization. */
 export async function channelMembers(values: Values, channel: string, presentation: Presentation): Promise<void> {
+  if (!values.follow || presentation !== "json") return readMembers(values, channel, presentation);
+  const state: { space?: string; streaming?: boolean } = {};
+  try {
+    await readMembers(values, channel, presentation, state);
+  } catch (error) {
+    if (state.streaming) throw error;
+    const refusal = isConnectRefusal(error) ? error : undefined;
+    const failure = refusal?.failure() ?? (isCommandFailure(error) ? error : isMeshRegistryError(error) ? registryFailure(error)
+      : new CommandFailure("unknown", "OPERATION_UNKNOWN", error instanceof Error ? error.message : String(error)));
+    recordTelemetryFailure(failure.outcome, failure.code, error);
+    const refusedSpace = refusal?.target?.space;
+    const target = { space: state.space ?? (typeof refusedSpace === "string" ? refusedSpace : values.space ?? null), channel };
+    exitAfterStreamSetupFailure(membershipSetupFailureRecords(target, failure), exitCode(failure.outcome, failure.code));
+  }
+}
+
+async function readMembers(values: Values, channel: string, presentation: Presentation, state?: { space?: string; streaming?: boolean }): Promise<void> {
   const connection = await connectOrThrow(values, "admin");
+  if (state) state.space = connection.space;
   // The delivery service writes the feed, and an open mesh runs none, so no poll would ever arrive.
   if (connection.mode === "open")
-    throw new CommandFailure("refused", "UNSUPPORTED", "an open mesh runs no delivery service, so it has no membership feed", { target: { space: connection.space, channel }, remedy: "`cotal who` lists who is present; channel membership is observed on a static-auth or user-auth space" });
-  const user = connection.bearer ? await userViewAuthOrExit(connection, "admin") : undefined;
+    throw new CommandFailure("refused", "UNSUPPORTED", "an open mesh runs no delivery service, so it has no membership feed", { target: { space: connection.space, channel }, remedy: `${codeSpan(onRerun("cotal who", { ...values, space: connection.space }))} lists who is present; channel membership is observed on a static-auth or user-auth space` });
+  const user = connection.bearer ? await userViewAuthOrThrow(connection, "admin") : undefined;
+  let opened = false;
   const ep = new CotalEndpoint({
-    space: connection.space, servers: connection.server,
+    space: connection.space, servers: connection.server, tls: connection.tls,
     ...(user ? { bearer: user.source, sentinelCreds: user.sentinelCreds, card: { owner: user.owner, actor: user.actor, name: "channel-members", kind: "endpoint" as const } }
       : { creds: connection.creds, card: { name: "channel-members", kind: "endpoint" as const } }),
     channels: [], consume: false, registerPresence: false, watchPresence: true,
+    onConnection: () => { opened = true; },
   });
   const target = { space: connection.space, channel };
   // A family follower (`team.>`) holds stored copies only on the durable-class channels under it.
@@ -67,7 +95,7 @@ export async function channelMembers(values: Values, channel: string, presentati
   };
   const show = (next: Members) => {
     emit("event", next);
-    if (presentation !== "json") console.log(renderReport(membersView(next, true), presentation, process.stdout));
+    if (presentation !== "json") console.log(renderReport(membersView(next), presentation, process.stdout));
   };
   // A dropped connection or a failed read ends the follow only once its credential can no longer
   // connect, with the refusal a one-shot command with it gets. Otherwise it is reported once, and the
@@ -88,16 +116,10 @@ export async function channelMembers(values: Values, channel: string, presentati
       retry ??= setTimeout(() => { retry = undefined; refresh(); }, 2_000);
     });
   };
-  // A watch whose consumer closed delivers no more changes, so reading again cannot recover it.
-  const watchClosed = () => {
-    if (stopped) return;
-    reason = "error";
-    process.exitCode = 4;
-    emit("gap", { reason: "Membership observation was interrupted.", lastAsOf: last?.asOf ?? null });
-    emit("error", { code: "OPERATION_PARTIAL", message: "The last observations are not a current membership census." });
-    if (presentation !== "json") console.error("Membership observation interrupted. The last snapshot is not current.");
-    stop();
-  };
+  // A watch whose consumer closed delivers no more changes. The endpoint re-arms that watch when the
+  // connection is re-established, so the close is the same interruption as a dropped connection: reported
+  // once, then read again until the feed answers. Ending here is what cuts a follow short of a broker restart.
+  const watchClosed = () => interrupted(true);
   const refresh = () => {
     if (stopped) return;
     pending = true;
@@ -153,13 +175,19 @@ export async function channelMembers(values: Values, channel: string, presentati
       process.once("SIGINT", interrupt);
       process.once("SIGTERM", terminate);
       emit("snapshot", last);
-      if (presentation !== "json") console.log(renderReport(membersView(last, true), presentation, process.stdout));
+      if (state) state.streaming = true;
+      if (presentation !== "json") console.log(renderReport(membersView(last), presentation, process.stdout));
       if (last.asOf === null) emit("gap", { reason: "The membership feed has no successful poll yet." });
       watch = await ep.watchMembership(onMembership, watchClosed);
       await ended;
     }
   } catch (error) {
-    if (!streaming) throw error;
+    const ended = opened ? undefined : dialEnded(error);
+    if (ended)
+      throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `the membership reader's broker connection ${ended}`, {
+        target, cause: error, remedy: "Check the broker connection, then retry.",
+      });
+    if (!streaming) throw await missingStreams(connection, error) ?? error;
     reason = "error";
     process.exitCode = 4;
     emit("error", { code: "OPERATION_PARTIAL", message: "The last observations are not a current membership census." });
@@ -201,7 +229,14 @@ export async function channelMembers(values: Values, channel: string, presentati
   if (!streaming && last) writeResult(presentation, {
     command: "channel", target, result: { kind: "membership", ...last },
     ...(last.asOf === null ? { completeness: "partial" as const, partial: { message: "The membership feed has no successful poll to establish a census.", remedy: "Check the selected space's delivery service." } } : {}),
-  }, membersView);
+  }, (result) => membersView(result, `cotal ch members ${shellWord(channel.startsWith("-") ? `#${channel}` : channel)}${targetWords({ ...values, space: result.space })} --follow`));
+}
+
+/** The name a members row shows. A blank roster name is not a participant, so the row uses the id.
+ *  A member the roster has not named still says the name was not reported. */
+export function memberName(name: string | null, id: string): string {
+  if (name === null) return "name not reported";
+  return name.trim() ? name : id;
 }
 
 /** Whether the feed has a census, and which members it observed with which membership. */
@@ -210,16 +245,16 @@ function census(result: Members | undefined): string {
 }
 
 /** A follow already shows each change, so its view offers no command to follow. */
-function membersView(result: Members, following = false): Report {
+function membersView(result: Members, followCommand?: string): Report {
   return { space: result.space, sections: [
     { title: `Members · #${result.channel}`, blocks: [
       { kind: "fields", rows: [["Space", result.space], ["Feed observed", result.asOf === null ? "no successful poll reported" : new Date(result.asOf).toISOString()]] },
       result.members.length ? {
         kind: "table", columns: [{ key: "name", label: "Participant" }, { key: "state", label: "Observed membership" }, { key: "id", label: "Identity" }],
-        rows: result.members.map((member) => ({ name: member.name ?? "name not reported", state: member.live ? member.durable ? "live subscription · durable member" : "live subscription" : "durable member · live subscription not observed", id: member.id })),
+        rows: result.members.map((member) => ({ name: memberName(member.name, member.id), state: member.live ? member.durable ? "live subscription · durable member" : "live subscription" : "durable member · live subscription not observed", id: member.id })),
       } : { kind: "lines", lines: [result.asOf === null ? "Membership is not established. An empty feed does not prove there are no members." : "No members in this feed snapshot."] },
       { kind: "lines", lines: [{ text: "Broker-derived observations, not access grants. This does not establish whether an agent is working or blocked.", tone: "hint" }] },
     ] },
-    ...following ? [] : [{ title: "Next", blocks: [{ kind: "commands" as const, items: [{ command: `cotal ch members ${result.channel} --follow`, description: "Follow membership observations; Ctrl-C leaves without changing members" }] }] }],
+    ...followCommand === undefined ? [] : [{ title: "Next", blocks: [{ kind: "commands" as const, items: [{ command: followCommand, description: "Follow membership observations; Ctrl-C leaves without changing members" }] }] }],
   ] };
 }

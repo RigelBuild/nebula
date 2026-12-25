@@ -64,6 +64,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
  *  decision, which needs no fuse and is written as a plain reason. */
 const BROKEN = "BROKEN:";
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 type UngatedExemption =
   | { reason: string; recheckBy: string; permanent?: never }
   | { reason: string; permanent: true; recheckBy?: never };
@@ -112,6 +113,63 @@ const UNGATED: Record<string, UngatedExemption> = {
   "smoke:registry-host": { reason: "upstream: ungated on main@upstream; disabled on sync per fork policy", recheckBy: "2026-12-31" },
   "smoke:registry-host-cli": { reason: "upstream: ungated on main@upstream; disabled on sync per fork policy", recheckBy: "2026-12-31" },
   "smoke:runtime-migration-orphan-pause": { reason: "upstream: ungated on main@upstream; disabled on sync per fork policy", recheckBy: "2026-12-31" },
+=======
+type UngatedExemption = { reason: string; recheckBy: string };
+// Reviewed 2026-12-01, when every date below fell due and reddened this gate. The entries written with
+// `standing` each name a tool, a login or an argument that no CI job supplies: the workflows install
+// no codex, pi, orca, jcode, opencode or hermes CLI and hold no model login, and none passes an
+// installed prefix or packed closures to a suite. Those facts are unchanged, so they are re-dated.
+const standing = (reason: string): UngatedExemption => ({ reason, recheckBy: "2027-01-15" });
+
+const UNGATED: Record<string, UngatedExemption> = {
+  // Need external tooling no CI runner has.
+  "smoke:orca:live": standing("drives the public orca CLI"),
+  "smoke:orca-e2e:live": standing("drives the public orca CLI"), "smoke:pi": standing("needs a pi install"), "smoke:codex-live": standing("needs a logged-in codex CLI"),
+  "smoke:codex-tui-live": standing("needs a codex TUI session"),
+  "smoke:personal-codex-native:live": standing("needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home and a local scripted model"),
+  "smoke:personal-codex-local:live": standing("needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home, local meshes and a local scripted model"),
+  "smoke:jcode-live": standing("needs an installed, authenticated jcode CLI (COTAL_E2E_JCODE=1)"),
+  "smoke:opencode2-idle:live": standing("needs a qualified OpenCode CLI; uses a private mesh and loopback model"),
+  "smoke:opencode2-saved-sessions": standing("needs a qualified OpenCode CLI (COTAL_OPENCODE_BIN) and its background service; uses a private home and a local mock model"),
+  "smoke:legacy-opencode-live-243:live": standing("needs a pinned OpenCode 2.4.3 binary on the machine (COTAL_OPENCODE_LIVE_BIN or /var/tmp/core-oc243/bin/opencode); Linux-only live probe"),
+  "smoke:claude-live-fork-host": standing("drives two real claude CLIs (COTAL_CLAUDE_FORK_BIN) in terminals on a local broker with a mock Messages endpoint; the fixture arm is gated as smoke:claude-live-fork"),
+  "smoke:codex-live-fork": standing("drives the installed codex app-server (COTAL_CODEX_FORK_BIN) against a mock Responses endpoint; the saved-session arm is gated as smoke:codex-saved-sessions"),
+  "smoke:codex-live-fork-host": standing("drives two real codex hosts (COTAL_CODEX_FORK_BIN) on a local broker against a mock Responses endpoint"),
+  "smoke:hermes-live-fork-host": standing("drives two real Hermes gateways through an installed uv (COTAL_HERMES_FORK_UV) on a local broker; the fixture arm is gated as smoke:hermes-live-fork"),
+  "smoke:jcode-live-fork-host": standing("drives two real jcode seats (COTAL_JCODE_FORK_BIN) on a local broker with a mock provider; the fixture arm is gated as smoke:jcode-live-fork"),
+  "smoke:jcode-saved-sessions-live": standing("drives an installed jcode (COTAL_JCODE_FORK_BIN) against a mock model; the fixture arm is gated as smoke:jcode-saved-sessions"),
+  "smoke:pi-live-fork-host": standing("drives two real pi seats (COTAL_PI_FORK_BIN) in terminals on a local broker with a mock provider; the fixture arm is gated as smoke:pi-live-fork"),
+  "smoke:held-display-reads": standing("reads the held-agents answer of a stopped service in its own process: off Linux with no read, and two real inputs that could make the reader throw; no daemon, no service manager and no signal"),
+  "smoke:held-reader-measure": standing("a measurement of the held-seat reader at 120 records on a test machine under load; it prints figures against the reader bounds for the access reviewer and is not a gate"),
+  "smoke:auth-stock-rotation-continuity:live": { reason: "measurement of today's restart window, not an assertion of a bound", recheckBy: "2027-01-06" },
+  "smoke:down-manifest-usermode:live": { reason: BROKEN + " run on 2026-12-08 with Claude Code 2.1.332 on PATH, not signed in: `spawn --detach` is refused because the fixture declares no cotal server in Claude's configuration, and the steps after it fail with it (#12657); run again on 2026-12-23 and still fails at `spawn --detach`; it boots a real claude connector child, so a claude CLI must be on PATH, which the CI live job supplies for its smoke:claude-presence:live step only", recheckBy: "2027-01-06" },
+  "smoke:daemon-agent-app-status-win": { reason: BROKEN + " a new Windows-only suite, not yet run: it skips itself off Windows and its three cases (a batch file standing in for codex, the shell's own failure, a program run directly) have not been read on a Windows runner; it is gated through a `ci-suites.d` fragment once it has read there", recheckBy: "2026-12-29" },
+  "smoke:claude-plugin-refresh:live": standing("drives the real claude CLI on PATH against a scratch Claude config"),
+  "smoke:pi-model-read-no-write": standing("needs a pi install named by its input: COTAL_PI_BIN for the second pi it grades, and the extension's own pi dependency for the first; it exits 1 when a cell is not reached, so a runner without both pis cannot gate it"),
+  "smoke:claude-registration-home:live": standing("drives the real claude CLI against isolated profiles and Cotal homes"),
+  "smoke:manager-hosted-custody-scope:live": standing("starts real systemd user scopes, so it runs only under a real user service manager on a disposable hosted runner, which no CI job provides"),
+  "smoke:manager-hosted-custody-stop-held-retire:live": standing("starts real systemd user scopes and needs a machine to itself, so it runs only under a real user service manager on a test machine, which no CI job provides"),
+  "smoke:manager-hosted-custody-long-home": standing("reads this login's user service manager to show a hosted Manager starts a seat whose socket path would be 109 bytes in its own process, which no CI job provides"),
+  "smoke:error-turn-publishes": standing("drives a real Claude Code seat through a real Manager and needs a claude program and a nats-server on PATH; where either is missing it prints a skip and exits 0 without running a cell, so it cannot be a gated fragment"),
+  "smoke:manager-hosted-custody-handover:live": standing("starts real systemd user scopes, so it runs only under a real user service manager on a disposable hosted runner, which no CI job provides"),
+  "smoke:claude-command-mod": { reason: "run on 2026-12-23 with a Claude Code CLI on PATH: 123 of 123 cells pass; it stays ungated because it needs the CLI for `claude plugin test`, which no CI job installs for it", recheckBy: "2027-01-06" },
+  "smoke:first-command:live": standing("drives the real claude, opencode, pi and codex CLIs on PATH with the operator's own logins; the broker-free arms are gated as smoke:first-command and smoke:command-catalogs"),
+  "smoke:live-conformance:live": standing("drives every installed harness CLI (codex, opencode, pi, hermes, claude, jcode) through real seats; run by packages/workspace/smoke/live-conformance/run.sh on a machine that has them"),
+  "smoke:live-conformance:harness": standing("installs the pinned harness CLIs into a private prefix, then runs smoke:live-conformance:live for the harnesses named in its arguments; needs network access and a machine that may install them"),
+  "smoke:claude-permission-prompts:live": standing("drives a real claude CLI under a PTY with the operator's Claude login and a model; the offline arm is gated as smoke:claude-permission-prompts"),
+  "smoke:claude-effort:live": standing("needs a real claude CLI with the operator's Claude login to read its model catalog; the fixture arms are gated as smoke:claude-models and smoke:claude-launch-model"),
+  "smoke:auth-oracle-order:live": standing("takes an installed npm prefix and a new evidence directory as arguments"),
+  "smoke:seed-child:live": standing("takes a source pack, a target pack and a new private root as arguments"),
+  "smoke:retained-reads:live": standing("takes three normal packed closures and a new private root as arguments"),
+  "smoke:manager-unit-supervisor:live": standing("starts a throwaway systemd user service and real transient hosted Manager units, and needs a systemd user manager on cgroup v2 and python3, which no CI job provides"),
+  "smoke:daemon-move-keeps-agents": standing("uses two packaged installations and the default daemon unit in a disposable systemd user session, which no CI job provides"),
+  "smoke:auto-update-linux-timeout": standing("starts real transient systemd user units and needs --real-systemd in a disposable account with a systemd user manager"),
+  "smoke:auto-update-refusal-supervisors": standing("starts a real transient systemd user unit on Linux and a real launchd job in the gui domain on macOS, and skips the arm of the other platform"),
+  "smoke:service-legacy-unit-start": standing("packs three releases, installs and updates them from loopback registries, seeds real connector sets from the npm registry and needs a machine to itself; ran 1205 s alone, beyond any CI shard's room; its store arm is gated as smoke:service-private-store"),
+  "smoke:deleted-manager-entry": standing("needs an installed cotal-ai directory and an approved nats-server (COTAL_DELETED_MANAGER_INSTALL, COTAL_DELETED_MANAGER_BROKER)"),
+  "smoke:backup-restore:live": { reason: "passes every assertion it reaches but ran 3600 s alone in a private home without finishing, still in a scenario that starts a mesh in open mode; the CI smoke shards already carry 42 to 44 of their 60 minutes by their recorded costs", recheckBy: "2027-01-15" },
+  "smoke:backup-faults:live": { reason: "passes, in 1289 s alone in a private home; the CI smoke shards already carry 42 to 44 of their 60 minutes by their recorded costs, so it does not fit one", recheckBy: "2027-01-15" },
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   // A STANDING DECISION, and only for the REAL-SESSION arm. The same suite is GATED as
   // `smoke:agui-map`, pointed at a fixture DERIVED from a real session by
   // `scripts/redact-claude-session.mjs` (whitelist by construction, identifiers pseudonymised
@@ -120,9 +178,15 @@ const UNGATED: Record<string, UngatedExemption> = {
   // TODAY's harness rather than a snapshot, so a new `origin.kind` shows up here as a throw before
   // it shows up in production; and it shares no assumption with the redactor, which itself encodes
   // a belief about which fields matter and could be wrong in the same direction as the mapper.
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   "smoke:agui-map:real": { reason: "names an operator's own uncommittable session JSONL (COTAL_AGUI_SESSION); the fixture arm is gated as smoke:agui-map", recheckBy: "2026-12-31" },
   // Full-stack live suites: boot a real broker + install tree, too slow/stateful for the PR gate.
   "smoke:manager-singleton:live": { reason: "full live stack: needs a real broker and two real supervise processes racing for one space", recheckBy: "2026-12-31" }, "smoke:seed-tarball:live": { reason: "packs a tarball: needs npm, pnpm and network for third-party deps", recheckBy: "2026-12-31" },
+=======
+  "smoke:agui-compaction-released:live": standing("runs `npm install` of the published 0.198.0 connector-core, core, owner-session, workspace, acp and web from the npm registry into a scratch folder (or reads COTAL_RELEASED_READER_DIR); no CI suite installs from the registry"),
+  "smoke:agui-map:real": standing("names an operator's own uncommittable session JSONL (COTAL_AGUI_SESSION); the fixture arm is gated as smoke:agui-map"),
+  "smoke:seed-tarball:live": standing("packs and upgrades real npm installs with no other Manager visible; passed in 1139 s on a test machine, more than the remaining budget on its 60-minute CI shard"),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   // `smoke:user-spawn:live` left this list when it was gated: it had thrown at section B1e on a
   // missing explicit `tls` and stopped after 14 of its 66 cells, and being ungated is why nobody
   // heard about it. "Too slow for the gate" was 105 seconds.
@@ -294,8 +358,12 @@ if (unexplained.length) {
   console.log(`  ✓ every ungated suite is listed with a reason`);
 }
 
-console.log(`  exemption freshness examined: ${exemptionReviews.examined} of ${EXPECTED_EXEMPTIONS}`);
-if (exemptionReviews.examined !== EXPECTED_EXEMPTIONS) {
+// The walk must have looked at every entry of the table. The table's own length is the expected number, so adding or removing an entry
+// edits no other line. An empty table would read 0 of 0 here and not go red; the table is never empty, and the expiry control below
+// has its own one-entry table.
+const exemptionCount = Object.keys(UNGATED).length;
+console.log(`  exemption freshness examined: ${exemptionReviews.examined} of ${exemptionCount}`);
+if (exemptionReviews.examined !== exemptionCount) {
   fail++;
   console.log(`  ✗ FAIL: exemption freshness did not examine every UNGATED entry`);
 } else if (expiryControl.examined !== 1 || expiryControl.expired.length !== 1) {
@@ -392,7 +460,7 @@ if (quarantine.invalid.length || quarantine.expired.length || quarantineStale.le
 // It now reads the named package's manifest and resolves there; an unreadable or unknown package is
 // itself reported rather than exempted.
 const workspaceManifest = (pkgName: string): Record<string, string> | null => {
-  for (const dir of ["packages", "implementations", "extensions", "bin"]) {
+  for (const dir of ["packages", "implementations", "extensions", "bin", "tools"]) {
     const base = join(ROOT, dir);
     if (!existsSync(base)) continue;
     for (const entry of readdirSync(base)) {

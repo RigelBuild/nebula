@@ -1,5 +1,7345 @@
 # cotal-ai
 
+## 0.229.1
+
+### Patch Changes
+
+- 18eb69c: `cotal who`, `ps`, `send`, `history`, `whoami`, `stop` and `input` start more than a third faster. They no longer load most of the CLI's other commands, the Manager, the delivery and feedback servers, the workflow engine or the computer service. With an installed extension that adds a command of its own, such as `linear`, they load all of these as before.
+- c74c65f: Agent apps shows whether you are signed in to Claude Code again when an older copy of Cotal's own Claude connector is still on the computer. Before this it said "Cotal couldn't check whether you're signed in", and offered no Sign in, until a space had connected with the new version.
+- Updated dependencies [4b0d932]
+- Updated dependencies [18eb69c]
+- Updated dependencies [6b2d7bc]
+- Updated dependencies [66d4bb2]
+  - @cotal-ai/connector-core@0.229.1
+  - @cotal-ai/cli@0.229.1
+  - @cotal-ai/auth@0.229.1
+  - @cotal-ai/delivery@0.229.1
+  - @cotal-ai/manager@0.229.1
+  - @cotal-ai/seat@0.229.1
+  - @cotal-ai/registry@0.229.1
+  - @cotal-ai/runtime@0.229.1
+  - @cotal-ai/core@0.229.1
+  - @cotal-ai/owner-session@0.229.1
+  - @cotal-ai/workspace@0.229.1
+
+## 0.229.0
+
+### Minor Changes
+
+- 7d19386: Claude Code agents start on Windows. Cotal used to launch Claude's terminal there and wait for a startup question that Claude draws differently on Windows, so no agent started in a folder that was new to Claude. A managed agent now runs without that terminal, can start in Ask, Auto-approve edits, Auto or Plan, and sends its permission requests to its owner. It starts in a folder you have trusted in Claude Code. For any other folder the launch says what to do. `--opt seat-mode=interactive` keeps the terminal.
+  
+  A structured Claude Code session, on Linux too, can now start with a prompt, a once task or a copy of an earlier conversation, and takes turns from workflows. On Linux it can also start with a first command. Its permission mode is read from Claude Code each time you look, and a mode Claude Code does not confirm is no longer shown as set. It joins without the wait of about half a minute that it used to add.
+
+### Patch Changes
+
+- fee27b9: Agent apps with a large download install much faster on Windows. Windows PowerShell kept redrawing a progress bar that nobody sees, which slowed the download itself: Jcode took almost four minutes and now takes a few seconds.
+- 028dfe6: On Windows, uninstalling the Cotal app no longer stops with "process … of this installation did not end" when one of the app's own processes was already closing at that moment.
+- Updated dependencies [5f0024f]
+- Updated dependencies [7d19386]
+- Updated dependencies [e6a4673]
+  - @cotal-ai/cli@0.229.0
+  - @cotal-ai/manager@0.229.0
+  - @cotal-ai/seat@0.229.0
+  - @cotal-ai/connector-core@0.229.0
+  - @cotal-ai/auth@0.229.0
+  - @cotal-ai/delivery@0.229.0
+  - @cotal-ai/registry@0.229.0
+  - @cotal-ai/runtime@0.229.0
+  - @cotal-ai/core@0.229.0
+  - @cotal-ai/owner-session@0.229.0
+  - @cotal-ai/workspace@0.229.0
+
+## 0.228.1
+
+### Patch Changes
+
+- 1917b87: Changes of different agent apps now run side by side in the desktop app's background work: one app can install while another one does, the list still answers meanwhile, and an install no longer depends on the state of the background service. An install, a sign-in or the setup of this computer can be stopped on request, and then the installer, everything it started and its download end at once. A change of the background service waits for one that is already running instead of being refused. On Windows, Claude Code also installs when Cotal was started from PowerShell 7.
+- be910f8: A first `cotal up` that is interrupted or times out no longer leaves a space that can never start. The records store used to get its delete protections in a second request. A start that ended before that request left the store without them, and every later `cotal up` stopped with "has a drifted shape". Each authority store now gets its protections in the request that creates it. A space that an earlier release already left this way is still refused.
+- 31a84af: The desktop app now accepts its internal commands only from its own main window.
+- 9aac466: A process with both a WebSocket and a TCP connection, for example to a Cotal Cloud space and a local one, now reconnects both after a broker restart or a network break. Before, the connection opened first redialed with the other one's transport and stayed offline for about three minutes. The NATS client packages move together from 3.4.0 to 3.5.0, which ties the transport to each connection.
+- 90189a5: macOS and Windows: when Cotal's folder was deleted but its background service stayed registered, setting up this computer works again. Cotal takes the old service over instead of refusing with "already registered", and `cotal daemon uninstall` removes it.
+  
+  On Windows, installing or updating the app also goes on when either that record or the scheduled task is gone.
+- dbcf8d5: On macOS and Linux, `cotal daemon stop --json` now says which step did not complete and whether automatic start is on, off or unknown, as it already did on Windows. The message no longer contains the system command it ran.
+- 1865191: The app offers Install for an agent app again on a computer that has not connected since before Cotal 0.182.1. It took the list of installers from a file that is only renewed when a space connects, so Codex, OpenCode and the others said "Not installed" with no button.
+- 31e2f61: Stopping the background service now always stops it. It no longer depends on reading which agents are running, on an answer from the service, or on another change that is still running. A service that does not end by itself has its process ended. If the agents of a space may still be running, or automatic start may still be on, the app and `cotal daemon stop` say so. A confirmed Restart or Remove no longer refuses because the agents could not be read or have changed.
+- 1300b58: On macOS, `cotal daemon uninstall` no longer ends as unknown with `write ENOTCONN` when the service closes its connection while it stops.
+- 2c5f8b8: On Windows, removing, moving or restarting the background service could stop with "timed out connecting" while the service was still ending, and leave its local files behind. The command now keeps waiting until the service has ended.
+- 43fc42c: On Windows, an installed agent app is found even right after the computer starts or while it is busy. Cotal reads the account's PATH where Windows keeps it, instead of starting PowerShell and giving up after a second and a half. One PATH entry that is not a full path no longer hides every agent app.
+- b8b4446: Checking the background service on Windows is quicker. Every look at its scheduled task read all tasks on the computer through a PowerShell module that can take several seconds to load the first time, and one request looked up to three times. Cotal now asks Windows for its own task only, and looks once where one answer is enough. The desktop app's list of agent apps and its Start, Stop and Restart answer sooner.
+- 28f485c: On Windows, stopping an agent no longer fails, or leaves some of its programs running, because one of them started or ended at that moment.
+- Updated dependencies [40cb28d]
+- Updated dependencies [b6e0bb0]
+- Updated dependencies [3cf6e1e]
+- Updated dependencies [be910f8]
+- Updated dependencies [9aac466]
+- Updated dependencies [2c5f8b8]
+- Updated dependencies [43fc42c]
+- Updated dependencies [28f485c]
+  - @cotal-ai/cli@0.228.1
+  - @cotal-ai/auth@0.228.1
+  - @cotal-ai/core@0.228.1
+  - @cotal-ai/connector-core@0.228.1
+  - @cotal-ai/delivery@0.228.1
+  - @cotal-ai/manager@0.228.1
+  - @cotal-ai/registry@0.228.1
+  - @cotal-ai/runtime@0.228.1
+  - @cotal-ai/workspace@0.228.1
+  - @cotal-ai/owner-session@0.228.1
+  - @cotal-ai/seat@0.228.1
+
+## 0.228.0
+
+### Patch Changes
+
+- Updated dependencies [ee2389d]
+- Updated dependencies [f974793]
+  - @cotal-ai/workspace@0.228.0
+  - @cotal-ai/manager@0.228.0
+  - @cotal-ai/core@0.228.0
+  - @cotal-ai/auth@0.228.0
+  - @cotal-ai/cli@0.228.0
+  - @cotal-ai/delivery@0.228.0
+  - @cotal-ai/runtime@0.228.0
+  - @cotal-ai/connector-core@0.228.0
+  - @cotal-ai/registry@0.228.0
+  - @cotal-ai/owner-session@0.228.0
+  - @cotal-ai/seat@0.228.0
+
+## 0.227.1
+
+### Patch Changes
+
+- c07a36d: On Windows, `cotal update --self` in the desktop app runs one update. When setup refused, for example because a program from the Cotal folder was still open, the app started the whole update again, with a new download each time, until that program was closed. Now Cotal starts again in the background, and running the command again says what setup did.
+- c07a36d: On a Mac with no background service set up, `cotal update --self` in the desktop app finishes as soon as the new version is installed and exits 0. It no longer waits two minutes for a background service that isn't there and then reports the update as not confirmed.
+- c07a36d: On a slow computer, `cotal update --self` in the desktop app waits up to a minute for the hidden app it started to finish its own start-up requests. It used to give up after 5 seconds and tell you to finish an app operation that nobody had started.
+- 631ca42: On Windows, an automatic update of the desktop app that found a program from the Cotal folder still open downloaded the installer again and restarted the app every ten minutes. It now waits until that program has closed.
+- Updated dependencies [4921086]
+- Updated dependencies [4921086]
+- Updated dependencies [c07a36d]
+  - @cotal-ai/connector-core@0.227.1
+  - @cotal-ai/cli@0.227.1
+  - @cotal-ai/manager@0.227.1
+  - @cotal-ai/auth@0.227.1
+  - @cotal-ai/delivery@0.227.1
+  - @cotal-ai/registry@0.227.1
+  - @cotal-ai/runtime@0.227.1
+  - @cotal-ai/core@0.227.1
+  - @cotal-ai/owner-session@0.227.1
+  - @cotal-ai/seat@0.227.1
+  - @cotal-ai/workspace@0.227.1
+
+## 0.227.0
+
+### Patch Changes
+
+- 8f0e272: On Windows, Cotal now works with a Claude Code or Codex installed through npm or pnpm. Those installs put a command file on PATH that Cotal could not start, so "Set up chats" and `cotal setup` reported the app as unavailable, the model list could not be read, and Codex agents could not start. Cotal now runs the program behind the command file.
+- e8bb18d: On Windows, the skills a Codex agent can use are listed again. Codex starts other programs in the background, and one of them could still be using the temporary folder Cotal deletes after reading the list, so the list was lost. Cotal now ends them first.
+- 551ff3d: On Linux, `cotal daemon status`, the update notice and `cotal update --auto` no longer tell you to update Cotal Desktop with an installer. The installed package updates itself, and `cotal update --self` updates it at once.
+- e212804: On Linux, the background service and its agent hosts now run from one private copy of a Cotal version. Computers that kept a separate copy for each now use about half the disk space for every new version. On a file system that can clone files, such as Btrfs, the copy takes very little extra space. Copies of earlier versions stay on disk.
+- 3dd94b1: On Windows, restoring the connectors saved before an interrupted update now checks who can write every file in the saved copy, not only its folders. If another account can change one, nothing is moved, and the message names the file.
+- 67236e2: On Windows, finishing an interrupted update now checks that no other account can write the saved copy it puts back. If one can, the update names the folder and restores nothing.
+- d58c180: On a Mac with no background service set up, the desktop app shows a finished update as installed. It no longer waits for a background service that isn't there and then offers Repair for it.
+- 7c58647: On Windows, the Cotal app can update while a Claude Code, Claude Desktop or Codex chat is connected. Before, an open chat stopped every update until you closed it. Chats you connected earlier still have to be closed for the first update. After it, the next `cotal` command or agent start moves them over, and new chats stay open from then on. If Cotal can't move your chats over, it tells you why.
+- Updated dependencies [8f0e272]
+- Updated dependencies [e212804]
+- Updated dependencies [3dd94b1]
+- Updated dependencies [67236e2]
+- Updated dependencies [0ceaf10]
+- Updated dependencies [2c9dfc5]
+- Updated dependencies [bc8397b]
+- Updated dependencies [7c58647]
+  - @cotal-ai/connector-core@0.227.0
+  - @cotal-ai/workspace@0.227.0
+  - @cotal-ai/cli@0.227.0
+  - @cotal-ai/core@0.227.0
+  - @cotal-ai/auth@0.227.0
+  - @cotal-ai/manager@0.227.0
+  - @cotal-ai/delivery@0.227.0
+  - @cotal-ai/runtime@0.227.0
+  - @cotal-ai/registry@0.227.0
+  - @cotal-ai/owner-session@0.227.0
+  - @cotal-ai/seat@0.227.0
+
+## 0.226.0
+
+### Minor Changes
+
+- 52f1d63: On Windows, running agents keep running when Repair makes this copy of Cotal run the background service. If a space’s agent host can’t keep its agents through the move, Repair still says which agents stop and asks first. On every system, if the background service was stopped when you approved the move and starts again before it, Repair stops nothing and asks you to look at the new plan.
+
+### Patch Changes
+
+- 9cd365f: One damaged space registration no longer stops `cotal daemon service-disconnect` and Cotal Desktop from disconnecting the other spaces on a computer. This started in 0.225.0. Settings → Disconnect leaves out a space whose own registration is damaged, because Cotal can't tell which account it belongs to. Remove on Home still works for it.
+- 1344451: On Linux, `cotal daemon status` now gives the command that fixes the problem when the background service can't make its private copy of Cotal because other accounts can write to one of the installed folders. A global install with pnpm 11 sometimes leaves such a folder.
+- Updated dependencies [9f4407f]
+- Updated dependencies [b559c93]
+  - @cotal-ai/core@0.226.0
+  - @cotal-ai/cli@0.226.0
+  - @cotal-ai/manager@0.226.0
+  - @cotal-ai/connector-core@0.226.0
+  - @cotal-ai/workspace@0.226.0
+  - @cotal-ai/auth@0.226.0
+  - @cotal-ai/delivery@0.226.0
+  - @cotal-ai/registry@0.226.0
+  - @cotal-ai/runtime@0.226.0
+  - @cotal-ai/owner-session@0.226.0
+  - @cotal-ai/seat@0.226.0
+
+## 0.225.0
+
+### Minor Changes
+
+- b33a1d5: On a Mac, running agents keep running when Repair makes this copy of Cotal run the background service. If a space’s agent host can’t keep its agents through the move, Repair still says which agents stop and asks first.
+- 0b42d2a: On Linux, running agents keep running when Repair makes this copy of Cotal run the background service. If a space’s agent host was started by an older version that cannot keep its agents running through the move, or the service has its own systemd override, Repair still says which agents stop and asks first.
+
+### Patch Changes
+
+- f728bdb: Closing the app during an agent app sign-in now ends that sign-in, so other agent app changes no longer wait for it. This starts once the whole background service runs this version. A sign-in that began on an older one still runs until it ends or its time is up.
+- 5d7d6be: When Open dashboard can't open the dashboard, Home now says why.
+- 67180fe: Settings says when an automatic update couldn't install or finish setup and shows what to do next.
+- 4b2969c: Disconnecting this computer from one account no longer lists or stops spaces of another account.
+- 2941376: Ending a platform supervisor's assignment while its material is being issued no longer leaves an active generation behind. The issuance is refused, or the end retires what it recorded.
+- 2159c65: When Cotal can't confirm that a space's agent host started, the app explains a prolonged wait and lets you know Cotal is still trying.
+- ebc614b: If Cotal can't read this computer's record for one account, changes from other accounts still reach this computer.
+- a9c2f7b: After you remove the desktop app on macOS or Windows, the `cotal` command it had taken over runs the npm or shell installation again, if that installation is still there. Running the shell installer again while the app is installed no longer reports two installations.
+- 5a074dc: Desktop app on macOS and Windows: when the saved update settings are damaged, Settings now says that Cotal isn't installing updates by itself and shows a "Turn on automatic updates" button. Before, it only offered "Check again", which didn't help.
+- 78ebed1: On a Mac, `cotal daemon status` now points to `cotal daemon setup` when no background service is set up, and to `cotal daemon start` when it is set up but not running.
+- 2159c65: Desktop app on Linux: when the computer's private folder for your account is missing, Cotal now tells you to sign out of the computer and sign in again. Before, it offered a Repair that couldn't work and named a shell setting.
+- 1c5d712: On Windows, Cotal says the desktop app runs the background service when it does, instead of naming a command-line install. Repair from another copy can read the app's version while that service is stopped.
+- 937f050: On Windows, the next update now removes the backup copy that an interrupted update left behind. Before, these copies stayed on disk.
+- cb082b4: Automatic updates can repair a damaged extensions list when Cotal can leave the connector files used by running agents untouched. Cotal keeps the damaged list and tells you to add any lost third-party extensions again.
+- f7d8123: On Linux, Cotal can again replace a background service whose program files are gone after the user's service manager was reloaded. Before, `cotal daemon status`, `cotal daemon install` and `cotal update --self` refused with “the loaded systemd unit does not prove the recorded source and command”.
+- fee4f08: Before moving the background service to this app, Repair lists the agents it will stop even if the old service is down. It warns you if it can't read the list.
+- a3c8c21: An agent that can't start while Cotal is being updated or moved on the computer now says so, and names the installer or Repair as the next step if that stopped partway. Before, it always told you to run the installer again.
+- 5d7d6be: Settings shows the app's version while setup is incomplete.
+- 2159c65: Settings now shows what the background service says about your account, for example that Cotal Cloud doesn't answer this computer.
+- 2159c65: Desktop app on Linux: a slow default terminal no longer delays the app each time it reads its status. Cotal still checks which terminal it can open, but in the background.
+- f0423ae: An automatic update that stops now says what stopped it. It used to say it was waiting for agents to stop, even when no agent was running.
+- 5d7d6be: On Windows, setup no longer sends you to a terminal when the background service is slow to start.
+- 67180fe: Windows Settings offers Install again after an interrupted update and keeps installer diagnostics under Details.
+- Updated dependencies [2941376]
+- Updated dependencies [257c06e]
+- Updated dependencies [cb082b4]
+- Updated dependencies [f0423ae]
+  - @cotal-ai/auth@0.225.0
+  - @cotal-ai/cli@0.225.0
+  - @cotal-ai/workspace@0.225.0
+  - @cotal-ai/connector-core@0.225.0
+  - @cotal-ai/manager@0.225.0
+  - @cotal-ai/delivery@0.225.0
+  - @cotal-ai/runtime@0.225.0
+  - @cotal-ai/registry@0.225.0
+  - @cotal-ai/core@0.225.0
+  - @cotal-ai/owner-session@0.225.0
+  - @cotal-ai/seat@0.225.0
+
+## 0.224.7
+
+### Patch Changes
+
+- ccfecbc: The records of deleted artifact rows no longer stay for good. Each deleted row of the artifact index left a small marker behind, and nothing removed it. The markers now expire after a day, and the delivery daemon gives the markers from before a lifetime too. A new or restored space has the setting for this from the start. In a space that exists already, `cotal up` turns it on when it starts the space's broker, except where it resumes a preserved stop such as `cotal down --preserve-state` makes, and on a running mesh that no service stack manages. Until then a space works as before and its markers stay. A bucket scan also no longer waits for good when the last entry it was to read expires first.
+- 1c72562: If a space's address can't be looked up but the internet works, Cotal says it can't reach the space instead of saying the whole computer is offline.
+- 4d20356: `cotal daemon status`, `cotal update --auto` and the update notice now say that Cotal Desktop updates its own copy on macOS and Windows. They used to say that automatic updates were off or had no effect there.
+- ff3db35: A space with a very long agent list no longer hides the agents of your other spaces, and a space that couldn't start is no longer reported as unreadable agents.
+- 38a1f89: Opening a space link while signed in shows the space in the Add picker or explains why it can't be added.
+- 38a1f89: When a sign-in service refuses a request, the desktop app explains it without showing terminal flags.
+- c1606d0: Removing a space now names the agents it will stop. If the list has changed when Cotal checks it again, nothing is stopped and Cotal asks again.
+- 38a1f89: A Windows app update finishes without showing a service restart when no background service was set up.
+- Updated dependencies [ccfecbc]
+- Updated dependencies [4d20356]
+  - @cotal-ai/cli@0.224.7
+  - @cotal-ai/core@0.224.7
+  - @cotal-ai/delivery@0.224.7
+  - @cotal-ai/connector-core@0.224.7
+  - @cotal-ai/auth@0.224.7
+  - @cotal-ai/manager@0.224.7
+  - @cotal-ai/registry@0.224.7
+  - @cotal-ai/runtime@0.224.7
+  - @cotal-ai/owner-session@0.224.7
+  - @cotal-ai/workspace@0.224.7
+  - @cotal-ai/seat@0.224.7
+
+## 0.224.6
+
+### Patch Changes
+
+- 8155b0d: When a space's optional approval has expired or was declined, its row now says that the space is still connected. The app also no longer promises to start a space by itself once the space owner allows it; choose Check again.
+- 0c2f7e5: `cotal daemon setup --no-input` and `cotal daemon login --no-input` refuse when a person must approve the sign-in, instead of waiting for the approval. When the service is signed out, `cotal daemon setup` names `--cloud` as well as `--idp <url>`.
+- 22f083d: When a desktop update fails, Cotal Settings now says in plain words what went wrong and that nothing was installed, instead of showing an internal error.
+- 3e2e6bb: A space stays connected more reliably over a slow network. Renewing its credentials now has 30 seconds instead of 10.
+- 6d074e1: The list of who started an agent, which is stored on the agent's row, is now checked by one shared rule instead of two copies. For these stored rows, what is accepted and what is refused stays the same. `parseAgentStartChain` in `@cotal-ai/core` now also takes `undefined` as the agent ID, for a row that records none.
+- dded2ab: Repair now waits for another change to the background service instead of telling you to reinstall Cotal, and Settings no longer calls a running service stopped.
+- ee56490: A space connects sooner over a poor network. When the connection a start uses goes silent or becomes very slow, the start now moves to a new one instead of waiting on the old one.
+- Updated dependencies [3e2e6bb]
+- Updated dependencies [6d074e1]
+- Updated dependencies [ee56490]
+  - @cotal-ai/manager@0.224.6
+  - @cotal-ai/auth@0.224.6
+  - @cotal-ai/core@0.224.6
+  - @cotal-ai/connector-core@0.224.6
+  - @cotal-ai/cli@0.224.6
+  - @cotal-ai/delivery@0.224.6
+  - @cotal-ai/registry@0.224.6
+  - @cotal-ai/runtime@0.224.6
+  - @cotal-ai/owner-session@0.224.6
+  - @cotal-ai/workspace@0.224.6
+  - @cotal-ai/seat@0.224.6
+
+## 0.224.5
+
+### Patch Changes
+
+- a071967: On Linux, Cotal no longer trusts an update record that says a check for updates reached the install step. A check never gets that far, so the record is damaged, and Cotal says it couldn’t check.
+- 98ec88b: The background service can help you sign in to Codex with a browser on another device. This requires Codex 0.118.0 or later and device sign-in enabled in your ChatGPT security settings.
+- e44289b: A credential's recorded source is accepted only in the three forms the protocol allows: the root on its own, a chain of handles with none twice, or one session. A mixed or repeated chain, such as the root together with a session, is now refused when the credential is recorded and when the record is read. No released version writes such a chain.
+- 4206024: The desktop app on Linux now tells a screen reader what changes, such as an install that starts or fails. The web view it uses on Linux sends a screen reader nothing for these messages, so they were silent. The window now sends them itself. This was heard with Orca 50 on Ubuntu 26.04. Orca 46, which Ubuntu 24.04 has, receives them but does not speak them.
+- 6a7e96e: On Linux app packages, Settings now says what the updater is missing on your computer and what you can do about it. It also says that updates are paused when automatic updates are off.
+- deebdb6: On Linux app packages, `cotal update --check` and `cotal update --self` now say when installs are paused and name the command an administrator runs to resume them. With `--json`, the result has it as `installs`.
+- 74d35e0: `cotal stop`, `cotal input` and `cotal attach` answer correctly in three cases they got wrong. When the manager's answer to the name lookup is lost, the command now says the request was not sent and exits 2; `stop` and `input` exited 3, as if something might have happened. An agent that was renamed is found by the name the roster shows. With `--on <instance>`, the command takes the agent that manager runs, even when an agent elsewhere shows the same name.
+- 396c91c: Running agents remain manageable after a hosted Manager update when their original launch used imperative connector options.
+  
+  Released-seat adoption keeps authority, identity, privacy, integrity and ACL checks, but defers launch-option completeness until a process relaunch is requested. The machine daemon names any seat that is still awaiting adoption in its local warning.
+- 3228023: Sign out in the desktop app shows a spinner while it checks which agents are running.
+- Updated dependencies [a071967]
+- Updated dependencies [98ec88b]
+- Updated dependencies [e44289b]
+- Updated dependencies [deebdb6]
+- Updated dependencies [74d35e0]
+- Updated dependencies [396c91c]
+  - @cotal-ai/cli@0.224.5
+  - @cotal-ai/core@0.224.5
+  - @cotal-ai/workspace@0.224.5
+  - @cotal-ai/auth@0.224.5
+  - @cotal-ai/manager@0.224.5
+  - @cotal-ai/connector-core@0.224.5
+  - @cotal-ai/delivery@0.224.5
+  - @cotal-ai/registry@0.224.5
+  - @cotal-ai/runtime@0.224.5
+  - @cotal-ai/owner-session@0.224.5
+  - @cotal-ai/seat@0.224.5
+
+## 0.224.4
+
+### Patch Changes
+
+- e97c8aa: While an agent app waits for you to sign in, Cotal Desktop no longer shows the long sign-in link. It tells you to choose Open sign-in page if the page didn’t open. Pressing Agent apps in the sidebar now takes you from an app’s own page back to the list.
+- 119027d: The desktop app shows **Open sign-in page** for Claude Code again while its sign-in waits. If nobody finishes an agent app's sign-in within 10 minutes, the app says so.
+- b9b62cc: On Linux app packages, Settings now says why an update was refused: the computer’s package settings blocked that version, automatic updates were off, or Cotal couldn’t confirm the result of an earlier update. It used to say only that the update didn’t start.
+- 5ab7bea: In the desktop app, screen readers hear a message again when you repeat the action that caused it, such as copying the approval code twice.
+  
+  The **Copy** button beside the sign-in code has its icon again after it said "Copied".
+- e7f23dc: When Cotal can't open some of its own files, the desktop app now shows which ones and asks before it restores access. Your agents, spaces and sign-in stay as they are.
+- 8a068bd: In the desktop app, keyboard focus stays in the Background service settings when Restart or Remove disappears after a service check.
+- 7b710b4: Cotal Desktop and `cotal daemon status` now show when agents are still running without a Manager on Linux.
+- 77a7125: On Linux, Cotal Desktop also finds programs on the PATH that Bash adds for a terminal. If a login startup file hands over to another program before Cotal can read PATH, the app explains how to adjust that startup file.
+- Updated dependencies [c7deb32]
+  - @cotal-ai/runtime@0.224.4
+  - @cotal-ai/manager@0.224.4
+  - @cotal-ai/connector-core@0.224.4
+  - @cotal-ai/auth@0.224.4
+  - @cotal-ai/cli@0.224.4
+  - @cotal-ai/delivery@0.224.4
+  - @cotal-ai/registry@0.224.4
+  - @cotal-ai/core@0.224.4
+  - @cotal-ai/owner-session@0.224.4
+  - @cotal-ai/seat@0.224.4
+  - @cotal-ai/workspace@0.224.4
+
+## 0.224.3
+
+### Patch Changes
+
+- d1556c8: A space comes online on a connection where the sign-in service answers slowly. A Manager's start gave up when its sign-in proof took longer than 30 seconds, and the next start began again from nothing. It now waits up to 50 seconds. Any other request that asks for a proof still starts with the default of 30 seconds, and `COTAL_IDP_TIMEOUT_MS` still sets both.
+- 8dacbe6: Before you sign out, Cotal shows which running agents will stop, in the desktop app and with `cotal logout`, and names any space it couldn’t check. If your account or the running agents change after that, nothing is stopped or signed out, and Cotal asks you to review the list again. If the desktop app can’t read the files it needs for sign-out, it offers to sign out on this computer only, with its own review.
+- Updated dependencies [464d1f0]
+- Updated dependencies [d1556c8]
+- Updated dependencies [8dacbe6]
+  - @cotal-ai/core@0.224.3
+  - @cotal-ai/auth@0.224.3
+  - @cotal-ai/manager@0.224.3
+  - @cotal-ai/connector-core@0.224.3
+  - @cotal-ai/cli@0.224.3
+  - @cotal-ai/delivery@0.224.3
+  - @cotal-ai/registry@0.224.3
+  - @cotal-ai/runtime@0.224.3
+  - @cotal-ai/owner-session@0.224.3
+  - @cotal-ai/workspace@0.224.3
+  - @cotal-ai/seat@0.224.3
+
+## 0.224.2
+
+### Patch Changes
+
+- 72700c6: A space's start no longer ends because one display text was slow to save. The Manager now puts that text in its first roster record instead of writing it separately.
+- Updated dependencies [72700c6]
+  - @cotal-ai/manager@0.224.2
+  - @cotal-ai/connector-core@0.224.2
+  - @cotal-ai/auth@0.224.2
+  - @cotal-ai/cli@0.224.2
+  - @cotal-ai/delivery@0.224.2
+  - @cotal-ai/registry@0.224.2
+  - @cotal-ai/runtime@0.224.2
+  - @cotal-ai/core@0.224.2
+  - @cotal-ai/owner-session@0.224.2
+  - @cotal-ai/seat@0.224.2
+  - @cotal-ai/workspace@0.224.2
+
+## 0.224.1
+
+### Patch Changes
+
+- 5717720: A computer on a connection that stalls now and then connects to its spaces sooner. At each start the Manager reads its contracts from the space, and one read that got no answer in time ended the whole start, so the next one began again. It now asks again, and starts no further attempt after a minute. A read that fails for another reason is not asked again.
+- 9560344: A computer on a slow connection no longer drops out of its spaces because its Manager is restarted over and over. The background service stops a start that shows no progress for 90 seconds, but it did not recognise the Manager's progress lines, because each one starts with the time. So it stopped every start after 90 seconds, however far it had come, and the next one began again. It now counts those lines, and a start that keeps making progress is left to finish. A start that shows nothing new for 90 seconds is still stopped.
+- Updated dependencies [5717720]
+- Updated dependencies [9560344]
+  - @cotal-ai/core@0.224.1
+  - @cotal-ai/manager@0.224.1
+  - @cotal-ai/connector-core@0.224.1
+  - @cotal-ai/auth@0.224.1
+  - @cotal-ai/cli@0.224.1
+  - @cotal-ai/delivery@0.224.1
+  - @cotal-ai/registry@0.224.1
+  - @cotal-ai/runtime@0.224.1
+  - @cotal-ai/owner-session@0.224.1
+  - @cotal-ai/workspace@0.224.1
+  - @cotal-ai/seat@0.224.1
+
+## 0.224.0
+
+### Minor Changes
+
+- 7e0bb8b: The `artifacts` endpoint runs a command only for the member that published it, as the broker states it. Each space that serves files gets a second NATS account for the requests. Agents and their credentials do not change. A space that already serves files on a broker started by `cotal up` needs `cotal down`, then `cotal up --serve artifacts`, once after the update: until then files are not served, and everything else is. A standalone broker on the full account resolver takes the account while it runs. **A root that holds no system signing seed, as one created before 0.97 may, stops serving files: registering ends the credentials issued before, which it cannot do.** On a broker with one space, `cotal down`, then `cotal up --rotate-sys --serve artifacts` gives it one. Earlier full backups cannot be restored after that rotation, so take a new `cotal backup`. The broker has to be nats-server 2.12.6 or later. A host that writes the broker's configuration itself calls `requestAccountFor` and preloads the account it returns, and gives `bootstrapDaemonEndpoint` the system signing seed. An earlier release still serves the space, without this check.
+
+### Patch Changes
+
+- Updated dependencies [7e0bb8b]
+  - @cotal-ai/core@0.224.0
+  - @cotal-ai/workspace@0.224.0
+  - @cotal-ai/delivery@0.224.0
+  - @cotal-ai/manager@0.224.0
+  - @cotal-ai/cli@0.224.0
+  - @cotal-ai/connector-core@0.224.0
+  - @cotal-ai/auth@0.224.0
+  - @cotal-ai/registry@0.224.0
+  - @cotal-ai/runtime@0.224.0
+  - @cotal-ai/owner-session@0.224.0
+  - @cotal-ai/seat@0.224.0
+
+## 0.223.1
+
+### Patch Changes
+
+- Updated dependencies [b4603d0]
+  - @cotal-ai/manager@0.223.1
+  - @cotal-ai/connector-core@0.223.1
+  - @cotal-ai/auth@0.223.1
+  - @cotal-ai/cli@0.223.1
+  - @cotal-ai/delivery@0.223.1
+  - @cotal-ai/registry@0.223.1
+  - @cotal-ai/runtime@0.223.1
+  - @cotal-ai/core@0.223.1
+  - @cotal-ai/owner-session@0.223.1
+  - @cotal-ai/seat@0.223.1
+  - @cotal-ai/workspace@0.223.1
+
+## 0.223.0
+
+### Patch Changes
+
+- 954a856: On Linux, `cotal daemon uninstall` now says what to do when the daemon folder is still there but empty: run `cotal daemon install`, then uninstall again.
+- 5d7782c: After `cotal space delete`, `cotal history`, `cotal who` and `cotal channel members` say that the space's streams are gone and that `cotal up` creates them again, with the code `TARGET_UNAVAILABLE` and exit 2, as `cotal send` does. They used to answer `stream not found`, and on an open space `cotal who` showed an empty roster.
+- a52d68e: When Cotal starts again on a computer that joined a space by signing in, it now resumes that computer's own interrupted workflows, also while another computer has a workflow running in the same space. Before, the other computer's workflow made the whole check fail, and nothing was resumed.
+- 5875ecb: A computer on a slow connection reconnects to its space sooner, for example just after it wakes from sleep. At each start the Manager reads every credential row it has kept, and it said nothing while it read. The background service took a slow read for a hung start and stopped it after 90 seconds, so the next start began the read again. The Manager now reports how many rows it has read, and the background service lets a read that keeps moving finish. A read that receives nothing for 90 seconds is still stopped.
+- 87fef98: An agent's session uses less memory for the messages it remembers to match replies. It keeps a short excerpt of up to 1,024 messages waiting for an answer and of up to 1,024 it sent. Each excerpt used to hold the whole received message, or many small pieces of the sent one. With 8 KiB messages, a full session now keeps about 0.7 MB for both instead of about 12 MB. The excerpts read the same.
+- Updated dependencies [ce8cd2e]
+- Updated dependencies [5d7782c]
+- Updated dependencies [1e6ed18]
+- Updated dependencies [81f374e]
+- Updated dependencies [5875ecb]
+- Updated dependencies [87fef98]
+- Updated dependencies [050b614]
+  - @cotal-ai/core@0.223.0
+  - @cotal-ai/delivery@0.223.0
+  - @cotal-ai/connector-core@0.223.0
+  - @cotal-ai/cli@0.223.0
+  - @cotal-ai/workspace@0.223.0
+  - @cotal-ai/auth@0.223.0
+  - @cotal-ai/manager@0.223.0
+  - @cotal-ai/registry@0.223.0
+  - @cotal-ai/runtime@0.223.0
+  - @cotal-ai/owner-session@0.223.0
+  - @cotal-ai/seat@0.223.0
+
+## 0.222.0
+
+### Patch Changes
+
+- 2156ac9: `cotal service stop <name> --instance <id> --abandon-stop <request-id> --yes` gives up a stop that a manager started on its own never confirmed, for example because it was killed while stopping. Before, `start`, `stop`, `restart` and `remove` all refused that manager with no command to recover it. Each refusal now names the request ID and this command. It refuses while the manager or the command that sent the stop still runs, and warns that the stop's outcome is not confirmed.
+- e696ffc: If an agent app's installer, sign-in or status command cannot start, Cotal reports the failure and keeps the background service running. An installer download that cannot start is reported right away.
+- be40e0a: Two messages now show the command to run in backticks, like every other message: the one for a saved MCP server that this computer does not allow, and the one for a restore whose preserved store has plugin channels switched on.
+- 24256a2: On Linux, uninstall can remove a verified background service after its daemon folder has been deleted, as the dry run already indicated.
+- 231adf2: When an agent's name is still reserved after its despawn, a refused spawn now quotes the latest attempt to free it, and the manager logs why that attempt failed. Before, an attempt that failed before it reached the sign-in service left no trace, and the refusal kept quoting the first attempt's error.
+- 43b2afc: The sign-in service's one-minute cleanup no longer schedules another read of every unexpired sign-in record. It schedules one more read of a record it has checked, after that record has expired. Before, each unexpired record cost one broker read a minute.
+- 8c56440: On Linux app packages, `cotal update --check` again says the update may have changed Cotal when the run it followed was recorded as an install. In 0.221.0 it only said it couldn’t check for updates.
+- e24d4d5: On RPM systems with DNF4, Cotal Settings now explains that automatic updates aren’t available instead of offering an update that cannot start.
+- abbf8d2: When a space refuses this computer's Manager, the next step now fits the refusal. Before, every HTTP 403 told you to ask the space owner for the `supervise` scope, also when you already had it. A Manager registered to another member of the space now tells you to sign in with the account that registered it. Any other refusal tells you to ask the space owner for help with it. When a Manager starts, the manager authority names a missing scope or another member's instance in a typed `refusal` field, so the advice never depends on the wording. The field is optional. A refusal without it, such as one from a space that has not been updated yet, gets the general advice.
+- dc7e582: On Linux, `cotal daemon` commands and the desktop app refuse to use a default daemon folder that is a symbolic link. A broken link there does not count as a missing folder.
+- 0695e12: A manager on a slow link now switches its busy connections to a renewed credential. Before, a connection that always had a request in flight never took the new credential, logged a line about it every 6 seconds, and was closed by the broker when the old one expired. The manager now holds new requests briefly after a busy try, lets those in flight finish, and then reconnects. A held request keeps its own timeout, and fails unsent if that runs out first. Tries that fail in a row for the same reason log it once, with the connection's duty and, when it is busy, how many requests were in flight. The sweep of elapsed turns also runs one pass at a time, so passes no longer pile up on a slow link.
+- ebaec0a: A host's first start after an update revokes its superseded credential rows with one request for each row. Before, it read every row a second time, although it had just read the whole set, so a host with thousands of old rows took about twice as many requests on a slow link. A row that changes in between is still read again before it is revoked.
+- 9867c27: A manager started on its own no longer stays stuck in `stopping` when the terminal or service that ran it, such as launchd, is killed after the manager confirmed its stop. `cotal manager start`, `cotal manager stop` and `cotal service remove` now read the manager's own stop receipt, record the stop and continue, including for a manager an earlier release left stuck. A stop the manager never confirmed is still refused.
+- 890024b: A workflow turn whose answer was never saved now ends. When an agent answered in time but the manager restarted, or its save was refused, before the answer was recorded, the turn stayed pending for good: the manager read it again every 5 seconds, and every later manager with the same ID picked it up. The agent can still retry for five minutes past the deadline. After that the manager records the turn as `uncertain`, with the reason, and stops reading it. A run sees the catchable `L4003`.
+- 4dc7753: `watch --json`, `history --follow --json` and `channel members --follow --json` now end their stream when they are refused before they start, for example while another command holds the space catalog. They write an `error` record and then an `end` record with reason `setup-failed`, as documented. Before, they wrote one JSON object that belongs to commands without a stream, so a program that reads the records never saw the end. The exit code stays the same.
+- Updated dependencies [2156ac9]
+- Updated dependencies [2250445]
+- Updated dependencies [07c140d]
+- Updated dependencies [bd6e946]
+- Updated dependencies [be40e0a]
+- Updated dependencies [77493eb]
+- Updated dependencies [231adf2]
+- Updated dependencies [43b2afc]
+- Updated dependencies [8c56440]
+- Updated dependencies [abbf8d2]
+- Updated dependencies [fea3f61]
+- Updated dependencies [34a1a54]
+- Updated dependencies [0695e12]
+- Updated dependencies [f4f48df]
+- Updated dependencies [2403f74]
+- Updated dependencies [ebaec0a]
+- Updated dependencies [9867c27]
+- Updated dependencies [890024b]
+- Updated dependencies [4dc7753]
+- Updated dependencies [64524c3]
+  - @cotal-ai/cli@0.222.0
+  - @cotal-ai/manager@0.222.0
+  - @cotal-ai/delivery@0.222.0
+  - @cotal-ai/workspace@0.222.0
+  - @cotal-ai/core@0.222.0
+  - @cotal-ai/auth@0.222.0
+  - @cotal-ai/seat@0.222.0
+  - @cotal-ai/runtime@0.222.0
+  - @cotal-ai/connector-core@0.222.0
+  - @cotal-ai/registry@0.222.0
+  - @cotal-ai/owner-session@0.222.0
+
+## 0.221.0
+
+### Patch Changes
+
+- 927dcc8: On Linux and macOS, a stalled agent app installer download no longer keeps Cotal waiting after the installer stops: Cotal gives the download one more second, then stops it. If the installer timed out, was stopped because the app that asked for it closed, or finished before the download did, Cotal reports the installer's own result instead of a failed download.
+- 1f105c0: On Linux app packages, Cotal now says when it can confirm an interrupted update stopped before installing. If it can’t rule out changes to your installation, the result stays unconfirmed.
+- Updated dependencies [d9fa219]
+- Updated dependencies [a2182a8]
+  - @cotal-ai/connector-core@0.221.0
+  - @cotal-ai/auth@0.221.0
+  - @cotal-ai/manager@0.221.0
+  - @cotal-ai/cli@0.221.0
+  - @cotal-ai/delivery@0.221.0
+  - @cotal-ai/registry@0.221.0
+  - @cotal-ai/runtime@0.221.0
+  - @cotal-ai/core@0.221.0
+  - @cotal-ai/owner-session@0.221.0
+  - @cotal-ai/seat@0.221.0
+  - @cotal-ai/workspace@0.221.0
+
+## 0.220.0
+
+### Patch Changes
+
+- 13b985c: When an agent app's installer, update, removal, sign-in or version read is stopped by its time limit or a cancel, Cotal no longer waits without limit for that command's output to close: once the command has exited, it waits at most one more second for the output to close, then goes on with the output it has read. If Cotal had already seen the command exit when the limit or cancel came, nothing is stopped, Cotal reports the command's own exit, and a process it started keeps running, even if it keeps writing output; the version read Cotal makes for an app's row, for example, ends one second after its limit and still shows the version the command printed. A command whose exit Cotal has not seen yet when its time limit or a cancel comes, for example while the background service is busy, is still stopped, even if it had already exited. Cotal then reports a time limit as one, and a cancelled sign-in as cancelled unless its login exited with code 0. Sign-in checks and the Manager's app version list also stop waiting for output within one second once the time limit has passed and the command has exited. If Cotal had already seen the command exit when the time limit arrived, it uses that answer. Otherwise, Cotal shows sign-in as unknown or leaves the version unreported. On Windows, the installer that replaces an older standalone Codex runs its own way and is unchanged. On Linux and macOS, Cotal still waits for an installer's download to end before it reports how the installer went.
+- cb77252: On Linux, `cotal daemon install` can restore the background service's record after its daemon folder was deleted or emptied while the service kept running, and `cotal daemon install --dry-run` reports that it would. An emptied folder used to be refused. A daemon folder counts as lost when it is absent or empty, or holds only an entry at its repair lock's path that the lock would take over; anything else is refused, by both. The real install used to set a daemon folder this account can't list to 0700 and go on, except at mode 000 or with an unfinished service change, where the two commands refused it with different errors. Now both refuse it with the same error, leave it as it is, and give the command to fix it. A daemon folder owned by another account is refused by both, too. The dry run reads the daemon folder once, and the real install reads it once to refuse early and once to decide, and checks it again under its lock, each time through a handle that doesn't follow a link, so every decision comes from one read. The real install sets the folder to 0700 only once it has decided to go ahead or to wait for the lock, and if that changed the mode, a refusal after that says so. This doesn't stop another process from changing the folder during an install: the install refuses a change it sees, by the folder's identity and the names in it, and doesn't see one made after its last read.
+- 77d9aaa: Cotal can now say that it couldn't confirm this computer's access to a space, and that it is trying again, while the agent host there keeps running. Stop and Open in Terminal then explain why they cannot reach the running agent.
+- 511f51f: On Linux app packages, `cotal update --check` now says it couldn’t check for updates when the check result is unknown. The exit code stays 3.
+- 6d1a9a0: The Linux install docs now say what to do when a deb or rpm from before the system updater can't update itself: install the newest package once by hand. If that package has the updater, later updates install automatically by default. The docs also say how to turn automatic installs off, and that RPM systems need DNF5.
+- 2fe3196: On Linux, `cotal daemon install --dry-run` now accounts for the permissions that a real install would set on the default daemon folder when the background service is already installed. The preview leaves the folder's permissions unchanged.
+- Updated dependencies [511f51f]
+- Updated dependencies [1f37847]
+- Updated dependencies [49f2d19]
+- Updated dependencies [57572ef]
+- Updated dependencies [52c5bf2]
+- Updated dependencies [4fd3bac]
+  - @cotal-ai/cli@0.220.0
+  - @cotal-ai/workspace@0.220.0
+  - @cotal-ai/manager@0.220.0
+  - @cotal-ai/auth@0.220.0
+  - @cotal-ai/core@0.220.0
+  - @cotal-ai/delivery@0.220.0
+  - @cotal-ai/runtime@0.220.0
+  - @cotal-ai/connector-core@0.220.0
+  - @cotal-ai/registry@0.220.0
+  - @cotal-ai/owner-session@0.220.0
+  - @cotal-ai/seat@0.220.0
+
+## 0.219.1
+
+### Patch Changes
+
+- 8b61765: In the desktop app's Agent apps, a sign-in that the background service runs and names now shows a Cancel button on the app's row and on its own page while it waits for the browser. A sign-in the app runs itself shows no Cancel. When the background service can't cancel it, the app says "This background service can't cancel a sign-in. The sign-in ends when you finish it in your browser, or when it times out."
+- d794ac6: Make full backups work while plugin channels are switched on. They include the plugin history and its delivery checkpoint. Registry-only backups are refused unless both switch records read as off, and restoring plugin history remains unsupported.
+- d794ac6: Let `history clear` and `clean history` run while plugin channels are switched on. They purge ordinary chat and keep plugin channel history.
+- d794ac6: Let `history limit` change limits while plugin channels are switched on. The limits of plugin channel posts stay as they are, and reading limits in that state is refused by name.
+- 3d15cb1: On Linux, an update that stops before it installs anything now says so instead of saying it may have changed the installed version. The system updater records its own end when its wait for the updater's lock runs out, when it is stopped, or when a step fails before the install stage, and the app and `cotal update` report "The update didn't start: the updater's lock stayed held." or "The update stopped before installing. It didn't change the installed Cotal." (exit 5), or for a check "Cotal couldn't check for updates.". A run that never recorded its end is still reported as unconfirmed.
+- d794ac6: Say why a restore is refused over plugin channels. This covers a backup carrying plugin history, on a space with authentication a preserved store with plugin channels switched on, and a restored store whose server record is on or whose client record is not absent or off. All answer `UNSUPPORTED`. This includes a full restore that was accepted before: one whose restored server record is not on while its client record is on, malformed or deleted is now refused, with reason `plugin-channels-restore-artifact`. `@cotal-ai/core` now exports `readPluginChannelRouteProjection`.
+- d794ac6: Let `space delete` remove a space while plugin channels are switched on. It deletes the plugin channel history with the other streams, and in static mode an unreadable plugin channel record now refuses with its cause.
+- Updated dependencies [d794ac6]
+- Updated dependencies [c2fdbad]
+- Updated dependencies [d794ac6]
+- Updated dependencies [d794ac6]
+- Updated dependencies [9daecd7]
+- Updated dependencies [d794ac6]
+- Updated dependencies [d794ac6]
+  - @cotal-ai/core@0.219.1
+  - @cotal-ai/cli@0.219.1
+  - @cotal-ai/connector-core@0.219.1
+  - @cotal-ai/auth@0.219.1
+  - @cotal-ai/delivery@0.219.1
+  - @cotal-ai/manager@0.219.1
+  - @cotal-ai/registry@0.219.1
+  - @cotal-ai/runtime@0.219.1
+  - @cotal-ai/owner-session@0.219.1
+  - @cotal-ai/workspace@0.219.1
+  - @cotal-ai/seat@0.219.1
+
+## 0.219.0
+
+### Patch Changes
+
+- 28bca63: The background service can now cancel an agent app's sign-in that is waiting for the browser. It names each sign-in when it starts, and a cancel naming that sign-in stops the app's own login and answers whether it was cancelled or had already finished, or that it doesn't know that sign-in, because it never started it or no longer remembers it. A cancel for another sign-in stops nothing.
+  
+  An agent app's installer, its Codex replacement, its update or removal, its sign-in or its version read that exits by itself, while a process it started still holds its output, now reports how it exited once that output closes. Until now, if that process held the output past the time limit, the run was reported as timed out, and a version read showed no version. A process in another session that never closes the output still keeps the run waiting, as before.
+- 1e6a93f: The coding skills now separate a refused step, a step with an unknown outcome and a real hold, and say what to do in each case.
+  
+  This note names what changed. The skills hold the full rules.
+  
+  - **Confirmed refusal** (Unblock Work): fix the missing prerequisite, or authorize a reroute of work that has not started, within its existing scope. A reroute adds no access and does not get around a denied permission.
+  - **Unknown outcome** (Unblock Work): the retry rule is unchanged. Retry only on definitive nonexecution or documented server-side idempotent replay of the same key and payload; otherwise hold and record the outcome as unknown, and fence a second writer.
+  - **Actual hold** (Unblock Work): read its current source and scope. It stops the action it covers and whatever depends on it, no longer the whole lane. Production gates are holds.
+  - **Pickup** (Orchestrate Coding): count a lane as picked up only on evidence from the intended worker: its receipt, or its first expected step in the run. A sent assignment or accepted turn is not pickup. If pickup is not proven before the dispatch turn ends, it becomes the first checkpoint and the wake checks it.
+  - **Closing** (Orchestrate Coding): close a lane only with a terminal workflow outcome and the exact artifact or verdict, including the revision it covers.
+  - **Next wake** (Orchestrate Coding and Unblock Work): in any harness, read the wake back. It must be active and next fire in time for the checkpoint; an expired or disabled wake covers nothing. If coverage cannot be confirmed, record the gap and hand it to a named owner who can cover it.
+  - **Cleanup** (all 17 skills): the reminder is one paragraph with the same duties. Cleaning up anything else no longer needed now applies after finished work too, not only after a failure or cancellation.
+- f0b985b: On Linux, when the desktop app reads the background service's status and no service is running, the reply now says no service is set up, but only when there is no service record, no service unit file and no unit by that name known to the user's service manager, and no service change holds its lock or has left an unfinished record. It takes no lock. It asks the service manager and then checks the service's locks and files, twice, so a service that Cotal sets up, or is setting up, before the last of those checks is not reported missing. A unit that only the service manager knows, added outside Cotal after the last question to it, is not seen.
+- f0b985b: On Linux, after an update on a computer where no background service is set up, the desktop app shows the update as installed instead of waiting for the background service to restart. A service that is set up but not running still shows the restart wait.
+- Updated dependencies [9756b6a]
+- Updated dependencies [2a3eb42]
+- Updated dependencies [695599c]
+- Updated dependencies [36573cf]
+- Updated dependencies [8a68caf]
+- Updated dependencies [1f58e59]
+- Updated dependencies [1e6a93f]
+- Updated dependencies [075b33c]
+  - @cotal-ai/auth@0.219.0
+  - @cotal-ai/connector-core@0.219.0
+  - @cotal-ai/core@0.219.0
+  - @cotal-ai/workspace@0.219.0
+  - @cotal-ai/cli@0.219.0
+  - @cotal-ai/manager@0.219.0
+  - @cotal-ai/delivery@0.219.0
+  - @cotal-ai/registry@0.219.0
+  - @cotal-ai/runtime@0.219.0
+  - @cotal-ai/owner-session@0.219.0
+  - @cotal-ai/seat@0.219.0
+
+## 0.218.0
+
+### Patch Changes
+
+- 9b38286: In the desktop app's Agent apps, while another app installs, updates, signs in or sets up chats, each other app's action now says on its row what it is waiting for. That action can still be pressed: a click, Enter or Space says why it waits and starts nothing.
+- 2ec602e: Builds the desktop app again. The Windows desktop build of 0.217.0 stopped at a check of the bundled skill files.
+- 5eab8a7: On Linux, only root can open the app's system updater install lock now, so other users on the computer can no longer hold it to stall updates. An existing lock file, whoever owned it, is made root's and narrowed the next time the updater runs, and so is one that an updater from before this change creates while the new one starts. Someone who opened it before the updater narrowed it, even while that run was starting, can keep holding it until they close it or the computer restarts. After that, no other user can open it. This holds while the updater's folder is root's and closed to other users, as the app creates it. If something other than a regular file is at the lock's path, or the lock can't be made root's own, the updater stops there: no update starts and no setting changes.
+- 4c258b9: On Linux with the `.deb` package, an update now waits up to five minutes when another software update is running. If that update is still running, this update stops without installing, says so, and doesn't pause later updates.
+- 8097574: Cotal can update and remove declared agent apps through the enrolled account's background service.
+  
+  Updates and removals use only maker procedures cached with the connector. Cotal records its own verified installs before allowing removal and checks the resulting state and version after every change.
+- Updated dependencies [66c2638]
+- Updated dependencies [d71a2aa]
+- Updated dependencies [8097574]
+- Updated dependencies [290141e]
+  - @cotal-ai/auth@0.218.0
+  - @cotal-ai/connector-core@0.218.0
+  - @cotal-ai/core@0.218.0
+  - @cotal-ai/workspace@0.218.0
+  - @cotal-ai/cli@0.218.0
+  - @cotal-ai/manager@0.218.0
+  - @cotal-ai/delivery@0.218.0
+  - @cotal-ai/registry@0.218.0
+  - @cotal-ai/runtime@0.218.0
+  - @cotal-ai/owner-session@0.218.0
+  - @cotal-ai/seat@0.218.0
+
+## 0.217.0
+
+### Patch Changes
+
+- 5e9f997: On Linux, the update summary in Settings now changes as soon as you turn Install updates automatically on or off, instead of keeping the old sentence until the next check. A check that was already running when you turned it on or off no longer puts the old setting back, and an answer from the updater that doesn't match what you chose shows that the change couldn't be confirmed instead of saying it was saved.
+- 45fd344: On Linux, `cotal update` can now report that an update didn't run because another software update was running. It reads the system updater's new run result, busy, as a failure that changed nothing and says "Another software update was running, so Cotal didn’t update.". The updater does not write it yet; a later change makes it wait for the package lock and write it when the lock stays held.
+- 45fd344: On Linux, the app can now show that an update didn't run because another software update was running. It reads a new run result, busy, and says "Another software update was running, so Cotal didn’t update.", with no administrator install offered. The updater does not write it yet; a later change makes it wait for the package lock and write it when the lock stays held.
+- Updated dependencies [22d0396]
+- Updated dependencies [23c821e]
+- Updated dependencies [45fd344]
+- Updated dependencies [6ff131c]
+- Updated dependencies [4bc06aa]
+  - @cotal-ai/core@0.217.0
+  - @cotal-ai/connector-core@0.217.0
+  - @cotal-ai/workspace@0.217.0
+  - @cotal-ai/manager@0.217.0
+  - @cotal-ai/cli@0.217.0
+  - @cotal-ai/auth@0.217.0
+  - @cotal-ai/delivery@0.217.0
+  - @cotal-ai/registry@0.217.0
+  - @cotal-ai/runtime@0.217.0
+  - @cotal-ai/owner-session@0.217.0
+  - @cotal-ai/seat@0.217.0
+
+## 0.216.0
+
+### Patch Changes
+
+- 0814377: On a Linux app package, `cotal update` now reads the updater's run files whole, so a run file the system hands over in parts reads as the whole file. Each run file and the last-installed record go through one read bounded at 4096 bytes. The command says installs are paused only when the reported run was refused for that reason or the last-installed record is damaged.
+- Updated dependencies [0814377]
+- Updated dependencies [e870dff]
+  - @cotal-ai/cli@0.216.0
+  - @cotal-ai/auth@0.216.0
+  - @cotal-ai/connector-core@0.216.0
+  - @cotal-ai/manager@0.216.0
+  - @cotal-ai/delivery@0.216.0
+  - @cotal-ai/registry@0.216.0
+  - @cotal-ai/runtime@0.216.0
+  - @cotal-ai/core@0.216.0
+  - @cotal-ai/owner-session@0.216.0
+  - @cotal-ai/seat@0.216.0
+  - @cotal-ai/workspace@0.216.0
+
+## 0.215.0
+
+### Minor Changes
+
+- de45726: On a signed-in space, only you can read and answer the prompts of a chat you connected yourself, on
+  every harness, and a Claude plan reaches Cloud as a card you can approve or send back when Cotal's
+  command mod is connected at the moment Claude asks (Claude Code 2.1.330 or later). A personally
+  connected conversation's agent refuses `prompts`, `prompt` and `prompt-answer` from a grantee with
+  `permission-denied`; an agent Cotal launched still serves a grantee. The rule is chosen by the code
+  path that builds the agent, never by the wire: the new `promptAnswerers` option of
+  `openAgentEndpoint` and `MeshAgent`, which `personalAgentOptions()` sets for the Codex, OpenCode,
+  Hermes and Pi gateway, the Claude Code `cotal_connect` host and the MCP-only host. The transcript of
+  such a chat still follows the space's event grants, and the docs say so. Owner-only holds where the
+  mesh authenticates callers; on an open mesh the authority word is self-asserted.
+  
+  `ExitPlanMode` opens a `plan` prompt with the plan Claude injected: approve allows the call with
+  Claude's own input as `updatedInput`, and keep planning denies it with the required note as Claude's
+  message. The card opens when the command mod is connected at the moment Claude asks; the command
+  feed and the plan card read the mod's reported version with one parser that accepts only an exact
+  release at or above 2.1.330. A card already open stays answerable while Claude's request is waiting,
+  also if the mod disconnects. When no card opens, Cotal makes no decision on the plan and Claude handles
+  it as it would without Cotal. A handoff receipt proves neither that Claude left plan mode nor that the
+  plan ran.
+  
+  A `PostToolBatch` no longer settles any prompt, because a tool name and input cannot tell one
+  request from another, so the `batch` input of the Claude prompt module is removed: an answered prompt
+  settles `unconfirmed` and is never shown as withdrawn.
+  
+  A reader receives:
+  - `promptOutcomeLabel(state)`, whose words say only what each outcome carries (`withdrawn` reads
+    "Closed with no answer from Cotal.");
+  - `SessionState.promptsUnreachable`: the prompts that were open or sent when the session lost the
+    agent's prompts. Every later valid reply from their own runtime updates them. Their `why` is
+    `unreachable` after a presence gap or an `unavailable` answer, and `replaced` once presence shows
+    another runtime ("Cotal's connection to this agent was replaced."). Neither claims a restart or an
+    exit;
+  - `SessionState.promptsClosed`: the prompts whose outcome the session knows, with their outcome words,
+    so a known outcome is never hidden;
+  - an `answer()` receipt whose `current` is filled only while presence still shows the runtime that
+    answered.
+  
+  A linked Keep planning note is counted in code points, as the desk counts it, so a note the desk
+  accepts is no longer cut off by the hook's own length check.
+  
+  Migration for readers of `@cotal-ai/owner-session` built on an earlier snapshot of this change: the
+  exported `PROMPT_STOPPED_LABEL` is removed, and the kept row's `why: "stopped"` is now `"replaced"`.
+  Use `PROMPT_REPLACED_LABEL` for the label, and test `why === "replaced"`. The field is
+  `promptsUnreachable` (not `promptsStopped`), and `stopped()` on `PromptList` is `unreachable()`.
+- 844b05d: The Linux app's system updater no longer installs again while it cannot confirm whether its last install finished: it pauses until an administrator installs the update. The plain install, and the scheduled run while automatic installs are on, refuse `unresolved` and change nothing. A check, and the scheduled run while automatic installs are off, still report what is available: a newer version, or that the installed one is the newest. The administrator install continues only while no earlier run is active and the install lock is free, and a hold or a pin still stops it; its verified install ends the pause. On RPM, when the installed version is already the newest, the administrator install can't reinstall it, so the update stays paused until a newer version is published. A version that changed, or cannot be read, just before the install now ends the run as failed instead of leaving it running. `cotal update` reads an install as proven only through the updater's last-installed record, as the app does, and its unconfirmed sentence says the install may have changed the installed Cotal. The app says the updates are paused and offers Install as administrator, and offers it too when it can't read the updater's record.
+- ef57b3a: On Windows, an update that keeps your running agents going no longer lets a new agent start in their Manager until the update finishes.
+  
+  The background service asks each hosted Manager to hold new seats, all at once, before it stops. A Manager that cannot is named and the update keeps today's refusal. The next service releases the hold when it adopts the Managers. If setup stops partway, a new agent is refused with a sentence that says the update didn't finish and to run the installer again.
+- 1aac9f0: On Windows, setup can now keep your running agents going while it updates Cotal. It does this when none of your agents' programs run from the Cotal installation. Otherwise it still asks you to stop your agents and choose Retry. Claude Code agents still need to be stopped for now, because their Cotal tools run from the installation.
+
+### Patch Changes
+
+- e43f92c: On a Linux app package, `cotal update` now tells a damaged last-installed record apart from one it could not read. When the run it reports ended installed and the record is damaged with automatic installs on, it says the updates are paused, as the app does; otherwise, and when it cannot read the record at all, it still says it couldn't confirm whether the update finished (exit 3). Either way, and when the updater refuses because installs are paused, it names how an administrator installs: `cotal update --self` while automatic installs are off, otherwise `systemctl start cotal-package-update@admin-install.service`.
+- 615c787: On a Linux desktop package with its system updater, `cotal update --self` and `cotal update --check` now run that updater and report its result.
+  
+  The update starts the install unit the machine's automatic-install setting picks, or none when the setting cannot be read, and joins an update already running. The result comes from the worker's run record, and a run that cannot be confirmed exits 3. A Linux app runtime without the system updater still refuses `--self`.
+- b9eeaaf: On Linux, Settings no longer says automatic updates are paused in the moment after an update installs and before the updater finishes recording it. While the updater is still running that install, Settings shows it as installing.
+- 73a9d89: On Linux, Settings now shows the updater's reason when an update fails, such as "Cotal couldn’t verify the update.", instead of "Cotal couldn’t check the updater.".
+- a8b87b0: On RPM systems, the Linux package updater no longer writes to `/var/log/dnf5.log`. Each DNF5 call it makes, the version check included, logs to the run's own temporary folder, which is removed when the run ends.
+- 564c3a2: `cotal update` run right after a package manager installed a newer Cotal now waits for the background
+  service to finish moving itself to that version, instead of stopping on the service's refusal. The
+  running service activates a newly installed version on its own, and while it switches its worker it
+  answers every request that would change something with `the daemon worker is changing or unavailable;
+  the request was not started`. One shared wait now covers every update-path request to the service: it
+  prints `machine daemon: waiting for the background service to finish switching versions` once, repeats
+  the request, which the refusal says was never started, and after 120 seconds reports that the service
+  is still switching, with what its status says about the pending generation and `cotal daemon status`
+  as the next step. The rollback fence keeps its own thirty-second deadline. Every other refusal,
+  including a held seat and an activation already in progress, behaves as before.
+- Updated dependencies [d751603]
+- Updated dependencies [9c0b435]
+- Updated dependencies [5b65223]
+- Updated dependencies [90bf2de]
+- Updated dependencies [2aa2b3f]
+- Updated dependencies [b9387be]
+- Updated dependencies [de45726]
+- Updated dependencies [34d947c]
+- Updated dependencies [0455e35]
+- Updated dependencies [e43f92c]
+- Updated dependencies [615c787]
+- Updated dependencies [844b05d]
+- Updated dependencies [27823df]
+- Updated dependencies [b03dc27]
+- Updated dependencies [41c1410]
+- Updated dependencies [1166461]
+- Updated dependencies [ef57b3a]
+  - @cotal-ai/core@0.215.0
+  - @cotal-ai/auth@0.215.0
+  - @cotal-ai/workspace@0.215.0
+  - @cotal-ai/manager@0.215.0
+  - @cotal-ai/connector-core@0.215.0
+  - @cotal-ai/cli@0.215.0
+  - @cotal-ai/owner-session@0.215.0
+  - @cotal-ai/delivery@0.215.0
+  - @cotal-ai/registry@0.215.0
+  - @cotal-ai/runtime@0.215.0
+  - @cotal-ai/seat@0.215.0
+
+## 0.214.0
+
+### Patch Changes
+
+- Updated dependencies [51ed929]
+- Updated dependencies [987541f]
+  - @cotal-ai/connector-core@0.214.0
+  - @cotal-ai/core@0.214.0
+  - @cotal-ai/cli@0.214.0
+  - @cotal-ai/manager@0.214.0
+  - @cotal-ai/auth@0.214.0
+  - @cotal-ai/delivery@0.214.0
+  - @cotal-ai/registry@0.214.0
+  - @cotal-ai/runtime@0.214.0
+  - @cotal-ai/owner-session@0.214.0
+  - @cotal-ai/workspace@0.214.0
+  - @cotal-ai/seat@0.214.0
+
+## 0.213.2
+
+### Patch Changes
+
+- Updated dependencies [f1b7f41]
+- Updated dependencies [d72df61]
+  - @cotal-ai/core@0.213.2
+  - @cotal-ai/connector-core@0.213.2
+  - @cotal-ai/auth@0.213.2
+  - @cotal-ai/cli@0.213.2
+  - @cotal-ai/delivery@0.213.2
+  - @cotal-ai/manager@0.213.2
+  - @cotal-ai/registry@0.213.2
+  - @cotal-ai/runtime@0.213.2
+  - @cotal-ai/owner-session@0.213.2
+  - @cotal-ai/workspace@0.213.2
+  - @cotal-ai/seat@0.213.2
+
+## 0.213.1
+
+### Patch Changes
+
+- Updated dependencies [384f3c5]
+- Updated dependencies [39bc23e]
+- Updated dependencies [8f5e1a6]
+  - @cotal-ai/manager@0.213.1
+  - @cotal-ai/core@0.213.1
+  - @cotal-ai/connector-core@0.213.1
+  - @cotal-ai/auth@0.213.1
+  - @cotal-ai/cli@0.213.1
+  - @cotal-ai/delivery@0.213.1
+  - @cotal-ai/registry@0.213.1
+  - @cotal-ai/runtime@0.213.1
+  - @cotal-ai/owner-session@0.213.1
+  - @cotal-ai/workspace@0.213.1
+  - @cotal-ai/seat@0.213.1
+
+## 0.213.0
+
+### Patch Changes
+
+- eabfac8: Restoring an interrupted update after the installer replaced the installed package now refreshes the restored descriptor for the new manifest, so the updater no longer locks out with "its recorded launch route changed". A timestamp-only touch of `package.json` also keeps a healthy retained selection on macOS.
+- Updated dependencies [19f280f]
+- Updated dependencies [dac9ca7]
+- Updated dependencies [04b545b]
+- Updated dependencies [8f95890]
+- Updated dependencies [45a5a0b]
+- Updated dependencies [f8873a2]
+  - @cotal-ai/auth@0.213.0
+  - @cotal-ai/core@0.213.0
+  - @cotal-ai/connector-core@0.213.0
+  - @cotal-ai/cli@0.213.0
+  - @cotal-ai/manager@0.213.0
+  - @cotal-ai/delivery@0.213.0
+  - @cotal-ai/registry@0.213.0
+  - @cotal-ai/runtime@0.213.0
+  - @cotal-ai/owner-session@0.213.0
+  - @cotal-ai/workspace@0.213.0
+  - @cotal-ai/seat@0.213.0
+
+## 0.212.0
+
+### Patch Changes
+
+- Updated dependencies [beeea77]
+- Updated dependencies [1a9cc3c]
+- Updated dependencies [6fef5ff]
+- Updated dependencies [05252ef]
+  - @cotal-ai/core@0.212.0
+  - @cotal-ai/connector-core@0.212.0
+  - @cotal-ai/registry@0.212.0
+  - @cotal-ai/auth@0.212.0
+  - @cotal-ai/manager@0.212.0
+  - @cotal-ai/cli@0.212.0
+  - @cotal-ai/delivery@0.212.0
+  - @cotal-ai/runtime@0.212.0
+  - @cotal-ai/owner-session@0.212.0
+  - @cotal-ai/workspace@0.212.0
+  - @cotal-ai/seat@0.212.0
+
+## 0.211.3
+
+### Patch Changes
+
+- Updated dependencies [933fd47]
+  - @cotal-ai/registry@0.211.3
+  - @cotal-ai/core@0.211.3
+  - @cotal-ai/connector-core@0.211.3
+  - @cotal-ai/auth@0.211.3
+  - @cotal-ai/cli@0.211.3
+  - @cotal-ai/delivery@0.211.3
+  - @cotal-ai/manager@0.211.3
+  - @cotal-ai/runtime@0.211.3
+  - @cotal-ai/owner-session@0.211.3
+  - @cotal-ai/workspace@0.211.3
+  - @cotal-ai/seat@0.211.3
+
+## 0.211.2
+
+### Patch Changes
+
+- Updated dependencies [c6bea2f]
+- Updated dependencies [98a28ff]
+- Updated dependencies [41a52a1]
+- Updated dependencies [0eff7a2]
+- Updated dependencies [3eb96a9]
+- Updated dependencies [d62340c]
+- Updated dependencies [3955078]
+- Updated dependencies [3fc07ff]
+  - @cotal-ai/core@0.211.2
+  - @cotal-ai/auth@0.211.2
+  - @cotal-ai/registry@0.211.2
+  - @cotal-ai/manager@0.211.2
+  - @cotal-ai/connector-core@0.211.2
+  - @cotal-ai/cli@0.211.2
+  - @cotal-ai/delivery@0.211.2
+  - @cotal-ai/runtime@0.211.2
+  - @cotal-ai/owner-session@0.211.2
+  - @cotal-ai/workspace@0.211.2
+  - @cotal-ai/seat@0.211.2
+
+## 0.211.1
+
+### Patch Changes
+
+- Updated dependencies [54de184]
+- Updated dependencies [8566bf0]
+- Updated dependencies [f88b090]
+  - @cotal-ai/connector-core@0.211.1
+  - @cotal-ai/auth@0.211.1
+  - @cotal-ai/manager@0.211.1
+  - @cotal-ai/cli@0.211.1
+  - @cotal-ai/delivery@0.211.1
+  - @cotal-ai/registry@0.211.1
+  - @cotal-ai/runtime@0.211.1
+  - @cotal-ai/core@0.211.1
+  - @cotal-ai/owner-session@0.211.1
+  - @cotal-ai/seat@0.211.1
+  - @cotal-ai/workspace@0.211.1
+
+## 0.211.0
+
+### Minor Changes
+
+- 7b751e3: A viewer can now see when an agent compacts its context inside a running turn. The Claude Code and OpenCode 2.x connectors publish a `cotal.context.compaction` event with an attempt id and a phase of `started`, `completed`, `failed` or `skipped`, and the reason `auto` or `manual` where the app says which. The value is closed: it never carries the summary, the instructions, error text or token counts, and a producer refuses anything else. Claude Code publishes from the plugin's `session.compact` hook for automatic compactions and from the structured seat's compaction status. A compaction between turns publishes nothing. `cotal console` and the dashboard's raw frame text print a plain line for each phase.
+
+### Patch Changes
+
+- Updated dependencies [0a87edb]
+- Updated dependencies [7b751e3]
+- Updated dependencies [7a4c1be]
+- Updated dependencies [7f2c599]
+- Updated dependencies [dbe4a19]
+- Updated dependencies [573ea32]
+- Updated dependencies [60c6820]
+- Updated dependencies [e7f2c9f]
+- Updated dependencies [0ff4704]
+- Updated dependencies [09374e6]
+  - @cotal-ai/core@0.211.0
+  - @cotal-ai/auth@0.211.0
+  - @cotal-ai/connector-core@0.211.0
+  - @cotal-ai/cli@0.211.0
+  - @cotal-ai/workspace@0.211.0
+  - @cotal-ai/owner-session@0.211.0
+  - @cotal-ai/delivery@0.211.0
+  - @cotal-ai/manager@0.211.0
+  - @cotal-ai/registry@0.211.0
+  - @cotal-ai/runtime@0.211.0
+  - @cotal-ai/seat@0.211.0
+
+## 0.210.0
+
+### Minor Changes
+
+- 773f5f9: A computer's owner can use the dedicated `agent-apps` scope to read installed harness versions from its hosted Manager. The read checks the running service and does not check sign-in or change any applications.
+- 696e30b: An agent has one start chain, set at the first launch of its permanent ID and copied unchanged to any later lifecycle; it is found by permanent ID, never by alias, and stays readable after lifecycles end, an alias is reused or the identity is revoked. Only a linker whose own non-empty launch chain lies within that chain, or a launch with no starting entity for an agent whose chain is empty, may link a later lifecycle of an agent that has a chain; an agent with no chain is relinked only while policy is not enabled; no link is made while the agent's current lifecycle has a live row, or to a lifecycle another agent's identity already names; and a chain is never repaired. A run's starter entity is resolved once when the run is admitted, from the identity link of the caller's lifecycle before its ledger row kind, and recorded on the admission as the new optional `starter`, so a run's helpers carry its agent and that agent's chain after the agent restarts. A reader that predates `starter` refuses an admission carrying it. A forbid reached through a start chain tests its subject-side conditions on the matched entity.
+
+### Patch Changes
+
+- f08f3ef: Include retained plugin history and its delivery checkpoint in full backups after switch-off. Registry-only backups still omit messages. Restoring plugin history remains unsupported.
+- 6966f9e: Name chat history in the offline clear preview. Clearing chat leaves retained plugin posts in place, while the space deletion preview counts them.
+- 3585401: Tell local operators when plugin history remains after clearing chat. Show that its limits are unavailable while plugin channels are off.
+- 90f8423: Verify the selected CLI generation before moving a hosted Manager with custodied seats. A staged update can leave npm listing the previous version.
+- Updated dependencies [7b4ee24]
+- Updated dependencies [f08f3ef]
+- Updated dependencies [8251589]
+- Updated dependencies [23e1b2d]
+- Updated dependencies [97b7847]
+- Updated dependencies [6966f9e]
+- Updated dependencies [773f5f9]
+- Updated dependencies [b32d6a9]
+- Updated dependencies [2265111]
+- Updated dependencies [558e21b]
+- Updated dependencies [029e593]
+- Updated dependencies [b7d4322]
+- Updated dependencies [3ced3c3]
+- Updated dependencies [205cac2]
+- Updated dependencies [99e8919]
+- Updated dependencies [3585401]
+- Updated dependencies [e62870e]
+- Updated dependencies [97eb66a]
+- Updated dependencies [73f6480]
+- Updated dependencies [8723500]
+- Updated dependencies [6b7aa46]
+- Updated dependencies [0b354cb]
+- Updated dependencies [5c12727]
+- Updated dependencies [3c38fe9]
+- Updated dependencies [6f3b144]
+- Updated dependencies [a6f92a0]
+- Updated dependencies [1e4db78]
+- Updated dependencies [82ba090]
+- Updated dependencies [935e7d2]
+- Updated dependencies [a2cc2ef]
+- Updated dependencies [512a84d]
+  - @cotal-ai/core@0.210.0
+  - @cotal-ai/auth@0.210.0
+  - @cotal-ai/cli@0.210.0
+  - @cotal-ai/connector-core@0.210.0
+  - @cotal-ai/manager@0.210.0
+  - @cotal-ai/owner-session@0.210.0
+  - @cotal-ai/workspace@0.210.0
+  - @cotal-ai/delivery@0.210.0
+  - @cotal-ai/registry@0.210.0
+  - @cotal-ai/runtime@0.210.0
+  - @cotal-ai/seat@0.210.0
+
+## 0.209.0
+
+### Patch Changes
+
+- Updated dependencies [10cf0e7]
+  - @cotal-ai/core@0.209.0
+  - @cotal-ai/manager@0.209.0
+  - @cotal-ai/connector-core@0.209.0
+  - @cotal-ai/auth@0.209.0
+  - @cotal-ai/cli@0.209.0
+  - @cotal-ai/delivery@0.209.0
+  - @cotal-ai/registry@0.209.0
+  - @cotal-ai/runtime@0.209.0
+  - @cotal-ai/owner-session@0.209.0
+  - @cotal-ai/workspace@0.209.0
+  - @cotal-ai/seat@0.209.0
+
+## 0.208.0
+
+### Minor Changes
+
+- aa5e018: Specify access rules in terms of entities. Every subject, object, writer and start-chain entry is an entity whose kind's behavior comes from one kind registry, so a new kind such as software adds a row rather than a new rule shape. The registry names whom an acting entity acts for and who owns it, so a member's or agent's own rules never reach a person, and only a space-wide rule may select people. A launched agent records one start chain of acting entities; once policy is enabled, a child whose spawner has no permanent agent ID or no chain is refused, and a live agent without a chain cannot connect or exchange. No entity other than a space owner can lift a forbid that applies to it, including by editing a tag the forbid reads. A cut on one agent may also be written by anyone in that agent's start chain or by a holder of the new manage right, which space owners hold and grant. It is removed or read only by its author, the author's starters, an agent author's owner acting as a person or a space owner acting as a person, and only while that caller could still cut the agent.
+- 2e4e7d2: Specify how tags and access rules grant or forbid access and how the server applies changes to live connections. Rules can match any value of a tag category, the start of a value, or a value the subject and object share, and a set write replaces a category's value in one step. The auth callout's 65,024-byte credential gate now refuses some credentials that earlier rules admitted.
+
+### Patch Changes
+
+- c33422f: Agent apps in the desktop app can set up your own chats in an installed app that offers it, with the same setup `cotal setup` runs. Open the app's detail and choose Set up chats; the app shows the result from the app's own status check.
+- 813ce4a: Adding a space no longer says Cotal couldn't confirm it while the add is still running. The Check again row appears only once the add has ended without a confirmed result.
+- a9168b0: Desktop can set up chats for apps it finds outside the background service’s search path. The setup check and plugin commands use the same search path as Agent apps.
+- 9f52385: - Home keeps space messages readable when you resize the window. Unfinished removals appear under Spaces to review. You can add a removed space again from Space to connect.
+  - Update progress no longer makes a starting space look connected.
+  - In Agent apps, Check again keeps your place when you use the keyboard.
+  - Open Running to see agents in your spaces, stop an agent or open its terminal. Folder paths keep their space as the clock changes.
+  - Settings asks you to review a restart or removal again if the background service changes before you confirm.
+- 418301b: The update message now explains that Cotal refreshes the Pi extension installed by setup and links to the separate instructions for manual copies.
+- d58caa7: When the config folder is a symlink, the first connector install now gives npm the physical paths. This prevents a later update from reinstalling every built-in because the lock points to a retired copy.
+- 3f28695: The npm package and the desktop app ship the Cotal docs data once instead of twice, which makes them about 2.5 MB smaller. The seed checks the bytes of each file against a digest recorded when the package is built, and writes the bytes it checked.
+- a2754cf: `cotal update --self` now updates the Cotal desktop app on macOS and Windows instead of refusing. It starts the same update as the app's Update button, with or without the app window open, and two callers at once join one update. It prints each step and reports success only once the background service runs the new version, and an update that stops early or is not confirmed exits with 3. On Windows it reports that the installer took over, and the next run reports the result setup recorded. On Linux the app packages have no updater, so the command refuses and names the package manager.
+- Updated dependencies [c33422f]
+- Updated dependencies [1c0b6a9]
+- Updated dependencies [2dfb6eb]
+- Updated dependencies [a9168b0]
+- Updated dependencies [6d6298a]
+- Updated dependencies [ba56fe0]
+- Updated dependencies [83685e7]
+- Updated dependencies [9d53c6a]
+- Updated dependencies [418301b]
+- Updated dependencies [df67df5]
+- Updated dependencies [3321862]
+- Updated dependencies [2dfb6eb]
+- Updated dependencies [d58caa7]
+- Updated dependencies [de14fc6]
+- Updated dependencies [3f28695]
+- Updated dependencies [a2754cf]
+  - @cotal-ai/cli@0.208.0
+  - @cotal-ai/auth@0.208.0
+  - @cotal-ai/core@0.208.0
+  - @cotal-ai/connector-core@0.208.0
+  - @cotal-ai/manager@0.208.0
+  - @cotal-ai/workspace@0.208.0
+  - @cotal-ai/delivery@0.208.0
+  - @cotal-ai/registry@0.208.0
+  - @cotal-ai/runtime@0.208.0
+  - @cotal-ai/owner-session@0.208.0
+  - @cotal-ai/seat@0.208.0
+
+## 0.207.0
+
+### Patch Changes
+
+- c6c1288: When an app asks you to sign in after installation, Cotal now tells you to open your browser instead of saying the app is still installing.
+- bc298a6: An agent app's Install or Sign in button in the desktop app names and acts for the app as the latest list describes it, after its title, install source or package changes.
+- 49955d0: On Windows, Agent apps retires Codex's replace prompt or failed update when a newer list shows the copy the update chose, or a verification waiting in another folder. The row then shows that state and its action.
+- f8fc9c6: After a Codex update in Agent apps, the next check shows Codex as it is now, with Install, Check again or Try again when one is needed.
+- e516e1d: When an agent app install or sign-in fails while another app's setup is open in the desktop app, that setup shows a short notice with a button to open the failed app's setup.
+- 60ace2c: In the desktop app, a failed agent app install or sign-in leaves the app's row when a newer list drops that app or holds another package under its name.
+- 8d6653e: After a failed install or sign-in, an agent app's row follows the next list. Once the list says the app is installed, signed in, missing or waiting on a Codex update to verify, the row shows that state and its action. Try again stays while the list still offers the same action.
+- 0c6d976: In the desktop app, Fix in Connection on Agent apps opens Connection with the reason Cotal can't manage agent apps and Repair. When the reason is another copy of Cotal, it first checks which copy runs the background service, and says this computer is connected when this copy runs it.
+- 575409c: While an agent app installs, the desktop app's progress line names the app being installed.
+- 41984c7: In the desktop app's Agent apps panel, a success notice such as "pi is installed." or "Claude Code is ready." stays tied to the app it names, by name and package. A list that shows another package under that name clears the notice, and it stays cleared when the first package returns.
+- be7dfe1: When an install finds another copy of Cotal running the background service, Agent apps stops saying the app is installed once a newer list shows it missing, absent or replaced. The notice about the other copy stays.
+- 35701a4: In the desktop app, a sign-in that succeeds before the background service has picked up that app's install reads as signed in with the pickup pending, not as ready. A pending pickup belongs to the app it was recorded for, by name and package: a list that shows that app gone, missing or under another package ends it, and so does an install that replaces it or hands the service to another copy.
+- 005374c: Agent apps keeps an installation's progress and its sign-in instructions visible while Cotal updates the background service.
+- 5f65bf6: In Agent apps, select any app to see its setup and available actions. Installed apps no longer show as ready when Cotal can’t check sign-in.
+- c8814d6: In the desktop app, a sign-in that finishes with the app signed out, or with a sign-in state Cotal cannot read, is announced to a screen reader and shown on another app's open setup.
+- 8f1c413: The background service now reports an unknown sign-in state when it cannot check an agent app's account. A failed status command alone no longer means signed out. The Claude Code check excludes the provider variables listed by its connector.
+- 6df5ff9: In the desktop app's Agent apps panel, when one install's outcome is unknown while the background service waits on an earlier install, Check again shows the service's wait for the earlier install in its current words.
+- 6bbc3be: A hosted Manager whose seats are all asleep hands its active workflows over to the updated runtime when it moves.
+- 5d2768d: Under systemd, an automatic update whose updater is ended by a signal or by a kill for lack of memory, with nothing recorded by the updater, is not counted as a failed attempt and is tried again after an hour.
+- 54b1997: An automatic update that stops on a refusal only a person can clear, such as a damaged mesh record, a permission problem or an unsupported installation, is counted as a failed attempt. The next attempt comes after an hour, and after two failures for the same release automatic installation waits for a newer release or a manual update. The count is kept under systemd and under launchd. Once the update has begun its checks, any other stop that records nothing is tried again after a minute and is not counted. A release that npm's date filter excludes is retried after an hour and is not counted. A manual update is never delayed by these records.
+- 5cd8aaf: An automatic update that is refused because the install location cannot be written is tried again after an hour, so a computer whose folder permissions are fixed gets its updates back without a manual update. A computer whose update record an earlier release marked as never to be tried again is tried once on its first check and then follows the same hour.
+- 7203267: A hosted Manager that holds custodied seats or sleeping seats moves onto an updated runtime together with its active workflows, without ending a seat or losing workflow progress.
+  
+  The machine daemon checks the replacement's installed entry and its sign-in before it releases anything. Custodied seats are released to the replacement, which adopts them and retries in the background. An active workflow is handed over between two effects and resumes on the replacement at its next step.
+- 544d66d: A request to the background service can ask for its final result to be acknowledged. The connection that sent it confirms the result after reading it, and the service's status counts the requests that await that confirmation and the ones that ended without it. The service does not serve the handoff request.
+- bf73aef: The background service and the desktop bridge report update activation as closed state words. A frame's `generation.state` is one of preparing, switching, retry-pending, attempt-failed or worker-restarting and carries no raw diagnostic text. On Linux, the bridge reports not-confirmed when the versions differ and the host gave no state, and `serviceActivationPending` is reported separately on every platform. A failed-closed recovery stays attempt-failed until a restart, a reverted install clears the earlier failure, and a worker that only disconnected is not reported as worker-restarting.
+- 6d80ece: The background service's request parser accepts the handoff request and the acknowledgement of a final result, and refuses an acknowledgement on a read. The service answers both requests, and any request that asks for an acknowledgement, as not served.
+- 59ee56f: The background service gives the connection that holds it for a stop or restart a token that no other reader receives. The hold's reply carries the full service status.
+- 6c381a9: If the background service stays on an older version after an update, Cotal now waits at least ten minutes before trying again automatically.
+- ad151d8: While the app's automatic setup of the background service is between attempts, Home and Settings read 'Checking the background service…'.
+- 65e095d: In the desktop app, Settings and the Restart and Remove questions say how many agents keep running while the background service is stopped, and say so when Cotal could not check.
+- 362b6cb: A desktop window opened while Windows setup is running shows that setup's result once setup ends, and never acts on a result it learned that way. While a later setup runs, the window says the update is in progress.
+- 2eb83f3: Cotal now flushes its private records, such as sign-in and update state files, to disk when it saves them, so a power cut right after a save is less likely to leave one empty or missing.
+- b257cf6: A foreground `cotal up --user-auth` starts its auth service again when that service stops by itself. A later `cotal up` starts it again when it finds the service ended by itself beside a running broker and delivery. The foreground up waits longer between tries and makes up to 5 tries in 10 minutes, and only while the broker and delivery are running and no stop is pending. If the service stops again after the 5th try, the foreground up says so, exits 5, and makes no further try for 10 minutes. A stop you request is never undone.
+- 59d7787: After an update, a hosted Manager that has no agents and is running a workflow moves to the installed version, when the Manager that is running is from the version that carries this change or a later one. New steps are held while it moves, a step that is already running finishes first, and the workflow carries on from its last recorded step.
+- 86f12d9: An app that accepts pending results can ask its own installation to bring an older background service to the app’s version. This request does not select a space. The result names the reason if the switch is pending or another installation owns the service.
+- 468a21c: In a source checkout, `cotal update` cuts a local legacy Manager over at a turn boundary under a bounded hold, keeps its seats and resumes them on the replacement Manager, and leaves the Manager on its current version with every hold lifted when the cap is reached.
+- 6611555: A local sign-out of a space whose hosted Manager record names no instance reports that the registration may stay at the space authority.
+- fc88dbe: An interrupted update's recovery takes the connector seed lock and the extension writer before it rewrites the update record, so the record is left alone while a process of the failed update is writing connectors. A command that arrives while the recovery is running completes after the recovery.
+- 6611555: Removing a space whose hosted Manager record names no instance asks the space to remove the registration of the instance the Manager identity file names, or, when that file is absent, the instance the background service holds for that Manager. The removal completes when the space reports the registration removed or already absent.
+- bb13bb7: A preserved resume refuses a retained agent that has no recorded identity, and a resume document whose agent inventory cannot be read, before it restores or claims anything.
+- 1632d62: The desktop app keeps an agent and its controls visible when it returns on the next refresh. The running count excludes exited agents and duplicates, and keyboard focus moves to the heading when a control disappears.
+- 505f3cb: In a source checkout, `cotal update` reads a built-in connector as current when its installed files match the files npm selects for packing from the connector's source folder, and reinstalls it otherwise. If npm cannot be run there, it reinstalls. The check of a published install does not change.
+- f1a1d65: In a source checkout, the offline repair of `cotal update --self` and the same-generation automatic connector reconcile read a built-in connector as current when its installed files match the files npm selects for packing from the connector's source folder, and do not reinstall it. The check of a published install does not change.
+- 7ad4db5: The desktop app's Restart and Stop confirmations say that work in progress can be interrupted and that some agents may lose their conversation history.
+- 7ad4db5: The Stop and Restart confirmations open with their question and buttons in view, and a list taller than the window keeps its question at the top.
+- c815282: In the desktop app's Settings, cancelling a restart or remove question keeps the list of agents the question showed when an earlier read of the background service answers around it. The service status and held agents from that read are kept, and a read that says the service cannot be managed is shown as it is.
+- 9b610e6: Cancelling the desktop app's Remove background service question returns focus to the Remove button.
+- aa6aa8f: The desktop app's Remove background service confirmation opens with its question and buttons in view, also when a changed list asks again.
+- 02e3afe: After Remove, the desktop app's Settings says only that the background service is removed.
+- 265bca6: In the desktop app's Settings, after a restart succeeds, the background service shows Checking the background service… and offers no new Restart, Remove or Stop until a read made after the restart answers, and an answer to an older read is not shown.
+- da2bc90: Desktop Settings now says the latest version is unknown when the updater has no check time. A completed check still shows the result and time.
+- f7ea066: After sign-in, Desktop reports an agent app as ready for the background service only when the service confirms it can use that app. If confirmation is pending, Desktop says so and points to Check again when available.
+- 84257aa: A stopped background service reports how many agents a custodian holds for it, and Remove asks before it removes a service that holds any.
+  
+  The count comes from a bounded, read-only look at the custody store, and it reads unknown, never a lower number, when anything cannot be read or the count passes 120.
+- 470ab2c: The machine daemon sends no workflow gate request to a hosted Manager on 0.206.0, which does not know that request, and does not mark such a Manager as stopping for it.
+- 842f78d: A `cotal up` that continues an interrupted resume or restore refuses a resume document whose agent inventory cannot be used, before it starts anything.
+- 4c57363: Recovering an interrupted update no longer waits on another update that holds npm's global update lock while it holds the update closure lock. Recovery now takes the global lock first and the closure lock second, the same order every other update uses, so two updates can no longer wait on each other until a timeout.
+- 06cefc6: On Windows, a setup that starts while another setup is running leaves that setup's result and message alone and reports its own reason. A setup that could not create its lock says "Cotal couldn't start setup. No files were replaced."
+- Updated dependencies [85792b6]
+- Updated dependencies [a2bd344]
+- Updated dependencies [ed93c35]
+- Updated dependencies [f13a693]
+- Updated dependencies [3ebb9b0]
+- Updated dependencies [54b1997]
+- Updated dependencies [5cd8aaf]
+- Updated dependencies [468a21c]
+- Updated dependencies [bdb42dd]
+- Updated dependencies [34053f8]
+- Updated dependencies [bcab779]
+- Updated dependencies [8f40ec2]
+- Updated dependencies [4d562ac]
+- Updated dependencies [7203267]
+- Updated dependencies [3aecfad]
+- Updated dependencies [ed93c35]
+- Updated dependencies [2eb83f3]
+- Updated dependencies [1f4d102]
+- Updated dependencies [1f4d102]
+- Updated dependencies [1f4d102]
+- Updated dependencies [ba24fcd]
+- Updated dependencies [2e29a61]
+- Updated dependencies [d3239b7]
+- Updated dependencies [f09ab1c]
+- Updated dependencies [468a21c]
+- Updated dependencies [e1332fa]
+- Updated dependencies [4545803]
+- Updated dependencies [3c54541]
+- Updated dependencies [3c54541]
+- Updated dependencies [0fd8187]
+- Updated dependencies [c41bdc4]
+- Updated dependencies [d4176af]
+- Updated dependencies [286727a]
+- Updated dependencies [3c54541]
+- Updated dependencies [2f0ad18]
+- Updated dependencies [fc88dbe]
+- Updated dependencies [dd97371]
+- Updated dependencies [462f37c]
+- Updated dependencies [13b2d8f]
+- Updated dependencies [bb13bb7]
+- Updated dependencies [6c22fe6]
+- Updated dependencies [abfc6d7]
+- Updated dependencies [abfc6d7]
+- Updated dependencies [505f3cb]
+- Updated dependencies [f1a1d65]
+- Updated dependencies [b8b8fe5]
+- Updated dependencies [bd30212]
+- Updated dependencies [97c112d]
+- Updated dependencies [84257aa]
+- Updated dependencies [842f78d]
+- Updated dependencies [4c57363]
+  - @cotal-ai/auth@0.207.0
+  - @cotal-ai/manager@0.207.0
+  - @cotal-ai/runtime@0.207.0
+  - @cotal-ai/connector-core@0.207.0
+  - @cotal-ai/core@0.207.0
+  - @cotal-ai/cli@0.207.0
+  - @cotal-ai/workspace@0.207.0
+  - @cotal-ai/seat@0.207.0
+  - @cotal-ai/owner-session@0.207.0
+  - @cotal-ai/delivery@0.207.0
+  - @cotal-ai/registry@0.207.0
+
+## 0.206.0
+
+### Minor Changes
+
+- 719af3c: A steer on a Claude Code seat no longer says its words were delivered while they sit in the plugin's own list, and a steer whose turn is stopped before the next tool call now reads refused, with its words still readable. The agent answers `unavailable` with outcome `unknown` and a `steer-state` detail whose state is `pending`, frees the hand-over slot, and keeps the key. A repeat under the key then reads `delivered` once Claude Code accepted the words as a row for the turn's next request, which is all Claude Code reports, `refused` with `failed-precondition` when the turn ended first, and `unknown` when the seat cannot tell, never `delivered`. At most 5 steers wait this way at once.
+  
+  Each steer is now an item of the read-back store from its hand-over, `taken` until it settles, with its words as the preview, so a page that follows `sent` sees the change when the store's `seq` moves and needs no second request. The command mod parks a `settle` request for each queued steer and answers it when Claude Code accepted the words or the turn ended without them. The owner session reads `pending` as `taken`; a reader built before this change reads that state as no state and shows the steer as lost.
+  
+  An agent's `agentEndpoint` presence gains the optional words `steerReach` (`next-request` or `tool-boundary`) and `steerAs` (`user` or `note`), shown only while it serves `steer` and its connector can say. The Claude Code seat shows `tool-boundary` and `note`; Codex shows neither. No command, schema or digest of the `agent` cluster changes.
+
+### Patch Changes
+
+- e9283da: After you install an app or sign in, Agent apps keeps the new status even if an earlier check finishes late.
+- 938f1c3: Agent apps now clears outdated Ready and Installed notices after a new check.
+- b3e9869: After an update, Cotal says it’s checking the background service instead of announcing a restart before the first check finishes.
+- 5a4ce7b: On macOS, clicking Remove next to a space did nothing. Cotal now asks for confirmation in the app before removing a space from this computer.
+- be616c7: After an update, Cotal no longer repeats setup when another copy of Cotal runs the background service.
+- c992538: After an update, Home and Settings now say ‘Your agents keep running’ instead of showing a restart that hasn’t started.
+- 9c3c7fa: After a new version fails to start and Cotal goes back to the previous one, the note it records says Cotal will try again by itself only when the saved settings show automatic updates on. With a damaged or unreadable settings file, the note asks you to run the update yourself.
+- f17d698: A Manager the machine daemon runs as its own service unit on Linux starts its terminal agents under custodians outside its own process. Each agent runs under a custodian in a systemd user scope of its own. An agent that cannot be held that way runs in the Manager's process as before, and `cotal manager seats` and `cotal doctor auth` now list every agent a Manager's next stop ends. `@cotal-ai/workspace/control` exports `seatsOutsideCustodyLines` and `readLocalManagerStatuses`, and `launchSeat` in `@cotal-ai/seat` takes a `wrapper` for the program that starts the custodian.
+- bcbc1b0: When an update gives up because a hosted Manager keeps failing to start, its message now names that failure even when the Manager was starting again at that moment.
+- 5e6a87b: When an update cannot replace the background service's worker, the old worker stays fenced until it has answered and is then resumed once, and the update no longer reports it as serving before that.
+- Updated dependencies [d440d6a]
+- Updated dependencies [7c4515f]
+- Updated dependencies [d68a5f6]
+- Updated dependencies [0fd1a72]
+- Updated dependencies [f17d698]
+- Updated dependencies [c5b0e61]
+- Updated dependencies [9d94c99]
+- Updated dependencies [29b892a]
+- Updated dependencies [295f0f3]
+- Updated dependencies [3b57a81]
+- Updated dependencies [89ffa60]
+- Updated dependencies [719af3c]
+- Updated dependencies [c423b2c]
+  - @cotal-ai/workspace@0.206.0
+  - @cotal-ai/core@0.206.0
+  - @cotal-ai/connector-core@0.206.0
+  - @cotal-ai/manager@0.206.0
+  - @cotal-ai/seat@0.206.0
+  - @cotal-ai/cli@0.206.0
+  - @cotal-ai/registry@0.206.0
+  - @cotal-ai/auth@0.206.0
+  - @cotal-ai/owner-session@0.206.0
+  - @cotal-ai/delivery@0.206.0
+  - @cotal-ai/runtime@0.206.0
+
+## 0.205.2
+
+### Patch Changes
+
+- a09f706: The background service starts a space's Manager as soon as a newer list from Cotal Cloud shows the space ready, where a failed first attempt made it wait up to 30 seconds. It also tries again when the list gives the space another binding revision or registration. Signing out of one account leaves the wait for another account's space of the same name unchanged. A failed attempt to start the Manager leaves one line in the service log, and so does a start the broker refuses for the spawn scope.
+- 2ab1231: The auth service's fence line now names the class of the last error its lost connection reported at close. It appends "Last connection error class: <class>." with authorization, authentication-expired, protocol, socket with a known socket code (or plain socket) or none, read from the error's type or code and never its text. That error can be older than the close itself, so the class is a lead for the next report and no proof of what closed the connection.
+- 2ab1231: An auth service whose registry registration connection closes now fences and shuts down cleanly instead of keeping its plane claim held. A closed registration connection fences the plane through the registry's own failure path. A stop whose exited status write was lost with that connection logs that the status is unconfirmed and still closes the connection and releases the claim; any other exited write failure still fails the stop and keeps the claim held.
+- 2ab1231: The auth service now stops instead of staying up with a broker connection it can no longer use. Its standing authority connections reconnect without limit, but the broker client still closes one after repeated authorization errors, and the service then kept answering `/health` while every mint failed with "closed connection". When the mint writer, remote-manager issuer, barrier, service callout writer, display-label or auth-admin connection ends closed, the plane fences as it does when a scanner connection is lost: requests refuse as unavailable, a single-space service exits non-zero and a hosted lane closes. Service host discovery keeps its existing closed state.
+- 7c0e519: A damaged update recovery record does not stop the daemon from starting or `cotal update --check` from reporting. The daemon starts with automatic updates paused, `cotal update --check` ends in its usual report with one warning, and the record stays where it is. `cotal update` and `cotal update --self` exit 2 with `LIFECYCLE_BLOCKED`, print one line and do not start an update.
+- 64df901: When `update-settings.json` is damaged, Cotal keeps each choice it can still read and treats a choice it cannot read as off until it is set again. Setting a choice copies the damaged file aside first. A file from a newer Cotal is not changed.
+- 71c9d9a: When the desktop app can't save your update setting, it says why.
+- e4c8770: Turning a space on or off from this computer asks for its Manager start or disconnect without first waiting out a retry delay left by an earlier failed read of the account's list. The write to the account host ends that delay, and a host that refuses the next read sets it again.
+- a5bfae9: A well-formed background update record from an earlier start of this computer, found with no attempt record beside it, is settled as an interrupted update and counted as one more failed attempt. The update that was asked for then continues.
+- 1d8fa83: Interrupting or stopping the release archive check confirms the stop and removes its private cache when the last listing of the check's process group is empty. When the start token of a listed process cannot be read, the group is listed again, up to three times, and only the last listing counts: a process that exited in between is gone from it, and one that is still listed keeps the stop unconfirmed.
+- Updated dependencies [2ab1231]
+- Updated dependencies [2ab1231]
+- Updated dependencies [2ab1231]
+- Updated dependencies [7c0e519]
+- Updated dependencies [64df901]
+- Updated dependencies [68b29ba]
+- Updated dependencies [de0fd59]
+- Updated dependencies [8e0475e]
+- Updated dependencies [10f5d38]
+- Updated dependencies [1d8fa83]
+  - @cotal-ai/auth@0.205.2
+  - @cotal-ai/cli@0.205.2
+  - @cotal-ai/workspace@0.205.2
+  - @cotal-ai/manager@0.205.2
+  - @cotal-ai/core@0.205.2
+  - @cotal-ai/connector-core@0.205.2
+  - @cotal-ai/delivery@0.205.2
+  - @cotal-ai/runtime@0.205.2
+  - @cotal-ai/registry@0.205.2
+  - @cotal-ai/owner-session@0.205.2
+  - @cotal-ai/seat@0.205.2
+
+## 0.205.1
+
+### Patch Changes
+
+- 454a1ec: After an update, the desktop app now shows a space it can't reach as offline, instead of staying on "Starting <space>…" until the connection comes back. Settings reports the update as installed.
+- f57fe3b: After an update, the desktop app no longer shows "That didn't finish" when several of its start-up requests run at once. A request that finds the app busy now waits its turn instead of failing.
+- f47be59: In the desktop app, Try again after a failed update check or install now checks for updates first and then goes on in the same press. When the check confirms the update, or finds a newer one, it installs it. When the check finds you are up to date, it installs nothing. When the check fails again, it installs the update it already downloaded and verified. Install again after setup stopped partway follows the same rule.
+- 27007d6: On macOS, the desktop app no longer stays on "Installing Cotal…" after it stopped partway through installing an update. At the next start it reads the unfinished record against its own version: on the new version it shows the update as installed and waits for the background service as usual, on the old version it says the update couldn't finish installing and offers Try again, and after a newer build was installed by hand it shows nothing.
+- 67312ad: The automatic update's hand-off on macOS and Windows now stops after 30 minutes, as it already does on Linux, and counts the stopped attempt as a failure that the daemon retries once the hand-off is confirmed over. The Windows scheduled task gets a 30-minute execution limit, the macOS runner ends an updater that runs past it, and both hand-off receipts record the limit and a deadline. Past that deadline the daemon stops a live macOS job, and Task Scheduler stops the Windows helper at the task's limit. The daemon then records "Automatic update timed out; retrying automatically" and counts the failure. A Windows helper that ends before it confirms its job empty is counted once and recorded as "The last automatic update was interrupted." After two failed attempts at the same version, the status says so instead of promising a retry. A receipt written by an earlier release has no deadline and keeps its previous behavior. The Manager's own scheduled task is unchanged.
+- bc69d2a: On Linux and macOS, interrupting `cotal update --self` while it checks the release archives no longer leaves an npm process and a `cotal-release-check` folder behind. Ctrl-C, a termination or a hangup during that check now stops the check's npm process groups, removes their private caches, and then ends the command as the signal would have, before any installed package is replaced.
+- 9c0ee4d: On Windows, `cotal update --self` no longer waits without end when an npm call of the release archive check stops answering. The check's time limits now apply on Windows as on Linux and macOS: when one comes, or when Cotal stops checking the release being left, it ends the npm processes it captures under cmd.exe at that moment, reading cmd.exe's identity when the stop comes while Cotal still holds it as its child, removes the check's private cache and refuses with the existing timeout message. A process started after that capture which holds none of npm's output is neither ended nor detected. If the tree cannot be shown ended, or a process outside it still holds npm's output after a second, the update refuses and keeps the private cache; on Windows no later update removes that cache.
+- 757722b: On Windows, interrupting `cotal update --self` while it checks the release archives no longer leaves npm processes and a `cotal-release-check` folder behind. Ctrl-C or closing the console during that check now ends the npm processes it finds under cmd.exe and removes the check's private cache before the command ends, with exit status 1, before any installed package is replaced. Windows never sends a termination signal, and after a console close it gives the command only a few seconds, so the cleanup may not finish in that case.
+- Updated dependencies [e167d8e]
+- Updated dependencies [23ac908]
+- Updated dependencies [0a320f5]
+- Updated dependencies [bc69d2a]
+- Updated dependencies [aaba155]
+- Updated dependencies [9c0ee4d]
+- Updated dependencies [757722b]
+- Updated dependencies [a4449d2]
+  - @cotal-ai/core@0.205.1
+  - @cotal-ai/cli@0.205.1
+  - @cotal-ai/manager@0.205.1
+  - @cotal-ai/workspace@0.205.1
+  - @cotal-ai/connector-core@0.205.1
+  - @cotal-ai/auth@0.205.1
+  - @cotal-ai/delivery@0.205.1
+  - @cotal-ai/registry@0.205.1
+  - @cotal-ai/runtime@0.205.1
+  - @cotal-ai/owner-session@0.205.1
+  - @cotal-ai/seat@0.205.1
+
+## 0.205.0
+
+### Patch Changes
+
+- Updated dependencies [ac4e910]
+  - @cotal-ai/core@0.205.0
+  - @cotal-ai/connector-core@0.205.0
+  - @cotal-ai/auth@0.205.0
+  - @cotal-ai/cli@0.205.0
+  - @cotal-ai/delivery@0.205.0
+  - @cotal-ai/manager@0.205.0
+  - @cotal-ai/registry@0.205.0
+  - @cotal-ai/runtime@0.205.0
+  - @cotal-ai/owner-session@0.205.0
+  - @cotal-ai/workspace@0.205.0
+  - @cotal-ai/seat@0.205.0
+
+## 0.204.0
+
+### Patch Changes
+
+- 58771fa: The background service now activates a newer installed version when its ownership check at start was replaced by a request that arrived in the first seconds. Before, the service kept the answer of the replaced check for as long as it ran, reported "no verified native launch marker" for every newer version and stayed on the old one. The desktop app's read of its app list on load could cause this on macOS and Windows.
+- d270616: On Linux, installing, starting, stopping, repairing and checking the background service, and updating Cotal, work when the systemd user environment is larger than 64 KiB. Before, these commands said the systemd user manager did not answer, although it had. The user manager's environment is now read up to 8 MiB, the same bound hosted Managers use.
+- Updated dependencies [98e6b79]
+- Updated dependencies [258e0f5]
+- Updated dependencies [b0510c0]
+- Updated dependencies [d270616]
+  - @cotal-ai/core@0.204.0
+  - @cotal-ai/connector-core@0.204.0
+  - @cotal-ai/manager@0.204.0
+  - @cotal-ai/cli@0.204.0
+  - @cotal-ai/auth@0.204.0
+  - @cotal-ai/delivery@0.204.0
+  - @cotal-ai/registry@0.204.0
+  - @cotal-ai/runtime@0.204.0
+  - @cotal-ai/owner-session@0.204.0
+  - @cotal-ai/workspace@0.204.0
+  - @cotal-ai/seat@0.204.0
+
+## 0.203.6
+
+### Patch Changes
+
+- ca770f2: An update no longer stops at the target's pre-install check, or at a wait for the background service, because the computer slept or froze while it ran. The pre-install check's two-minute limit and the daemon client's waits to connect to the background service and for its reply now count only the time the command runs, as the release check and staging limits already do; each limit and its message are otherwise unchanged.
+  
+  The daemon client's waits are shared, so the change reaches every command that talks to the background service: the update and its rollback and recovery, `cotal daemon` setup, status, start, stop, repair, install and uninstall, sign-in and sign-out, the space connect, register and service commands, hosted Manager requests, the desktop app's requests, and the status note other commands print. A one-second probe of whether the service still answers can take up to two seconds longer when the computer pauses during it; nothing else about those probes changes.
+- @cotal-ai/connector-core@0.203.6
+  - @cotal-ai/auth@0.203.6
+  - @cotal-ai/cli@0.203.6
+  - @cotal-ai/delivery@0.203.6
+  - @cotal-ai/manager@0.203.6
+  - @cotal-ai/registry@0.203.6
+  - @cotal-ai/runtime@0.203.6
+  - @cotal-ai/core@0.203.6
+  - @cotal-ai/owner-session@0.203.6
+  - @cotal-ai/seat@0.203.6
+  - @cotal-ai/workspace@0.203.6
+
+## 0.203.5
+
+### Patch Changes
+
+- e15515a: A hosted Manager that does not confirm a rollback no longer stops the background service from checking it or from starting Managers in other spaces. The service keeps reading each Manager's agents and connection, asks again for the rollback with a growing delay, and holds other spaces only while the update that started the rollback is still running.
+- b811ff7: A failed update now reports its reason in telemetry when telemetry is on: the event carries a fixed reason for the failure, with no values. The update names that reason where its own code decides to fail, such as "staged pre-install check refused" or "update snapshot refused", and never reads it from printed text, which can hold package names, hosts and other program output. A staged timeout is named as a timeout only when the updater stopped the step itself. A failure with no named reason sends its error code only.
+- Updated dependencies [8ce1c0d]
+- Updated dependencies [b811ff7]
+- Updated dependencies [e2b2354]
+  - @cotal-ai/manager@0.203.5
+  - @cotal-ai/cli@0.203.5
+  - @cotal-ai/core@0.203.5
+  - @cotal-ai/connector-core@0.203.5
+  - @cotal-ai/auth@0.203.5
+  - @cotal-ai/delivery@0.203.5
+  - @cotal-ai/registry@0.203.5
+  - @cotal-ai/runtime@0.203.5
+  - @cotal-ai/owner-session@0.203.5
+  - @cotal-ai/workspace@0.203.5
+  - @cotal-ai/seat@0.203.5
+
+## 0.203.4
+
+### Patch Changes
+
+- 060783a: On Linux, a hosted Manager unit now takes stop and lifecycle requests only from the background service that runs it. Other processes on the computer can still read its status.
+- Updated dependencies [1a0f8f3]
+- Updated dependencies [e4f71bc]
+- Updated dependencies [9e47591]
+  - @cotal-ai/auth@0.203.4
+  - @cotal-ai/core@0.203.4
+  - @cotal-ai/manager@0.203.4
+  - @cotal-ai/cli@0.203.4
+  - @cotal-ai/seat@0.203.4
+  - @cotal-ai/connector-core@0.203.4
+  - @cotal-ai/delivery@0.203.4
+  - @cotal-ai/registry@0.203.4
+  - @cotal-ai/runtime@0.203.4
+  - @cotal-ai/owner-session@0.203.4
+  - @cotal-ai/workspace@0.203.4
+
+## 0.203.3
+
+### Patch Changes
+
+- 04db6ef: Take back the 0.203.2 change that pinned a Linux hosted Manager to the background service process running it. After an update over a running service, the hosted Manager could stay at `starting` instead of answering. This release restores the 0.203.1 behaviour.
+- @cotal-ai/connector-core@0.203.3
+  - @cotal-ai/auth@0.203.3
+  - @cotal-ai/cli@0.203.3
+  - @cotal-ai/delivery@0.203.3
+  - @cotal-ai/manager@0.203.3
+  - @cotal-ai/registry@0.203.3
+  - @cotal-ai/runtime@0.203.3
+  - @cotal-ai/core@0.203.3
+  - @cotal-ai/owner-session@0.203.3
+  - @cotal-ai/seat@0.203.3
+  - @cotal-ai/workspace@0.203.3
+
+## 0.203.2
+
+### Patch Changes
+
+- ae3a700: `cotal daemon setup --space <space>` run from a source checkout on macOS now starts the space's Manager. The background service no longer tries to copy a checkout, whose dependencies are links out of it, into a private runtime; its Managers run from the checkout, as they already do on Linux. When setup's Manager start does not answer, the message now ends: "The background service <unit> answered. Setup could not confirm an answering Manager for <space> on this computer."
+- 1d074ab: A Linux hosted Manager now accepts stop and lifecycle requests only from the background service process that the systemd user manager reports as running it. The unit is pinned to that service when it starts, checks both the service manager and the daemon's lifetime record for each request, forwards only the requests the daemon sends, and moves to a restarted service only after the previous process has ended. A unit that cannot be pinned still starts, answers status reads and stops through systemd.
+- Updated dependencies [7758150]
+- Updated dependencies [1e28747]
+- Updated dependencies [b1a565f]
+- Updated dependencies [3e62e37]
+- Updated dependencies [2ec9033]
+- Updated dependencies [ff442e1]
+- Updated dependencies [b4031a7]
+  - @cotal-ai/core@0.203.2
+  - @cotal-ai/workspace@0.203.2
+  - @cotal-ai/manager@0.203.2
+  - @cotal-ai/cli@0.203.2
+  - @cotal-ai/connector-core@0.203.2
+  - @cotal-ai/auth@0.203.2
+  - @cotal-ai/delivery@0.203.2
+  - @cotal-ai/registry@0.203.2
+  - @cotal-ai/runtime@0.203.2
+  - @cotal-ai/owner-session@0.203.2
+  - @cotal-ai/seat@0.203.2
+
+## 0.203.1
+
+### Patch Changes
+
+- 3ada6d9: The desktop app, its tray and its tooltip now show one word for the computer: Working, Reconnecting or Needs you. A drop to Reconnecting is shown only after 60 seconds, a manual check shows the current state at once, and an update in progress, including a background service older than the app, stays Working and asks nothing of you on the main screen. The line under "Cotal is updating" is the step that runs, and it says the agents keep running only where the update record says so. A background service that does not answer stays Reconnecting for 2 minutes and then needs you, with Repair. Reconnecting never shows a button on the computer card, and a space row in Reconnecting keeps only Remove. A start that lasts 90 seconds or more needs you unless the network is the reason, and a space the space owner has to allow needs you on its row and keeps Check again. Each space row gets its own word from the same three, and the main screen no longer says that an update waits for agents.
+- 397cb36: A command waiting for a lock, an update or the background service no longer gives up at once when the computer wakes from sleep. Lock waits, the wait for another command to finish changing the installation, the extension and update waits, and the background service's recovery waits now count only the time they spent waiting, so a computer that slept, a stopped process or a clock change no longer uses up the wait, and the command checks again before it reports that another process is in the way.
+- Updated dependencies [40d5315]
+- Updated dependencies [40d5315]
+- Updated dependencies [8334ebe]
+- Updated dependencies [0a5a392]
+- Updated dependencies [f705871]
+- Updated dependencies [397cb36]
+- Updated dependencies [c7bf595]
+- Updated dependencies [7e6a31d]
+  - @cotal-ai/auth@0.203.1
+  - @cotal-ai/cli@0.203.1
+  - @cotal-ai/connector-core@0.203.1
+  - @cotal-ai/core@0.203.1
+  - @cotal-ai/manager@0.203.1
+  - @cotal-ai/workspace@0.203.1
+  - @cotal-ai/delivery@0.203.1
+  - @cotal-ai/registry@0.203.1
+  - @cotal-ai/runtime@0.203.1
+  - @cotal-ai/owner-session@0.203.1
+  - @cotal-ai/seat@0.203.1
+
+## 0.203.0
+
+### Patch Changes
+
+- 318d0aa: The background service now tells a machine status service that is registering apart from one that waits for the space owner. The account row's `machineService` and `cotal daemon service-status` reported `approval-pending` for both, so a computer the owner had already approved was described as still waiting for approval. The approved case now reads `registering`, and `approval-pending` keeps its owner-decision meaning. Nothing that is registered, approved or granted changes. A reader that does not know `registering` ignores it or treats it as a passing state, and `service-status` reports it as `LIFECYCLE_BLOCKED` with the native code `REGISTERING`.
+- 47bd1c8: The background service's log no longer holds a string shaped like a sign-in token on any platform, even when the string reaches the service in two writes. The service replaced such a string with a placeholder one write at a time, so a string split across two writes was written to `daemon.log` in part or whole on Linux and Windows. It now replaces it on the whole line, in the one place that puts the time in front of each line, and the macOS log gets the same replacement. The two startup refusal lines keep their text apart from that replacement.
+- 47bd1c8: The background service's log on macOS now starts every line with the UTC time it was written, as it already does on Linux and Windows. launchd opens `daemon.log` and hands it to the daemon, so the daemon now puts the time in front of each line as it writes it, with no change to the service's launch entry or its recorded digest. The launch line is not written there, the log is still not bounded or archived, and the lines it already holds keep no time. The two startup refusal lines keep their text, with no time in front, as on the other platforms.
+- fb83f4f: `cotal update` no longer fails with a false "did not answer the continuity exchange" message when the check of hosted Managers, or a stop-agents prompt, takes more than two minutes. Each credential exchange now gets its own two-minute retry budget, so time spent reading other Managers or answering a prompt no longer counts against it. When the sign-in service does not hand out its login proof in time, the update now names the sign-in service instead of blaming the exchange host, which never received a request. The update also prints how many hosted Managers it is checking and each agent it stops.
+- Updated dependencies [678ebe4]
+- Updated dependencies [bbe2a71]
+- Updated dependencies [a4a0469]
+- Updated dependencies [c72772b]
+- Updated dependencies [41893d3]
+- Updated dependencies [86ac04d]
+- Updated dependencies [0c14c06]
+- Updated dependencies [818f7d0]
+- Updated dependencies [818f7d0]
+- Updated dependencies [fb83f4f]
+  - @cotal-ai/connector-core@0.203.0
+  - @cotal-ai/cli@0.203.0
+  - @cotal-ai/workspace@0.203.0
+  - @cotal-ai/manager@0.203.0
+  - @cotal-ai/runtime@0.203.0
+  - @cotal-ai/core@0.203.0
+  - @cotal-ai/seat@0.203.0
+  - @cotal-ai/auth@0.203.0
+  - @cotal-ai/delivery@0.203.0
+  - @cotal-ai/registry@0.203.0
+  - @cotal-ai/owner-session@0.203.0
+
+## 0.202.8
+
+### Patch Changes
+
+- f593b5a: A machine daemon that is stopped right after it reports ready now closes and exits cleanly, instead of being killed by the signal before it cleans up. The daemon installed its stop handling only after it had printed its ready line and waited for its start confirmation, so a stop in that gap left the endpoint and lifetime lock behind. The handling now starts before the ready notice, and a stop during the confirmation ends the wait without confirming that start. The start is not counted as a failed one, so the next launch does not go back to the previous release.
+- 51848a0: On Linux and Windows, the background service's log now starts every line with the UTC time it was written, and a retried read of the account computer names the route and the HTTP status, or the network error's name when the host did not answer. The service log is `daemon.log`. The launch line and the two startup refusal lines keep their text, with no time in front, because an app of an older version matches them whole, and the app now reads those two lines with or without a time. The route is written as a template with no host, query string or computer id, and a retry that repeats the same method, route and status is still logged once.
+- Updated dependencies [3132fa1]
+  - @cotal-ai/core@0.202.8
+  - @cotal-ai/runtime@0.202.8
+  - @cotal-ai/connector-core@0.202.8
+  - @cotal-ai/auth@0.202.8
+  - @cotal-ai/cli@0.202.8
+  - @cotal-ai/delivery@0.202.8
+  - @cotal-ai/manager@0.202.8
+  - @cotal-ai/registry@0.202.8
+  - @cotal-ai/owner-session@0.202.8
+  - @cotal-ai/workspace@0.202.8
+  - @cotal-ai/seat@0.202.8
+
+## 0.202.7
+
+### Patch Changes
+
+- Updated dependencies [4644446]
+- Updated dependencies [d97014d]
+- Updated dependencies [ab00803]
+  - @cotal-ai/core@0.202.7
+  - @cotal-ai/connector-core@0.202.7
+  - @cotal-ai/auth@0.202.7
+  - @cotal-ai/cli@0.202.7
+  - @cotal-ai/delivery@0.202.7
+  - @cotal-ai/manager@0.202.7
+  - @cotal-ai/registry@0.202.7
+  - @cotal-ai/runtime@0.202.7
+  - @cotal-ai/owner-session@0.202.7
+  - @cotal-ai/workspace@0.202.7
+  - @cotal-ai/seat@0.202.7
+
+## 0.202.6
+
+### Patch Changes
+
+- Updated dependencies [56f5c24]
+- Updated dependencies [1d05ce5]
+- Updated dependencies [6c315c6]
+- Updated dependencies [51579bb]
+  - @cotal-ai/cli@0.202.6
+  - @cotal-ai/manager@0.202.6
+  - @cotal-ai/core@0.202.6
+  - @cotal-ai/connector-core@0.202.6
+  - @cotal-ai/workspace@0.202.6
+  - @cotal-ai/auth@0.202.6
+  - @cotal-ai/delivery@0.202.6
+  - @cotal-ai/registry@0.202.6
+  - @cotal-ai/runtime@0.202.6
+  - @cotal-ai/owner-session@0.202.6
+  - @cotal-ai/seat@0.202.6
+
+## 0.202.5
+
+### Patch Changes
+
+- 329b13f: `cotal acp` now brings an official extension that is older than the CLI up to date before it starts, instead of refusing until another command happens to reconcile it. This covers a CLI replaced by `npm i -g cotal-ai` or by the desktop app's updater. An extension ahead of the CLI is still refused and never downgraded.
+- 726c2f1: A computer renamed while its registration is being sent now registers the new name right after that request, instead of at the next minute's heartbeat.
+- Updated dependencies [329b13f]
+  - @cotal-ai/cli@0.202.5
+  - @cotal-ai/connector-core@0.202.5
+  - @cotal-ai/auth@0.202.5
+  - @cotal-ai/delivery@0.202.5
+  - @cotal-ai/manager@0.202.5
+  - @cotal-ai/registry@0.202.5
+  - @cotal-ai/runtime@0.202.5
+  - @cotal-ai/core@0.202.5
+  - @cotal-ai/owner-session@0.202.5
+  - @cotal-ai/seat@0.202.5
+  - @cotal-ai/workspace@0.202.5
+
+## 0.202.4
+
+### Patch Changes
+
+- f4e096b: After Repair runs in the desktop app, its result no longer says "Nothing needed to change." while the background service is still starting a space. It now says "Some spaces on this computer are still starting."
+- 84be147: `cotal daemon repair` no longer says every space is running while a hosted Manager is starting, stopping, restarting or not running.
+  
+  The spaces step prints one line for each such space and changes nothing for it, because the background service handles those Managers itself. Each line is an informational step with the outcome `unchecked` and the Manager's `managerState` in the JSON form. When the service is acting on every such Manager, the plan ends with a Next line that points to `cotal daemon status` and to running Repair again. The exit code and the plan digest do not change, and a refused or answering Manager is reported as before. When a space is started again and its Manager replies that it is starting, Repair now says it is starting again instead of started again.
+- Updated dependencies [892f704]
+- Updated dependencies [bb14cb5]
+- Updated dependencies [76998d2]
+  - @cotal-ai/core@0.202.4
+  - @cotal-ai/connector-core@0.202.4
+  - @cotal-ai/auth@0.202.4
+  - @cotal-ai/cli@0.202.4
+  - @cotal-ai/delivery@0.202.4
+  - @cotal-ai/manager@0.202.4
+  - @cotal-ai/registry@0.202.4
+  - @cotal-ai/runtime@0.202.4
+  - @cotal-ai/owner-session@0.202.4
+  - @cotal-ai/workspace@0.202.4
+  - @cotal-ai/seat@0.202.4
+
+## 0.202.3
+
+### Patch Changes
+
+- 6e4f3ae: Usage telemetry now sends a channel the CLI writes as `#name` as `#<channel>`, and an invalid team channel card's path as `channels.<name>.<field>`. Before, `cotal team`, `cotal channel` and `cotal send` refusals that name channels sent those names in the error text. The text shown on screen is unchanged.
+- ad2d8bc: An update no longer gives up while the background service stops and starts a silent hosted Manager again.
+  
+  The wait for the daemon and its hosted Managers renews its 120-second window when the background service begins stopping a Manager that made no startup progress for 90 seconds, up to two stops for one Manager, and counts the relaunch's startup afresh. It prints one line for each stop it waits for. A Manager that exits on its own, restarts without a stop or refuses to start still ends the wait at the window. When the wait does end after a stop, the failure says how many times the background service restarted the Manager during the update, counted for each Manager, and tells you to run `cotal daemon status` and run `cotal update` again when its hosted Managers answer, instead of telling you to restore the daemon.
+- Updated dependencies [6e4f3ae]
+  - @cotal-ai/cli@0.202.3
+  - @cotal-ai/connector-core@0.202.3
+  - @cotal-ai/auth@0.202.3
+  - @cotal-ai/delivery@0.202.3
+  - @cotal-ai/manager@0.202.3
+  - @cotal-ai/registry@0.202.3
+  - @cotal-ai/runtime@0.202.3
+  - @cotal-ai/core@0.202.3
+  - @cotal-ai/owner-session@0.202.3
+  - @cotal-ai/seat@0.202.3
+  - @cotal-ai/workspace@0.202.3
+
+## 0.202.2
+
+### Patch Changes
+
+- 639ebbc: Usage telemetry now sends a space this computer records as `<space>`. A hosted Manager's refusal for active seats is now sent as its seat count alone. Before, `cotal update` and `cotal daemon` failures about a hosted Manager sent its space name, and up to eight seat names, in the error text. The text shown on screen is unchanged.
+- Updated dependencies [94539fa]
+- Updated dependencies [eb889eb]
+- Updated dependencies [639ebbc]
+  - @cotal-ai/connector-core@0.202.2
+  - @cotal-ai/cli@0.202.2
+  - @cotal-ai/manager@0.202.2
+  - @cotal-ai/auth@0.202.2
+  - @cotal-ai/delivery@0.202.2
+  - @cotal-ai/registry@0.202.2
+  - @cotal-ai/runtime@0.202.2
+  - @cotal-ai/core@0.202.2
+  - @cotal-ai/owner-session@0.202.2
+  - @cotal-ai/seat@0.202.2
+  - @cotal-ai/workspace@0.202.2
+
+## 0.202.1
+
+### Patch Changes
+
+- b1dc268: When `cotal update` carries on past Managers it could not read, its note now gives only the reason, without advice to stop a process or retry.
+- Updated dependencies [0e09cb7]
+- Updated dependencies [ebe7144]
+- Updated dependencies [b1dc268]
+- Updated dependencies [fb1ed90]
+  - @cotal-ai/cli@0.202.1
+  - @cotal-ai/core@0.202.1
+  - @cotal-ai/workspace@0.202.1
+  - @cotal-ai/runtime@0.202.1
+  - @cotal-ai/connector-core@0.202.1
+  - @cotal-ai/auth@0.202.1
+  - @cotal-ai/delivery@0.202.1
+  - @cotal-ai/manager@0.202.1
+  - @cotal-ai/registry@0.202.1
+  - @cotal-ai/owner-session@0.202.1
+  - @cotal-ai/seat@0.202.1
+
+## 0.202.0
+
+### Patch Changes
+
+- Updated dependencies [13a4a64]
+- Updated dependencies [697bde4]
+- Updated dependencies [5699a4b]
+- Updated dependencies [454dbb0]
+- Updated dependencies [6ca5463]
+- Updated dependencies [29d38fa]
+  - @cotal-ai/core@0.202.0
+  - @cotal-ai/workspace@0.202.0
+  - @cotal-ai/manager@0.202.0
+  - @cotal-ai/cli@0.202.0
+  - @cotal-ai/delivery@0.202.0
+  - @cotal-ai/connector-core@0.202.0
+  - @cotal-ai/auth@0.202.0
+  - @cotal-ai/registry@0.202.0
+  - @cotal-ai/runtime@0.202.0
+  - @cotal-ai/owner-session@0.202.0
+  - @cotal-ai/seat@0.202.0
+
+## 0.201.1
+
+### Patch Changes
+
+- 6355acf: The macOS desktop installers build again. 0.201.0 shipped without them because a test of the release workflow ran a Linux-only script on the macOS build machines.
+- @cotal-ai/connector-core@0.201.1
+  - @cotal-ai/auth@0.201.1
+  - @cotal-ai/cli@0.201.1
+  - @cotal-ai/delivery@0.201.1
+  - @cotal-ai/manager@0.201.1
+  - @cotal-ai/registry@0.201.1
+  - @cotal-ai/runtime@0.201.1
+  - @cotal-ai/core@0.201.1
+  - @cotal-ai/owner-session@0.201.1
+  - @cotal-ai/seat@0.201.1
+  - @cotal-ai/workspace@0.201.1
+
+## 0.201.0
+
+### Patch Changes
+
+- beac8ad: When the desktop app cannot stop or remove an older background service, it now explains why and leaves the service and its agents running as before.
+- dd05b02: When the desktop app cannot restart an older background service, it now says why and no longer offers Check again. The service and its agents keep running, as before.
+- Updated dependencies [effacc0]
+- Updated dependencies [19f1411]
+  - @cotal-ai/connector-core@0.201.0
+  - @cotal-ai/core@0.201.0
+  - @cotal-ai/runtime@0.201.0
+  - @cotal-ai/manager@0.201.0
+  - @cotal-ai/auth@0.201.0
+  - @cotal-ai/cli@0.201.0
+  - @cotal-ai/delivery@0.201.0
+  - @cotal-ai/registry@0.201.0
+  - @cotal-ai/owner-session@0.201.0
+  - @cotal-ai/workspace@0.201.0
+  - @cotal-ai/seat@0.201.0
+
+## 0.200.0
+
+### Minor Changes
+
+- 4116e42: Add shared display labels for channels on user-auth meshes. People can list and edit labels from their own signed-in web or terminal sessions. Started agents and connected chats cannot yet use these commands.
+  
+  A signed-in browser can call the auth endpoint's label commands with its own session and build-time validators.
+  After a restore, signed-in readers see the restored labels and their recorded cut when available. The restored label store is read-only.
+  Channel purge checks the signed-in caller's purge right and clears labels before removing history or metadata. A restored space refuses purges of channels with saved labels.
+  A channel-purger credentials file minted by an earlier release must be minted again only when the purge is run without the space's signing material at hand.
+  While plain `cotal up` serves the live listener of a restore that an earlier release began, display labels are off for that space and refuse reads, edits and purges by name until the mesh is stopped and started once.
+  An embedder that calls the channel clear on a user-auth space must now pass the signed-in session bearer as `labelDiscoveryBearer`: a purge with only the channel-purger bearer refuses by name before anything is removed.
+  `cotal actor grant --full` now includes `tags` for people, existing rows keep their scope, and the default persona is unchanged.
+  A channel purge of a name that never existed on a user-auth space writes no label row: the command line refuses it as an unknown channel, the dashboard's delete answers that there were no labels to clear, and the console's delete answers success with no messages purged.
+
+### Patch Changes
+
+- 5d26807: The desktop app now keeps trying to read the automatic update preference while an update is waiting, so one failed read no longer holds an update back for up to an hour.
+- fae3f21: Home now shows the same desktop update instructions as Settings.
+- 5a427e2: In the desktop app, a space that asks you to repair its registration is no longer drawn as connected, with a green dot and green text. It now uses the red dot and red text that other spaces with a problem you can fix already have. The page title and the sidebar are unchanged.
+- 41887c5: In the desktop app, when a space that is working asks you to repair its registration, the description under "This computer is connected" now says how many spaces below need a repair, instead of saying every space can use the agent applications. The headline and the sidebar word are unchanged.
+- f62ca23: `cotal update --self` names the copy that owns the running background service, or says that Cotal has no record of which copy started it.
+- Updated dependencies [6977472]
+- Updated dependencies [f8cefdd]
+- Updated dependencies [4116e42]
+- Updated dependencies [4116e42]
+- Updated dependencies [4116e42]
+  - @cotal-ai/connector-core@0.200.0
+  - @cotal-ai/cli@0.200.0
+  - @cotal-ai/core@0.200.0
+  - @cotal-ai/workspace@0.200.0
+  - @cotal-ai/auth@0.200.0
+  - @cotal-ai/manager@0.200.0
+  - @cotal-ai/delivery@0.200.0
+  - @cotal-ai/registry@0.200.0
+  - @cotal-ai/runtime@0.200.0
+  - @cotal-ai/owner-session@0.200.0
+  - @cotal-ai/seat@0.200.0
+
+## 0.199.7
+
+### Patch Changes
+
+- 185e230: `cotal ext add` and `cotal ext remove` now start the npm call that looks up npm's global configuration under the same umask as the rest of their npm calls, with group and other write removed, instead of under the shell's own umask. The lookup ran before the install, so a shell umask of 002 reached it.
+- 2753fa9: The background service now tells a space whose agent host keeps exiting while it starts apart from an ordinary start, and no longer reports that space as waiting for an approval that nobody can give. It reports how many times in a row the host exited at start, and the reason only when every one of those exits had it. The agent list says a host that is still starting is not running yet, instead of "could not read". The desktop app now says a space's agent host keeps stopping while it starts once that has happened twice in a row, with no Check again, and the agent list says its agents show once the space has started.
+- Updated dependencies [1e1637a]
+- Updated dependencies [a368b45]
+- Updated dependencies [91705c5]
+- Updated dependencies [185e230]
+  - @cotal-ai/connector-core@0.199.7
+  - @cotal-ai/workspace@0.199.7
+  - @cotal-ai/manager@0.199.7
+  - @cotal-ai/cli@0.199.7
+  - @cotal-ai/auth@0.199.7
+  - @cotal-ai/delivery@0.199.7
+  - @cotal-ai/runtime@0.199.7
+  - @cotal-ai/registry@0.199.7
+  - @cotal-ai/core@0.199.7
+  - @cotal-ai/owner-session@0.199.7
+  - @cotal-ai/seat@0.199.7
+
+## 0.199.6
+
+### Patch Changes
+
+- 5af2e10: `cotal ext seed` at an unchanged version answers without loading the manager, delivery, workflow, auth, daemon, mcp, docs and renderer surfaces it does not use. Every other `ext` command, and a seed that has work to do, still loads the whole surface first, so `ext add` keeps refusing a name a built-in already holds.
+- 68841a9: The desktop app's Home no longer says "Can't connect to your spaces" while a space is only starting. When some spaces are connected and others are not, it says how many it can't connect to.
+- 39582fb: On Linux, an update waits for the background service to answer if it is restarting, instead of immediately reporting an unknown outcome.
+- Updated dependencies [5af2e10]
+- Updated dependencies [2c7b014]
+- Updated dependencies [2c7b014]
+- Updated dependencies [b6152ec]
+  - @cotal-ai/cli@0.199.6
+  - @cotal-ai/workspace@0.199.6
+  - @cotal-ai/auth@0.199.6
+  - @cotal-ai/core@0.199.6
+  - @cotal-ai/delivery@0.199.6
+  - @cotal-ai/manager@0.199.6
+  - @cotal-ai/runtime@0.199.6
+  - @cotal-ai/connector-core@0.199.6
+  - @cotal-ai/registry@0.199.6
+  - @cotal-ai/owner-session@0.199.6
+  - @cotal-ai/seat@0.199.6
+
+## 0.199.5
+
+### Patch Changes
+
+- Updated dependencies [b9a2ed0]
+- Updated dependencies [57e13bb]
+- Updated dependencies [dd49032]
+- Updated dependencies [c6c41ed]
+  - @cotal-ai/auth@0.199.5
+  - @cotal-ai/workspace@0.199.5
+  - @cotal-ai/core@0.199.5
+  - @cotal-ai/connector-core@0.199.5
+  - @cotal-ai/cli@0.199.5
+  - @cotal-ai/manager@0.199.5
+  - @cotal-ai/delivery@0.199.5
+  - @cotal-ai/runtime@0.199.5
+  - @cotal-ai/registry@0.199.5
+  - @cotal-ai/owner-session@0.199.5
+  - @cotal-ai/seat@0.199.5
+
+## 0.199.4
+
+### Patch Changes
+
+- fcaccc8: A Manager kept through an update now moves to the installed version by itself once it has hosted nothing for a minute. The background service checks that the replacement can start, stops the Manager from taking new work, reads its work again, and only then stops it and starts the installed version, on Linux, macOS and Windows. A Manager that hosts an agent, a pending start, a workflow run or a sleeping agent, or whose work cannot be read, is not moved. A connector mismatch or a failed check keeps the old Manager answering, with the reason in its status.
+- 462bd17: On Windows, if a running agent blocks an automatic update, Cotal tries again when the last agent finishes and the window is closed.
+- @cotal-ai/connector-core@0.199.4
+  - @cotal-ai/auth@0.199.4
+  - @cotal-ai/cli@0.199.4
+  - @cotal-ai/delivery@0.199.4
+  - @cotal-ai/manager@0.199.4
+  - @cotal-ai/registry@0.199.4
+  - @cotal-ai/runtime@0.199.4
+  - @cotal-ai/core@0.199.4
+  - @cotal-ai/owner-session@0.199.4
+  - @cotal-ai/seat@0.199.4
+  - @cotal-ai/workspace@0.199.4
+
+## 0.199.3
+
+### Patch Changes
+
+- d41ed0e: On Windows, Restart to update gives the app’s background checks time to finish before starting the update.
+- Updated dependencies [e375c43]
+  - @cotal-ai/auth@0.199.3
+  - @cotal-ai/manager@0.199.3
+  - @cotal-ai/connector-core@0.199.3
+  - @cotal-ai/cli@0.199.3
+  - @cotal-ai/delivery@0.199.3
+  - @cotal-ai/registry@0.199.3
+  - @cotal-ai/runtime@0.199.3
+  - @cotal-ai/core@0.199.3
+  - @cotal-ai/owner-session@0.199.3
+  - @cotal-ai/seat@0.199.3
+  - @cotal-ai/workspace@0.199.3
+
+## 0.199.2
+
+### Patch Changes
+
+- 46dce56: On Windows, Cotal explains when Windows refuses to add the missing background service task back and lets you try again.
+- Updated dependencies [72caf00]
+- Updated dependencies [7567943]
+  - @cotal-ai/core@0.199.2
+  - @cotal-ai/cli@0.199.2
+  - @cotal-ai/auth@0.199.2
+  - @cotal-ai/connector-core@0.199.2
+  - @cotal-ai/delivery@0.199.2
+  - @cotal-ai/manager@0.199.2
+  - @cotal-ai/registry@0.199.2
+  - @cotal-ai/runtime@0.199.2
+  - @cotal-ai/owner-session@0.199.2
+  - @cotal-ai/workspace@0.199.2
+  - @cotal-ai/seat@0.199.2
+
+## 0.199.1
+
+### Patch Changes
+
+- 553e606: Command-line Repair leaves the background service alone while the desktop app finishes an update.
+- 44a161e: The offer to repair because another copy of Cotal runs the background service could stay on screen after that stopped being true, until you reopened the app. Choosing Repair now checks again first.
+- 3b26d9c: In Settings, Try again and Install again now keep their name and show "Installing Cotal…" with a spinner as soon as you press them, and Release notes is no longer shown while the app cannot tell which version it is.
+- fd4d3c5: On Windows, after Restart to update was refused because an agent was running, the desktop app tries again once no agents are left and its window is closed, if automatic updates are on. Before, that could take up to ten minutes.
+- aa6795e: The desktop app checks whether a stopped background service was set up without waiting for the operating system's service manager.
+- c1bfd5d: On Windows, Start service works again when the background service's scheduled task was removed.
+- feffce6: On Windows, Restart to update is no longer turned away while Cotal is still reading its list of agent apps.
+- Updated dependencies [793e9cf]
+- Updated dependencies [e6bc222]
+- Updated dependencies [e164eec]
+- Updated dependencies [e057940]
+- Updated dependencies [ac88ddf]
+- Updated dependencies [b484e95]
+- Updated dependencies [34b3971]
+- Updated dependencies [0c00634]
+  - @cotal-ai/cli@0.199.1
+  - @cotal-ai/manager@0.199.1
+  - @cotal-ai/connector-core@0.199.1
+  - @cotal-ai/auth@0.199.1
+  - @cotal-ai/delivery@0.199.1
+  - @cotal-ai/registry@0.199.1
+  - @cotal-ai/runtime@0.199.1
+  - @cotal-ai/core@0.199.1
+  - @cotal-ai/owner-session@0.199.1
+  - @cotal-ai/seat@0.199.1
+  - @cotal-ai/workspace@0.199.1
+
+## 0.199.0
+
+### Patch Changes
+
+- 3e58486: Desktop can add a space when a different space is unreachable.
+- 0e3a25b: `cotal clean store` and `cotal clean all` warn when `--dry-run` overrides `--force`.
+- 2d9fae4: Buttons in the desktop app that start work now show progress until the work finishes.
+- 27f95fd: When the sign-in server does not support account computers, as with self-hosted spaces, the desktop app shows running agents again. Since 0.198.0 it listed none.
+- 76e0b44: The shell installer can set up the app's terminal command without replacing another installation's system launcher, and Desktop explains when Repair must move the background service first.
+- 1826757: When Cotal is already in Applications, the move offer lets you open the installed copy instead of showing an error.
+- cac9563: When a space cannot connect, the desktop app points to the explanation for each space instead of promising that it will reconnect by itself.
+- 14d00ea: When you sign in from a link to a space that is not available to your account, Cotal's desktop app now says so.
+- 9c7de83: On Linux, the `cotal` command keeps working after the Cotal app is removed. The app's command now runs its own copy while the app is installed and falls back to the installation it replaced otherwise, and a command an earlier release already moved onto the app is converted the next time the app checks it.
+- 9c2abd2: Cotal Desktop on Linux shows the agents' status even when the default terminal helper does not answer. The terminal check gives up after two seconds and the window reports that no terminal is available.
+- db026b2: Hosted Managers start on Linux when the systemd user environment is larger than 16 KiB. The check that the user service manager answers no longer reads its environment. When the manager does not answer in time, Cotal Desktop says so and offers Check again, instead of saying systemd is missing.
+- 0a06a95: Cotal now clears a verified macOS agent host registration when the host exits before completing startup, so the space can start it again.
+- c8d4f1e: When an agent host start is refused because Cotal is still starting up, the desktop app now says so and offers Check again instead of Repair.
+- 78a439c: The background service and its hosted Manager load fewer command modules when they start.
+- 106e75d: On Windows, an automatic update that failed because the background service answered too slowly was not tried again until the next update check, up to an hour later. Cotal now tries again after about ten minutes, and the message says so.
+- 9af6758: On Windows, Cotal took much longer to open than it should, and an update that installs after you close the window could fail because the app's read of the background service took too long. The app no longer checks which Cotal installation runs the service on every read. It checks once when it opens, after an install or a Repair, and when you choose Refresh status, and it still offers Repair when another installation runs the service. That offer no longer appears by itself while the window stays open.
+- 8e1039f: A Manager start asked for while Cotal is still starting up after an upgrade no longer times out waiting its turn.
+- cf70eb7: If the connection drops while a Manager start is still waiting its turn, the background service withdraws that request before it can launch.
+- 9c02eef: Setup and Repair can recover an interrupted background service change. This covers first setup on macOS and Windows, removal on Linux, and application search path updates on macOS.
+- eff85f1: Automatic updates resume after a damaged attempt record is saved aside.
+- 9e73546: Repair turns automatic start back on when you choose to start the background service again.
+- f6af300: Repair no longer starts or restarts the background service while the desktop app is finishing an update.
+- f103cb0: Cotal retries ending saved conversations before sign-out and checks pending cleanup the next time you sign in to the same account.
+- ffcbab5: Report an unavailable broker when a roster read or static manager access preparation loses its connection before the broker greeting. Name the selected space and do not retry the manager request.
+- 2a62560: On Linux, a broken `XDG_RUNTIME_DIR` no longer stops the service, the command line or the app from reaching the background service. When the variable is not a directory, does not exist or is too long for the socket, they use the system's own per-user directory if it is private and owned by that user.
+- fa83eba: The running-agents list updates while Settings is open.
+- af95904: The desktop app no longer calls a slow restart after an update a failure. When the new background service was started and never answered, it says Cotal is installed but the service has not answered, and offers Repair. Settings now says the same sentence instead of the update view's own message and setup's raw line, and no verdict is shown until one status read has completed, so a service that is already answering never flashes Repair needed.
+- 51e4abe: Explain why Volta's package list can differ from the running Cotal version after a staged update.
+- d796f0a: Updating Codex on Windows now keeps unrelated files in their original folder and installs the new Codex separately.
+- 6e94390: On Windows, Install again now finishes an update that stopped partway.
+- e8d97c3: Running the Windows installer again after an interrupted update now restores the background service if it was running before the update.
+- 301e213: On Windows, Cotal no longer refuses its own settings folder when that folder was first created from an administrator session.
+  
+  The owner check for Cotal's private folders and files now accepts your account, Administrators or the system as the owner. Every other test is unchanged, including the access list, the delete-child right, links, the folders above and the checks that a record or lock is a regular file with one link. TrustedInstaller is not accepted as an owner.
+  
+  Windows, installed with npm: on a computer where Cotal was first run from an administrator session, 0.198.0 and earlier cannot update themselves to this version, and they do not tell you. How to tell: `cotal --version` stays at 0.198.0 or earlier; `cotal daemon status` may show "Windows automatic update refused: updater exited with 1", or "waiting for agents to stop" although no agent is running, under Updates, Last result; or `cotal update` stops with "connector retention path is not private: … is owned by another account". Run `npm install -g cotal-ai@latest` once. Later updates work again. The `cotal ext seed --repair` hint that 0.198.0 prints does not fix this. The desktop app is not affected.
+- 6025b7f: On Windows, when an update was not installed because a Cotal program was still running, or because setup stopped partway, Settings now says so, as Home already did. Before, Settings only said that the version was available.
+- 3fb581e: On Windows, after an update is refused or stops partway, the desktop app now says what happened when it reopens. Before, it sometimes reopened without mentioning the update.
+- eafefb1: On Windows, the desktop app now says in plain words why an update is waiting for a running agent, and keeps showing the update while the background service restarts.
+- 4904439: On Windows, the desktop app can now update while a space is connected and no agents are running. The agent host restarts together with the background service.
+- Updated dependencies [ffcbab5]
+- Updated dependencies [8d5e715]
+- Updated dependencies [dfa0607]
+- Updated dependencies [285794c]
+- Updated dependencies [285794c]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [0e3a25b]
+- Updated dependencies [82d5a36]
+- Updated dependencies [57a3296]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [78a439c]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [c12b8d9]
+- Updated dependencies [45c1c42]
+- Updated dependencies [eafa6c1]
+- Updated dependencies [7f5c051]
+- Updated dependencies [f103cb0]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [a0704c7]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [64f885c]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [64f885c]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [ffcbab5]
+- Updated dependencies [c819996]
+- Updated dependencies [301e213]
+  - @cotal-ai/cli@0.199.0
+  - @cotal-ai/manager@0.199.0
+  - @cotal-ai/core@0.199.0
+  - @cotal-ai/workspace@0.199.0
+  - @cotal-ai/delivery@0.199.0
+  - @cotal-ai/auth@0.199.0
+  - @cotal-ai/connector-core@0.199.0
+  - @cotal-ai/registry@0.199.0
+  - @cotal-ai/runtime@0.199.0
+  - @cotal-ai/owner-session@0.199.0
+  - @cotal-ai/seat@0.199.0
+
+## 0.198.0
+
+### Minor Changes
+
+- 8d7f825: Cotal now goes back to the version it replaced when a new release cannot start its background service. On Linux and macOS, a release the update selected is unconfirmed until its service has answered once. Three starts in a row that end with an error run the previous version again, record the update as failed with the version and the reason in `cotal daemon status`, and keep the failed version from being installed again by the automatic update. A start that the service manager or a person stopped is never counted, and a release that has answered is never left. The record, the status line and the update writers keep the fallback until a newer release installs, and the store keeps only the selected release and the one it replaced. The guard runs in a release that contains it, so it protects the update after the release that ships it.
+
+### Patch Changes
+
+- 0642359: Desktop lets you know when Cotal leaves files from a previous account in place after you switch accounts.
+- bc9952f: Desktop keeps agent app sign-in open for the full approval window and lets you check again when it cannot confirm your sign-in. Open sign-in page uses the full approval URL.
+- 3477df0: Desktop offers Repair when a space's saved registration cannot be used. Connection progress explains the problem without asking you to inspect local files.
+- b76ff3f: Desktop keeps an in-progress sign-in available from Home and lets you retry when the sign-in service doesn't answer.
+- f1b8309: Cotal now adds its terminal command for Nushell, and shows a one-time note instead of an error when it can't add the command for your shell. It also respects ZDOTDIR and XDG_CONFIG_HOME.
+- d2f3f59: Desktop confirms when you signed out and offers Repair if space cleanup still needs to finish. Repair opens the sign-in page for the account that needs it.
+- ebf899c: Cotal Desktop keeps working spaces visible, lets you remove a space with a problem, and lets you ask its owner again for background service approval after a request expires or is declined. The Home agent inventory excludes spaces being removed.
+- 1d52166: Cotal now tries to finish removing a space automatically when an old registration blocks the removal. Desktop shows progress and offers Repair if removal still needs help.
+- 345e673: Cotal Desktop offers Repair when an old registration blocks removing a space from this computer. Repair from that space's row checks and fixes only its removal.
+- 123c5d3: Repair can reconnect a space whose saved computer registration is damaged. Cotal keeps the damaged entry aside when repairing or removing that space.
+- 9d37521: Hosted Managers start on Linux when the systemd user environment is larger than 16 KiB. The check that systemd is running now reads the whole environment instead of refusing at 16 KiB.
+- 96c89da: New and repaired Linux background services start from a verified private copy of Node.js, so the service still starts after the Node.js used to install it is removed.
+- d60b8d3: Linux automatic updates keep working after the Node that installed the service is removed. The updater runs on the Node the running service already holds.
+- 1ec212a: Recover Linux global npm downgrades by verifying connectors for the installed release in a separate set before switching the selection. Keep the newer connector copy while its processes hold it.
+- a5de413: The background service can start again when a crashed daemon leaves a socket behind without a lifetime record. Startup checks that the current user owns the socket and that nothing listens on it, while a shared endpoint lock keeps concurrent daemon starts from replacing one another.
+  
+  The desktop app explains when another program is already using the service's place on this computer, and Repair checks the conflict without stopping that program.
+- e088aa7: Repair can restore a space's connection to this computer when an old registration blocks it. Cotal checks that the old registration is gone before replacing the local identity, and leaves registrations it cannot verify in place.
+- 6b14328: Desktop Repair now shows when it could not finish removing a space and what still needs attention.
+- 02df99c: Desktop Settings explains which saved connection records Disconnect removes and confirms when the spaces are disconnected.
+- b333106: Choose which saved account to sign out of in Desktop Settings, even when it has no spaces or its local sign-in expiry estimate has passed.
+- 63adb60: Setup keeps saying what it is waiting for when the sign-in provider or the agent host is slow. It prints a line before each wait and another every 10 seconds, and the app shows the same lines.
+- 261d0ba: Sign-out reports make clear when spaces were removed from this computer.
+- d26323f: Desktop tells you when a space's connection could not be saved for the next restart and offers Repair to save it again.
+- c6d0a59: Desktop keeps a space visible if removal is incomplete and lets you finish it from its row. If a space requires the owner to grant spawn permission, Desktop explains the grant and can start the space after it is given.
+- edb6664: New agents now start on a running Manager while an installed update is waiting to activate. Before, that start could be refused with a message about a missing connector set.
+- 29e32ed: Usage telemetry no longer includes your space names and project folders when a command can't tell which space you mean. It also masks a path with a single folder after `~` or a drive letter, such as `~/notes` or `C:\project`.
+- 3ca0795: Desktop reports when saved conversation access could not be retired at sign-out. Cotal refuses redirects from the provider's sign-out endpoint and keeps the local sign-in if revocation was not confirmed.
+- f1141ef: `cotal update --self` no longer reports a Manager hosted by the background service as outside it, and no longer prints a command to stop that Manager.
+- eb0c3eb: After an update replaces a hosted Manager, `cotal update` also names the replacement that is answering and its seat count. It no longer names only the Manager it replaced.
+- fd3fae2: Windows background service helpers explicitly load the system PowerShell modules they need so that automatic module discovery does not stall hosted Manager startup or other service operations.
+- 52e027c: When a Windows hosted Manager cannot start, Cotal reports the task helper's actual error and exit status instead of its encoded PowerShell command.
+- d0a69e4: A refused and rolled-back Windows update with no background service installed no longer leaves a temporary package folder in the npm prefix. The update's npm worker mapped the installed `creation.node` while npm replaced the package, so Windows refused to delete npm's retired copy. The worker now maps a private copy instead, made in the update's own scratch folder after the installed file matches the build receipt beside it, and the update stops with a plain message if that check or the private folder fails. An update from an earlier release still runs its old worker for its first npm step.
+- Updated dependencies [b8f0fef]
+- Updated dependencies [1f18c48]
+- Updated dependencies [b76ff3f]
+- Updated dependencies [1ec212a]
+- Updated dependencies [8d7f825]
+- Updated dependencies [e088aa7]
+- Updated dependencies [261d0ba]
+- Updated dependencies [edb6664]
+- Updated dependencies [3ca0795]
+- Updated dependencies [b05210b]
+- Updated dependencies [012a127]
+- Updated dependencies [d0a69e4]
+  - @cotal-ai/core@0.198.0
+  - @cotal-ai/workspace@0.198.0
+  - @cotal-ai/delivery@0.198.0
+  - @cotal-ai/connector-core@0.198.0
+  - @cotal-ai/auth@0.198.0
+  - @cotal-ai/cli@0.198.0
+  - @cotal-ai/manager@0.198.0
+  - @cotal-ai/registry@0.198.0
+  - @cotal-ai/runtime@0.198.0
+  - @cotal-ai/owner-session@0.198.0
+  - @cotal-ai/seat@0.198.0
+
+## 0.197.1
+
+### Patch Changes
+
+- 31d0d96: Linux automatic updates report a timeout after 30 minutes without interrupting the running service. The next scheduled attempt can recover once systemd confirms that the updater and its descendants have stopped.
+- bc94a06: Linux self-updates honor explicit consent to stop hosted agents when the background service is waiting to activate. Older updaters that cannot pass consent tell you to retry with the installed CLI.
+- Updated dependencies [31d0d96]
+  - @cotal-ai/cli@0.197.1
+  - @cotal-ai/workspace@0.197.1
+  - @cotal-ai/manager@0.197.1
+  - @cotal-ai/auth@0.197.1
+  - @cotal-ai/delivery@0.197.1
+  - @cotal-ai/runtime@0.197.1
+  - @cotal-ai/connector-core@0.197.1
+  - @cotal-ai/registry@0.197.1
+  - @cotal-ai/core@0.197.1
+  - @cotal-ai/owner-session@0.197.1
+  - @cotal-ai/seat@0.197.1
+
+## 0.197.0
+
+### Minor Changes
+
+- 7648105: The Cotal app shows "Updating agent app connectors for <space>" with the elapsed time while a hosted Manager repairs its connectors at start, and offers one Repair action only when that start ends refused. The daemon publishes the repair as a `startupPhase` of `{ kind: "connector-repair", startedAt }` on the Manager's status and clears the earlier refusal when the repair starts, so the app does not read reason strings.
+
+### Patch Changes
+
+- 5c2ffe7: The desktop app always shows the space of a running agent, and shows the full folder path as a tooltip when the path is cut off.
+- 713023c: When an update prevents a Manager from starting and no verified native service owns the daemon, Cotal now shows the command to restart it instead of promising automatic activation.
+- be11a6c: `cotal update` follows the background service through deferred activation so a retired Manager registration cannot make a successful update report failure.
+- 1de7204: In the desktop app, Home returns to the computer overview at once while setup or Repair finishes in the background. The overview and the tray show a space that is starting, refused or unreachable, and a failed removal stays visible until it clears.
+- 4d60978: Repair in the desktop app leaves out registrations from spaces this computer no longer uses.
+- cb38a70: After an automatic update, the desktop app says on the connection screen that it is restarting the background service and names the spaces that are still starting. A start that fails offers Repair.
+- 59db75b: Browser Use is not published in this release. The CLI no longer suggests installing the unpublished extension when it sees the `browser-use` command.
+- fd2b793: Cotal reconciles a missing connector selection before starting a hosted Manager on Linux or macOS. The installed CLI checks its connector selection even when the shared seed stamp names the installed release. When npm cannot reach the registry during connector reconciliation, Cotal reports the registry problem and tells you how to retry the update.
+- 34a2670: A hosted Manager startup reports a refused status request and tells you which scope to ask the space owner for. It keeps the refusal until you retry setup.
+- 40c86bb: Linux pnpm global installations can keep hosted Managers running across updates by retaining a verified copy of their installed dependencies.
+- 0355596: On Linux, starting the background service waits while systemd reports startup progress. Restoring remembered connections reports progress as each space completes.
+- f51e321: Linux daemon workers and hosted Managers can start on older systemd releases that reject environment variable names without values. Their environment is passed through private files without putting values on the command line.
+- ea9e039: The Linux daemon extends its systemd startup window as the worker completes startup steps. The native status shows the last checkpoint, and a stalled worker reports what it was waiting for.
+- f358439: Cotal reports a missing or invalid published program selection before starting. Package manager replacements can still start their own program and explain when they leave an obsolete selection behind.
+- 0355596: Updates keep waiting while the background service and hosted Managers make startup progress. A definitive refusal is reported immediately, and a stalled update names the last observed state.
+- 9240325: On Windows, you can now choose **Update Codex** in Agent apps when an older standalone Codex blocks installation. The row names the folder, shows progress while the installer runs, and tells you when Codex is installed or what to do next.
+  
+  The installer checks your current Windows Path for an npm- or Bun-managed copy, and progress tells you when it keeps one. Cotal uses the verified executable for agent apps and plugin refreshes even when terminals find a different copy first. If an update fails, Agent apps keeps the folder visible and shows the next action. When it offers Check again, it reads the current status without retrying the update. If the installer already replaced Codex and verification is pending, Try again verifies and records the new copy from the original standalone installation without running the installer again.
+- 8a78ecf: On Linux, the daemon log and `cotal daemon status` explain why the background service could not start its worker. Status gives a journal command and reports when a later start recovers.
+- Updated dependencies [7f8807b]
+- Updated dependencies [be11a6c]
+- Updated dependencies [59db75b]
+- Updated dependencies [fd2b793]
+- Updated dependencies [713023c]
+- Updated dependencies [40c86bb]
+- Updated dependencies [9b96efc]
+- Updated dependencies [1b4c40a]
+- Updated dependencies [84272a4]
+- Updated dependencies [9240325]
+  - @cotal-ai/cli@0.197.0
+  - @cotal-ai/workspace@0.197.0
+  - @cotal-ai/auth@0.197.0
+  - @cotal-ai/core@0.197.0
+  - @cotal-ai/manager@0.197.0
+  - @cotal-ai/delivery@0.197.0
+  - @cotal-ai/runtime@0.197.0
+  - @cotal-ai/connector-core@0.197.0
+  - @cotal-ai/registry@0.197.0
+  - @cotal-ai/owner-session@0.197.0
+  - @cotal-ai/seat@0.197.0
+
+## 0.196.0
+
+### Patch Changes
+
+- c4b5c0b: The shell installer now leaves a runnable `cotal` launcher when the Cotal app is already installed on macOS or Linux. The launcher runs the app's bundled command, and updates still come from the app.
+- d1da612: Linux daemon installs can start from an empty explicit daemon home. The service creates its private runtime directory on first start.
+- 2d41acc: Hosted Manager status explains why the process went away. It distinguishes a startup deadline stop, a clean exit, a failure with recent stderr, and a disappearance without a known exit status.
+- 6eeb184: The CLI entry file no longer uses syntax that older Node versions cannot parse.
+- 5b11c07: Linux background service updates keep local status watches and machine endpoint connections open. The service keeps those connections while systemd replaces its worker. An update from 0.192.0 or 0.193.1 keeps the machine registration and re-establishes the connections once.
+- b1eebcc: The Linux background service starts again when run from a source checkout. Installed packages still verify their private daemon runtimes before serving.
+- 6e6c482: Fix Linux background service setup when the installed Node executable is owned by another account or is group- or world-writable. Cotal copies the Node executable already running into private storage, so its retained Managers can keep running across updates.
+- 1c1ef44: Linux installations with linked dependencies can start the background service and host Managers again. The service reports when it needs a restart to activate an update.
+- d9e3f17: Hosted Managers can keep starting as long as they make progress. Status shows elapsed startup time and the last startup line, and the background service stops a stalled attempt after 90 seconds without progress.
+- 41959e2: Manager startup reports completed contract verification, verified eviction, and predecessor-goal examination while recovery is running.
+- 241fb0c: Hosted Managers keep using their desktop app installation's connector set after an update. A retained app runtime uses the original installation identity to find connectors for the version it is running. When the app cannot confirm its connector generation, the Manager stays stopped and the background service offers Repair.
+- e16b13b: The background service tries to repair a mismatched app connector set before refusing to start a Manager. It keeps an answering Manager running during repair.
+- b93a11e: Managers keep answering requests while a spawn waits for an installation update to finish. Seat launches still hold the installation lock when recording the connector copy they will use.
+- d9db3e2: Cotal Desktop checks for newly available spaces when you open Add to another space. If the check fails, you can retry in the picker without disconnecting this computer.
+- b16c75e: Windows npm updates can restore the previous version when connector reconciliation refuses. The updater avoids loading the installed seat DLL when no background service needs it. Connector retention still requires a private config folder, and the shared Windows path check rejects Network Service-owned drive roots for both retention and CLI extension staging.
+- Updated dependencies [6937d89]
+- Updated dependencies [e416666]
+- Updated dependencies [2f42199]
+- Updated dependencies [d094b0c]
+- Updated dependencies [5b11c07]
+- Updated dependencies [41959e2]
+- Updated dependencies [9ce7848]
+- Updated dependencies [241fb0c]
+- Updated dependencies [b93a11e]
+- Updated dependencies [025ae27]
+- Updated dependencies [16079b6]
+- Updated dependencies [e455922]
+- Updated dependencies [182dd48]
+- Updated dependencies [b16c75e]
+  - @cotal-ai/cli@0.196.0
+  - @cotal-ai/core@0.196.0
+  - @cotal-ai/manager@0.196.0
+  - @cotal-ai/workspace@0.196.0
+  - @cotal-ai/seat@0.196.0
+  - @cotal-ai/auth@0.196.0
+  - @cotal-ai/connector-core@0.196.0
+  - @cotal-ai/delivery@0.196.0
+  - @cotal-ai/registry@0.196.0
+  - @cotal-ai/runtime@0.196.0
+  - @cotal-ai/owner-session@0.196.0
+
+## 0.195.0
+
+### Minor Changes
+
+- 2d95004: Windows background service updates can keep hosted Managers and their agents running. Managers started by the new service run in separate scheduled tasks and keep their mesh leases across service replacement or recovery. A first update from an older Windows service still waits for its agents to finish.
+
+### Patch Changes
+
+- 971ce04: Desktop updates now finish on slow connections, and interrupted downloads can be retried in the app. Cotal offers to restart only after the download has been verified.
+- Updated dependencies [2b058ea]
+- Updated dependencies [2d95004]
+  - @cotal-ai/auth@0.195.0
+  - @cotal-ai/workspace@0.195.0
+  - @cotal-ai/connector-core@0.195.0
+  - @cotal-ai/cli@0.195.0
+  - @cotal-ai/manager@0.195.0
+  - @cotal-ai/delivery@0.195.0
+  - @cotal-ai/runtime@0.195.0
+  - @cotal-ai/registry@0.195.0
+  - @cotal-ai/core@0.195.0
+  - @cotal-ai/owner-session@0.195.0
+  - @cotal-ai/seat@0.195.0
+
+## 0.194.0
+
+### Minor Changes
+
+- 0f97b1e: Your account can now set up the agent app connections on a computer again when one of its own spaces stopped on them, as Repair does on the computer. Agents that are running, of this account or another, are not interrupted: the repair writes the connections beside the ones they use, and they keep theirs until they restart.
+
+### Patch Changes
+
+- bd423aa: A daemon installed or repaired with `DO_NOT_TRACK=1`, `COTAL_TELEMETRY_DISABLED=1` or `COTAL_TELEMETRY=off` now stays off. The background service starts with its unit's environment and never saw those variables, so it reported at the level in `~/.cotal/telemetry.json`, `regular` by default. The install or repair now records `off` in that file before the service starts. An install without those variables never switches a recorded `off` back on. The unit files are unchanged, so an update does not rewrite or restart the service. `docs/telemetry.mdx` now says which processes the variables reach.
+- 73d755a: On macOS, the background service no longer restarts every ten seconds while another daemon serves the same daemon home. When the service is refused because another process holds the daemon's lifetime lock, it logs the other process's pid and version once and waits for that process to exit. It then exits, and launchd starts it again, so it takes over without a restart loop. Linux and Windows are unchanged.
+- 5288d3d: The desktop app shows available installer updates on macOS and Windows without an updater key, even when the background service is stopped.
+- dfc735d: Signing out now reports when a newer login was kept and preserves the daemon's saved account space records. The CLI and desktop explain that the newer sign-in was kept.
+- 40dbfb0: Keep running agents and their hosted Managers connected when the Linux background service activates an installed update or recovers from a crash. Status shows the version of each retained Manager. The desktop app can use compatible controls while an older background service waits for its agents to finish.
+  
+  Signing out on this computer stops its hosted Managers without revoking remote registrations. Explicitly enable the space again to resume hosting after a local sign-out.
+  
+  A slow Linux Manager launch has the same identity wait as the Manager startup budget. If identity arrives after that wait, the daemon can adopt the original unit without another setup command.
+- 5ef9fd0: On macOS, the background service can update while hosted agents keep running. Managers started by the updated service run in separate LaunchAgents, so they keep their agents and mesh connections when the daemon changes version or recovers from a crash. An update from an occupied legacy service waits for its agents to finish before activating.
+- e0067c2: Restore the Linux background service record after systemd reload without stopping the running service or its agents.
+- 1b78fc1: On Windows, `npm install -g cotal-ai` and `cotal update --self` no longer fail with "Cotal could not check for the installed Cotal app." on a busy computer. Before npm writes the `cotal` command, the package asks Windows PowerShell whether the Cotal app already provides it, and it gave PowerShell 5 seconds. On a computer that was busy, PowerShell took longer to start, the install failed, and an update put the previous release back. The limit is now 60 seconds.
+- 41eaf70: On Windows, the app's own update no longer stops on a dialog. Closing the app now ends the background helpers it started, and setup closes any Cotal window reopened during the update before it replaces files. If a Cotal command is still running from the installation, setup changes nothing and the app asks you to close it, then Try again. If a file still can't be replaced after a few retries, setup stops instead of skipping it, the app opens on its own, and it finishes the update by itself once, or with Install again. A Cotal window opened while setup is still running now says the update is in progress, instead of offering the installer.
+- Updated dependencies [ae44f74]
+- Updated dependencies [bd423aa]
+- Updated dependencies [d60d6d3]
+- Updated dependencies [dfc735d]
+- Updated dependencies [4bafe54]
+- Updated dependencies [40dbfb0]
+- Updated dependencies [210c1b4]
+- Updated dependencies [ae8b47f]
+- Updated dependencies [5ef9fd0]
+- Updated dependencies [e7587ef]
+- Updated dependencies [672f458]
+- Updated dependencies [5ebe3da]
+- Updated dependencies [c6a5438]
+- Updated dependencies [2a5e1d9]
+- Updated dependencies [e5d1b10]
+  - @cotal-ai/manager@0.194.0
+  - @cotal-ai/workspace@0.194.0
+  - @cotal-ai/core@0.194.0
+  - @cotal-ai/auth@0.194.0
+  - @cotal-ai/cli@0.194.0
+  - @cotal-ai/delivery@0.194.0
+  - @cotal-ai/runtime@0.194.0
+  - @cotal-ai/connector-core@0.194.0
+  - @cotal-ai/registry@0.194.0
+  - @cotal-ai/owner-session@0.194.0
+  - @cotal-ai/seat@0.194.0
+
+## 0.193.1
+
+### Patch Changes
+
+- 5076c22: On Linux and macOS, the desktop app's Repair and its connector setup after an app update are no longer refused while agents or a Manager run. They write the connectors beside the copy running agents use, as an installed CLI does, and running agents keep their copy until they restart.
+- 7ae18d0: Restore the Linux background service record and its connection without stopping running agents when the daemon home is lost.
+- Updated dependencies [5076c22]
+- Updated dependencies [5c52ec8]
+- Updated dependencies [3b45b0d]
+  - @cotal-ai/workspace@0.193.1
+  - @cotal-ai/cli@0.193.1
+  - @cotal-ai/auth@0.193.1
+  - @cotal-ai/delivery@0.193.1
+  - @cotal-ai/manager@0.193.1
+  - @cotal-ai/runtime@0.193.1
+  - @cotal-ai/connector-core@0.193.1
+  - @cotal-ai/registry@0.193.1
+  - @cotal-ai/core@0.193.1
+  - @cotal-ai/owner-session@0.193.1
+  - @cotal-ai/seat@0.193.1
+
+## 0.193.0
+
+### Minor Changes
+
+- 09db1ee: See where the background service runs and review which agents will stop before stopping, restarting, or removing it in Settings. Stop and Restart now require confirmation even when no agents are running, and Restart can start a stopped service on all three platforms.
+
+### Patch Changes
+
+- 442a616: Connector seeds, repairs, adds and removals no longer change the connectors that running agents use. They work on a copy that new launches switch to when the change is complete, and Cotal removes an earlier copy once no running process uses it.
+- 340c237: An offline update repairs connectors again instead of stopping with "extension set requires its caller's prefix writer lock". A connector change no longer makes the next check treat every built-in connector as damaged.
+- 2e030f0: A connector change from one Cotal home no longer removes the connector copy that a Manager of another home is starting from.
+- 07a5b9a: A connector Repair or extension change that fails because Cotal cannot record which copy the process is using no longer blocks later changes. Before, a long-running host kept the lock after that failure, so the next Repair on the same computer waited for the host to exit, and the host's own next change skipped the side-by-side copy.
+- bbd1df4: Separate automatic update status reporting from the daemon scheduler. Update timing, retry limits, and status output are unchanged.
+- 253ee13: On a full disk the background service no longer fails a request while writing its own log, its log keeps the latest output instead of the first 64 KiB, the app shows the disk-full message without a terminal step, and status reports the free space the service can actually write.
+- 4d487bc: When `--daemon-home` names the shared Cotal home, explain how to select the default daemon or a separate daemon in both text and JSON output.
+- 76facb3: After you add a space in the desktop app, Open dashboard shows computers in that space even if your browser last opened a different one.
+- 3933a76: When the disk is full, setting up the background service from the Cotal app now shows the app's "Your disk is full" screen instead of a general failure that pointed to a log that could not be written. On a new computer with a full disk, Cotal commands no longer crash while saving usage-data settings; that run sends no usage data.
+- afe600e: The app and a new terminal use the same Cotal on macOS and Windows. Opening the app preserves replaced launchers, including local edits. When the background service still uses the terminal installation, that installation and its launchers stay in place.
+- d7375cc: On Linux, the terminal and the Cotal app now run the same Cotal whichever was installed first. The shell installer no longer adds a second copy when the app is installed, and the app points an earlier shell install's `cotal` command at its own installation when it starts. If the background service still runs from the earlier copy, that copy stays in place.
+- 0bafb85: After Cotal sets aside an unreadable connector selection, it no longer removes the connector copy that record named. Before, the next connector change or a rolled-back update deleted that copy. Cleanup now removes only copies that a connector change made or replaced.
+- b160b3c: Reclaim unused older connector sets after an update commits, and explain why any sets stay without asking you to run another command.
+- 9cf50b0: Keep the Manager responsive while a spawn waits for another command to finish changing installed extensions.
+- c5b90f0: Back off after a failed automatic update and stop after two attempts at the same release, even when old recovery records must be retained.
+- 7413e98: Keep workflows and agents running during an update, name the workflow holding activation back, and activate the installed release when the service is idle.
+- 2365009: A busy or failing sign-in provider while a space starts no longer reports that the Manager could not start or offers Repair; it reports that the space can't be used from this computer right now, and the sign-in is kept.
+- 9725948: Finish updates without rolling back or pausing automatic updates when a hosted Manager cannot reach its broker after restart.
+- Updated dependencies [ba05bae]
+- Updated dependencies [93b87ad]
+- Updated dependencies [5b424e5]
+- Updated dependencies [9bed18b]
+- Updated dependencies [5731bb2]
+- Updated dependencies [3ee646e]
+- Updated dependencies [ab23d80]
+- Updated dependencies [8e93317]
+- Updated dependencies [89bc3b4]
+- Updated dependencies [4358e36]
+- Updated dependencies [09db1ee]
+- Updated dependencies [40e467b]
+- Updated dependencies [3b6f2d8]
+- Updated dependencies [2832355]
+- Updated dependencies [442a616]
+- Updated dependencies [340c237]
+- Updated dependencies [2e030f0]
+- Updated dependencies [07a5b9a]
+- Updated dependencies [91f252e]
+- Updated dependencies [427d6c3]
+- Updated dependencies [253ee13]
+- Updated dependencies [0a93307]
+- Updated dependencies [3933a76]
+- Updated dependencies [fb4ae42]
+- Updated dependencies [b07d1cb]
+- Updated dependencies [6d2c526]
+- Updated dependencies [c276ec7]
+- Updated dependencies [28c5a5c]
+- Updated dependencies [8947cfe]
+- Updated dependencies [b5f211e]
+- Updated dependencies [b67500a]
+- Updated dependencies [a7c1568]
+- Updated dependencies [7bb6047]
+- Updated dependencies [750d352]
+- Updated dependencies [75d84a4]
+- Updated dependencies [05702e9]
+- Updated dependencies [9334036]
+- Updated dependencies [569e8be]
+- Updated dependencies [49dd849]
+- Updated dependencies [9844677]
+- Updated dependencies [bf5de99]
+- Updated dependencies [3f61ea5]
+- Updated dependencies [d7375cc]
+- Updated dependencies [0bafb85]
+- Updated dependencies [e7df3f5]
+- Updated dependencies [19ca372]
+- Updated dependencies [fbcbb1a]
+- Updated dependencies [dc71cca]
+- Updated dependencies [266fb23]
+- Updated dependencies [66118c8]
+- Updated dependencies [8847fce]
+- Updated dependencies [54ec683]
+- Updated dependencies [0649c1b]
+- Updated dependencies [ab5752c]
+- Updated dependencies [4b03153]
+- Updated dependencies [82c8105]
+- Updated dependencies [3af2def]
+- Updated dependencies [a32e986]
+- Updated dependencies [084d8b0]
+- Updated dependencies [7cfb917]
+- Updated dependencies [de8a8cd]
+- Updated dependencies [769b8bb]
+- Updated dependencies [1165bfa]
+- Updated dependencies [418acaa]
+- Updated dependencies [9e65544]
+- Updated dependencies [b5421e8]
+- Updated dependencies [3dbaebb]
+- Updated dependencies [fb8b555]
+- Updated dependencies [b160b3c]
+- Updated dependencies [26d8526]
+- Updated dependencies [82cdb72]
+- Updated dependencies [9cf50b0]
+- Updated dependencies [2052867]
+- Updated dependencies [c5b90f0]
+- Updated dependencies [7413e98]
+- Updated dependencies [77b1120]
+- Updated dependencies [0baafcd]
+- Updated dependencies [0640c1e]
+- Updated dependencies [e74b857]
+- Updated dependencies [2aa7945]
+- Updated dependencies [329441e]
+- Updated dependencies [03863d4]
+- Updated dependencies [31a381e]
+- Updated dependencies [706012d]
+- Updated dependencies [6046ad7]
+- Updated dependencies [b0d4cbd]
+- Updated dependencies [341971c]
+- Updated dependencies [ec74203]
+- Updated dependencies [0971f11]
+- Updated dependencies [888295f]
+- Updated dependencies [afad0ca]
+- Updated dependencies [1305804]
+- Updated dependencies [5f78961]
+- Updated dependencies [6ba071c]
+- Updated dependencies [9b67c97]
+- Updated dependencies [710fdf8]
+- Updated dependencies [885598d]
+- Updated dependencies [a8e7dc2]
+- Updated dependencies [f618935]
+- Updated dependencies [369dc76]
+- Updated dependencies [baf3acc]
+- Updated dependencies [e3dcf0e]
+- Updated dependencies [34fe55e]
+- Updated dependencies [2365009]
+- Updated dependencies [a8fa85f]
+- Updated dependencies [c56eda0]
+- Updated dependencies [cc379fe]
+- Updated dependencies [0752230]
+- Updated dependencies [9725948]
+- Updated dependencies [95869d7]
+- Updated dependencies [cfe4344]
+- Updated dependencies [b3c7c3b]
+- Updated dependencies [a8c8040]
+  - @cotal-ai/auth@0.193.0
+  - @cotal-ai/core@0.193.0
+  - @cotal-ai/cli@0.193.0
+  - @cotal-ai/workspace@0.193.0
+  - @cotal-ai/manager@0.193.0
+  - @cotal-ai/connector-core@0.193.0
+  - @cotal-ai/delivery@0.193.0
+  - @cotal-ai/owner-session@0.193.0
+  - @cotal-ai/registry@0.193.0
+  - @cotal-ai/runtime@0.193.0
+  - @cotal-ai/seat@0.193.0
+
+## 0.192.0
+
+### Minor Changes
+
+- ef3710b: Set a Manager's new-spawn slot limit from 1 to 120 with `cotal up --max-agents` or `cotal supervise --max-agents`, without limiting recovery of existing seats.
+  Keep the ceiling at 50 or below on a computer whose Cotal desktop app is older than this release, and update the app before raising it because older versions cannot list agents in a space that reports more than 50.
+
+### Patch Changes
+
+- 18f7366: Reconcile out-of-date bundled and verified cached extensions with `cotal update --self` when npm is offline or the registry is unreachable, and report any work that remains.
+- dab803c: Keep the selected daemon home in the login command printed when a catalog refresh needs sign-in.
+- 32eb7a8: Show the reason when `cotal_connect` fails during CLI startup or the account service rejects the computer's sign-in.
+- 4ec3f98: Report that a computer was removed from its account even when the account service also rejects its sign-in.
+- dcd3ad8: Reject malformed space names in daemon connect-check and register before trying to reach the daemon.
+- 09511f2: When a daemon start finds a socket with no matching lifetime record, direct the operator to inspect the socket instead of suggesting a status check that can lead back to the same refused start.
+- 593eadd: Settings shows the recorded background service in one sentence, with Stop and Start on that row. When the version cannot be read, that sentence says version unknown. On Linux, Restart asks first when agents are listed, names each agent and its space, and restarts once with automatic start left on. It waits for that unit's own stop and start. It does not record a stop you did not make. If the restart is still running, Settings says the background service is still restarting and offers Check again. That restart keeps the repair lock until the unit leaves activating or deactivating. If that restart does not finish, Settings says whether automatic start is still on and offers Start service only when it is off. When another process holds the repair lock, Settings says the background service is busy and offers Check again. Pressing Check again on that row, or while the service is still restarting, stays Check again. A confirmation matches a stable id, so two hosts with one name cannot swap. When the agents cannot be read, Check again is offered once, then Repair. Remove deletes the local service records and does not deregister this computer in Cotal Cloud. Stop asks "Stop the background service?" and lists a starting agent host the same way. Stop again is offered when the stop was not sent, the service could not be checked, or a lock is held. Any other confirmed refusal keeps its own button. A service owned by another user account says it belongs to that account, so this app can't stop it, and offers no button. An uncertain stop is re-read until the service is stopped or 10 seconds pass. After Remove, the sidebar says Not set up at once. When the background service could not be read, Settings offers Repair.
+- 425276a: A web page or terminal client can now read an agent's session from the new public package `@cotal-ai/owner-session`: `openSession` over a transport the host provides gives one state with the agent's ordered transcript, its prompts under the agent endpoint's reader rules, and what the owner sent, followed to a final state, with no Node code. Three existing readers take some of its helpers and keep their own state: the ACP bridge checks prompts with its `promptRefusal`, `plainOptions` and `neutralise`, so a prompt whose options share an id is no longer offered; `@cotal-ai/workspace/owner-session` reads frames with its `decodeFrame` and pairs history with its `companionOf`; and the `cotal console` tool-call view uses the same decoder, so it drops a frame another sender put on an agent's event channel and shows tool arguments and results only from the payload rail. The ACP bridge also no longer offers a prompt whose full read names another prompt or is already sent or closed.
+- 643c26b: When a pinned agent launch cannot read the account's PATH, tell the user to check PATH and try again instead of restoring the agent app.
+- 2338abf: Reclaim unused older connector sets after seeding and explain why other sets remain on disk.
+- bdd9cbd: Restore missing Linux background service records and repair damaged Linux and Windows records without interrupting the service or its agents.
+- 149290c: Keep the Windows background service running during automatic updates, preserve a deliberate Stop, and leave automatic start unchanged when Start cannot connect to the service.
+- e3cc9df: On a Mac, the Cotal app no longer registers its background service while it runs from a disk image or an App Translocation folder (a copy that will be gone later). The window says so and shows one Move to Applications button, which copies Cotal to Applications and reopens it there. On a new computer this happens when you sign in, before any space is chosen, so the copy in Applications opens at sign-in and you sign in again there. When it happens as you connect a space, the copy in Applications carries on connecting that space by itself. Only that move carries setup on: the app's own move offer, or `--relocated` passed by hand, reopens Cotal waiting for you. An existing copy in Applications is never replaced. If one is already there, the window offers to open it. Move to Applications also clears the "downloaded from the internet" mark that macOS keeps on the copy it just made in Applications, and only on that copy, after checking that the copy is signed as this same app. Without it, macOS reopened the moved copy from a temporary place again, so a person who pressed Move ended up back where they started. If the copy can't be confirmed or the mark can't be cleared, the move removes the copy it made and the window offers the move once more. If that fails the same way again, the window offers the installer instead. An update found from such a copy uses the same sentence and the same button. The built-in updater still refuses to update in place only a copy in Downloads or under `/Volumes`, as before, and offers Move to Applications for it. Repair from such a copy stops nothing and never takes the background service over. It fixes any other step that needs it, then offers Move to Applications.
+  
+  Only a new registration from the app is refused. A terminal install is never refused for where it is, and `cotal update --self`, `cotal daemon status` and repairs of a service that is already registered complete as before wherever Cotal is.
+  
+  Repair, the app's move offer and Open at login now use one definition of a temporary copy: under App Translocation, or on a volume mounted read-only. Repair moves a service whatever its version only when the recorded copy is gone or is in one of those places. A copy in Downloads or on a writable external disk is an ordinary copy again: it sets up, and Repair keeps the version check, so it never replaces a newer copy there. The built-in updater keeps its own rule unchanged: it won't update a copy in Downloads or under `/Volumes` in place, and offers Move to Applications instead.
+- 32907d5: A space removed on this computer no longer sits in the main space list with an Add button. Those spaces are listed under "Other spaces in your account (N)", which opens them with Add. A removed space that still needs a fix stays in the main list with that fix, and moves under Other spaces once the fix is gone. A space that is still on this computer stays in the main list.
+- 1cc5c76: Keep seat locks, hosted Manager cleanup, and computer vitals working when an update removes the previous release files.
+- 5b7297c: After starting a service with `--daemon-home`, print a readiness check for that daemon instead of the default one.
+- c94a54b: On Windows, when the uninstaller stops because a step could not finish, it now writes which step stopped and why to `%LOCALAPPDATA%\CotalSetup\uninstall-message.txt`, so a silent uninstall's failure can be explained. A later uninstall that gets past those steps removes the file.
+- Updated dependencies [1c96e58]
+- Updated dependencies [514ac83]
+- Updated dependencies [f9d2250]
+- Updated dependencies [14502cd]
+- Updated dependencies [3190afb]
+- Updated dependencies [18f7366]
+- Updated dependencies [7656b13]
+- Updated dependencies [8279621]
+- Updated dependencies [9721582]
+- Updated dependencies [44d02ee]
+- Updated dependencies [1b6502f]
+- Updated dependencies [7b06f82]
+- Updated dependencies [254847c]
+- Updated dependencies [8cf84fe]
+- Updated dependencies [b1f4bce]
+- Updated dependencies [7d64339]
+- Updated dependencies [80e3722]
+- Updated dependencies [88aee3d]
+- Updated dependencies [19165fa]
+- Updated dependencies [3d1075c]
+- Updated dependencies [d200437]
+- Updated dependencies [5793800]
+- Updated dependencies [80a3054]
+- Updated dependencies [32eb7a8]
+- Updated dependencies [e8edab8]
+- Updated dependencies [b15fe88]
+- Updated dependencies [6da97ba]
+- Updated dependencies [0e15cf7]
+- Updated dependencies [f982d37]
+- Updated dependencies [7503f8c]
+- Updated dependencies [2adf323]
+- Updated dependencies [c8cbff9]
+- Updated dependencies [9e13b96]
+- Updated dependencies [329e3a8]
+- Updated dependencies [440df45]
+- Updated dependencies [84ec4cf]
+- Updated dependencies [e4ce290]
+- Updated dependencies [06bfe89]
+- Updated dependencies [f1c71d7]
+- Updated dependencies [8458792]
+- Updated dependencies [e71774a]
+- Updated dependencies [1ea630a]
+- Updated dependencies [df2df86]
+- Updated dependencies [84d6d95]
+- Updated dependencies [37a1e8f]
+- Updated dependencies [cfecdb5]
+- Updated dependencies [5658322]
+- Updated dependencies [2270745]
+- Updated dependencies [425276a]
+- Updated dependencies [1e4eac7]
+- Updated dependencies [d6da33c]
+- Updated dependencies [643c26b]
+- Updated dependencies [ae174d4]
+- Updated dependencies [47e51ec]
+- Updated dependencies [e0c4169]
+- Updated dependencies [6b488f4]
+- Updated dependencies [1686957]
+- Updated dependencies [2338abf]
+- Updated dependencies [4035edc]
+- Updated dependencies [9affd39]
+- Updated dependencies [4e2a411]
+- Updated dependencies [01c3b9a]
+- Updated dependencies [1cc5c76]
+- Updated dependencies [3be50e0]
+- Updated dependencies [b1ab02a]
+- Updated dependencies [ec42adc]
+- Updated dependencies [abd791b]
+- Updated dependencies [ef3710b]
+- Updated dependencies [97b2d6f]
+- Updated dependencies [922cda4]
+- Updated dependencies [19f81c7]
+- Updated dependencies [a86e989]
+- Updated dependencies [a40999b]
+- Updated dependencies [aa8c6ee]
+- Updated dependencies [f85951d]
+- Updated dependencies [a022eb6]
+- Updated dependencies [0fa2ddd]
+- Updated dependencies [41f3259]
+- Updated dependencies [65db4ce]
+- Updated dependencies [b70d42d]
+- Updated dependencies [96a3832]
+- Updated dependencies [b094ade]
+- Updated dependencies [8092167]
+- Updated dependencies [85e283e]
+- Updated dependencies [fb87db0]
+- Updated dependencies [11522a1]
+- Updated dependencies [5cd2165]
+- Updated dependencies [827d79f]
+- Updated dependencies [1bcee65]
+- Updated dependencies [3b8da91]
+- Updated dependencies [65dab77]
+- Updated dependencies [8953706]
+- Updated dependencies [40024db]
+- Updated dependencies [ea43722]
+- Updated dependencies [8100f4f]
+- Updated dependencies [50055c0]
+- Updated dependencies [e44830c]
+- Updated dependencies [b1ca6b5]
+- Updated dependencies [f837976]
+  - @cotal-ai/cli@0.192.0
+  - @cotal-ai/core@0.192.0
+  - @cotal-ai/connector-core@0.192.0
+  - @cotal-ai/owner-session@0.192.0
+  - @cotal-ai/workspace@0.192.0
+  - @cotal-ai/auth@0.192.0
+  - @cotal-ai/manager@0.192.0
+  - @cotal-ai/runtime@0.192.0
+  - @cotal-ai/seat@0.192.0
+  - @cotal-ai/delivery@0.192.0
+  - @cotal-ai/registry@0.192.0
+
+## 0.191.0
+
+### Minor Changes
+
+- abe0858: Signing out disconnects this account's spaces on this computer before revoking the provider session. Cotal asks before stopping hosted agents, keeps a stopped service stopped, and preserves account bindings for the next sign-in. Where local recovery is possible, **Sign out on this computer only** clears this account's local sign-in and spaces without touching another account's sign-ins or agents. The provider session is not revoked. If cleanup stops partway through, Cotal reports what changed.
+
+### Patch Changes
+
+- 64f9df2: Report why a Windows daemon stop did not complete and whether automatic start is on, off, or unknown in JSON output.
+- d147eb7: A hosted Manager can find agent applications installed after Setup, including in a new folder on your account’s PATH. The next status check or agent launch looks again without restarting the background service or Manager. If the account PATH read fails or takes longer than 1.5 seconds, Cotal keeps the last known PATH and explains the failed read when it can’t find an app. A pinned executable on the original service PATH remains usable after a profile change. If the pinned file disappears, or a profile-only pin leaves PATH, Cotal refuses to launch a different copy. For Claude, an explicit status check starts wake setup in the background with the executable the Manager found. Claude stays unavailable until setup succeeds.
+- df38ae8: Linux desktop: Check now reads the release feed itself, so it works with the background service stopped or not set up. A newer version shows "Version X is available" with a download for the way this copy was installed (.deb or .rpm, from a marker each package carries), or the release page when that can't be told. A failed check is shown in the Updates row and on the last-check line. Settings says when the background service is stopped or not running, with one button that starts or sets it up, and the bridge no longer says "daemon" for a service that isn't set up yet.
+- 47c4d7a: Stop retrying closed machine service proposals during account polls and show why the space refused them.
+- 2cb3cb2: After Repair, the desktop app shows one line saying what was fixed, then only the steps that still need you, each with its own button. Steps that are done or needed no change aren't listed, each step and space appears once, and the finished screen has one Done button.
+- 4f09783: `cotal run` loads the workflow surface and the auth provider without the rest of the CLI, so a status read can report a restarting authority inside the caller's deadline.
+- 4180a1c: The space list on the Connection page lines up again. Each space row keeps its name, its state and its button in the same three columns, so a long or short space name no longer moves the state sideways. When the row is too narrow for three columns, the name sits above the state and the button, and a normal word stays on one line. The "Spaces can also be managed in the dashboard." note sits at the same inset as the rows. An empty add-space area draws no extra line at the bottom of the card. The card keeps its distance from the buttons above it when its heading is hidden.
+- 9482483: Retry one busy Linux daemon socket connection before uninstall sends a shutdown request. Keep the same process verification and leave shutdown itself unretried.
+- 2715e31: Desktop on macOS and Windows: the update banner on the main screen now offers Restart to update, the same action as Settings, instead of a download of the disk image or setup file. A Mac copy running from a disk image or another temporary location is offered Move to Applications, with a sentence saying a move is needed to update it, and while that copy is being moved the banner says "Moving Cotal to Applications…". While the verified update is still downloading the banner says so and offers nothing to download. While the newest release is still being prepared, the banner says "The newest release is still being prepared." and offers the installer download, as Settings does. If the restart or move is refused, the reason is shown on the main screen, and a failed update says to choose Restart to update to try again. A build that cannot update itself, such as the Linux packages, still offers the installer download.
+- c23364e: Preserve daemon endpoint refusal codes in update telemetry when Manager continuity cannot be checked. Keep local runtime paths and permission details out of the event.
+- Updated dependencies [1a05f34]
+- Updated dependencies [16647df]
+- Updated dependencies [a8b0f5e]
+- Updated dependencies [3eae065]
+- Updated dependencies [344f585]
+- Updated dependencies [7fb4bb7]
+- Updated dependencies [43ce161]
+- Updated dependencies [c090b36]
+- Updated dependencies [9b4514b]
+- Updated dependencies [abe0858]
+- Updated dependencies [e265ae1]
+- Updated dependencies [7e5d390]
+- Updated dependencies [d147eb7]
+- Updated dependencies [937fcd5]
+- Updated dependencies [50b013e]
+- Updated dependencies [6a5dabc]
+- Updated dependencies [9bc7622]
+- Updated dependencies [f400595]
+- Updated dependencies [9b02985]
+- Updated dependencies [00b77f7]
+- Updated dependencies [72ef791]
+- Updated dependencies [db90e1a]
+- Updated dependencies [07626df]
+- Updated dependencies [73b7ba3]
+- Updated dependencies [da23916]
+- Updated dependencies [e7361b3]
+- Updated dependencies [61b921d]
+- Updated dependencies [4f09783]
+- Updated dependencies [5acff39]
+- Updated dependencies [4f09783]
+- Updated dependencies [8e2ac82]
+- Updated dependencies [f60784e]
+- Updated dependencies [c23364e]
+- Updated dependencies [3ddee76]
+- Updated dependencies [07768d9]
+- Updated dependencies [c8b942f]
+- Updated dependencies [a5b4ca9]
+  - @cotal-ai/workspace@0.191.0
+  - @cotal-ai/auth@0.191.0
+  - @cotal-ai/cli@0.191.0
+  - @cotal-ai/connector-core@0.191.0
+  - @cotal-ai/manager@0.191.0
+  - @cotal-ai/core@0.191.0
+  - @cotal-ai/delivery@0.191.0
+  - @cotal-ai/runtime@0.191.0
+  - @cotal-ai/registry@0.191.0
+  - @cotal-ai/seat@0.191.0
+
+## 0.190.0
+
+### Patch Changes
+
+- 835c1f8: A space moved onto the current Cotal Cloud address connects again. When a computer used Cotal Cloud through both `cloud.cotal.ai` and `cotal.cloud`, each space was moved onto `cotal.cloud`. The route its Manager had kept for asking Cloud for authority still named the old address, so every renewal was refused and the window stayed on "This computer is starting" with "Can't connect this space." That kept route now moves with the space, under the same four conditions as the space itself. Both addresses must be on the fixed Cloud list, with the same issuer, the same person and the same space. A computer already in that state recovers by itself the next time the background service checks the account, with nothing to press. Any other change to that route is still refused.
+- Updated dependencies [c46af46]
+- Updated dependencies [cbe2ead]
+- Updated dependencies [f8a9d06]
+- Updated dependencies [16e453d]
+- Updated dependencies [8cd3e14]
+- Updated dependencies [fd7745f]
+- Updated dependencies [4c1768b]
+- Updated dependencies [0cc6b33]
+- Updated dependencies [c9c304c]
+- Updated dependencies [08a4a57]
+- Updated dependencies [6a213ee]
+- Updated dependencies [835c1f8]
+  - @cotal-ai/cli@0.190.0
+  - @cotal-ai/auth@0.190.0
+  - @cotal-ai/workspace@0.190.0
+  - @cotal-ai/connector-core@0.190.0
+  - @cotal-ai/manager@0.190.0
+  - @cotal-ai/delivery@0.190.0
+  - @cotal-ai/runtime@0.190.0
+  - @cotal-ai/registry@0.190.0
+  - @cotal-ai/core@0.190.0
+  - @cotal-ai/seat@0.190.0
+
+## 0.189.0
+
+### Patch Changes
+
+- 1ca0ab6: Make `cotal update --self` finish pending daemon activation after agents exit, or stop them and activate when you pass `--stop-agents`.
+- a0b16ca: Report incomplete, stale, or failed presence reads from `cotal endpoints` as partial results. Keep observed rows and avoid claiming an unfinished empty snapshot has no participants.
+- ba11b17: Wait for the account's space list after restarting the background service so daemon setup does not ask you to reconnect a space that is already enabled.
+- d644bae: On a busy Windows computer, `cotal daemon install` and `cotal daemon setup` now still refuse a shell home that the background service cannot see, instead of sometimes registering the service anyway. The account read now has 15 seconds to finish rather than 2, and `NODE_DEBUG=cotal` prints why the check made no decision when the read gives no answer.
+- Updated dependencies [0982c40]
+- Updated dependencies [4d03f2f]
+- Updated dependencies [3f89b81]
+- Updated dependencies [7eefa52]
+- Updated dependencies [1c4ef90]
+- Updated dependencies [511b903]
+- Updated dependencies [ed9afed]
+- Updated dependencies [fb3abdc]
+- Updated dependencies [f9ad12e]
+- Updated dependencies [5cbbc2d]
+- Updated dependencies [dd37cb3]
+- Updated dependencies [0e6a2c4]
+- Updated dependencies [ab2217b]
+- Updated dependencies [49ee070]
+- Updated dependencies [92017e3]
+- Updated dependencies [2a31946]
+- Updated dependencies [caae754]
+- Updated dependencies [66e5789]
+- Updated dependencies [38002ac]
+- Updated dependencies [95a7be7]
+- Updated dependencies [3fdbb21]
+- Updated dependencies [99e4e14]
+- Updated dependencies [c58ff78]
+- Updated dependencies [64d3f11]
+- Updated dependencies [56be5d8]
+- Updated dependencies [7975ce9]
+- Updated dependencies [b6d75d2]
+- Updated dependencies [a0b16ca]
+- Updated dependencies [a6d8358]
+  - @cotal-ai/workspace@0.189.0
+  - @cotal-ai/connector-core@0.189.0
+  - @cotal-ai/core@0.189.0
+  - @cotal-ai/auth@0.189.0
+  - @cotal-ai/cli@0.189.0
+  - @cotal-ai/delivery@0.189.0
+  - @cotal-ai/manager@0.189.0
+  - @cotal-ai/runtime@0.189.0
+  - @cotal-ai/registry@0.189.0
+  - @cotal-ai/seat@0.189.0
+
+## 0.188.0
+
+### Patch Changes
+
+- f4a516f: Set up the Cotal plugin for Codex in the ChatGPT desktop app on macOS and Linux without a separate Codex CLI install. The plugin uses a verified stable Node launcher when available so it can keep working across updates.
+- 5766508: Codex plugin checks during setup, status, and updates list only the Cotal marketplace, avoiding timeouts while Codex loads its remote catalog.
+- 85b87d3: On Linux, `cotal daemon setup` reports PATH changes accurately and waits for interrupted-update recovery without making the daemon wait on its own service. After a crash during rollback, a compatible daemon start or `cotal update` restores the service receipt without changing your automatic-update preference.
+- 4b698fd: Explain how to verify and retry a daemon uninstall when the local endpoint is busy.
+- 0a65db3: Explain which Node option spellings the daemon installer can pin and how to retry without a wrapper. The installer still refuses the same unsupported launch arguments.
+- 80d7c4b: Give distinct recovery advice for missing and conflicting send destinations. Check that the recipient is valid before suggesting a body retry that would copy it.
+- 2529e78: Point daemon setup to the right catalog check when a space is missing or the catalog refresh failed.
+- 3698668: Fix the hosted daemon corruption smoke test so it verifies the startup timeout for an enabled service.
+- 3c4a084: The daemon smoke test now checks that explicitly disconnecting a space removes its machine-service registration while retaining the stopped Manager's last observation.
+- 2f21250: Keep daemon uninstall recovery scoped to the selected daemon home after an unconfirmed shutdown or a local record cleanup failure. Inspect the selected daemon before retrying the original uninstall.
+- f1ff8fd: Keep agent names and native lookup details out of telemetry when a stop target cannot be resolved. The local refusal, recovery advice, and exit status are unchanged.
+- c164f73: Repair now finds spaces that failed their first start after being turned on for this computer, and offers to set up their agent app connectors again when needed.
+- 3be79f6: Keep the selected space, broker and manager in the recovery advice when `stop` or `input` cannot read the manager before submitting the action. The advice keeps terminal text and broker credentials out of the suggested roster read.
+- f16ca03: `cotal status` and `cotal setup` now say when an application this shell can run is one the background service reports missing, and name `cotal daemon setup` as the step to run when no agent is running on this computer, while that command can refresh this installation. They read that from the service's own cached status, the first frame of the existing status watch, which does not probe or refresh. With no such report, no unexpired local sign-in, more than one sign-in, an expired sign-in, no recorded unit, a service this installation does not hold, a relative PATH entry, an unfinished service repair, or a local setup destination, the line stays as it was.
+- d12dba4: Verify that `cotal update` and `cotal setup` explain how to recover when a file blocks the Codex plugin marketplace path.
+- Updated dependencies [f4a516f]
+- Updated dependencies [be11c00]
+- Updated dependencies [5766508]
+- Updated dependencies [18010e4]
+- Updated dependencies [b9e09c2]
+- Updated dependencies [80d7c4b]
+- Updated dependencies [ffb7207]
+- Updated dependencies [0e30acb]
+- Updated dependencies [c56af08]
+- Updated dependencies [86e8412]
+- Updated dependencies [60f20ea]
+- Updated dependencies [07af595]
+- Updated dependencies [e624753]
+- Updated dependencies [f1ff8fd]
+- Updated dependencies [68ddaaf]
+- Updated dependencies [d03e33d]
+- Updated dependencies [b8b0c2f]
+- Updated dependencies [826c8e6]
+- Updated dependencies [724e103]
+- Updated dependencies [3a49e4a]
+- Updated dependencies [b0ed244]
+- Updated dependencies [310cd90]
+- Updated dependencies [f0ecaaa]
+- Updated dependencies [f8900c0]
+- Updated dependencies [6e7735a]
+- Updated dependencies [b3a93ab]
+- Updated dependencies [bc77380]
+- Updated dependencies [a0ad691]
+- Updated dependencies [3be79f6]
+- Updated dependencies [f16ca03]
+- Updated dependencies [8493b06]
+- Updated dependencies [b09b637]
+- Updated dependencies [d957097]
+  - @cotal-ai/cli@0.188.0
+  - @cotal-ai/auth@0.188.0
+  - @cotal-ai/connector-core@0.188.0
+  - @cotal-ai/runtime@0.188.0
+  - @cotal-ai/core@0.188.0
+  - @cotal-ai/workspace@0.188.0
+  - @cotal-ai/manager@0.188.0
+  - @cotal-ai/delivery@0.188.0
+  - @cotal-ai/registry@0.188.0
+  - @cotal-ai/seat@0.188.0
+
+## 0.187.0
+
+### Patch Changes
+
+- f48a5f9: When you are signed in to Cotal Cloud through both the old and the current address, a space that belongs to another provider is no longer mistaken for one of your own moved spaces. Before, if this computer's saved record for such a space already named your current Cloud account, the old address's account stopped reporting that the space couldn't be used from here. Now that report is skipped only when the space's own registration is yours too.
+- b5e15f1: `cotal daemon status --space <name>` now exits 2 when the background service does not host that Manager and explains where to look next. Both forms of status report `DEPENDENCY_UNAVAILABLE` with the path and recovery advice when the service cannot read its registrations. Status-only diagnostics that name private spaces or paths stay out of telemetry.
+- 96cce48: Let `cotal update` finish when it cannot find `claude` and show how to refresh a stale Claude Code plugin in `cotal status`.
+- 3c91319: Keep the fresh spawn preview smoke test isolated from Cotal projects above its temporary directory.
+- 5c1ce3e: Run `cotal update --self --plain` for line-oriented update progress, and see in help which update modes support JSON.
+- 01365b2: Run the daemon and hosted connector seeding smoke tests without requiring an installed agent application.
+- cd4fb7e: A failed self-update restores the previous release without stopping running agents, and retries automatically when a launch delays restoration.
+- e8d21a8: Document and verify that `cotal manager install --dry-run` points to the read-only service inventory after `cotal down`.
+- 66edf01: Wait for approval before installing a service during `cotal daemon setup` without `--space`, so cancelled or expired sign-in leaves no new service and account setup can be retried.
+- 0ce9d98: GitHub keeps the previous release marked Latest until all six desktop installers and the app update feed are available on the new release.
+- Updated dependencies [fe5fd90]
+- Updated dependencies [e11880c]
+- Updated dependencies [052b2e6]
+- Updated dependencies [b5e15f1]
+- Updated dependencies [96cce48]
+- Updated dependencies [43cc658]
+- Updated dependencies [9a2bc11]
+- Updated dependencies [0851133]
+- Updated dependencies [ac11de6]
+- Updated dependencies [df0770a]
+- Updated dependencies [9f3b4a3]
+- Updated dependencies [5c1ce3e]
+- Updated dependencies [3aecf47]
+- Updated dependencies [3da4b96]
+- Updated dependencies [cd4fb7e]
+- Updated dependencies [fabffb4]
+- Updated dependencies [4e1568e]
+- Updated dependencies [db07977]
+  - @cotal-ai/core@0.187.0
+  - @cotal-ai/workspace@0.187.0
+  - @cotal-ai/delivery@0.187.0
+  - @cotal-ai/cli@0.187.0
+  - @cotal-ai/manager@0.187.0
+  - @cotal-ai/auth@0.187.0
+  - @cotal-ai/registry@0.187.0
+  - @cotal-ai/connector-core@0.187.0
+  - @cotal-ai/runtime@0.187.0
+  - @cotal-ai/seat@0.187.0
+
+## 0.186.0
+
+### Minor Changes
+
+- 6e3a21b: Your Cotal account can now ask a computer to run Repair. The background service reads a repair request from the account, checks the computer and answers in its next heartbeat with what it found, then runs that plan when the account asks with the same check. A request acts only on the spaces this computer holds for that account by its own records, whatever the account's list says. From the account, Repair starts stopped spaces and removes an old registration of this computer. Finding agent apps, moving the background service, setting it up or starting it still need you at the computer, because each one restarts or replaces the service that runs the request, and reset never runs from the account. The service takes the account's word that a step was approved, so anyone who can answer for the account can start these fixes with no one at the computer, and only the daemon log shows it happened; sign out of the account on that computer to turn this off. Each request runs at most once, including after a restart or a power cut, and nothing runs when the service can't record that it started. The answer carries fixed sentences and space ids only, never a file path, a command, Repair's own words or your account, computer or space names.
+
+### Patch Changes
+
+- 687589b: A short account-read refusal is asked again, and a computer whose session the token route confirms stays signed in. A rejected session or a removed computer asks for a sign-in and stops.
+- a002f33: Report why daemon account setup could not sign in, using the same error code and provider reason as `daemon login`. An expired approval is distinguishable from a denied approval or unavailable provider.
+- 4514d8b: Signing in to Cotal Cloud through cotal.cloud no longer treats your spaces from cloud.cotal.ai as someone else's. The same account on the old and the current Cloud address is now one owner, so a computer that used Cotal Cloud before keeps its spaces after you sign in again. Nothing is duplicated or disconnected, each space keeps its saved sign-in, and Repair from your account sees those spaces again. This applies only to the two Cotal Cloud addresses, and only when the account, its issuer and each space's id all match; any other provider or account still counts as a different owner. When a space name is genuinely taken by another registration on this computer, the app now names each such space in a notice and keeps going, instead of stopping with "That didn't finish" and a Try again that could only fail the same way.
+- b5fc479: `cotal daemon status` shows a Disk row and reports `diskFull: true` in JSON when the background service observes a write fail for lack of space. The status clears when the service can write to the affected directories again, without restarting. A failed computer name or update settings save leaves the previous record intact. A hosted Manager reports when a full disk stops its log writes and clears the log warning on its next successful append.
+- 05c7174: A default `cotal daemon install` or `cotal daemon setup` refuses before registration when this shell resolves a daemon home the background service will not use, and the next step changes the shell so it resolves the same directory.
+- 1e49dc4: On Linux, `cotal daemon status` tells you how to start or set up the daemon based on the available service manager and the selected daemon home.
+- 937b994: Fix the desktop daemon install smoke test so the recording systemd fixture reports the same Cotal home the test uses.
+- b457cb5: Stop and start the background service from the desktop app without removing the installation or losing your sign-in or spaces.
+  
+  When the service refuses Stop or Start, the app explains why and shows what you can do next.
+- a004048: Make `cotal daemon status` answer without waiting for the network, and report a lost connection separately from the state of a Manager that is still running.
+- 3f633ae: On Linux, `cotal update` can identify a running Manager after its npm installation is renamed and keeps that Manager running when updating the same installation.
+- fce92f9: When a local stack Manager is suspended, `ps` and `ps --slots` now suggest resuming it instead of force-killing it. Both reads still report that the Manager did not answer.
+- 792ec38: Preserve global npm registry access settings when Cotal supplies an install prefix for updates, rollbacks, or extensions.
+- 9e4951e: Read an open mesh's Manager roster on the same connection used to list registrations. Static-auth reads keep their separately scoped connection. A broker connection timeout before the read now reports the selected space as unavailable.
+- Updated dependencies [687589b]
+- Updated dependencies [66f04b1]
+- Updated dependencies [6ca1664]
+- Updated dependencies [8b4488e]
+- Updated dependencies [36e7ef0]
+- Updated dependencies [44b72ba]
+- Updated dependencies [8a98c6c]
+- Updated dependencies [b5fc479]
+- Updated dependencies [046d53b]
+- Updated dependencies [6119280]
+- Updated dependencies [dd33a67]
+- Updated dependencies [5282775]
+- Updated dependencies [e5985b3]
+- Updated dependencies [8e43f28]
+- Updated dependencies [a78d31e]
+- Updated dependencies [6820ea6]
+- Updated dependencies [6ee780a]
+- Updated dependencies [b7c064f]
+- Updated dependencies [f2d4acb]
+- Updated dependencies [b1224c9]
+- Updated dependencies [6986d3b]
+- Updated dependencies [93f8898]
+- Updated dependencies [ef9a371]
+- Updated dependencies [62ec794]
+- Updated dependencies [00ea785]
+- Updated dependencies [5c0e375]
+- Updated dependencies [9fe6fc4]
+- Updated dependencies [5eeda53]
+- Updated dependencies [04c782f]
+- Updated dependencies [a562e47]
+- Updated dependencies [89b5e7b]
+- Updated dependencies [1ac2be2]
+- Updated dependencies [323c567]
+- Updated dependencies [4911ab8]
+- Updated dependencies [3f633ae]
+- Updated dependencies [fce92f9]
+- Updated dependencies [792ec38]
+- Updated dependencies [6f6be2c]
+- Updated dependencies [9e4951e]
+- Updated dependencies [edbcc32]
+- Updated dependencies [1b62470]
+- Updated dependencies [4a8e741]
+- Updated dependencies [5bd417a]
+- Updated dependencies [734c6c0]
+- Updated dependencies [caec72d]
+- Updated dependencies [37e38cc]
+- Updated dependencies [c449ee1]
+- Updated dependencies [c6d2510]
+- Updated dependencies [7e343ea]
+- Updated dependencies [45478d3]
+- Updated dependencies [2e32f1c]
+- Updated dependencies [2d43343]
+- Updated dependencies [28c648d]
+- Updated dependencies [cd07ba6]
+- Updated dependencies [3aab6f5]
+- Updated dependencies [4c3e122]
+- Updated dependencies [a8d3c92]
+- Updated dependencies [d8565b6]
+- Updated dependencies [e03bb24]
+- Updated dependencies [08dfb0a]
+  - @cotal-ai/auth@0.186.0
+  - @cotal-ai/workspace@0.186.0
+  - @cotal-ai/cli@0.186.0
+  - @cotal-ai/runtime@0.186.0
+  - @cotal-ai/connector-core@0.186.0
+  - @cotal-ai/core@0.186.0
+  - @cotal-ai/manager@0.186.0
+  - @cotal-ai/delivery@0.186.0
+  - @cotal-ai/registry@0.186.0
+  - @cotal-ai/seat@0.186.0
+
+## 0.185.4
+
+### Patch Changes
+
+- b13abf5: `cotal daemon stop` turns off automatic start and then stops the background service. The service, its sign-in and its spaces stay in place. `cotal daemon start` turns automatic start back on and starts it. While agents are running, stop names them, including a Manager that is still starting, and asks. Without a terminal it refuses with exit 1 unless `--yes` is given. `cotal daemon status` says you stopped it and names `cotal daemon start`.
+- daba066: Show what happens when you check for desktop updates, let you install an update with automatic updates turned off, and offer to move a Mac disk-image copy to Applications before updating.
+- fe79188: Say when Desktop can't read the automatic update setting instead of saying it's off. You can check again or install an available update yourself.
+- d9031a2: Updates started directly by `node` preserve `npm_config_*` environment variables whose names are not shell identifiers, including registry bearer tokens, scoped registries, proxy settings and TLS flags, across the POSIX process-group gate when `/bin/sh` is `dash`. On Linux hosts where `/bin/sh` is `dash`, the `cotal` launcher script still drops those names before Cotal runs.
+- 06c75b4: When the CLI is already current, `cotal update --self` on a fresh installation leaves built-in connector setup to the first command that needs it, without printing internal store paths on first use.
+- 23cc41b: When a space stops because Cotal couldn't set up the agent app connectors on this computer, Repair now fixes it: it sets the connectors up again through the background service, then starts the space, with no terminal. Before, Repair only tried to start the space again, which failed the same way. If the connector setup still fails, Repair says so in plain words, and Details no longer shows a command line.
+- be25507: Repair now recognises a failed agent app connector setup by the background service's own failure code, the same one Cotal Cloud shows, instead of by the wording of the message. If that message changes, Repair still offers to set the connectors up again. The background service's status now reports that code for each space whose agent host has not started.
+- 8866109: Remove group and other write permissions from entries you own in Linux and macOS global npm `cotal-ai` package installations during `cotal update` and `cotal update --self`, with an already-current `cotal update --self` repairing modes when the registry answers, and warn instead of failing when a mode change, directory read, or active-generation record update fails during the repair.
+- Updated dependencies [4e43e49]
+- Updated dependencies [bc98da9]
+- Updated dependencies [5c8b67a]
+- Updated dependencies [276a45c]
+- Updated dependencies [954cf6d]
+- Updated dependencies [65ec7eb]
+- Updated dependencies [ebec939]
+- Updated dependencies [dbcb82e]
+- Updated dependencies [9eab67e]
+- Updated dependencies [8df6cad]
+- Updated dependencies [44b4504]
+- Updated dependencies [4af830b]
+- Updated dependencies [0a49187]
+- Updated dependencies [d9031a2]
+- Updated dependencies [6fd843a]
+- Updated dependencies [06c75b4]
+- Updated dependencies [179b53e]
+- Updated dependencies [5efc1e9]
+- Updated dependencies [a5312ef]
+- Updated dependencies [8866109]
+- Updated dependencies [27f9aed]
+- Updated dependencies [a503892]
+- Updated dependencies [45b09be]
+- Updated dependencies [81b6d59]
+  - @cotal-ai/cli@0.185.4
+  - @cotal-ai/workspace@0.185.4
+  - @cotal-ai/core@0.185.4
+  - @cotal-ai/manager@0.185.4
+  - @cotal-ai/connector-core@0.185.4
+  - @cotal-ai/auth@0.185.4
+  - @cotal-ai/delivery@0.185.4
+  - @cotal-ai/runtime@0.185.4
+  - @cotal-ai/registry@0.185.4
+  - @cotal-ai/seat@0.185.4
+
+## 0.185.3
+
+### Patch Changes
+
+- ce9c1e6: On macOS and Windows, Cotal checks for app updates at launch and about once an hour. If the release is still being prepared or the check fails, Cotal tries again in about five minutes. You can still check manually in Settings.
+- 38c03f1: The Linux RPM no longer installs the bundled npm world-writable. The desktop build removes group and other write permission from every file and folder of the packaged runtime and fails if one remains, so connector setup on Fedora no longer refuses with `unprotected execution entry`, and no other account can rewrite code under `/usr/lib/Cotal`.
+- Updated dependencies [5f4a039]
+- Updated dependencies [d8ecbea]
+- Updated dependencies [93503d4]
+- Updated dependencies [8cfdf7a]
+- Updated dependencies [c7dc5ee]
+- Updated dependencies [d302c96]
+- Updated dependencies [23179fa]
+- Updated dependencies [d9833df]
+- Updated dependencies [1dae1e6]
+- Updated dependencies [219c962]
+  - @cotal-ai/cli@0.185.3
+  - @cotal-ai/workspace@0.185.3
+  - @cotal-ai/auth@0.185.3
+  - @cotal-ai/delivery@0.185.3
+  - @cotal-ai/manager@0.185.3
+  - @cotal-ai/runtime@0.185.3
+  - @cotal-ai/connector-core@0.185.3
+  - @cotal-ai/registry@0.185.3
+  - @cotal-ai/core@0.185.3
+  - @cotal-ai/seat@0.185.3
+
+## 0.185.2
+
+### Patch Changes
+
+- 510eabf: When a daemon starts with an unreadable computer name, its status now points the name repair at that daemon's home.
+- b205399: On Linux, daemon name and space lookups now point back to the running daemon when the caller uses a different runtime directory, instead of suggesting a second start.
+- effd904: When a service connection or status read names an unregistered space, suggest the selected daemon's space inventory and preserve the requested output format.
+- d054181: Distinguish a missing daemon service registration request from one that cannot be read or parsed. Do not suggest registering again when the saved state is damaged.
+- af53dea: Report why a computer could not start a Manager for a space and which action can help, without sending private diagnostics.
+- 109b352: Use the same npm selection for update checks and connector setup, and keep the daemon's update schedule running if npm is unavailable.
+- 782efc2: Direct service and registration commands to the running daemon's Linux runtime when it is already serving the selected home. Keep the explicit daemon home in the start advice when registration finds no daemon.
+- cb3afdc: Windows setup opens in front of a Cotal window that is already open, then lets another window cover it.
+- 9c114c5: The installation guide explains which folder Windows desktop setup remembers after a silent uninstall and how to clear that record.
+- Updated dependencies [05dcb02]
+- Updated dependencies [294227a]
+- Updated dependencies [94b65d8]
+- Updated dependencies [3c7946d]
+- Updated dependencies [4e0a555]
+- Updated dependencies [3971f21]
+- Updated dependencies [799617f]
+- Updated dependencies [b3160b8]
+- Updated dependencies [6fcfd50]
+- Updated dependencies [a9267f7]
+- Updated dependencies [6c38345]
+- Updated dependencies [af53dea]
+- Updated dependencies [109b352]
+- Updated dependencies [bc98182]
+- Updated dependencies [5d4ad53]
+- Updated dependencies [003db70]
+- Updated dependencies [fb57ecd]
+  - @cotal-ai/auth@0.185.2
+  - @cotal-ai/cli@0.185.2
+  - @cotal-ai/manager@0.185.2
+  - @cotal-ai/workspace@0.185.2
+  - @cotal-ai/core@0.185.2
+  - @cotal-ai/runtime@0.185.2
+  - @cotal-ai/connector-core@0.185.2
+  - @cotal-ai/delivery@0.185.2
+  - @cotal-ai/registry@0.185.2
+  - @cotal-ai/seat@0.185.2
+
+## 0.185.1
+
+### Patch Changes
+
+- 7f88b3b: On Linux, `cotal update` refreshes integrations without asking to stop agents when the installation and its background service are current, even when Claude Code has generated TypeScript files for the installed connector.
+- 8586de0: When no agent app is available, the Desktop app offers one **Set up agent apps** button. It checks the space again when you return to Connection, without repeating setup.
+- c05c38d: The desktop window now keeps showing "This computer is starting" while a Manager is still starting, matching the status pill, instead of offering Repair for a start that has not finished. Repair appears once that start runs past the 90 seconds the background service allows, or the Manager reports that it stopped.
+- 33722af: Keep local, tarball, Git, and URL `@cotal-ai/*` extensions on their recorded source instead of fetching `<pkg>@<cli-version>` from npm during `cotal update`, `cotal update --self`, seed reconciliation, and offline extension repair, and validate non-release `@cotal-ai/*` `@cotal-ai/core` peer ranges when loading them in the CLI or Manager. An install on `0.159.1` through `0.183.1` that holds a local `@cotal-ai/*` package the registry does not publish is still refused by that old release's own preflight on `cotal update --self`: upgrade once with `npm i -g cotal-ai@<new>` followed by `cotal update` so the local path already recorded in `extensions.json` is preserved for future self-updates.
+- Updated dependencies [ec13d0c]
+- Updated dependencies [7f88b3b]
+- Updated dependencies [6a8b9c7]
+- Updated dependencies [56a1e3c]
+- Updated dependencies [bdfa4e4]
+- Updated dependencies [6473266]
+- Updated dependencies [8ffcff5]
+- Updated dependencies [bd366ad]
+- Updated dependencies [ef44699]
+- Updated dependencies [8c55f5b]
+- Updated dependencies [f48ca9d]
+- Updated dependencies [8ffcff5]
+- Updated dependencies [33722af]
+- Updated dependencies [2fafa44]
+- Updated dependencies [816333b]
+- Updated dependencies [9e51483]
+- Updated dependencies [f0236ab]
+- Updated dependencies [d479f8e]
+- Updated dependencies [53f4c7b]
+- Updated dependencies [b09f930]
+- Updated dependencies [1df62f7]
+- Updated dependencies [63a58eb]
+  - @cotal-ai/cli@0.185.1
+  - @cotal-ai/workspace@0.185.1
+  - @cotal-ai/runtime@0.185.1
+  - @cotal-ai/core@0.185.1
+  - @cotal-ai/manager@0.185.1
+  - @cotal-ai/auth@0.185.1
+  - @cotal-ai/delivery@0.185.1
+  - @cotal-ai/connector-core@0.185.1
+  - @cotal-ai/registry@0.185.1
+  - @cotal-ai/seat@0.185.1
+
+## 0.185.0
+
+### Minor Changes
+
+- cf0c50d: The desktop app can now fix this computer from inside the app. The error screens that used to offer only "Try again" or "Check status" now offer Repair where Repair can fix the cause. A screen whose cause nothing in the app can fix, such as a service that belongs to another user account, says why and offers no button. Repair checks the background service, its version, the agent apps it finds and the spaces it runs, shows what it found and what it will change, and runs only after you choose its button. One approval names every change it makes: moving the service from another copy of Cotal, starting a stopped service, and removing an old registration of this computer. When another copy of Cotal runs the background service, Repair moves it to this app. It names the agents that stop and says they don't start again by themselves, and it keeps your sign-in, this computer's identity and every space's records. It never replaces a newer copy, or one whose version it can't tell, with this app; it asks you to update instead. A service whose copy of Cotal can't run where it is, because that copy is gone or sits on a disk image, under App Translocation or in Downloads, is moved to this app whatever its version. It starts only spaces this computer still hosts, never one you disconnected. If this app's service does not start, the move puts the other copy's service back. A step that fails stops Repair, and the panel shows what changed before it, why it stopped and what to do next. A daemon message or next step that names a command or a file path is no longer shown in the window. The same check is `cotal daemon repair` on a computer without the app, where `--yes` approves every step that asks first, and the cross-installation refusal now carries `ANOTHER_INSTALLATION` with the owning copy's kind.
+
+### Patch Changes
+
+- 56c4bc4: The desktop app can install its built-in connectors without system Node or npm and retry failed connector installs on startup.
+- c52fd59: Installing the Cotal desktop app now gives you the `cotal` command in a new terminal on Windows, macOS and Linux, with no separate npm install. It runs the CLI bundled with the app on the app's own Node. Windows installers add the installation's `bin` folder to the end of your user PATH and uninstall takes it off again. On macOS the app adds its bundle's `bin` folder to the end of PATH in your login shell's startup file the first time it opens from Applications. Linux packages link `/usr/bin/cotal`. A `cotal` you already installed with npm or the shell installer stays first on PATH and keeps running, and the app never replaces a `cotal` it did not create.
+- cf0c50d: The desktop app no longer shows the background service's raw refusal in a space row. A row such as "The local space connection is held by https://…" now says "This space is set up under another sign-in on this computer." and each refused row has one button for its cause instead of only Remove. Details no longer shows command lines or web addresses, and a hosted Manager's reason in `cotal daemon status` names what happened while the command stays in its next step.
+- 2b21258: When your sign-in expires, the Desktop connection page shows the same state as the sidebar and offers a single Sign in button. Refresh status sits beside Connect this computer when you can connect.
+- 4f4c2f0: If your browser doesn’t open during Desktop sign-in, Cotal keeps the approval code visible and lets you copy the link to approve on another device.
+- a378fe7: Document the Linux distributions tested with the desktop `.deb` and `.rpm` packages, the EPEL and CRB setup for Enterprise Linux 10, and the command-line install for RHEL, AlmaLinux, and Rocky Linux 9.
+- 3426ce2: The desktop app now shows one state everywhere (window, tray and tooltip): Starting until a Manager is ready, Not set up after sign-out, Service stopped when you stopped it, and Disk full with Check again.
+- a55f7db: The desktop app shows the full application and model name when an agent chip is truncated.
+- Updated dependencies [bc33dd6]
+- Updated dependencies [179b9fb]
+- Updated dependencies [ee16d01]
+- Updated dependencies [56c4bc4]
+- Updated dependencies [c167a50]
+- Updated dependencies [fde04e7]
+- Updated dependencies [37eb68c]
+- Updated dependencies [d2655a7]
+- Updated dependencies [a378fe7]
+- Updated dependencies [4def782]
+- Updated dependencies [fb22c12]
+- Updated dependencies [9708a08]
+- Updated dependencies [155cd96]
+- Updated dependencies [658b202]
+- Updated dependencies [b7ec91a]
+- Updated dependencies [3eb0418]
+- Updated dependencies [c46db77]
+- Updated dependencies [5c8a6a9]
+- Updated dependencies [56c4bc4]
+- Updated dependencies [6fee400]
+- Updated dependencies [24bb9ff]
+- Updated dependencies [d022f01]
+  - @cotal-ai/cli@0.185.0
+  - @cotal-ai/connector-core@0.185.0
+  - @cotal-ai/runtime@0.185.0
+  - @cotal-ai/workspace@0.185.0
+  - @cotal-ai/manager@0.185.0
+  - @cotal-ai/delivery@0.185.0
+  - @cotal-ai/auth@0.185.0
+  - @cotal-ai/registry@0.185.0
+  - @cotal-ai/core@0.185.0
+  - @cotal-ai/seat@0.185.0
+
+## 0.184.1
+
+### Patch Changes
+
+- ab998d2: Going back to Cotal Cloud after choosing another host no longer stops Continue with Cotal Cloud from working.
+- 3cd5fc9: Fix `cotal daemon uninstall` failing to verify an owned daemon when its startup ownership check has not succeeded yet.
+- Updated dependencies [bc13966]
+- Updated dependencies [c3e56b3]
+- Updated dependencies [c3e56b3]
+- Updated dependencies [75fd5c4]
+- Updated dependencies [23e7342]
+- Updated dependencies [69ca033]
+- Updated dependencies [37bb95a]
+- Updated dependencies [31f19df]
+- Updated dependencies [0a2d3dd]
+- Updated dependencies [004966b]
+- Updated dependencies [c3e56b3]
+- Updated dependencies [c3e56b3]
+- Updated dependencies [1392fa1]
+- Updated dependencies [ea9e9b6]
+- Updated dependencies [000e0f2]
+- Updated dependencies [7c5c7ff]
+- Updated dependencies [eb29bf2]
+- Updated dependencies [e3f3310]
+- Updated dependencies [2a49228]
+- Updated dependencies [5395c59]
+- Updated dependencies [48f3312]
+- Updated dependencies [ac5096d]
+  - @cotal-ai/cli@0.184.1
+  - @cotal-ai/workspace@0.184.1
+  - @cotal-ai/core@0.184.1
+  - @cotal-ai/runtime@0.184.1
+  - @cotal-ai/auth@0.184.1
+  - @cotal-ai/delivery@0.184.1
+  - @cotal-ai/manager@0.184.1
+  - @cotal-ai/connector-core@0.184.1
+  - @cotal-ai/registry@0.184.1
+  - @cotal-ai/seat@0.184.1
+
+## 0.184.0
+
+### Patch Changes
+
+- 08bb8ae: Open Agent apps before connecting a computer. The desktop can list, install, and sign in to supported apps without first setting up the background service. When this copy of Cotal owns the service, it refreshes the service after an install and when you choose Check again, so spaces can find the apps. If the app cannot verify ownership, Agent apps is read-only.
+  
+  Desktop setup can now return `LIFECYCLE_BLOCKED` while an agent app change is in progress. Wait for that change to finish, then try setup again.
+- 1e6ab66: On Windows, an application installed from the desktop app's Agent apps screen is now picked up even when another Cotal installation set up the background service, such as a command line installed with npm. The app restarts that service unchanged so it reads the new user PATH, and the service keeps its version. When the service cannot pick an application up, the app shows it as installed and says why, instead of "Couldn't install", and the reason no longer includes the service's command line. When a Windows installer stops, the row now gives the reason the installer printed, such as Codex's "Cannot replace older standalone install without confirmation", instead of only "exit code 1".
+- 6ce8ca7: `cotal daemon setup` now reports `service: <unit> is already installed` instead of claiming the unit was left as it is, prints `service: updating <unit> pinned PATH` immediately before rewriting an installed POSIX service's `PATH`, and prints `service: restarted <unit> with the updated PATH` only after the service restart completes.
+- 6d18757: Fix the Linux desktop RPM so it installs the bundled CLI files correctly and the CLI starts on Fedora.
+- 9e6d5c1: Fix building the desktop app on macOS 27, where staging the app's runtime stopped with "The deployed stock CLI did not report the expected version."
+- 3fcce36: The desktop app now has a sidebar with three sections: Connection, Agent apps and Settings. The sidebar stays in place while a section scrolls.
+- d73562c: On macOS and Linux, append the per-user installer folders declared by seeded and installed connectors (`~/.local/bin`, `~/.opencode/bin`, and `~/.pi/agent/bin` for the built-in connectors) after the caller's `PATH` when writing or refreshing the background service's systemd unit or LaunchAgent plist. On Linux, newly installed or refreshed services find agent applications added to those folders later without another setup or restart. Existing service units and plists keep their recorded `PATH` until refreshed by `cotal daemon setup` from a terminal that finds a newly installed application (or by the desktop app's application refresh).
+- e8065d4: Bind staged `cotal update --self` execution descriptors to the Node installation prefix's `bin` entry instead of transient version-manager shell symlinks such as `fnm_multishells`, so switching Node versions does not revert the active CLI generation or break concurrent shells.
+- 2cece0b: Set `OOMPolicy=continue` on the Linux `cotal-daemon` systemd user unit so an out-of-memory kill of one seat child process does not cause systemd to stop the daemon, Manager, and other running seats, and upgrade an unmodified default-home `cotal-daemon.service` unit in place during `cotal update` without restarting running seats when no loaded user unit has a pending reload. `cotal update` and automatic updates leave the existing unit alone during the update that installs this release and write `OOMPolicy=continue` on the next update run by this release, while upgrading through the installer script writes `OOMPolicy=continue` during that install.
+- 13ce458: The desktop app now notices when this computer goes offline or a space stops answering. It used to keep showing Connected. A hosted Manager tells the machine daemon whether its connection to the space is up, on the health check that already runs every five seconds, and the daemon reports a loss once two checks in a row see it, so a drop the Manager recovers from within seconds shows nothing. The Manager now pings its connection every ten seconds, as agents already do, so a network that goes away without a word, as Wi-Fi does, is found within about 45 seconds rather than several minutes. When the connection drops, `cotal daemon status` and the app's live status show a `connection` problem. It reads `offline` when this computer cannot look up the space's host, and `unreachable` when it can but the space is not answering. The app says "No internet connection" or "Can't reach your space", and the tray says "Offline" or "Can't connect". The problem clears by itself once the Manager reconnects, and a Manager that a status read during the loss left `starting` is read again until it answers, at once and then at growing intervals of up to 30 seconds, so the app returns to Connected without anyone asking. `cotal daemon service-status` for a space with a hosted Manager succeeds only while that Manager answers with no lost connection; otherwise it refuses with the code `OFFLINE` or `SPACE_UNREACHABLE` for a lost connection, or `MANAGER_<STATE>` (such as `MANAGER_STARTING`) for the Manager's own state. The daemon logs each loss and reconnect once.
+- 70ce98b: When `cotal update --self` refreshes the npm launcher and the recorded Node is no longer on disk, record the supported Node that ran the update so the launcher still starts when Node is not on PATH.
+- 08c14c8: A computer that is already set up no longer returns to the four setup steps when the network is down or a status read fails. The window, the header pill and the tray say "No internet connection" or "Can't reach your space", the connection comes back by itself, and setup does not run while the computer is known to be offline. When the background service was set up by another Cotal installation, Details says so without a command line.
+- aa1038d: The desktop app's version-update screen now says "Cotal was updated" and offers "Restart background service". If agents are running, the restart waits until they finish. When another Cotal installation owns the background service, Agent apps names the Cotal app or command-line install without exposing a path. This copy does not offer an install or service refresh it cannot perform. If ownership changes during a completed install, the warning distinguishes the local install from whether the background service can use it.
+- 82b3fb0: Report when a recorded Linux daemon service will not start after reboot or keep running after logout, and show how to enable it when linger was denied.
+- 2c2f1f4: A running Manager now stops offering an agent application as soon as it is uninstalled, without restarting the background service. Every status read, model lookup, command listing, resume and launch verifies that an available connector's recorded executables still exist and still resolve on `PATH`. When one is missing, the connector row becomes `unavailable` with `<name> harness needs <bin> on PATH - not found`, launches are refused before reserving a name or capacity, and class `spawn` and `launch` subscriptions update when no available application remains.
+- 902f3c3: Reclaim abandoned extension staging copies from the top-level connector configuration after migrating to version sets, without removing its installed connectors.
+- ec3c29f: A backup restore on a host that cannot list process command lines now starts its first listener. If that listener was spawned but its pid was never published, a later attempt refuses instead of starting a second listener. A published pid whose creation time does not match the recorded listener does not block.
+- Updated dependencies [d3489eb]
+- Updated dependencies [88eb667]
+- Updated dependencies [2122243]
+- Updated dependencies [c8ce70c]
+- Updated dependencies [6f27bc2]
+- Updated dependencies [af2a1ef]
+- Updated dependencies [68fc37d]
+- Updated dependencies [6747dde]
+- Updated dependencies [1760112]
+- Updated dependencies [9fa16c9]
+- Updated dependencies [bb1dc24]
+- Updated dependencies [fcf78b1]
+- Updated dependencies [70cbdcc]
+- Updated dependencies [880fd9e]
+- Updated dependencies [0e7cc4e]
+- Updated dependencies [898896a]
+- Updated dependencies [70739b2]
+- Updated dependencies [82ded32]
+- Updated dependencies [0805807]
+- Updated dependencies [c8d3af0]
+- Updated dependencies [df64fc1]
+- Updated dependencies [4ca366f]
+- Updated dependencies [18bcbd4]
+- Updated dependencies [2972f78]
+- Updated dependencies [5582556]
+- Updated dependencies [2f40157]
+- Updated dependencies [757b69c]
+- Updated dependencies [4974e08]
+- Updated dependencies [14aa844]
+- Updated dependencies [13ce458]
+- Updated dependencies [b0686e3]
+- Updated dependencies [5ea9e9e]
+- Updated dependencies [5e32e1c]
+- Updated dependencies [39e4c56]
+- Updated dependencies [43245f9]
+- Updated dependencies [1704bf5]
+- Updated dependencies [6b932f4]
+- Updated dependencies [e8af28c]
+- Updated dependencies [f9301f2]
+- Updated dependencies [0c14ffe]
+- Updated dependencies [345d6f8]
+- Updated dependencies [2c2f1f4]
+- Updated dependencies [902f3c3]
+- Updated dependencies [08a3e61]
+- Updated dependencies [e6dec58]
+- Updated dependencies [02f2b42]
+- Updated dependencies [35fa703]
+- Updated dependencies [52f787c]
+- Updated dependencies [76b0b64]
+- Updated dependencies [50b7040]
+- Updated dependencies [ce34959]
+- Updated dependencies [e693bb2]
+- Updated dependencies [56ff3d1]
+- Updated dependencies [6e28100]
+- Updated dependencies [a1a9b5e]
+- Updated dependencies [db3acd7]
+- Updated dependencies [5081c94]
+- Updated dependencies [5efbfdc]
+- Updated dependencies [ebb511a]
+- Updated dependencies [7fb27be]
+- Updated dependencies [274a820]
+- Updated dependencies [8dc580b]
+- Updated dependencies [aa7d8a2]
+- Updated dependencies [ccdb130]
+- Updated dependencies [4d854d3]
+- Updated dependencies [45f1b0d]
+- Updated dependencies [9e719a3]
+- Updated dependencies [7256518]
+- Updated dependencies [f24c89b]
+- Updated dependencies [eb3ae09]
+- Updated dependencies [b1ac442]
+- Updated dependencies [ec3c29f]
+  - @cotal-ai/cli@0.184.0
+  - @cotal-ai/core@0.184.0
+  - @cotal-ai/workspace@0.184.0
+  - @cotal-ai/manager@0.184.0
+  - @cotal-ai/auth@0.184.0
+  - @cotal-ai/connector-core@0.184.0
+  - @cotal-ai/runtime@0.184.0
+  - @cotal-ai/delivery@0.184.0
+  - @cotal-ai/registry@0.184.0
+  - @cotal-ai/seat@0.184.0
+
+## 0.183.1
+
+### Patch Changes
+
+- c049810: Report remaining resumable conversation approvals of the previous account when `cotal login` switches accounts at the same provider.
+- Updated dependencies [c049810]
+- Updated dependencies [ce4a8db]
+- Updated dependencies [99e5057]
+- Updated dependencies [8740d71]
+- Updated dependencies [98aed81]
+- Updated dependencies [6038ca0]
+  - @cotal-ai/auth@0.183.1
+  - @cotal-ai/cli@0.183.1
+  - @cotal-ai/workspace@0.183.1
+  - @cotal-ai/core@0.183.1
+  - @cotal-ai/connector-core@0.183.1
+  - @cotal-ai/manager@0.183.1
+  - @cotal-ai/delivery@0.183.1
+  - @cotal-ai/runtime@0.183.1
+  - @cotal-ai/registry@0.183.1
+  - @cotal-ai/seat@0.183.1
+
+## 0.183.0
+
+### Minor Changes
+
+- 335d8e9: Launches that use a project's MCP servers, `spawn.env` or persona launch options now require a trusted project folder, so review the folder and run `cotal trust <path>` before retrying.
+  
+  SDK callers of `loadCotalConfig` must pass a project trust check as the second argument, such as `isTrustedProject` from `@cotal-ai/workspace`.
+  
+  The workspace exports `projectTrustForPreview` and `previewPersonaReader` for read-only plans that predict the legacy upgrade without recording or granting trust. Do not use them to authorize a launch.
+
+### Patch Changes
+
+- 6813caf: Qualify the `cotal ps` recovery guidance for `--no-manager` controller stacks when `--max-payload` is below the manager's 263168-byte minimum.
+- f9c3003: Refuse a backup destination that overlaps the maintenance journal or lock paths before anything is written.
+- 978764e: A foreground `cotal up` that refuses because another terminal holds the stack keeps `--max-sessions` in the restart command it prints, so following that command starts the manager at the ceiling you asked for.
+- 297bd76: Detached Jcode spawns now show the corrected `--model` retry when a provider prefix precedes a catalog model ID that contains a slash.
+- 7898871: A `--creds` join refused for a missing channel read grant now prints a complete owner mint, with the space, `--no-persona` and a private `--out` file the guest can be handed, instead of an incomplete command that minted a standing credential under the space's project.
+- 5906e3b: `cotal ext add` refuses a local or third-party extension whose declared core peer range does not match the bundled core, without changing the installed extensions.
+- a206dcd: Point the OpenCode direct-file example at the catalog persona the guide tells readers to create.
+- 2ed44d0: `cotal persona create` now prints a command that works when a name starts with `-`: the flags come before `--` and only the name comes after it.
+- 3cceeab: Name the tools and arguments in `cotal_persona` results instead of spelling out their call syntax.
+- 447e860: Reclaim abandoned extension staging copies from the previous connector configuration without removing its installed connectors.
+- 6930623: Resume a signed-in native conversation on the same computer without asking for approval again when the space still accepts its original approval.
+- cb6e235: Restore a regular stdout file to its prior size when a JSON refusal write stops partway, while keeping the refusal exit status and the text report on stderr.
+- 02dac11: Manual `cotal update --self` can repair damaged first-party extensions from npm's cache without checking for a newer release when npm is offline.
+- a7b8614: Point Windows readers to setup commands that work in Windows PowerShell and Command Prompt.
+- Updated dependencies [6813caf]
+- Updated dependencies [f9c3003]
+- Updated dependencies [978764e]
+- Updated dependencies [82c5f58]
+- Updated dependencies [a0e9aae]
+- Updated dependencies [572384e]
+- Updated dependencies [297bd76]
+- Updated dependencies [7898871]
+- Updated dependencies [c3236a3]
+- Updated dependencies [f00e874]
+- Updated dependencies [5906e3b]
+- Updated dependencies [bb5ecef]
+- Updated dependencies [bd54d24]
+- Updated dependencies [a206dcd]
+- Updated dependencies [2ed44d0]
+- Updated dependencies [3cceeab]
+- Updated dependencies [acd3c32]
+- Updated dependencies [335d8e9]
+- Updated dependencies [0cf031c]
+- Updated dependencies [447e860]
+- Updated dependencies [e21aff3]
+- Updated dependencies [6930623]
+- Updated dependencies [3ceb545]
+- Updated dependencies [040b05d]
+- Updated dependencies [58985e3]
+- Updated dependencies [e08738d]
+- Updated dependencies [0c10988]
+- Updated dependencies [2b9b69f]
+- Updated dependencies [e4e22eb]
+- Updated dependencies [eb9fd3d]
+- Updated dependencies [cb6e235]
+- Updated dependencies [067ff29]
+- Updated dependencies [06629ca]
+- Updated dependencies [02dac11]
+- Updated dependencies [a7b8614]
+- Updated dependencies [da7db7e]
+  - @cotal-ai/cli@0.183.0
+  - @cotal-ai/connector-core@0.183.0
+  - @cotal-ai/core@0.183.0
+  - @cotal-ai/manager@0.183.0
+  - @cotal-ai/workspace@0.183.0
+  - @cotal-ai/auth@0.183.0
+  - @cotal-ai/runtime@0.183.0
+  - @cotal-ai/delivery@0.183.0
+  - @cotal-ai/registry@0.183.0
+  - @cotal-ai/seat@0.183.0
+
+## 0.182.1
+
+### Patch Changes
+
+- 8d02ac0: Derive the required-argument census totals from reviewed per-file counts so changes in different files do not conflict over a shared total.
+- 8eead0e: The desktop app has an Agent apps screen. It lists the application each connector runs (Claude Code, Codex, OpenCode, pi, Hermes and Jcode) with its logo, version and whether it is signed in, and installs a missing one with its maker's own installer in one click, with no terminal. Before you install, each app says which site it downloads from, and a connector that is not one of Cotal's own also shows its package name. When an installer leaves its folder off PATH, the app adds it, and the background service picks the application up. Claude Code and Codex sign in from the app through their own browser sign-in. A connector declares all this in a new `install` field beside `requires`, which the extensions manifest caches and checks.
+- e4bef3d: Stop running agents or open them in the system terminal from the desktop agent list, which now shows their state, elapsed time, application and model.
+- daf0755: The Claude and Codex guides show how to create the named personas before launching them in the background.
+- 92aaa61: On Linux, `cotal daemon install` tells you to create a missing `--daemon-home` directory with mode 0700 when there is no service to recover.
+- e0b4c97: When a hosted workflow resume is missing its run ID, the suggested run list keeps the original target and output format.
+- 572cb42: Detached Jcode spawns now show a retry with a bare model ID when a persona supplies a prefixed model.
+- a5adbcd: MCP connections now choose the next free suffixed name even when the requested name is already at the length limit.
+- 6b0da46: Fix Windows updates in a separate Cotal home when another home's daemon is running under the same account.
+- 074c49a: Reclaim the unfinished connector recovery snapshot when retrying an interrupted self-update.
+- e6a468a: Self-update removes abandoned extension copies left behind when promotion is interrupted before its journal is written.
+- 0e36096: `cotal service status` tells you to omit a bare `--exec` instead of asking you to give it a value.
+- b850fa8: Fix Windows updates when a stopped daemon left a lock file in this Cotal home and another home's daemon is running.
+- Updated dependencies [f9729db]
+- Updated dependencies [a47c69b]
+- Updated dependencies [fba35eb]
+- Updated dependencies [24b89fe]
+- Updated dependencies [e64eec6]
+- Updated dependencies [938d757]
+- Updated dependencies [8495df7]
+- Updated dependencies [54ecd82]
+- Updated dependencies [5100dc5]
+- Updated dependencies [8eead0e]
+- Updated dependencies [e4bef3d]
+- Updated dependencies [1508bf3]
+- Updated dependencies [daf0755]
+- Updated dependencies [c368daa]
+- Updated dependencies [c788d9f]
+- Updated dependencies [35b74b7]
+- Updated dependencies [ed3b78e]
+- Updated dependencies [20f474c]
+- Updated dependencies [d757524]
+- Updated dependencies [780f723]
+- Updated dependencies [e0b4c97]
+- Updated dependencies [572cb42]
+- Updated dependencies [985638b]
+- Updated dependencies [41baead]
+- Updated dependencies [1260ff7]
+- Updated dependencies [364a6d1]
+- Updated dependencies [5117d48]
+- Updated dependencies [63c1509]
+- Updated dependencies [a5adbcd]
+- Updated dependencies [bc7731a]
+- Updated dependencies [cdccf6a]
+- Updated dependencies [2af983b]
+- Updated dependencies [c27ddc1]
+- Updated dependencies [41c615a]
+- Updated dependencies [57b3b2d]
+- Updated dependencies [412c202]
+- Updated dependencies [8a9ffeb]
+- Updated dependencies [fab8c5f]
+- Updated dependencies [d9a8109]
+- Updated dependencies [e6a468a]
+- Updated dependencies [287b874]
+- Updated dependencies [4fb5871]
+- Updated dependencies [e819f05]
+- Updated dependencies [74b4870]
+- Updated dependencies [b4af2aa]
+- Updated dependencies [0e36096]
+- Updated dependencies [938cd61]
+- Updated dependencies [2b296a3]
+- Updated dependencies [b8e8c3e]
+- Updated dependencies [ee55746]
+- Updated dependencies [82fd7c4]
+- Updated dependencies [5767c3a]
+- Updated dependencies [cefeea9]
+- Updated dependencies [b2f1a77]
+- Updated dependencies [8401965]
+- Updated dependencies [32b79a6]
+- Updated dependencies [f017c32]
+- Updated dependencies [e4cca2e]
+- Updated dependencies [ac8c75e]
+  - @cotal-ai/cli@0.182.1
+  - @cotal-ai/connector-core@0.182.1
+  - @cotal-ai/manager@0.182.1
+  - @cotal-ai/workspace@0.182.1
+  - @cotal-ai/core@0.182.1
+  - @cotal-ai/auth@0.182.1
+  - @cotal-ai/runtime@0.182.1
+  - @cotal-ai/seat@0.182.1
+  - @cotal-ai/delivery@0.182.1
+  - @cotal-ai/registry@0.182.1
+
+## 0.182.0
+
+### Patch Changes
+
+- c032df3: Keep the Activity heading and all four delivery filters readable on narrow phone screens.
+- f4b11e7: `cotal service start broker --help` now says that `--config` requires an absolute path.
+- db2b232: Status and empty agent lists identify missing executables for the default agent instead of suggesting a launch that cannot start.
+- 1142b5a: `cotal ps` and `cotal status` omit the requested Claude variant when `--opt effort=<level>` overrides it.
+- f5855be: Self-update uses a compatible Node when Corepack selects an npm version that cannot run on the Node Cotal is using.
+- ffba998: When Start service or another step you chose fails, the desktop app keeps showing why until you act on it. Before, the next background status check could replace the reason with "The background service is not running", so a failed Start service looked as if nothing had happened.
+- d7e84c6: The desktop app's Background service log now shows the service's output on macOS and Linux. On macOS, launchd created `daemon.log` readable by others, so the app refused to show it. On Linux the output went only to the journal. The service now makes its log private (macOS), or keeps the same bounded private copy as Windows (Linux), first thing when it starts. A space row that says "Manager is not answering" now also gives the Manager's own reason. Reading the application PATH from the login shell no longer hangs on a startup file that waits for input, or waits on a job a startup file left running. It stops at 30 seconds and kills whatever the shell started. It also works for tcsh and csh, which read `~/.login`, and for PowerShell, which reads `~/.profile`. The Windows MSI installer now registers `cotal:` links. Its template wrote the literal key `Software\Classes{{protocol}}`, so links did not open the app after an MSI install. Device sign-in (the app's and `cotal login`) now keeps waiting when one poll gets no usable answer from the provider, such as a dropped connection or a proxy's 5xx page during a restart. It used to end the sign-in at once, even when the person approved a moment later. If the provider is still unreachable when the code expires, sign-in reports it as unreachable, not as expired.
+- 1474154: The desktop app's Settings now opens before you sign in, from the window and from the tray's Settings…, so the computer name, the background service log and the version are there when a first sign-in fails. Before, the tray item only showed the window. If the background service was set up but has stopped, the Welcome screen now says so and offers Start service, instead of showing only "Not connected", and the tray says Needs attention. After choosing "Use another Cotal host", a Use Cotal Cloud button goes back.
+- b198228: The desktop app's Settings keeps its "Open at login" row while the main screen asks you to sign in again or shows a problem, such as a stopped background service. Before, Startup showed only its heading in those states.
+- 1474154: If the desktop app's background service stops while sign-in or setup is waiting on it, the app now says "The background service stopped" and clears that screen once the service is running again. Before, it showed a generic error that pointed to a `cotal daemon` command the app doesn't include, and it stayed on that screen until you chose Try again.
+- 1474154: After the desktop app starts its background service (Start service, or before a sign-in), the service step no longer keeps spinning with its first message once the service answers. While it runs, the step now shows the service's latest phase.
+- 2183597: After the desktop app updates, it now brings the background service up to its version by itself once no agent is running on the computer. Before, it replaced the window with "Your connection needs an update", and choosing Update connection while agents worked showed "Agent sessions are still running" with a command line to run. While agents run, the window stays usable and says that the update is waiting for them. Error screens also keep their explanation when the computer is in several spaces.
+- 1b2b5c3: Show the built-in docs help with `cotal help docs` even when the extension inventory is damaged.
+- bbd3730: The extension smoke test checks that an unreadable lock is rejected without retrying, even when the CLI starts slowly.
+- 1d10f92: Make short-option corrections and daemon recovery commands copyable in Windows PowerShell and Command Prompt.
+- 2494ea2: The Hermes guide shows how to launch an existing profile with a separate agent file that leaves its `SOUL.md` intact.
+- 71dcf8e: Reject provider-prefixed Jcode model IDs before starting the seat and show a corrected detached spawn command that uses the bare model ID.
+- 319c336: Keep matching local extensions during self-update and repair them from their recorded path instead of npm.
+- b67a783: `cotal_dm` now confirms storage without promising delivery when the recipient is offline, and explains that only the original session can receive the message if its inbox still exists.
+- 423aa24: Fix full backups of open spaces after a seat disconnects, and restore its DM inbox with the standard inactivity threshold.
+- b87866b: The OpenCode guide shows how to create the researcher persona before launching it in the background.
+- 803f245: `cotal ext add` explains that registrations with kind `commands` do not create CLI commands and tells extension authors to use `command`.
+- 9f63fee: Keep Windows consoles from opening during background extension installs, updates, and helper commands.
+- 365e355: Quote local extension paths in reinstall commands so you can paste them into a POSIX shell even when the path contains spaces.
+- b5eeb5b: `cotal update --self` now repairs broken bundled extension links on Linux after an npm reinstall, even when the CLI is already at the latest version.
+- 7ec0672: When the Manager refuses macOS service repair preparation, show its reason and any recovery step in human and JSON output while keeping exit 3.
+- d2e0213: Report how many unread channel posts the MCP inbox omitted when its local buffer filled, and explain how to recover retained posts from channel history.
+- 34a9ae0: The required-argument smoke check now passes whether it runs before or after generating the TypeScript API reference.
+- 03f7ebf: On Windows and Linux, the Cotal desktop app's Background service log in Settings keeps output from the previous daemon launch so you can see why it stopped after the service restarts.
+- 94f8039: Let you confirm moving a local space connection to a signed-in account when the previous holder is signed out or stops answering.
+- 9c7a254: Show the running version in text output when the extension inventory is unreadable, and exit with the same partial status as the JSON report.
+- ffaf830: Show `--auto [off|on]` and `--notify [off|on]` separately in `cotal update --help` so each value appears with the flag it needs.
+- 5e443b3: Give the macOS upgrade matrix 15 seconds to capture daemon status after an update, while still failing the check if status does not answer.
+- 633a8c7: The Claude setup guide and connector reference now show how to verify plugin installation and wake-channel registration with `cotal status --wide`.
+- debad7c: On Windows, daemon commands explain how to set up a private home or start an uninstalled daemon, and Manager installation points to a local stack instead of systemd.
+- 46a16c9: Clearing Create desktop shortcut on the last page of the Windows setup now leaves the desktop without a Cotal shortcut. Setup used to create it before that page, whatever you chose. Silent installs still create it, and the Start menu entry is unchanged.
+- 46a16c9: Ending the Windows desktop app's background service in Task Scheduler now stops it. Before, it stopped only the small launcher and left the service itself running, so the app showed nothing wrong and the files stayed in use.
+- aa22624: The Windows install guide shows how to use a shorter npm prefix when a long path prevents npm from installing or launching Cotal.
+- 2a148ae: On Windows, the background service now starts again within a minute after it exits, also in the Windows session in which it was installed. Its one-minute restart sat on the sign-in trigger, which only begins repeating at the next sign-in, so after a fresh install a service that crashed or was ended stayed down until the person signed out or restarted the computer. The restart now sits on a time trigger, and the sign-in trigger still starts the service at sign-in. Existing installs keep their task until they are installed again; their restart works from the next sign-in.
+- 83db958: The Windows docs show how to install, verify, and remove Cotal without changing PowerShell execution policy and how to prepare a project from PowerShell or Command Prompt.
+- 46a16c9: Uninstalling the Windows desktop app now also removes the background service it set up. Before, the NSIS and MSI uninstallers left the service's scheduled task registered, so at each sign-in it tried to run the deleted program. The uninstaller now removes that service through the app's own uninstall before deleting files. It leaves a service that a separate Cotal installation registered, keeps the service during an update, and stops with the reason if the service cannot be removed. Uninstalling with the app open no longer leaves Cotal running from the deleted folder: the service is stopped first, then the app and anything it started are closed before files are deleted, in both the NSIS and the MSI uninstaller.
+- Updated dependencies [d0d5bf5]
+- Updated dependencies [a77d85f]
+- Updated dependencies [2a09563]
+- Updated dependencies [f4b11e7]
+- Updated dependencies [db2b232]
+- Updated dependencies [1142b5a]
+- Updated dependencies [17bdfa2]
+- Updated dependencies [b451e49]
+- Updated dependencies [ecd506f]
+- Updated dependencies [e8cac22]
+- Updated dependencies [31b4a4a]
+- Updated dependencies [16065ff]
+- Updated dependencies [f6b3823]
+- Updated dependencies [896100c]
+- Updated dependencies [77a02cd]
+- Updated dependencies [6affa71]
+- Updated dependencies [f5855be]
+- Updated dependencies [0a4f67f]
+- Updated dependencies [121be18]
+- Updated dependencies [d7e84c6]
+- Updated dependencies [be4c3bf]
+- Updated dependencies [1b2b5c3]
+- Updated dependencies [cac62b4]
+- Updated dependencies [998aed8]
+- Updated dependencies [733ac16]
+- Updated dependencies [a65e1b4]
+- Updated dependencies [dcbc26a]
+- Updated dependencies [1d10f92]
+- Updated dependencies [98c2395]
+- Updated dependencies [510f2b1]
+- Updated dependencies [c54c4e4]
+- Updated dependencies [659fc6c]
+- Updated dependencies [75227fb]
+- Updated dependencies [609c84d]
+- Updated dependencies [71dcf8e]
+- Updated dependencies [7ef585e]
+- Updated dependencies [06d3f1a]
+- Updated dependencies [319c336]
+- Updated dependencies [08b57e9]
+- Updated dependencies [10babee]
+- Updated dependencies [367fad6]
+- Updated dependencies [48b6414]
+- Updated dependencies [89b3d2a]
+- Updated dependencies [945b532]
+- Updated dependencies [717b50c]
+- Updated dependencies [99ba945]
+- Updated dependencies [b67a783]
+- Updated dependencies [392fa29]
+- Updated dependencies [e16ffa6]
+- Updated dependencies [423aa24]
+- Updated dependencies [e38c469]
+- Updated dependencies [b87866b]
+- Updated dependencies [1f37adb]
+- Updated dependencies [cba49f9]
+- Updated dependencies [db6bfc2]
+- Updated dependencies [30b474d]
+- Updated dependencies [b670c41]
+- Updated dependencies [7e4b026]
+- Updated dependencies [c9a8881]
+- Updated dependencies [0adb7ba]
+- Updated dependencies [050f632]
+- Updated dependencies [82fd363]
+- Updated dependencies [803f245]
+- Updated dependencies [dba1672]
+- Updated dependencies [63f375d]
+- Updated dependencies [8d276ce]
+- Updated dependencies [b4d8ea1]
+- Updated dependencies [d50427a]
+- Updated dependencies [ed84db3]
+- Updated dependencies [9f63fee]
+- Updated dependencies [365e355]
+- Updated dependencies [b5eeb5b]
+- Updated dependencies [1398023]
+- Updated dependencies [dd426ff]
+- Updated dependencies [0733761]
+- Updated dependencies [d2e0213]
+- Updated dependencies [cfce2c6]
+- Updated dependencies [48b891d]
+- Updated dependencies [bf96c8a]
+- Updated dependencies [d721a6b]
+- Updated dependencies [f5b2a30]
+- Updated dependencies [e571906]
+- Updated dependencies [34e736e]
+- Updated dependencies [1213276]
+- Updated dependencies [9c7a254]
+- Updated dependencies [f3c334e]
+- Updated dependencies [b291174]
+- Updated dependencies [be4c516]
+- Updated dependencies [0c9e27a]
+- Updated dependencies [bdb5aca]
+- Updated dependencies [3f6cfef]
+- Updated dependencies [ffaf830]
+- Updated dependencies [d387f8b]
+- Updated dependencies [633a8c7]
+- Updated dependencies [eb5849b]
+- Updated dependencies [f92cbe4]
+- Updated dependencies [e6cd8f2]
+- Updated dependencies [debad7c]
+- Updated dependencies [6c10b18]
+- Updated dependencies [83db958]
+- Updated dependencies [f1651fc]
+- Updated dependencies [9c0795d]
+  - @cotal-ai/cli@0.182.0
+  - @cotal-ai/manager@0.182.0
+  - @cotal-ai/connector-core@0.182.0
+  - @cotal-ai/workspace@0.182.0
+  - @cotal-ai/auth@0.182.0
+  - @cotal-ai/core@0.182.0
+  - @cotal-ai/runtime@0.182.0
+  - @cotal-ai/delivery@0.182.0
+  - @cotal-ai/registry@0.182.0
+  - @cotal-ai/seat@0.182.0
+
+## 0.181.0
+
+### Patch Changes
+
+- df1666c: When a broker start preview needs more options, the retry tells you to remove `--new-instance` and keep the preview and output flags.
+- 0765424: The CLI flag inventory test now checks that `--idle-exit` is a string option for service starts and the manager service process.
+- 83c33fd: Remove the unsupported `--creds` flag from the `cotal input` reference table.
+- 49130cf: The attach and stop commands suggested by `cotal ps` now target the mesh it listed instead of your default mesh.
+- 8060402: The scripted self-hosted setup example now creates the required project folder before running setup.
+- Updated dependencies [b05f907]
+- Updated dependencies [49d14ac]
+- Updated dependencies [1db7233]
+- Updated dependencies [df1666c]
+- Updated dependencies [e768fb9]
+- Updated dependencies [7289937]
+- Updated dependencies [fde800c]
+- Updated dependencies [9935b2a]
+- Updated dependencies [d0b9136]
+- Updated dependencies [222e6fb]
+- Updated dependencies [83c33fd]
+- Updated dependencies [36175cd]
+- Updated dependencies [e22d95e]
+- Updated dependencies [b5d204f]
+- Updated dependencies [09617e8]
+- Updated dependencies [56eb577]
+- Updated dependencies [22f586b]
+- Updated dependencies [b91919d]
+- Updated dependencies [df886cf]
+- Updated dependencies [8ff0e85]
+- Updated dependencies [b1590ac]
+- Updated dependencies [958a65d]
+- Updated dependencies [e88785e]
+- Updated dependencies [49130cf]
+- Updated dependencies [8060402]
+- Updated dependencies [825f3a4]
+- Updated dependencies [d76ec5e]
+- Updated dependencies [b869681]
+  - @cotal-ai/core@0.181.0
+  - @cotal-ai/connector-core@0.181.0
+  - @cotal-ai/manager@0.181.0
+  - @cotal-ai/cli@0.181.0
+  - @cotal-ai/runtime@0.181.0
+  - @cotal-ai/workspace@0.181.0
+  - @cotal-ai/auth@0.181.0
+  - @cotal-ai/delivery@0.181.0
+  - @cotal-ai/registry@0.181.0
+  - @cotal-ai/seat@0.181.0
+
+## 0.180.0
+
+### Patch Changes
+
+- Updated dependencies [bffdc47]
+- Updated dependencies [fcd33e4]
+  - @cotal-ai/cli@0.180.0
+  - @cotal-ai/manager@0.180.0
+  - @cotal-ai/workspace@0.180.0
+  - @cotal-ai/auth@0.180.0
+  - @cotal-ai/delivery@0.180.0
+  - @cotal-ai/runtime@0.180.0
+  - @cotal-ai/connector-core@0.180.0
+  - @cotal-ai/registry@0.180.0
+  - @cotal-ai/core@0.180.0
+  - @cotal-ai/seat@0.180.0
+
+## 0.179.0
+
+### Patch Changes
+
+- Updated dependencies [3b5bde1]
+- Updated dependencies [0413abe]
+- Updated dependencies [c7f487b]
+- Updated dependencies [2311236]
+- Updated dependencies [92cb129]
+- Updated dependencies [77efabc]
+- Updated dependencies [b384419]
+- Updated dependencies [7e34dce]
+- Updated dependencies [a66bde2]
+  - @cotal-ai/core@0.179.0
+  - @cotal-ai/workspace@0.179.0
+  - @cotal-ai/connector-core@0.179.0
+  - @cotal-ai/manager@0.179.0
+  - @cotal-ai/cli@0.179.0
+  - @cotal-ai/auth@0.179.0
+  - @cotal-ai/delivery@0.179.0
+  - @cotal-ai/registry@0.179.0
+  - @cotal-ai/runtime@0.179.0
+  - @cotal-ai/seat@0.179.0
+
+## 0.178.0
+
+### Patch Changes
+
+- 326c75b: When `cotal backup create` refuses a destination in the maintenance attempt directory, it tells you to choose a destination outside it instead of suggesting cut recovery.
+- 410b000: Reject combining `--dry-run` and `--yes` on `backup recover` and `backup cleanup-fallback` before looking up the attempt.
+- 808a589: The shutdown reference now explains that `cotal down --space` accepts the matching space for a controller stack in its project folder, while a legacy pidfile sweep still requires omitting the flag.
+- 7f8494d: Starting a hosted workflow on an open mesh points to offline simulation or a static-auth mesh instead of suggesting that you start a manager.
+- 41bc2ec: Point unknown manifest key errors at the written key when its value starts on another line.
+- c7b0b9a: When an npm registry fetch times out during self-update staging, Cotal keeps the previous version installed and tells you to retry when the registry responds.
+- e44a59a: On OpenCode 2.x, `cotal models --harness opencode` lists every model instead of an empty list, and a pinned model is checked against the server's complete list. OpenCode answers its model list before its plugins have loaded, with nothing or only some providers' models. The catalog now starts a private `opencode serve --stdio` and the seat's model check reads the list only after `GET /api/plugin` lists a plugin, as `opencode models` does. An empty list, or plugins that do not load in time, reports the catalog unavailable with the reason.
+- f69070f: When `cotal service remove` asks you to retry with `--yes`, the printed command keeps `--plain` so the removal receipt stays uncolored.
+- 2381465: The scripted local setup example now creates the required project folder before running setup.
+- 456eb20: `service add <name>`, `service list`, and manager lifecycle commands such as `manager status` tell you to drop an unknown option instead of moving it after `--`.
+- 3f34bab: When `cotal doctor auth` cannot read an exported credential's claims, it advises restoring the file or confirming the intended grants before minting a replacement to a new private path.
+- 9370503: Starting a manager with a malformed roster leaves its saved definition unchanged, and the dry run shows why the start would fail.
+- Updated dependencies [eb5ace2]
+- Updated dependencies [326c75b]
+- Updated dependencies [410b000]
+- Updated dependencies [166c233]
+- Updated dependencies [38c66ad]
+- Updated dependencies [808a589]
+- Updated dependencies [0f0049d]
+- Updated dependencies [7646952]
+- Updated dependencies [aca749c]
+- Updated dependencies [a68895e]
+- Updated dependencies [7f8494d]
+- Updated dependencies [528bbb7]
+- Updated dependencies [f213be5]
+- Updated dependencies [06f82d3]
+- Updated dependencies [919fe27]
+- Updated dependencies [d15dae4]
+- Updated dependencies [6ad1946]
+- Updated dependencies [41bc2ec]
+- Updated dependencies [ee23092]
+- Updated dependencies [4855ce8]
+- Updated dependencies [c7b0b9a]
+- Updated dependencies [2f9de66]
+- Updated dependencies [4b02224]
+- Updated dependencies [f69070f]
+- Updated dependencies [b056af3]
+- Updated dependencies [d987742]
+- Updated dependencies [0148116]
+- Updated dependencies [f38b204]
+- Updated dependencies [39335ec]
+- Updated dependencies [19e7254]
+- Updated dependencies [7da4ac0]
+- Updated dependencies [dc3b4da]
+- Updated dependencies [2381465]
+- Updated dependencies [ffa2ba3]
+- Updated dependencies [0ff9a67]
+- Updated dependencies [456eb20]
+- Updated dependencies [2328ba7]
+- Updated dependencies [ca6b557]
+- Updated dependencies [f8c38d3]
+- Updated dependencies [1d5bca2]
+- Updated dependencies [c1fc8cd]
+- Updated dependencies [3f34bab]
+- Updated dependencies [f12b4a5]
+- Updated dependencies [9370503]
+- Updated dependencies [0b8cc85]
+  - @cotal-ai/cli@0.178.0
+  - @cotal-ai/connector-core@0.178.0
+  - @cotal-ai/workspace@0.178.0
+  - @cotal-ai/runtime@0.178.0
+  - @cotal-ai/manager@0.178.0
+  - @cotal-ai/auth@0.178.0
+  - @cotal-ai/delivery@0.178.0
+  - @cotal-ai/registry@0.178.0
+  - @cotal-ai/core@0.178.0
+  - @cotal-ai/seat@0.178.0
+
+## 0.177.0
+
+### Patch Changes
+
+- f35ff3d: The local workflow list on an open mesh keeps the journal shortcut and suggests offline simulation instead of starting a hosted run.
+- 997a401: Self-update uses the compatible Node.js that asdf selects for the current project, including when a symlink points to a version-named executable, and keeps using it for npm during connector reconciliation.
+- e54ad42: Self-update can run npm when a relative PATH entry points to the only Node executable and its directory name contains a colon.
+- 744e2b3: When `cotal update --self` makes an owned `node_modules` directory writable, it removes abandoned installation staging in the same run.
+- Updated dependencies [3ee534f]
+- Updated dependencies [dbc91ac]
+- Updated dependencies [d913e8e]
+- Updated dependencies [3c1d11f]
+- Updated dependencies [1927f75]
+- Updated dependencies [e3d4091]
+- Updated dependencies [a322bd7]
+- Updated dependencies [d03e96f]
+- Updated dependencies [6622074]
+- Updated dependencies [78d57ec]
+- Updated dependencies [068fc9c]
+- Updated dependencies [d649b5f]
+- Updated dependencies [7b7518b]
+- Updated dependencies [3b325e3]
+- Updated dependencies [14b6da7]
+- Updated dependencies [f21c228]
+- Updated dependencies [0bb3186]
+- Updated dependencies [4f253b5]
+- Updated dependencies [b51ddf7]
+- Updated dependencies [e7ad60e]
+- Updated dependencies [f35ff3d]
+- Updated dependencies [64438d7]
+- Updated dependencies [dc37dd9]
+- Updated dependencies [2ea3b21]
+- Updated dependencies [fca2d4d]
+- Updated dependencies [708df55]
+- Updated dependencies [eb9d25f]
+- Updated dependencies [97e1a38]
+- Updated dependencies [67328f6]
+- Updated dependencies [731c903]
+- Updated dependencies [d8723ea]
+- Updated dependencies [8ea5491]
+- Updated dependencies [34fb386]
+- Updated dependencies [8aa785c]
+- Updated dependencies [997a401]
+- Updated dependencies [81c5426]
+- Updated dependencies [e892942]
+- Updated dependencies [d274aca]
+- Updated dependencies [a450399]
+- Updated dependencies [e54ad42]
+- Updated dependencies [e823fc8]
+- Updated dependencies [ea285af]
+- Updated dependencies [cbc08ad]
+- Updated dependencies [b55ae03]
+- Updated dependencies [c528cfe]
+- Updated dependencies [27d8f41]
+- Updated dependencies [ff66e76]
+- Updated dependencies [aefcd66]
+- Updated dependencies [c9e6ab0]
+- Updated dependencies [37be6e1]
+- Updated dependencies [6ec3ddc]
+- Updated dependencies [a746982]
+- Updated dependencies [3fd0417]
+- Updated dependencies [b68d521]
+- Updated dependencies [086bf0e]
+- Updated dependencies [4717a9a]
+- Updated dependencies [24c84fe]
+  - @cotal-ai/cli@0.177.0
+  - @cotal-ai/core@0.177.0
+  - @cotal-ai/workspace@0.177.0
+  - @cotal-ai/connector-core@0.177.0
+  - @cotal-ai/manager@0.177.0
+  - @cotal-ai/runtime@0.177.0
+  - @cotal-ai/auth@0.177.0
+  - @cotal-ai/delivery@0.177.0
+  - @cotal-ai/registry@0.177.0
+  - @cotal-ai/seat@0.177.0
+
+## 0.176.6
+
+### Patch Changes
+
+- 699a957: Tell users to remove `--adopt` or `--release` from `cotal run check` instead of asking for a handle.
+- d91500c: Report a full disk, quota or file-size limit when startup or shutdown cannot write the initial maintenance lock. The command names the file and how to retry instead of reporting an unknown outcome.
+- Updated dependencies [664698a]
+- Updated dependencies [6765f7f]
+- Updated dependencies [699a957]
+- Updated dependencies [63458fc]
+- Updated dependencies [447b4a4]
+- Updated dependencies [4275980]
+- Updated dependencies [f363540]
+- Updated dependencies [16df2b0]
+- Updated dependencies [2df52e0]
+- Updated dependencies [b448684]
+- Updated dependencies [ea08bc8]
+- Updated dependencies [2ee0a1b]
+- Updated dependencies [5aacef7]
+- Updated dependencies [d91500c]
+- Updated dependencies [43931d7]
+- Updated dependencies [8304bd2]
+  - @cotal-ai/cli@0.176.6
+  - @cotal-ai/workspace@0.176.6
+  - @cotal-ai/runtime@0.176.6
+  - @cotal-ai/auth@0.176.6
+  - @cotal-ai/delivery@0.176.6
+  - @cotal-ai/manager@0.176.6
+  - @cotal-ai/connector-core@0.176.6
+  - @cotal-ai/registry@0.176.6
+  - @cotal-ai/core@0.176.6
+  - @cotal-ai/seat@0.176.6
+
+## 0.176.5
+
+### Patch Changes
+
+- d6ab4a9: Running `cotal` without a command shows the entry screen without checking npm for updates or writing the update cache.
+- 6228e12: Backup restore reports a usage error for a store path inside the backup folder and tells you to choose an absent path outside it.
+- 4aca5c3: When a restore refuses a symbolic link as its store directory, it tells you to choose an unused path under an existing writable directory.
+- 6dd2e41: Retry a partial manifest teardown by run ID without passing the manifest path.
+- 1380bb4: Report invalid preferences as an error and an end record in JSON watch, history follow, and channel membership follow streams.
+- Updated dependencies [e7e6da6]
+- Updated dependencies [8c884a8]
+- Updated dependencies [2ec6796]
+- Updated dependencies [0a40e6e]
+- Updated dependencies [a53b944]
+- Updated dependencies [57dd126]
+- Updated dependencies [e6810ad]
+- Updated dependencies [cfb3c96]
+- Updated dependencies [4361c47]
+- Updated dependencies [1afc00e]
+- Updated dependencies [55bcc18]
+- Updated dependencies [e9f798e]
+- Updated dependencies [e9ec688]
+- Updated dependencies [b13f6e9]
+- Updated dependencies [6228e12]
+- Updated dependencies [f4c3814]
+- Updated dependencies [426469e]
+- Updated dependencies [4aca5c3]
+- Updated dependencies [6dd2e41]
+- Updated dependencies [ee3c94b]
+- Updated dependencies [1380bb4]
+- Updated dependencies [8719090]
+- Updated dependencies [0fda34d]
+- Updated dependencies [08c34f8]
+  - @cotal-ai/cli@0.176.5
+  - @cotal-ai/workspace@0.176.5
+  - @cotal-ai/runtime@0.176.5
+  - @cotal-ai/auth@0.176.5
+  - @cotal-ai/delivery@0.176.5
+  - @cotal-ai/manager@0.176.5
+  - @cotal-ai/connector-core@0.176.5
+  - @cotal-ai/registry@0.176.5
+  - @cotal-ai/core@0.176.5
+  - @cotal-ai/seat@0.176.5
+
+## 0.176.4
+
+### Patch Changes
+
+- d482720: Broker URL errors tell you to remove the embedded user name and password without suggesting a credential file to commands that cannot use one for the connection.
+- 7a6895d: Use a matching endpoint import space from the file, explain how to proceed with relative `ZDOTDIR` or invalid simulation results, and document which JSON modes stream records.
+- 5e7f073: Reject a blank `daemon setup --wait` value before service setup instead of treating it as zero. The range error explains how to continue with or without a Manager. An explicit `--wait 0` still skips the wait.
+- 073a18b: Keep the selected daemon home in the status command printed after a foreground start finds its lock held or its socket occupied. Copying the command no longer checks the default daemon instead.
+- 3071548: Self-update on Linux and macOS can find npm through an empty PATH entry that points to the folder where you ran the command.
+- d08cfed: CLI help prints without checking npm for updates or writing update state, even in an interactive terminal.
+- e327c36: Startup and persona edits now distinguish a read-only file system from missing directory permissions. Persona commands explain how to recover a broken definition link and no longer suggest editing an unrecognized uppercase file extension after a case collision.
+- c6d6949: The CLI guides now show where to find prepared broker logs, how to remove a team in its deployment space, and when history limits require signing trust.
+- d8ce619: The migration execution smoke can install its historical CLI fixture again. The release-era npm cutoff applies only to the fixture install, so the smoke still exercises an ordinary update to the current release.
+- 48081c4: Persona creation and spawn suggest a channel spelling without leading `#` characters only when that spelling is valid. Persona creation also explains that the 1 MiB size limit includes frontmatter as well as instructions.
+- 0b62901: Show how to retry a launch with a valid persona name, identify broken persona links, and keep the selected catalog in persona list suggestions.
+- bf936fc: Report a blocked config folder in structured output, include the broker and manager in duplicate spawn attach commands, and correct the split upgrade guide's channel inventory command.
+- 488c225: When a file or a looping link occupies the persona catalog path, explain how to restore existing definitions or retry a create with its original source and target options.
+- c77c3eb: `cotal update --self` now skips the version check when npm is offline and the temporary cache has no registry metadata. It does not retry with network access and reports any extension promotion it recovered before the check.
+- d005be2: Team commands distinguish an unreadable manifest or a path through a non-directory from invalid manifest content. A missing persona diagnostic now suggests a catalog path only if it leads to a readable regular file.
+- Updated dependencies [3433dd4]
+- Updated dependencies [1632910]
+- Updated dependencies [b212d8a]
+- Updated dependencies [235ac9a]
+- Updated dependencies [d482720]
+- Updated dependencies [e0a0bb7]
+- Updated dependencies [a447639]
+- Updated dependencies [7a6895d]
+- Updated dependencies [99e0752]
+- Updated dependencies [9bceb76]
+- Updated dependencies [8176b19]
+- Updated dependencies [73f4306]
+- Updated dependencies [82b8ccd]
+- Updated dependencies [a2847f0]
+- Updated dependencies [3071548]
+- Updated dependencies [dd96500]
+- Updated dependencies [6f216a1]
+- Updated dependencies [7f64ed4]
+- Updated dependencies [2761590]
+- Updated dependencies [233ea4b]
+- Updated dependencies [d08cfed]
+- Updated dependencies [959cd61]
+- Updated dependencies [894c23b]
+- Updated dependencies [937d28e]
+- Updated dependencies [db93f37]
+- Updated dependencies [f80ee72]
+- Updated dependencies [32c02be]
+- Updated dependencies [e327c36]
+- Updated dependencies [c6d6949]
+- Updated dependencies [7fd5c5c]
+- Updated dependencies [3696130]
+- Updated dependencies [0f60f11]
+- Updated dependencies [d31ba81]
+- Updated dependencies [c4f04b3]
+- Updated dependencies [6831283]
+- Updated dependencies [6a3d511]
+- Updated dependencies [87465c9]
+- Updated dependencies [eaa5e0c]
+- Updated dependencies [48081c4]
+- Updated dependencies [0b62901]
+- Updated dependencies [b7e9657]
+- Updated dependencies [d5dff94]
+- Updated dependencies [5b2c6be]
+- Updated dependencies [36f5399]
+- Updated dependencies [c82c548]
+- Updated dependencies [bf936fc]
+- Updated dependencies [7ad34b1]
+- Updated dependencies [1463a46]
+- Updated dependencies [61ba7a6]
+- Updated dependencies [b7f1a99]
+- Updated dependencies [488c225]
+- Updated dependencies [9ab52ab]
+- Updated dependencies [ba0c256]
+- Updated dependencies [3aeffda]
+- Updated dependencies [133c786]
+- Updated dependencies [871ccaa]
+- Updated dependencies [8339e33]
+- Updated dependencies [d59c728]
+- Updated dependencies [bd04bfc]
+- Updated dependencies [c77c3eb]
+- Updated dependencies [8903038]
+- Updated dependencies [e3350b3]
+- Updated dependencies [4381467]
+- Updated dependencies [a92b251]
+- Updated dependencies [73caa74]
+- Updated dependencies [d005be2]
+- Updated dependencies [e73a285]
+- Updated dependencies [191b461]
+- Updated dependencies [0758948]
+  - @cotal-ai/cli@0.176.4
+  - @cotal-ai/workspace@0.176.4
+  - @cotal-ai/core@0.176.4
+  - @cotal-ai/runtime@0.176.4
+  - @cotal-ai/connector-core@0.176.4
+  - @cotal-ai/manager@0.176.4
+  - @cotal-ai/auth@0.176.4
+  - @cotal-ai/delivery@0.176.4
+  - @cotal-ai/registry@0.176.4
+  - @cotal-ai/seat@0.176.4
+
+## 0.176.3
+
+### Patch Changes
+
+- Updated dependencies [3cc24ee]
+- Updated dependencies [a461dd2]
+- Updated dependencies [542c965]
+- Updated dependencies [4d8b2e3]
+- Updated dependencies [9b757d5]
+- Updated dependencies [a99a26e]
+  - @cotal-ai/cli@0.176.3
+  - @cotal-ai/manager@0.176.3
+  - @cotal-ai/auth@0.176.3
+  - @cotal-ai/runtime@0.176.3
+  - @cotal-ai/connector-core@0.176.3
+  - @cotal-ai/delivery@0.176.3
+  - @cotal-ai/registry@0.176.3
+  - @cotal-ai/core@0.176.3
+  - @cotal-ai/seat@0.176.3
+  - @cotal-ai/workspace@0.176.3
+
+## 0.176.2
+
+### Patch Changes
+
+- 0187b5d: Document the watch credential selector, show structured formats in endpoint work help, keep the live contract shortcut on the same target, and explain why endpoint describe does not take `--live`.
+- 662b968: Fix the upgrade guide link in the workflow operations troubleshooting steps.
+- dcccbd9: Foreground spawn previews name unavailable working directories and explain how to retry, prepared persona catalogs work offline with a planned broker address, and manager start help explains when to select by name or by instance ID.
+- Updated dependencies [303aba0]
+- Updated dependencies [0187b5d]
+- Updated dependencies [bd5afe9]
+- Updated dependencies [c687d10]
+- Updated dependencies [662b968]
+- Updated dependencies [dcccbd9]
+- Updated dependencies [a51906d]
+- Updated dependencies [b32129d]
+- Updated dependencies [9dcb30d]
+  - @cotal-ai/cli@0.176.2
+  - @cotal-ai/connector-core@0.176.2
+  - @cotal-ai/manager@0.176.2
+  - @cotal-ai/auth@0.176.2
+  - @cotal-ai/delivery@0.176.2
+  - @cotal-ai/registry@0.176.2
+  - @cotal-ai/runtime@0.176.2
+  - @cotal-ai/core@0.176.2
+  - @cotal-ai/seat@0.176.2
+  - @cotal-ai/workspace@0.176.2
+
+## 0.176.1
+
+### Patch Changes
+
+- Updated dependencies [fc7712c]
+- Updated dependencies [509deb5]
+  - @cotal-ai/workspace@0.176.1
+  - @cotal-ai/cli@0.176.1
+  - @cotal-ai/auth@0.176.1
+  - @cotal-ai/delivery@0.176.1
+  - @cotal-ai/manager@0.176.1
+  - @cotal-ai/runtime@0.176.1
+  - @cotal-ai/connector-core@0.176.1
+  - @cotal-ai/registry@0.176.1
+  - @cotal-ai/core@0.176.1
+  - @cotal-ai/seat@0.176.1
+
+## 0.176.0
+
+### Patch Changes
+
+- 9f6623a: Plain chat points to `:to` for channel history, `pending` lists its broker and credential options, and service and manager help show that `--foreground` and `--dry-run` can be used together.
+- 5f75575: A Claude seat that your organization's managed settings stop at startup now fails with Claude's full reason, such as `disableSideloadFlags` refusing `--plugin-dir`. The manager kept only the last 160 characters of the agent's final output line, which cut off the cause that Claude prints first. It now keeps that line whole, up to 4096 characters. The Claude connector docs also describe how an administrator installs the Cotal plugin through managed settings.
+- 9f3f3c9: Clarify which workflow commands accept credentials, when preference layers omit fields, how `team check --space` works, and the dashboard's history limit.
+- e6a8f62: Get actionable retry advice when `config get` already has a key, `stop` lacks an agent name and has an invalid manager ID, or `backup create` receives an unsupported option.
+- dc754d4: Explain how to reach a daemon started with a different `XDG_RUNTIME_DIR`, and make clear when a local space has no machine service to disconnect.
+- 29832da: Daemon setup now reports why a recorded service unit could not be verified instead of treating the daemon as uninstalled or suggesting another sign-in.
+- 9469733: Daemon service previews distinguish a missing recorded unit file from one they cannot inspect. If access is denied or the path cannot be inspected, the refusal tells you to keep the install receipt and retry after correcting the problem.
+- 089f68d: Foreground spawn and persona show explain how to recover from unreadable persona files, persona show suggests a valid name override when needed, and the local catalog flags blank filenames as invalid selectors.
+- c982413: Self-update can use a compatible Node.js when Corepack supplies npm or Volta supplies Node.js.
+- badd54b: Report how to fix a daemon runtime path that points to a file or a directory that blocks a demo persona.
+- df9f0b8: On Linux, a foreground daemon can return to its original runtime directory after a crash and a temporary runtime switch without manual socket cleanup.
+- f700d39: Spawn previews warn when a broken default persona link blocks the launch, and foreground spawn explains how to fix the link without replacing it.
+- 08acc02: Foreground spawn previews explain how to fix looping persona links, and detached spawn reports that it is waiting without promising a time limit.
+- 4df01e6: Verify that `cotal status` recommends enabling JetStream instead of launching an agent when the selected broker lacks JetStream.
+- a334492: Find the correct Codex model ID format, the roster command for a missing pending recipient, and the alternate directory option for an existing endpoint scaffold.
+- 28b97c7: Show how to look up a missing local workflow ID, label computed calls accurately in plans, and apply scripted race faults before the branches start.
+- Updated dependencies [a1432f6]
+- Updated dependencies [e9bcb31]
+- Updated dependencies [9f6623a]
+- Updated dependencies [34819f8]
+- Updated dependencies [d4f8140]
+- Updated dependencies [5f75575]
+- Updated dependencies [2e7626c]
+- Updated dependencies [660f6bc]
+- Updated dependencies [c510d29]
+- Updated dependencies [9f3f3c9]
+- Updated dependencies [111824d]
+- Updated dependencies [c96bbb9]
+- Updated dependencies [4efcb59]
+- Updated dependencies [e6a8f62]
+- Updated dependencies [96dcb15]
+- Updated dependencies [bc03c8b]
+- Updated dependencies [821207c]
+- Updated dependencies [56b6dc1]
+- Updated dependencies [be29f08]
+- Updated dependencies [f58f315]
+- Updated dependencies [a04a6e6]
+- Updated dependencies [6b44b81]
+- Updated dependencies [7640299]
+- Updated dependencies [d473913]
+- Updated dependencies [5c49fdd]
+- Updated dependencies [578e339]
+- Updated dependencies [e1c3f6c]
+- Updated dependencies [089f68d]
+- Updated dependencies [d1779ab]
+- Updated dependencies [86b1acd]
+- Updated dependencies [3fd972e]
+- Updated dependencies [44f7180]
+- Updated dependencies [4d2a366]
+- Updated dependencies [bb563e1]
+- Updated dependencies [c982413]
+- Updated dependencies [ec4ab86]
+- Updated dependencies [88b2111]
+- Updated dependencies [eb442eb]
+- Updated dependencies [f00167b]
+- Updated dependencies [57f9039]
+- Updated dependencies [22d1200]
+- Updated dependencies [badd54b]
+- Updated dependencies [7fea7ce]
+- Updated dependencies [3c1e3b0]
+- Updated dependencies [36617af]
+- Updated dependencies [1baede5]
+- Updated dependencies [c384d97]
+- Updated dependencies [f84695a]
+- Updated dependencies [49f3375]
+- Updated dependencies [7266240]
+- Updated dependencies [3fd4e25]
+- Updated dependencies [1563b0b]
+- Updated dependencies [f700d39]
+- Updated dependencies [769237d]
+- Updated dependencies [08acc02]
+- Updated dependencies [40f56e3]
+- Updated dependencies [efbc107]
+- Updated dependencies [a334492]
+- Updated dependencies [985813a]
+- Updated dependencies [efe525c]
+- Updated dependencies [28b97c7]
+- Updated dependencies [bedf4ee]
+  - @cotal-ai/cli@0.176.0
+  - @cotal-ai/core@0.176.0
+  - @cotal-ai/delivery@0.176.0
+  - @cotal-ai/manager@0.176.0
+  - @cotal-ai/connector-core@0.176.0
+  - @cotal-ai/workspace@0.176.0
+  - @cotal-ai/auth@0.176.0
+  - @cotal-ai/runtime@0.176.0
+  - @cotal-ai/registry@0.176.0
+  - @cotal-ai/seat@0.176.0
+
+## 0.175.3
+
+### Patch Changes
+
+- 450ccb6: Explain when retrying `cotal_spawn` would start a duplicate helper and point callers to `cotal_invoke` to inspect a helper whose model pin could not be audited.
+- dcb7b2b: Self-update uses a compatible installed Node.js to run npm when the Node.js running Cotal is too old for npm.
+- 03b122e: Show a usable `cotal auth mint` correction for channel names that start with a hyphen. The suggested `--allow-subscribe` or `--allow-publish` flag uses `=` so the channel is read as its value.
+- e580278: The models reference now distinguishes a named catalog read from an all-catalog read: naming the one unreadable catalog with `--harness` fails with exit 5, while an all-catalog read with unreadable rows stays partial with exit 4.
+- Updated dependencies [d3b463e]
+- Updated dependencies [c70e10c]
+- Updated dependencies [c051e2b]
+- Updated dependencies [3b83325]
+- Updated dependencies [4cb5d4c]
+- Updated dependencies [450ccb6]
+- Updated dependencies [b5b4a8e]
+- Updated dependencies [dcb7b2b]
+- Updated dependencies [3e4e94e]
+- Updated dependencies [f114800]
+- Updated dependencies [85fcd8f]
+- Updated dependencies [806ac82]
+- Updated dependencies [2f3f625]
+- Updated dependencies [b7c10da]
+- Updated dependencies [4fb0306]
+- Updated dependencies [3f82277]
+- Updated dependencies [4d95c41]
+- Updated dependencies [506fb9c]
+- Updated dependencies [403a331]
+- Updated dependencies [d370f3b]
+- Updated dependencies [6079050]
+- Updated dependencies [c74d5a9]
+- Updated dependencies [7b16e50]
+- Updated dependencies [03b122e]
+- Updated dependencies [48d042f]
+- Updated dependencies [a943a0e]
+- Updated dependencies [c52e2f2]
+- Updated dependencies [a8a1804]
+- Updated dependencies [a023cff]
+- Updated dependencies [35e08ac]
+- Updated dependencies [1d07abd]
+- Updated dependencies [ae1e371]
+- Updated dependencies [a70411d]
+- Updated dependencies [a885864]
+- Updated dependencies [bdfbf7c]
+- Updated dependencies [67d0971]
+- Updated dependencies [faed3de]
+- Updated dependencies [5406c82]
+- Updated dependencies [2017841]
+- Updated dependencies [4429734]
+- Updated dependencies [79a9546]
+- Updated dependencies [8d1cd63]
+- Updated dependencies [1b861dc]
+- Updated dependencies [0342cf6]
+- Updated dependencies [56ff44a]
+  - @cotal-ai/manager@0.175.3
+  - @cotal-ai/cli@0.175.3
+  - @cotal-ai/connector-core@0.175.3
+  - @cotal-ai/workspace@0.175.3
+  - @cotal-ai/runtime@0.175.3
+  - @cotal-ai/core@0.175.3
+  - @cotal-ai/auth@0.175.3
+  - @cotal-ai/delivery@0.175.3
+  - @cotal-ai/registry@0.175.3
+  - @cotal-ai/seat@0.175.3
+
+## 0.175.2
+
+### Patch Changes
+
+- 29aeddc: ACP hides sign-in on spaces without user authentication, sends prose beginning with `/despawn` to the agent, explains how to start a missing manager, and documents that `--server` overrides the recorded broker.
+- 5828f27: Resolve dotted default persona names from the catalog for direct launches and previews, and give usable advice when a persona link points to a missing file.
+- 2c9d06c: The daemon's hosted Manager child control moves into its own module, with no change in behaviour.
+- cc3d82c: When self-update restores write access to an installation directory and then cannot reach the registry, report that no installed packages were replaced. Keep the existing exit status.
+- bc64c9a: Self-update finds npm in relative PATH entries from the folder where you ran the command.
+- 3d6dcc7: Show the required name for every scripted `service add` form and, if it is missing, explain how to add it without changing the original flags.
+- 1afa1b1: Keep the original CLI options when correcting an attach manager ID, removing a source file from hosted resume, or adding a missing run ID to local revoke.
+- beddddf: Read captured delivery logs after stopping a stack, start the read-only dashboard without requesting unauthorized live traffic, and show how to restart a stopped open space when `watch` names it.
+- e06a2a4: Self-update waits for installed first-party connectors and extensions to reach the registry and keeps the existing installation if a required version is still missing.
+- Updated dependencies [5795212]
+- Updated dependencies [3c50054]
+- Updated dependencies [04680eb]
+- Updated dependencies [9983e6f]
+- Updated dependencies [a4f500d]
+- Updated dependencies [5828f27]
+- Updated dependencies [71b06f2]
+- Updated dependencies [12e22cf]
+- Updated dependencies [42aae23]
+- Updated dependencies [7ca1d02]
+- Updated dependencies [b6f3750]
+- Updated dependencies [f7eac15]
+- Updated dependencies [8faf6ba]
+- Updated dependencies [a79695b]
+- Updated dependencies [d164d0d]
+- Updated dependencies [cfbc1c1]
+- Updated dependencies [6da28b5]
+- Updated dependencies [8a4092a]
+- Updated dependencies [744ba35]
+- Updated dependencies [cc3d82c]
+- Updated dependencies [aaa3e93]
+- Updated dependencies [5c86786]
+- Updated dependencies [138db65]
+- Updated dependencies [5bf58dd]
+- Updated dependencies [bc64c9a]
+- Updated dependencies [a4ed1cf]
+- Updated dependencies [d4ecdff]
+- Updated dependencies [c940ed9]
+- Updated dependencies [a2486a2]
+- Updated dependencies [ccc74e4]
+- Updated dependencies [bc2e9c5]
+- Updated dependencies [2c8ac32]
+- Updated dependencies [3d6dcc7]
+- Updated dependencies [ad0f7c7]
+- Updated dependencies [1afa1b1]
+- Updated dependencies [43cecd8]
+- Updated dependencies [beddddf]
+- Updated dependencies [df874d6]
+- Updated dependencies [e4fb5de]
+- Updated dependencies [43cad4b]
+- Updated dependencies [e06a2a4]
+- Updated dependencies [da49122]
+  - @cotal-ai/cli@0.175.2
+  - @cotal-ai/core@0.175.2
+  - @cotal-ai/delivery@0.175.2
+  - @cotal-ai/manager@0.175.2
+  - @cotal-ai/workspace@0.175.2
+  - @cotal-ai/auth@0.175.2
+  - @cotal-ai/runtime@0.175.2
+  - @cotal-ai/connector-core@0.175.2
+  - @cotal-ai/registry@0.175.2
+  - @cotal-ai/seat@0.175.2
+
+## 0.175.1
+
+### Patch Changes
+
+- Updated dependencies [637b535]
+  - @cotal-ai/cli@0.175.1
+  - @cotal-ai/connector-core@0.175.1
+  - @cotal-ai/auth@0.175.1
+  - @cotal-ai/delivery@0.175.1
+  - @cotal-ai/manager@0.175.1
+  - @cotal-ai/registry@0.175.1
+  - @cotal-ai/runtime@0.175.1
+  - @cotal-ai/core@0.175.1
+  - @cotal-ai/seat@0.175.1
+  - @cotal-ai/workspace@0.175.1
+
+## 0.175.0
+
+### Patch Changes
+
+- ab0daa5: Show the file path and retry when `send` refuses an empty file, report when a `history` time cutoff may miss retained messages, and accept spaces in `chat --stdio` request IDs.
+- Updated dependencies [ab0daa5]
+- Updated dependencies [e91ed5b]
+- Updated dependencies [6d27a99]
+- Updated dependencies [4907c2d]
+- Updated dependencies [2262df5]
+- Updated dependencies [80a9729]
+- Updated dependencies [d48e0eb]
+- Updated dependencies [eca2941]
+  - @cotal-ai/cli@0.175.0
+  - @cotal-ai/workspace@0.175.0
+  - @cotal-ai/core@0.175.0
+  - @cotal-ai/auth@0.175.0
+  - @cotal-ai/manager@0.175.0
+  - @cotal-ai/delivery@0.175.0
+  - @cotal-ai/runtime@0.175.0
+  - @cotal-ai/connector-core@0.175.0
+  - @cotal-ai/registry@0.175.0
+  - @cotal-ai/seat@0.175.0
+
+## 0.174.4
+
+### Patch Changes
+
+- 4e25638: Correct the `whoami` broker URL requirements, document the paired `manager start` launch flags, and list `mcp` in the CLI command reference.
+- c618c33: The service reference example now saves the definition in the newly prepared space even when another space is selected.
+- 6bd0f1f: Foreground daemons explain missing Linux runtime directories, start when the published socket path fits, and suggest checking the space name when service status finds no local registration.
+- 5af398d: Keep the saved space when `cotal use` cannot read prepared-space records, and reject empty manager selectors without changing update preferences.
+- b478053: Self-update on Linux and macOS uses Cotal’s running Node to install built-in connectors even when an older Node is first on PATH.
+- f46f6dc: When a service preset or manager launch is missing required flags, keep the supplied options and preview or output mode when retrying.
+- fa3107a: Keep JSON refusals quiet when the reader closes the pipe, report failed JSON simulation warnings only in the receipt, and point local run failure views to the driving process instead of manager logs.
+- 76e6b4b: `cotal clean history` refuses `--attempt` without deleting any retained messages.
+- 7dc8fea: Start prepared spaces alongside manual connections, leave empty folders untouched when adoption is refused, show how to recover damaged prepared records during deletion, and reject invalid space names in config commands.
+- a9413a5: Report a partial extension inventory when the installed version differs from the recorded pin. The inventory and the command that refuses to load the mismatched package both give the appropriate reinstall step, including for a local path containing spaces.
+- Updated dependencies [4e25638]
+- Updated dependencies [ef3c8d8]
+- Updated dependencies [a2c9581]
+- Updated dependencies [be465f3]
+- Updated dependencies [9b4095b]
+- Updated dependencies [42a088f]
+- Updated dependencies [547391e]
+- Updated dependencies [b441d03]
+- Updated dependencies [23ca9cb]
+- Updated dependencies [8aceac1]
+- Updated dependencies [33d9b6a]
+- Updated dependencies [c618c33]
+- Updated dependencies [ad42f2e]
+- Updated dependencies [fd92a4e]
+- Updated dependencies [21c8a3f]
+- Updated dependencies [283daff]
+- Updated dependencies [5af398d]
+- Updated dependencies [897ee71]
+- Updated dependencies [6a9e42c]
+- Updated dependencies [10a88e2]
+- Updated dependencies [0b55375]
+- Updated dependencies [bd76aab]
+- Updated dependencies [4b2ecd3]
+- Updated dependencies [b478053]
+- Updated dependencies [7bc808c]
+- Updated dependencies [f46f6dc]
+- Updated dependencies [3738953]
+- Updated dependencies [6c8e878]
+- Updated dependencies [fa3107a]
+- Updated dependencies [814ea23]
+- Updated dependencies [76e6b4b]
+- Updated dependencies [7dc8fea]
+- Updated dependencies [c4bcb08]
+- Updated dependencies [a9413a5]
+- Updated dependencies [c014b80]
+- Updated dependencies [098f308]
+- Updated dependencies [d4633a8]
+- Updated dependencies [230a508]
+- Updated dependencies [0ddea2f]
+  - @cotal-ai/connector-core@0.174.4
+  - @cotal-ai/cli@0.174.4
+  - @cotal-ai/workspace@0.174.4
+  - @cotal-ai/core@0.174.4
+  - @cotal-ai/manager@0.174.4
+  - @cotal-ai/runtime@0.174.4
+  - @cotal-ai/auth@0.174.4
+  - @cotal-ai/delivery@0.174.4
+  - @cotal-ai/registry@0.174.4
+  - @cotal-ai/seat@0.174.4
+
+## 0.174.3
+
+### Patch Changes
+
+- 976dec2: Open bundled CLI documentation even when the installed extension inventory is damaged. `cotal docs` skips extension loading and repair, and leaves inventory collection for the daily telemetry event to another command.
+- 5878ac6: Reject `--store-dir` on restore cleanup commands so they cannot silently act on a different store.
+- 1f65fed: Write JSON refusals in full or print the text refusal on stderr when stdout cannot accept the rest, without changing the exit code.
+- 13094dc: Return one JSON preview for `cotal service start <name> --foreground --dry-run --json` without starting the service.
+- 8dd65f4: Validate the landing `--channel` (or join-link channel) grammar before dialing in `cotal join`, rejecting invalid names such as empty segments with `USAGE_INVALID` instead of reporting missing mesh provisioning.
+- 8a8eca1: Include the resolved `--space` in the `cotal persona show` and `cotal persona edit` commands suggested by `cotal auth mint` when a persona definition fails validation.
+- 22f7fa9: Reject invalid manager names without overwriting saved settings, and keep the selected space, broker and manager in noninteractive attach guidance.
+- 7d5aaab: Allow shell installer re-runs and `cotal update` to reconcile a Cotal home without contacting a daemon that belongs to another home.
+- 15fb4c2: Self-updating an npm installation refreshes its launcher and uses Cotal’s running Node for npm even when an older Node is first on PATH.
+- 7a4f20f: Keep the requested space in the suggested start command when manager status or stop finds no manager there.
+- f98cece: Workflow commands offer offline simulation on open meshes, keep the selected route in checkpoint and receipt follow-ups, and ship a working simulation example.
+- Updated dependencies [cf70dcc]
+- Updated dependencies [9a796e0]
+- Updated dependencies [976dec2]
+- Updated dependencies [c45b4a5]
+- Updated dependencies [ab010b5]
+- Updated dependencies [5878ac6]
+- Updated dependencies [9fb78fc]
+- Updated dependencies [affcbdd]
+- Updated dependencies [f2158ba]
+- Updated dependencies [7235a9d]
+- Updated dependencies [1f65fed]
+- Updated dependencies [462988d]
+- Updated dependencies [b584806]
+- Updated dependencies [52c5b11]
+- Updated dependencies [a02eab3]
+- Updated dependencies [61b02ca]
+- Updated dependencies [e8dfc55]
+- Updated dependencies [13094dc]
+- Updated dependencies [54540c4]
+- Updated dependencies [012a37b]
+- Updated dependencies [8dd65f4]
+- Updated dependencies [7b4ce5a]
+- Updated dependencies [43963e8]
+- Updated dependencies [dd6e21b]
+- Updated dependencies [8a8eca1]
+- Updated dependencies [8a7bd4b]
+- Updated dependencies [ff4cd00]
+- Updated dependencies [b445f00]
+- Updated dependencies [957b80e]
+- Updated dependencies [b171623]
+- Updated dependencies [22f7fa9]
+- Updated dependencies [4697bab]
+- Updated dependencies [734d0b5]
+- Updated dependencies [f85c211]
+- Updated dependencies [2260410]
+- Updated dependencies [23c283e]
+- Updated dependencies [c42b757]
+- Updated dependencies [20afd30]
+- Updated dependencies [b8c54dd]
+- Updated dependencies [eb5320b]
+- Updated dependencies [15fb4c2]
+- Updated dependencies [7a4f20f]
+- Updated dependencies [f98cece]
+  - @cotal-ai/cli@0.174.3
+  - @cotal-ai/workspace@0.174.3
+  - @cotal-ai/runtime@0.174.3
+  - @cotal-ai/manager@0.174.3
+  - @cotal-ai/core@0.174.3
+  - @cotal-ai/auth@0.174.3
+  - @cotal-ai/delivery@0.174.3
+  - @cotal-ai/connector-core@0.174.3
+  - @cotal-ai/registry@0.174.3
+  - @cotal-ai/seat@0.174.3
+
+## 0.174.2
+
+### Patch Changes
+
+- f1c7bf1: Prevent self-update reconciliation from rolling back because a daemon for another Cotal home is running.
+- 00ae5b5: Stop the shell installer before it makes changes when a file blocks the launcher directory.
+- 8da97da: `cotal setup` no longer fails the selected harness when another installed harness cannot refresh its optional Cotal skills. Setup finishes, refreshes the remaining harnesses, and reports the one it skipped as a warning.
+- Updated dependencies [7b7e60c]
+- Updated dependencies [84d8218]
+- Updated dependencies [744d0f8]
+- Updated dependencies [1e5fbb4]
+- Updated dependencies [175e6c6]
+- Updated dependencies [00ae5b5]
+- Updated dependencies [8da97da]
+  - @cotal-ai/core@0.174.2
+  - @cotal-ai/cli@0.174.2
+  - @cotal-ai/workspace@0.174.2
+  - @cotal-ai/connector-core@0.174.2
+  - @cotal-ai/auth@0.174.2
+  - @cotal-ai/delivery@0.174.2
+  - @cotal-ai/manager@0.174.2
+  - @cotal-ai/registry@0.174.2
+  - @cotal-ai/runtime@0.174.2
+  - @cotal-ai/seat@0.174.2
+
+## 0.174.1
+
+### Patch Changes
+
+- 0d29594: Self-update no longer stops on an interrupted-update record from another config folder when the current config folder does not exist yet. It retains the unusable record and continues, as it does when the folder exists.
+- c7b409c: The npm launcher uses the supported Node.js recorded at installation when the Node.js on PATH is too old.
+- Updated dependencies [98e726c]
+- Updated dependencies [2e9777f]
+- Updated dependencies [8ec8bc4]
+- Updated dependencies [0d29594]
+- Updated dependencies [5b8eb17]
+- Updated dependencies [c7b409c]
+- Updated dependencies [d287713]
+- Updated dependencies [fc7ea92]
+  - @cotal-ai/cli@0.174.1
+  - @cotal-ai/connector-core@0.174.1
+  - @cotal-ai/workspace@0.174.1
+  - @cotal-ai/runtime@0.174.1
+  - @cotal-ai/auth@0.174.1
+  - @cotal-ai/manager@0.174.1
+  - @cotal-ai/delivery@0.174.1
+  - @cotal-ai/registry@0.174.1
+  - @cotal-ai/core@0.174.1
+  - @cotal-ai/seat@0.174.1
+
+## 0.174.0
+
+### Patch Changes
+
+- d612999: `auth mint` explains that stopped per-user-auth spaces cannot issue static credentials and names a missing output directory when minting an endpoint caller.
+- 656a593: When the desktop app cannot read the account's application PATH, the refusal now names the login shell, its exit status or signal, and its last error output, or says that its startup printed more than 64 KiB. Before, every cause showed the same sentence and left the person nothing to fix.
+- fa6c571: Correct the JSON field paths in the workflow answer and amendment receipt documentation.
+- 4e0ab2a: Document how to resume `cotal history --follow --json` without skipping unread messages that share the last processed timestamp.
+- b17198a: History reads and previews that pass `--force` now tell you to remove it and keep the other arguments instead of suggesting a purge.
+- 9cc5f7a: When a manager cannot find the seat named by `stop`, the suggested `ps` command keeps the stop's space, broker and explicit manager selection.
+- bf44b77: Keep the verified self-updated release in use when only the npm package manifest timestamp changes.
+- 55555ab: Show subscribed channels when a local persona's read allowlist is empty, and let `persona edit` open a private draft to repair invalid frontmatter.
+- c0298ea: Avoid the Linux npm launcher warning from a deleted directory where the shell supports it, and make plain `cotal update` exit 0 after successful reconciliation with the registry version reported as not established instead of exiting 1 with “version check failed”.
+- b41a012: Self-update restores owner write permission on a read-only retained-generation directory that you own.
+- 12bd829: Resume an interrupted self-update with the installed release and reconcile built-in connectors even when the npm registry is offline.
+- 0d86b2d: Detached spawn accepts catalog names ending in `.md` and prints a command to restore a missing default persona on the manager's host.
+- Updated dependencies [5053a5e]
+- Updated dependencies [d612999]
+- Updated dependencies [245f5ab]
+- Updated dependencies [376469f]
+- Updated dependencies [576047e]
+- Updated dependencies [ac659de]
+- Updated dependencies [0e16f98]
+- Updated dependencies [c0dac1c]
+- Updated dependencies [e7ef63d]
+- Updated dependencies [37b69ed]
+- Updated dependencies [766ff72]
+- Updated dependencies [9d08e2d]
+- Updated dependencies [6e9a832]
+- Updated dependencies [ba74c9f]
+- Updated dependencies [f93db6f]
+- Updated dependencies [721d295]
+- Updated dependencies [46f00ce]
+- Updated dependencies [9dd33f2]
+- Updated dependencies [7efc878]
+- Updated dependencies [9454dcb]
+- Updated dependencies [733ddbf]
+- Updated dependencies [f6760fa]
+- Updated dependencies [4e0ab2a]
+- Updated dependencies [627d8c5]
+- Updated dependencies [b17198a]
+- Updated dependencies [2329c23]
+- Updated dependencies [f1abc70]
+- Updated dependencies [6cd0057]
+- Updated dependencies [9cc5f7a]
+- Updated dependencies [8d19dbf]
+- Updated dependencies [31d4578]
+- Updated dependencies [ec11157]
+- Updated dependencies [d67f0f7]
+- Updated dependencies [26473b2]
+- Updated dependencies [3b11ab7]
+- Updated dependencies [55555ab]
+- Updated dependencies [78d93f9]
+- Updated dependencies [19894a7]
+- Updated dependencies [4d69bd5]
+- Updated dependencies [0f676c9]
+- Updated dependencies [c0298ea]
+- Updated dependencies [96ef3da]
+- Updated dependencies [8864401]
+- Updated dependencies [1fba601]
+- Updated dependencies [70f0199]
+- Updated dependencies [f670fe9]
+- Updated dependencies [12bd829]
+- Updated dependencies [8fcd1b0]
+- Updated dependencies [2f52b64]
+- Updated dependencies [f729c04]
+- Updated dependencies [5faf2c8]
+- Updated dependencies [debeaaa]
+- Updated dependencies [d45f432]
+- Updated dependencies [c194012]
+- Updated dependencies [00dfc8d]
+- Updated dependencies [0d86b2d]
+- Updated dependencies [f3e469a]
+- Updated dependencies [3e16dcd]
+  - @cotal-ai/core@0.174.0
+  - @cotal-ai/connector-core@0.174.0
+  - @cotal-ai/manager@0.174.0
+  - @cotal-ai/cli@0.174.0
+  - @cotal-ai/workspace@0.174.0
+  - @cotal-ai/runtime@0.174.0
+  - @cotal-ai/auth@0.174.0
+  - @cotal-ai/delivery@0.174.0
+  - @cotal-ai/registry@0.174.0
+  - @cotal-ai/seat@0.174.0
+
+## 0.173.0
+
+### Patch Changes
+
+- 980dd2f: Reject invalid simulation clock durations before running the workflow, and keep the supplied arguments in the retry commands for `run answer` and `run check`.
+- 0db7477: Document every field in the workflow simulation JSON result, including how virtual elapsed time differs from CLI runtime.
+- a042b38: Document the digests and skipped verification checks in `cotal endpoint check --json`.
+- f79e065: Jcode startup failures report the full path to the private log, so you can open it from any directory on the host that ran Jcode.
+- 7adb660: When `cotal clean restore-fallback` finds no maintenance record, it asks you to check the original project folder and verify the attempt ID without claiming the restore has settled.
+- Updated dependencies [e268f34]
+- Updated dependencies [c2013e2]
+- Updated dependencies [e489bae]
+- Updated dependencies [980dd2f]
+- Updated dependencies [1373059]
+- Updated dependencies [a223165]
+- Updated dependencies [1012df9]
+- Updated dependencies [7bce605]
+- Updated dependencies [0f566cd]
+- Updated dependencies [a042b38]
+- Updated dependencies [b330b93]
+- Updated dependencies [1db7cda]
+- Updated dependencies [e8a6028]
+- Updated dependencies [f79e065]
+- Updated dependencies [780a9bf]
+- Updated dependencies [5e1c467]
+- Updated dependencies [dc60a3b]
+- Updated dependencies [5beae54]
+- Updated dependencies [871b5b3]
+- Updated dependencies [c20f63c]
+- Updated dependencies [1bd7817]
+- Updated dependencies [721c9ee]
+- Updated dependencies [7adb660]
+- Updated dependencies [3a33c68]
+- Updated dependencies [97bdb7d]
+- Updated dependencies [4ac75d7]
+- Updated dependencies [f4bbffa]
+- Updated dependencies [a08c4dd]
+- Updated dependencies [4b80fa0]
+- Updated dependencies [48ed7e4]
+- Updated dependencies [8087bea]
+  - @cotal-ai/core@0.173.0
+  - @cotal-ai/connector-core@0.173.0
+  - @cotal-ai/cli@0.173.0
+  - @cotal-ai/runtime@0.173.0
+  - @cotal-ai/seat@0.173.0
+  - @cotal-ai/manager@0.173.0
+  - @cotal-ai/workspace@0.173.0
+  - @cotal-ai/auth@0.173.0
+  - @cotal-ai/delivery@0.173.0
+  - @cotal-ai/registry@0.173.0
+
+## 0.172.2
+
+### Patch Changes
+
+- b32f661: Clarify that offline workflow validation refusals include findings in the JSON result.
+- cfc9f1e: Document the fields returned by `cotal docs --search --json`, including the empty `result.hits` array when nothing matches.
+- 250e25c: Show how to list and switch spaces on the CLI entry screen and in top-level help.
+- 8b77abe: Let self-update finish when a daemon-hosted Manager starts with the Claude Code connector, and keep a closing parent channel from crashing that Manager.
+- 584ab32: Manager install help now explains that unit installation and preview are unsupported and shows how to run the manager from your own unit.
+- 6320424: `cotal meshes rm` removes each name once per batch, and `cotal meshes add` refuses an open space the broker does not serve unless you pass `--force` or explicitly accept an unchecked registration in the guided form.
+- 801ddb8: Retry space preparation without discarding its record, and get the right stop command when forgetting a running space whose registration is missing.
+- b5f3da5: After rolling back an interrupted restore, `cotal clean restore-attempt` tells you to supply the backup directory and repeat your restore options.
+- 4d8daee: `cotal space create` now reports a missing space name before downloading or installing built-in extensions.
+- Updated dependencies [921f2ba]
+- Updated dependencies [2d875ee]
+- Updated dependencies [801c561]
+- Updated dependencies [d783fed]
+- Updated dependencies [f34eea3]
+- Updated dependencies [d185913]
+- Updated dependencies [7d59745]
+- Updated dependencies [4054194]
+- Updated dependencies [efdc7d1]
+- Updated dependencies [f261418]
+- Updated dependencies [2b1e7b4]
+- Updated dependencies [e93f99e]
+- Updated dependencies [cfc9f1e]
+- Updated dependencies [c8794f6]
+- Updated dependencies [cfc6883]
+- Updated dependencies [09e0dcc]
+- Updated dependencies [250e25c]
+- Updated dependencies [566a093]
+- Updated dependencies [d8dfe64]
+- Updated dependencies [6d35ad1]
+- Updated dependencies [cd6bfe7]
+- Updated dependencies [8b77abe]
+- Updated dependencies [005683b]
+- Updated dependencies [946a631]
+- Updated dependencies [d1fdea1]
+- Updated dependencies [584ab32]
+- Updated dependencies [edb3a55]
+- Updated dependencies [6320424]
+- Updated dependencies [262b4d2]
+- Updated dependencies [4aba47d]
+- Updated dependencies [f4d8651]
+- Updated dependencies [7393fd9]
+- Updated dependencies [03c937e]
+- Updated dependencies [0cafa7c]
+- Updated dependencies [ccb865a]
+- Updated dependencies [801ddb8]
+- Updated dependencies [81d29aa]
+- Updated dependencies [ed5599e]
+- Updated dependencies [5f67c5e]
+- Updated dependencies [b5f3da5]
+- Updated dependencies [523032d]
+- Updated dependencies [e7792d3]
+- Updated dependencies [91bd144]
+- Updated dependencies [9df97e2]
+- Updated dependencies [98fe7b0]
+- Updated dependencies [041fa86]
+- Updated dependencies [61ee54b]
+- Updated dependencies [2489e19]
+- Updated dependencies [7ce3a50]
+- Updated dependencies [d5d87e4]
+- Updated dependencies [731d13e]
+- Updated dependencies [f81e11e]
+- Updated dependencies [6d8dba0]
+- Updated dependencies [6b69068]
+- Updated dependencies [ef90254]
+- Updated dependencies [e09d43d]
+- Updated dependencies [afc457b]
+- Updated dependencies [defb15d]
+- Updated dependencies [af9691f]
+- Updated dependencies [17b4df4]
+- Updated dependencies [4d8daee]
+  - @cotal-ai/cli@0.172.2
+  - @cotal-ai/workspace@0.172.2
+  - @cotal-ai/connector-core@0.172.2
+  - @cotal-ai/manager@0.172.2
+  - @cotal-ai/auth@0.172.2
+  - @cotal-ai/delivery@0.172.2
+  - @cotal-ai/runtime@0.172.2
+  - @cotal-ai/registry@0.172.2
+  - @cotal-ai/core@0.172.2
+  - @cotal-ai/seat@0.172.2
+
+## 0.172.1
+
+### Patch Changes
+
+- a3c88a2: If a restore is interrupted after it commits but before the broker starts, Cotal prints the attempt ID and the command to continue it.
+- 287ae11: When `cotal daemon connect-check` finds the selected daemon stopped, its foreground startup command now preserves `--daemon-home`.
+- 6c8ba21: Daemon status shows that automatic updates are on while native service verification is pending.
+- 41170d0: Document the update status and reconciliation fields returned by `cotal version --json`.
+- 0e3eb09: Stop the live stack manager even when an older standalone manager is saved, and show how to configure a separate manager when the stack cannot use the requested options.
+- 5a18517: Report the correct file position for duplicate YAML keys in `cotal personas list` without printing the persona's frontmatter values.
+- e65240d: `cotal daemon service-connect` points open and static-auth spaces to `cotal up` instead of asking you to register a daemon they cannot accept.
+- 2002099: `cotal manager status --instance` now refuses an unmatched instance ID instead of reporting a manager known only by its PID.
+- 6e98cc0: When an endpoint invocation times out before sending the command, the CLI tells you to change only `--timeout` on the original command without displaying its argument values.
+- af34160: The shell installer's dry run now reports the same launcher conflicts as a normal install. It stops if a directory occupies the launcher path, or if the launcher belongs to a different npm installation and a daemon service is recorded.
+- fc1eef9: Daemon service commands report invalid space names even when the daemon is stopped.
+- fb1ed28: Point `cotal daemon setup` to `cotal up` for a stopped local static-auth or open space, even when a foreground machine daemon is running.
+- aa88e1f: The shell installer rejects empty or whitespace-only `--version` values before changing any files.
+- 9a06339: Let `cotal ext seed --repair` replace an unreadable connector selection while keeping the original record for recovery.
+- 62a9859: When the Linux daemon socket path is too long, point to a shorter private `XDG_RUNTIME_DIR` shared by the daemon and its clients.
+- 6d9e144: Self-updates no longer report a deferred machine daemon restart when no daemon or service exists and the runtime directory is missing.
+- 4547b70: Report successful writes to your defaults even when an unreadable space record prevents `cotal config` from showing the effective value.
+- Updated dependencies [714b325]
+- Updated dependencies [46f5a7a]
+- Updated dependencies [8cf5da8]
+- Updated dependencies [e9d7585]
+- Updated dependencies [bc697eb]
+- Updated dependencies [9e757ef]
+- Updated dependencies [d5365ab]
+- Updated dependencies [ddf3386]
+- Updated dependencies [dc1bad8]
+- Updated dependencies [fc569ee]
+- Updated dependencies [d1d8aaa]
+- Updated dependencies [a3c88a2]
+- Updated dependencies [bbb333c]
+- Updated dependencies [3ba92f9]
+- Updated dependencies [a79718b]
+- Updated dependencies [b921290]
+- Updated dependencies [280840a]
+- Updated dependencies [4e5a58c]
+- Updated dependencies [0e3eb09]
+- Updated dependencies [2ec9a4d]
+- Updated dependencies [e921676]
+- Updated dependencies [79d2574]
+- Updated dependencies [4363588]
+- Updated dependencies [a880a09]
+- Updated dependencies [5a18517]
+- Updated dependencies [347027f]
+- Updated dependencies [6f05bd5]
+- Updated dependencies [ee3a15c]
+- Updated dependencies [2d4f340]
+- Updated dependencies [be5e46d]
+- Updated dependencies [856cf75]
+- Updated dependencies [bde81d3]
+- Updated dependencies [d8fe52e]
+- Updated dependencies [2dd82c8]
+- Updated dependencies [7b6d652]
+- Updated dependencies [c3d0a38]
+- Updated dependencies [50696a6]
+- Updated dependencies [1078e3a]
+- Updated dependencies [2002099]
+- Updated dependencies [f346cde]
+- Updated dependencies [6e98cc0]
+- Updated dependencies [6078a57]
+- Updated dependencies [ed535b3]
+- Updated dependencies [af34160]
+- Updated dependencies [807e6fd]
+- Updated dependencies [1670fbe]
+- Updated dependencies [cceb29a]
+- Updated dependencies [cf67c96]
+- Updated dependencies [b825bde]
+- Updated dependencies [6a6a4e4]
+- Updated dependencies [a214ad7]
+- Updated dependencies [9a06339]
+- Updated dependencies [92a6ab4]
+- Updated dependencies [8fcbc43]
+- Updated dependencies [2c7d939]
+- Updated dependencies [fb6c87f]
+- Updated dependencies [39840df]
+- Updated dependencies [59b4842]
+- Updated dependencies [dd65534]
+- Updated dependencies [728bde0]
+- Updated dependencies [4ebd6da]
+- Updated dependencies [e7d4605]
+- Updated dependencies [1adcf3f]
+- Updated dependencies [c65336e]
+- Updated dependencies [2037c77]
+- Updated dependencies [c95b329]
+- Updated dependencies [4547b70]
+- Updated dependencies [fc3d455]
+  - @cotal-ai/auth@0.172.1
+  - @cotal-ai/cli@0.172.1
+  - @cotal-ai/workspace@0.172.1
+  - @cotal-ai/connector-core@0.172.1
+  - @cotal-ai/core@0.172.1
+  - @cotal-ai/manager@0.172.1
+  - @cotal-ai/runtime@0.172.1
+  - @cotal-ai/delivery@0.172.1
+  - @cotal-ai/registry@0.172.1
+  - @cotal-ai/seat@0.172.1
+
+## 0.172.0
+
+### Patch Changes
+
+- 4f02fa7: Stop stalled self-update downloads without changing the installed version or counting an automatic update failure.
+- 7b4f3dd: Fix global updates from pnpm projects with Corepack and report npm refusals instead of a false registry outage.
+- d5aa368: Connection instructions now recommend only the Cotal tools that the connection can call.
+- 32241b7: Fix self-update in a separate Cotal home and npm prefix when another home's daemon is already listening at the shared endpoint.
+- 1e9c863: Keep npm downgrades compatible with idle retained connector sets and let installation and stack maintenance report unreadable connector selections without losing access to built-in commands.
+- 30cba2e: Update Cotal without stopping a selected local stack whose Manager belongs to a separate installation.
+- ce44345: Point `cotal daemon setup` and `cotal daemon connect-check` to `cotal up` for stopped local static-auth and open spaces instead of asking users to sign in or register the space again.
+- 90ce950: Show the restore attempt and a cleanup command you can copy when `cotal up --foreground --restore` completes the restore.
+- ae98f87: Fix `cotal` after Volta or another npm package manager moves the installed package out of its staging directory.
+- 3a433d1: The uninstall guide now shows how to remove the machine daemon before deleting the Cotal CLI.
+- 87283e8: Linux updates use the validated per-user runtime when `XDG_RUNTIME_DIR` is unset and report a partial self-update with a recovery command if the systemd user manager cannot activate the daemon.
+- 1910f21: Report missing or corrupt extension package metadata in `cotal ext list` without loading or repairing packages.
+- Updated dependencies [7e28b82]
+- Updated dependencies [a0f1ea2]
+- Updated dependencies [3067fc5]
+- Updated dependencies [80ad491]
+- Updated dependencies [6b7dd18]
+- Updated dependencies [10b740a]
+- Updated dependencies [4f02fa7]
+- Updated dependencies [de93c7e]
+- Updated dependencies [13090da]
+- Updated dependencies [87c15fd]
+- Updated dependencies [14b556d]
+- Updated dependencies [f166a78]
+- Updated dependencies [8aa6645]
+- Updated dependencies [7b4f3dd]
+- Updated dependencies [d5aa368]
+- Updated dependencies [1e9c863]
+- Updated dependencies [30cba2e]
+- Updated dependencies [f133e87]
+- Updated dependencies [807e3e7]
+- Updated dependencies [2df89cb]
+- Updated dependencies [90ce950]
+- Updated dependencies [351daaf]
+- Updated dependencies [ae98f87]
+- Updated dependencies [3a433d1]
+- Updated dependencies [a901ab2]
+- Updated dependencies [87283e8]
+- Updated dependencies [1910f21]
+  - @cotal-ai/cli@0.172.0
+  - @cotal-ai/auth@0.172.0
+  - @cotal-ai/core@0.172.0
+  - @cotal-ai/workspace@0.172.0
+  - @cotal-ai/connector-core@0.172.0
+  - @cotal-ai/manager@0.172.0
+  - @cotal-ai/delivery@0.172.0
+  - @cotal-ai/registry@0.172.0
+  - @cotal-ai/runtime@0.172.0
+  - @cotal-ai/seat@0.172.0
+
+## 0.171.5
+
+### Patch Changes
+
+- 3b5ce0c: Repeating a loopback dashboard start refreshes the private single-use link even without a display or with `--no-open`, while existing browser sessions stay signed in.
+- fb2bff5: The shell installer keeps the previous Cotal release when a downgrade is incompatible with its connector state or fails during reconciliation.
+- 3d6a37f: The launch watcher reclaims temporary files without spinning when the agent's `PATH` does not include `sleep` or `rm`.
+- 6291f81: `cotal manager status` now reports the running stack manager instead of a previously stopped manager service.
+- 88313a0: Wait a full hour before automatically installing a newly seen npm release, even if npm changes the latest version during another release's hold.
+- 8281e1d: Repair writable connector paths before self-update, identify missing or interrupted npm, and make interrupted connector seeds and updates safe to retry.
+- dda2455: Repair a verified Linux background service whose recorded program is missing, without starting it if it was disabled.
+- 2f532c1: Stop the shell installer before it changes anything if a directory occupies the launcher path, and explain how to choose another location.
+- 2fdf963: Restore reliable smoke coverage for foreground launches, authorization refusals, and roster diagnostics without changing CLI behavior.
+- 6ad5fee: Self-update writes journals atomically and names damaged journals while cleaning abandoned staging without removing journals needed for recovery.
+- e3563bc: Self-update checks extension peers against the selected Cotal release so a missing archive from a newer release cannot block the update.
+- 8708701: A session on a websocket mesh now reconnects after its connection dies without a reset, such as during a laptop sleep, and `cotal_disconnect` no longer hangs while the mesh is unreachable. When the ping check finds such a connection stale, the client stops waiting for the unanswered closing handshake after 5 seconds and reconnects. A failed websocket dial now names the URL it dialed, whether the socket had opened, how long it had been trying or open, and any reason given, where it used to say only `ConnectionError`. A Claude Code disconnect waits at most 3 seconds for the event plane before it stops the connection, so `cotal_connect` can connect the conversation again. A failed `cotal_reconnect` now advises calling it again, where it used to name `/reconnect`, a command Claude Code does not have.
+- Updated dependencies [3e30fce]
+- Updated dependencies [77d17ea]
+- Updated dependencies [ae52379]
+- Updated dependencies [bcb2f8e]
+- Updated dependencies [07f89b7]
+- Updated dependencies [6ba51a8]
+- Updated dependencies [dbc7fc8]
+- Updated dependencies [d0affc2]
+- Updated dependencies [13fbb58]
+- Updated dependencies [24daff4]
+- Updated dependencies [3ea52d4]
+- Updated dependencies [7b216e3]
+- Updated dependencies [11081d7]
+- Updated dependencies [2f6ff7a]
+- Updated dependencies [3b5ce0c]
+- Updated dependencies [6f94063]
+- Updated dependencies [3accd52]
+- Updated dependencies [3d6a37f]
+- Updated dependencies [cf8aa51]
+- Updated dependencies [4471d1c]
+- Updated dependencies [56b1500]
+- Updated dependencies [87ae094]
+- Updated dependencies [59bee02]
+- Updated dependencies [6291f81]
+- Updated dependencies [88313a0]
+- Updated dependencies [8281e1d]
+- Updated dependencies [2f532c1]
+- Updated dependencies [2fdf963]
+- Updated dependencies [41108ac]
+- Updated dependencies [0e46c2b]
+- Updated dependencies [e3563bc]
+- Updated dependencies [9f948a3]
+- Updated dependencies [c2b0250]
+- Updated dependencies [8671af5]
+- Updated dependencies [8708701]
+  - @cotal-ai/auth@0.171.5
+  - @cotal-ai/cli@0.171.5
+  - @cotal-ai/connector-core@0.171.5
+  - @cotal-ai/delivery@0.171.5
+  - @cotal-ai/core@0.171.5
+  - @cotal-ai/workspace@0.171.5
+  - @cotal-ai/manager@0.171.5
+  - @cotal-ai/runtime@0.171.5
+  - @cotal-ai/registry@0.171.5
+  - @cotal-ai/seat@0.171.5
+
+## 0.171.4
+
+### Patch Changes
+
+- 06a66f2: Local MCP clients get direct connection instructions, `input --json` reports an unregistered space as a structured refusal, and removing an absent extension succeeds without changing the installation.
+- 635053e: Self-update no longer asks you to retry while it can wait for a previous install, and it tells you to free temporary disk space when npm runs out during dependency checks.
+- 0224885: Let an already-current `cotal update --self` succeed even when a running Manager from another installation has an unreadable launch entry.
+- d96fc46: When npm runs on an unsupported Node.js version, Cotal stops installation and explains how to upgrade Node.js or use the official installer.
+- 0622282: Keep desktop daemon status responsive while starting a Manager for an enabled account space.
+- cb8692a: Cotal update explains how to refresh the standalone pi extension without overwriting your copy.
+- a58d5bf: Wait for a self-update that is still renewing its npm reservation, then recheck the installed version instead of asking you to retry.
+- Updated dependencies [bd46d72]
+- Updated dependencies [06a66f2]
+- Updated dependencies [635053e]
+- Updated dependencies [0df8319]
+- Updated dependencies [0224885]
+- Updated dependencies [38a233e]
+- Updated dependencies [7f6cda9]
+- Updated dependencies [8c2d0c9]
+- Updated dependencies [a4c17c8]
+- Updated dependencies [930d522]
+- Updated dependencies [4dd2f49]
+- Updated dependencies [1c6566a]
+- Updated dependencies [28853bf]
+- Updated dependencies [32f3687]
+- Updated dependencies [79cc63c]
+- Updated dependencies [d96fc46]
+- Updated dependencies [29564fe]
+- Updated dependencies [58eb0ee]
+- Updated dependencies [d44bae8]
+- Updated dependencies [cb8692a]
+- Updated dependencies [a58d5bf]
+- Updated dependencies [4734631]
+- Updated dependencies [8e3024e]
+- Updated dependencies [b393c16]
+- Updated dependencies [85c0a50]
+  - @cotal-ai/auth@0.171.4
+  - @cotal-ai/cli@0.171.4
+  - @cotal-ai/connector-core@0.171.4
+  - @cotal-ai/core@0.171.4
+  - @cotal-ai/workspace@0.171.4
+  - @cotal-ai/manager@0.171.4
+  - @cotal-ai/runtime@0.171.4
+  - @cotal-ai/delivery@0.171.4
+  - @cotal-ai/registry@0.171.4
+  - @cotal-ai/seat@0.171.4
+
+## 0.171.3
+
+### Patch Changes
+
+- 0d30c48: Explain the platform requirements before starting the built-in PTY manager on musl or installing the Linux daemon service without systemd.
+- 19b5bce: Report missing Hermes models alongside missing `uv` in foreground spawn, and explain how to choose Cloud in interactive setup.
+- 9cfba61: Fix npm reinstall after a Cotal self-update so the reinstalled CLI starts normally.
+- e514d98: Print `cotal --version` and `cotal -V` without loading the command runtime or installed extensions.
+- 0c4b5c0: Fix `cotal mcp` shutdown so closing a stdio client retires its local identity without waiting for another CLI process or expired shutdown timers.
+- 01f280f: Fix CLI smoke coverage for signed-out login guidance, private stack cleanup, and broker-only startup.
+- 03af687: The uninstall instructions now show where Cotal keeps settings and connectors and when it is safe to remove them.
+- b647c12: Make legacy shutdown retries succeed after confirmed agent retirement and show runnable setup guidance in headless status.
+- 1a76a35: Keep complete option names, requested JSON, and subcommand help in argument refusals, show seed usage for invalid `ext seed` arguments, and list only supported persona inputs in public `spawn` help.
+- eb7fd6a: Validate spawn agent names, channel flags, foreground working directories, structured detached pre-send refusals, and empty `--cwd` and `--root` flags before provisioning or writing records.
+- 25a644e: Refuse daemon setup for local static-auth or open spaces before turning them on, and point operators to `cotal up` instead of daemon setup or registration.
+- 4a26cd5: Self-update no longer refuses a shared address when the selected stack and its broker are stopped, and `cotal status` asks you to wait for an active update before reconciling extension versions.
+- Updated dependencies [0d30c48]
+- Updated dependencies [291b1a3]
+- Updated dependencies [d4b3949]
+- Updated dependencies [632460f]
+- Updated dependencies [cb72a76]
+- Updated dependencies [19b5bce]
+- Updated dependencies [f900d77]
+- Updated dependencies [fdac103]
+- Updated dependencies [5f67adc]
+- Updated dependencies [6a68aab]
+- Updated dependencies [072f467]
+- Updated dependencies [9aca8fe]
+- Updated dependencies [bc32f2b]
+- Updated dependencies [342d8af]
+- Updated dependencies [e514d98]
+- Updated dependencies [0c4b5c0]
+- Updated dependencies [01f280f]
+- Updated dependencies [a5db381]
+- Updated dependencies [504cbb3]
+- Updated dependencies [03af687]
+- Updated dependencies [f11c18c]
+- Updated dependencies [b647c12]
+- Updated dependencies [1a76a35]
+- Updated dependencies [14ee1ad]
+- Updated dependencies [eb7fd6a]
+- Updated dependencies [3d6f145]
+- Updated dependencies [2463109]
+- Updated dependencies [7da2bcd]
+- Updated dependencies [4a26cd5]
+  - @cotal-ai/manager@0.171.3
+  - @cotal-ai/cli@0.171.3
+  - @cotal-ai/core@0.171.3
+  - @cotal-ai/workspace@0.171.3
+  - @cotal-ai/connector-core@0.171.3
+  - @cotal-ai/auth@0.171.3
+  - @cotal-ai/delivery@0.171.3
+  - @cotal-ai/registry@0.171.3
+  - @cotal-ai/runtime@0.171.3
+  - @cotal-ai/seat@0.171.3
+
+## 0.171.2
+
+### Patch Changes
+
+- d283195: Backup commands now explain symbolic-link loops, `up` rejects an empty `--restore` path before starting anything, and setup help labels the self-hosted example as interactive while the installation guide shows the full scripted command.
+- 7a433a6: Report self-update registry connection failures with npm's error code and the scoped registry setting to check instead of asking users to wait for publication.
+- 19cc4d2: Fix the CLI setup smoke tests so their Codex stand-ins report the plugin version they installed.
+- 31dc8ae: Keep the requested space in broker preset retries and preserve the saved manager settings when a console host override or stack start is rejected.
+- 7a433a6: Show the correct foreground start command for an explicit daemon home and report saved automatic update preferences even when another daemon owns the socket.
+- 66aef17: Shutdown preserves the requested agent teardown in its confirmation commands, setup points stopped projects to startup, and spawn offers compatible launch and manager restart commands.
+- 7a433a6: Wait for a simultaneous self-update of the same npm installation and recheck its installed CLI before replacing packages again.
+- 0a5fe42: Quote the folder path in the `backup create` permission error so the suggested `chmod` command works for paths with spaces.
+- 00be9bc: Retry the startup scan after a broker interruption so eligible workflow runs can resume without another manager restart.
+- 7a433a6: Continue self-update from the restored version, show when an update is still running, and remove abandoned release archive caches without disturbing active checks.
+- 4c5ba54: Keep npm-installed Cotal usable when Node is off PATH, leave recovery files untouched on offline updates, and preserve the npm launcher when the shell installer finds a recorded daemon service.
+- 7a433a6: Self-update reports when a signal stops npm's dependency check, and `cotal update` accepts the recorded broker URL of a stopped local stack without restarting it.
+- Updated dependencies [d283195]
+- Updated dependencies [7a433a6]
+- Updated dependencies [08ac896]
+- Updated dependencies [87b8626]
+- Updated dependencies [d388cfe]
+- Updated dependencies [da8cb2b]
+- Updated dependencies [576ce19]
+- Updated dependencies [bf9f8a8]
+- Updated dependencies [ae7fa49]
+- Updated dependencies [31dc8ae]
+- Updated dependencies [2af222f]
+- Updated dependencies [6eea486]
+- Updated dependencies [66aef17]
+- Updated dependencies [7a433a6]
+- Updated dependencies [7a433a6]
+- Updated dependencies [0a5fe42]
+- Updated dependencies [112c892]
+- Updated dependencies [00be9bc]
+- Updated dependencies [7a433a6]
+- Updated dependencies [eb18727]
+- Updated dependencies [a45b7bd]
+- Updated dependencies [a55bdb0]
+- Updated dependencies [4c5ba54]
+- Updated dependencies [7a433a6]
+- Updated dependencies [549b02c]
+- Updated dependencies [7fbd856]
+- Updated dependencies [5ce3bda]
+  - @cotal-ai/cli@0.171.2
+  - @cotal-ai/core@0.171.2
+  - @cotal-ai/connector-core@0.171.2
+  - @cotal-ai/manager@0.171.2
+  - @cotal-ai/workspace@0.171.2
+  - @cotal-ai/auth@0.171.2
+  - @cotal-ai/delivery@0.171.2
+  - @cotal-ai/registry@0.171.2
+  - @cotal-ai/runtime@0.171.2
+  - @cotal-ai/seat@0.171.2
+
+## 0.171.1
+
+### Patch Changes
+
+- d22042f: The shell installer now configures PATH even when a startup file already contains a comment about Cotal. It preserves existing comments and shows the export command when matching PATH lines may not have run.
+- Updated dependencies [0eed499]
+- Updated dependencies [a9ac959]
+- Updated dependencies [6f43df3]
+- Updated dependencies [1a98542]
+  - @cotal-ai/connector-core@0.171.1
+  - @cotal-ai/cli@0.171.1
+  - @cotal-ai/manager@0.171.1
+  - @cotal-ai/auth@0.171.1
+  - @cotal-ai/delivery@0.171.1
+  - @cotal-ai/registry@0.171.1
+  - @cotal-ai/runtime@0.171.1
+  - @cotal-ai/core@0.171.1
+  - @cotal-ai/seat@0.171.1
+  - @cotal-ai/workspace@0.171.1
+
+## 0.171.0
+
+### Patch Changes
+
+- 7e9479a: Clarify how to identify the broker executable, answer or resume a workflow, preview a team without its applications, and interpret the dashboard credential in `doctor auth`.
+- cd3abfe: Reject malformed space names in daemon status, report unregistered spaces when connecting, and keep nonexistent Managers out of status after disconnect.
+- 7c08ef8: Keep shell installs working when the system Node executable is upgraded, explain how to reinstall npm copies after a Node upgrade, and document curl-free and noncolliding install options.
+- 93f3e6f: Let manual self-updates on Linux restart a prepared machine daemon, and let future daemons give a slow version probe more time on retry.
+- 11555a1: Fix Linux daemon installation when an owned group-writable systemd unit directory sits below a private directory that other accounts cannot traverse.
+- 45df48a: On Windows, daemon installation now gives the initial Task Scheduler lookup up to 60 seconds to finish before refusing.
+- Updated dependencies [a75caff]
+- Updated dependencies [c0b8868]
+- Updated dependencies [edd19cc]
+- Updated dependencies [7e9479a]
+- Updated dependencies [4926192]
+- Updated dependencies [185310f]
+- Updated dependencies [7ff146c]
+- Updated dependencies [3b8a019]
+- Updated dependencies [725bd24]
+- Updated dependencies [bbea1c9]
+- Updated dependencies [3a01e61]
+- Updated dependencies [7c08ef8]
+- Updated dependencies [b6dcffa]
+- Updated dependencies [93dc933]
+- Updated dependencies [16a50e3]
+- Updated dependencies [096501f]
+- Updated dependencies [a4fa66d]
+- Updated dependencies [62ee06a]
+- Updated dependencies [2aec2ee]
+- Updated dependencies [5e915d4]
+- Updated dependencies [00fcd05]
+- Updated dependencies [11555a1]
+- Updated dependencies [67a59e9]
+- Updated dependencies [1a51b71]
+- Updated dependencies [4303dc5]
+- Updated dependencies [f2f8058]
+- Updated dependencies [95f1f36]
+- Updated dependencies [18044e7]
+- Updated dependencies [1303e3f]
+- Updated dependencies [f976f2f]
+- Updated dependencies [58dcdc6]
+- Updated dependencies [3cae462]
+  - @cotal-ai/cli@0.171.0
+  - @cotal-ai/core@0.171.0
+  - @cotal-ai/connector-core@0.171.0
+  - @cotal-ai/manager@0.171.0
+  - @cotal-ai/delivery@0.171.0
+  - @cotal-ai/workspace@0.171.0
+  - @cotal-ai/runtime@0.171.0
+  - @cotal-ai/auth@0.171.0
+  - @cotal-ai/registry@0.171.0
+  - @cotal-ai/seat@0.171.0
+
+## 0.170.0
+
+### Patch Changes
+
+- ed8d22c: When self-update refuses a root-owned npm installation, show an administrator command that uses sudo, doas, or a root shell according to what is available.
+- d75d210: Make the Linux shell installer put `cotal` on PATH in new Bash login and non-login terminals.
+- ad6d984: Show why persona definitions are unreadable, return exit 4 for an incomplete legacy catalog, and reject invalid roles and null launch options before starting an application.
+- 0ba92fc: Document how to export Markdown without the source and version line and how to restore a missing default persona.
+- cd71f3b: Allow cold hosted Manager connector preparation to finish, report its failure cause on one line, and clear superseded refusals after the Manager answers.
+- 49f387d: Quote option values in CLI corrections so they can be pasted into a shell, and show the required status and handoff destination when `cotal run yield` is missing a turn ID.
+- e98e136: The desktop app keeps one local daemon status stream open instead of starting a new Node process for every idle status check.
+- 6961b8c: Report a conflict when desktop installation finds a running daemon with no install receipt or service unit. Check for a surviving Linux unit before rendering its expected contents.
+- 7e7f28a: Daemon-hosted Managers register the Claude Code wake channel before offering Claude Code installed after startup.
+- 7a075ae: Retry interrupted daemon status requests so the shell installer can finish reconciliation while the daemon restarts itself.
+- 2211285: Keep the private Jcode startup log path readable in detached launch failures, even in deeply nested workspaces.
+- 07978b3: On Linux, retrying `cotal update --self` recovers from an interrupted install or reconcile child once its recorded processes are gone.
+- b3fd752: Keep running desktop app Managers able to launch agents through installed connectors after the app's runtime path disappears.
+- 6bd46bd: Show runnable commands on the CLI entry card and in status when using npx or pnpm dlx, including with a custom pnpm cache.
+- 20ff353: Hosted workflows resume from their journals when JetStream returns after a broker outage interrupts a journal write.
+- 9ea3082: `cotal up` starts again on a host with no machine identity, such as a container image with no `/etc/machine-id`. Release 0.169.0 refused there after starting the broker, because it recorded process pins that need that identity. Such a host now records no pins and its stack is stopped as it was before 0.169.0.
+- 6d5f727: On Windows, Open at login registers Cotal only for the current user, even when the app runs as an administrator.
+- Updated dependencies [a9e235f]
+- Updated dependencies [13d4130]
+- Updated dependencies [d75d210]
+- Updated dependencies [b0d9d94]
+- Updated dependencies [c701881]
+- Updated dependencies [ad6d984]
+- Updated dependencies [0ba92fc]
+- Updated dependencies [49f387d]
+- Updated dependencies [3afefa8]
+- Updated dependencies [0e42b19]
+- Updated dependencies [dd478d4]
+- Updated dependencies [6170fc9]
+- Updated dependencies [8c965ac]
+- Updated dependencies [b73a8de]
+- Updated dependencies [0798da9]
+- Updated dependencies [7e7f28a]
+- Updated dependencies [111f861]
+- Updated dependencies [4a210ef]
+- Updated dependencies [bbf57d4]
+- Updated dependencies [df23df2]
+- Updated dependencies [f797b4c]
+- Updated dependencies [b4d4cc1]
+- Updated dependencies [a171c3e]
+- Updated dependencies [2c0d279]
+- Updated dependencies [e824b50]
+- Updated dependencies [2b1659e]
+- Updated dependencies [07978b3]
+- Updated dependencies [6bd46bd]
+- Updated dependencies [ee44b80]
+- Updated dependencies [78b79b8]
+- Updated dependencies [6b1d82d]
+- Updated dependencies [fd4bed7]
+- Updated dependencies [12cc4ce]
+- Updated dependencies [20ff353]
+- Updated dependencies [3874152]
+- Updated dependencies [9ea3082]
+  - @cotal-ai/runtime@0.170.0
+  - @cotal-ai/auth@0.170.0
+  - @cotal-ai/cli@0.170.0
+  - @cotal-ai/workspace@0.170.0
+  - @cotal-ai/core@0.170.0
+  - @cotal-ai/connector-core@0.170.0
+  - @cotal-ai/manager@0.170.0
+  - @cotal-ai/delivery@0.170.0
+  - @cotal-ai/registry@0.170.0
+  - @cotal-ai/seat@0.170.0
+
+## 0.169.0
+
+### Patch Changes
+
+- 58e8073: Explain when no space uses a connected computer and show the terminal command and provider-specific dashboard guidance in setup text and JSON.
+- 9e52bd9: Stop self-update immediately when npm's min-release-age or before setting excludes the release, and name the date filter instead of waiting for registry propagation.
+- 3f04b38: Scope CLI subcommand help and flag validation across `config`, `run`, `daemon`, `manager`, `service`, `service-endpoint`, and `ext`, and emit JSON envelopes for `daemon --json` usage refusals.
+- a9cb553: Support `--json` and `--plain` on `cotal update --auto` and `--notify`, allow `cotal persona edit --json` and `cotal endpoint describe --refresh`, reject impossible calendar dates in `cotal history --since`, refuse `cotal ps --slots` cleanly on open and user-auth spaces, and report `TARGET_NOT_FOUND` when `cotal attach <name> --on <instance>` names an absent agent.
+- 893267b: Correct the references for OpenCode 2.x model catalogs, explicit space selection, and service log deletion.
+- a3d78c7: Daemon-hosted Managers install and register the Claude Code wake channel without preparing a local space and report Claude Code as unavailable if setup fails.
+- 9b7aef2: Keep desktop connection refusals visible with their exact reason and provide recent background service output in Settings.
+- 58c16f7: Preserve pnpm dlx command hints and connector state across dlx cache refreshes, quote shell installer lock and PATH remedies, document npm generation store removal, and eliminate the Node 22.10 JSON module experimental warning.
+- 9ecacd7: Repair a recorded macOS background service when its application executable has been removed.
+  
+  The CLI verifies the original LaunchAgent and receipt before moving the service to the current installation. Interrupted source and receipt publication retain a bounded repair record, disabled services stay disabled, and updater output no longer claims that an untouched foreign service was stopped.
+- ae78e21: Restore owner write permission on user-owned self-update directories and check npm's global node_modules directory before downloading release archives.
+- 08ae3e1: Restore interrupted update snapshots from the original config folder after a newer release selects retained connectors.
+- df69317: Concurrent MCP-only hosts using the same local account now receive distinct agent names.
+  Local identity provisioning reserves each name before presence starts and keeps it reserved until retirement, so the next host can report the next free suffix and name-based messages remain unambiguous.
+- 6fca291: Allow updates from copied or renamed stack folders and use private writable temporary scratch when the configured temporary directory is unavailable.
+- 67d9a30: Recover workflow runs after an activation stops before recording its status, reject unsupported check and resume flags before connecting, and keep missing-run remedies on the selected space and manager.
+- cadeb7f: List each account computer once and show which sign-in address holds a local space connection when another account is refused.
+- eee44d8: Keep completion remedies safe for paths with spaces, leave clean uninstalls untouched, report the installed extension root before seeding, and preserve a working shell installation when a requested release cannot start.
+- 1d56740: Let plain `cotal update` reconcile a running standalone space while the background daemon is available, without stopping its agents.
+- 8cde363: Report recovery steps in `cotal status` and `cotal ps` when a default stack's Manager stops or hangs or when no agent application is set up, validate named-agent `cotal status` flags before querying Managers, and refresh the recorded store identity when adopting a copied or moved project folder.
+- 3e4862f: Keep update smoke tests reliable on busy machines by timing lock holds from child readiness and allowing daemon startup and recovery up to a minute.
+- 1dbbfbd: Use disposable npm caches during self-update so a configured cache that is not writable does not prevent upgrading.
+- 320fd05: Report application startup failures truthfully, retain actionable diagnostics, leave unsupported event planes off by default, and distinguish unavailable applications from missing executables during setup.
+- 1a968ba: Recover unpublished connector copies and abandoned update staging directories so interrupted updates do not block later reconciliation or cleanup.
+- cd9b2f7: Fix `cotal update --self` on 0.165.4 through 0.168.0 refusing a newer release with "target pre-install checks returned invalid evidence". After an update with no daemon running, start the recorded service or report why it stays stopped, and name Managers outside the machine daemon again.
+- 339d6ee: Verify Linux automatic daemon activation before completing updates and repair abandoned global update markers during manual self-update.
+- a6496a5: Let a verified staged update target decide its pre-install checks, retaining running work when daemon activation cannot be authorized.
+- de57e89: Wait for a killed updater's surviving install child and finish the requested self-update on the first retry.
+- Updated dependencies [ec01e0a]
+- Updated dependencies [f5aee20]
+- Updated dependencies [b0b7708]
+- Updated dependencies [018f2b2]
+- Updated dependencies [d5b9887]
+- Updated dependencies [9e52bd9]
+- Updated dependencies [3f04b38]
+- Updated dependencies [a9cb553]
+- Updated dependencies [417fabf]
+- Updated dependencies [a59864f]
+- Updated dependencies [893267b]
+- Updated dependencies [a3d78c7]
+- Updated dependencies [aa86f45]
+- Updated dependencies [f25d7ff]
+- Updated dependencies [4fb5779]
+- Updated dependencies [e9bee41]
+- Updated dependencies [58c16f7]
+- Updated dependencies [55e3e40]
+- Updated dependencies [f7ff11a]
+- Updated dependencies [37a700f]
+- Updated dependencies [9ecacd7]
+- Updated dependencies [0a67fab]
+- Updated dependencies [c7e68ef]
+- Updated dependencies [db1f5b4]
+- Updated dependencies [e1ae6bc]
+- Updated dependencies [c2f9729]
+- Updated dependencies [2c48ce6]
+- Updated dependencies [a103e1e]
+- Updated dependencies [c4ca691]
+- Updated dependencies [4c83a17]
+- Updated dependencies [08ae3e1]
+- Updated dependencies [50573a4]
+- Updated dependencies [df69317]
+- Updated dependencies [6fca291]
+- Updated dependencies [71088a6]
+- Updated dependencies [1fa14fd]
+- Updated dependencies [67d9a30]
+- Updated dependencies [e7fa3bf]
+- Updated dependencies [cadeb7f]
+- Updated dependencies [d4a5242]
+- Updated dependencies [14ee8cd]
+- Updated dependencies [173799b]
+- Updated dependencies [5b63d96]
+- Updated dependencies [eee44d8]
+- Updated dependencies [519ad70]
+- Updated dependencies [1360657]
+- Updated dependencies [5338176]
+- Updated dependencies [a487faa]
+- Updated dependencies [8cde363]
+- Updated dependencies [f5aee20]
+- Updated dependencies [3e4862f]
+- Updated dependencies [e09252c]
+- Updated dependencies [4362eb1]
+- Updated dependencies [963db93]
+- Updated dependencies [f5aee20]
+- Updated dependencies [4050457]
+- Updated dependencies [7775e33]
+- Updated dependencies [a8d75ff]
+- Updated dependencies [63724bb]
+- Updated dependencies [1dbbfbd]
+- Updated dependencies [320fd05]
+- Updated dependencies [1a968ba]
+- Updated dependencies [c28b783]
+- Updated dependencies [339d6ee]
+- Updated dependencies [a6496a5]
+- Updated dependencies [de57e89]
+- Updated dependencies [2a71cc3]
+- Updated dependencies [2f36c2d]
+  - @cotal-ai/core@0.169.0
+  - @cotal-ai/connector-core@0.169.0
+  - @cotal-ai/workspace@0.169.0
+  - @cotal-ai/cli@0.169.0
+  - @cotal-ai/auth@0.169.0
+  - @cotal-ai/runtime@0.169.0
+  - @cotal-ai/manager@0.169.0
+  - @cotal-ai/seat@0.169.0
+  - @cotal-ai/delivery@0.169.0
+  - @cotal-ai/registry@0.169.0
+
+## 0.168.0
+
+### Patch Changes
+
+- 52e6c81: Install host-compatible optional dependencies despite npm's omit=optional setting so repeated updates do not reinstall every built-in connector.
+- 34667b0: Print only the Node.js version requirement and upgrade instructions when Cotal starts on an older Node runtime.
+- 077325c: Updates leave Claude configuration untouched when no Cotal integration is installed.
+  The refresh checks installation records before taking mutation locks, so a read-only unused Claude directory no longer blocks reconciliation or its rollback.
+- 5409ab0: Keep the background service idle after an automatic update. Its replacement poll reads execution metadata without rehashing the retained package every second. Command startup, replacement verification and hosted Manager admission still validate the complete inventory.
+- cfd5730: Keep daemon services on the invoked Node path so distribution Node upgrades do not strand them on a removed versioned executable. Retain only a same-directory alias of the running runtime, avoiding version managers' transient shell directories. Provide explicit service inspection and replacement guidance for older units without hiding an absent daemon endpoint behind a service lookup failure.
+- f769fff: Explain how to install with npm as a normal user when distribution Node has a root-owned global prefix.
+- Updated dependencies [296ea4d]
+- Updated dependencies [d164a59]
+- Updated dependencies [4ad482d]
+- Updated dependencies [5c54061]
+- Updated dependencies [818992b]
+- Updated dependencies [52e6c81]
+- Updated dependencies [6546892]
+- Updated dependencies [f60af89]
+- Updated dependencies [bd5b41b]
+- Updated dependencies [97a8f1a]
+- Updated dependencies [d443ef1]
+- Updated dependencies [cfd5730]
+- Updated dependencies [b0e70a5]
+- Updated dependencies [f769fff]
+- Updated dependencies [5723f51]
+- Updated dependencies [b31e1e8]
+- Updated dependencies [9d5a50b]
+  - @cotal-ai/connector-core@0.168.0
+  - @cotal-ai/auth@0.168.0
+  - @cotal-ai/core@0.168.0
+  - @cotal-ai/manager@0.168.0
+  - @cotal-ai/cli@0.168.0
+  - @cotal-ai/seat@0.168.0
+  - @cotal-ai/delivery@0.168.0
+  - @cotal-ai/registry@0.168.0
+  - @cotal-ai/runtime@0.168.0
+  - @cotal-ai/workspace@0.168.0
+
+## 0.167.0
+
+### Patch Changes
+
+- ba558e0: Fail the shell installation with the startup error when the installed Cotal cannot run.
+- f287b21: Document the tar prerequisite for minimal Linux images before the install command and show the Rocky Linux package command when tar is missing.
+- 6f3c77d: Software updates leave Managers owned by another home running without requiring that home's continuity or credentials.
+  
+  The update names the proven Manager coordinates and leaves its loaded version running until it is restarted from its own home. For a Manager registered in the calling home, only missing credentials become nonblocking. Other failures remain refusals. Connector sets stay until the authenticated update collector can prove they are unused.
+- c1cf22c: Recover damaged update preferences with a private backup and documented defaults when reading or changing them through the CLI.
+- dfa8b78: Shared CLI installations now distinguish home-local connector reconciliation from updating the CLI itself.
+  Keep ordinary per-home reconciliation and name `cotal update` for stale local inventories. Automatic generation migration leaves a shared canonical connector graph used by an older recorded local Manager unchanged, reports that its connectors stay at their version until restart, and lets the ordinary command continue. Explicit reconciliation stays strict. A validated separate release selection can reconcile without changing that Manager's graph.
+- Updated dependencies [085280b]
+- Updated dependencies [10f1d98]
+- Updated dependencies [20a6ea6]
+- Updated dependencies [437418e]
+- Updated dependencies [186fc68]
+- Updated dependencies [c394c2c]
+- Updated dependencies [dc22997]
+- Updated dependencies [3227911]
+- Updated dependencies [ded2be1]
+- Updated dependencies [dbf310b]
+- Updated dependencies [ba558e0]
+- Updated dependencies [7ba7ff5]
+- Updated dependencies [8d3ef2f]
+- Updated dependencies [211142b]
+- Updated dependencies [ad38504]
+- Updated dependencies [6f3c77d]
+- Updated dependencies [eead187]
+- Updated dependencies [41d7ae9]
+- Updated dependencies [735dcd2]
+- Updated dependencies [5b5d19e]
+- Updated dependencies [b7b152b]
+- Updated dependencies [6f4c67b]
+- Updated dependencies [c1cf22c]
+- Updated dependencies [6c2c27f]
+- Updated dependencies [afa5f97]
+- Updated dependencies [7bf5e73]
+- Updated dependencies [70842a1]
+- Updated dependencies [d8caff5]
+- Updated dependencies [dfa8b78]
+- Updated dependencies [d97f549]
+- Updated dependencies [61416ac]
+- Updated dependencies [3705c35]
+  - @cotal-ai/cli@0.167.0
+  - @cotal-ai/auth@0.167.0
+  - @cotal-ai/workspace@0.167.0
+  - @cotal-ai/connector-core@0.167.0
+  - @cotal-ai/core@0.167.0
+  - @cotal-ai/manager@0.167.0
+  - @cotal-ai/runtime@0.167.0
+  - @cotal-ai/delivery@0.167.0
+  - @cotal-ai/registry@0.167.0
+  - @cotal-ai/seat@0.167.0
+
+## 0.166.3
+
+### Patch Changes
+
+- 5b96741: Name commands in backticks in the selection notes, the sign-in hints, the update refusals and the Manager restart line, so a wrapped line keeps each command whole. `cotal mcp --help` now shows examples.
+- ef2247a: Correct desktop install smoke expectations for the service identity checks performed before a fresh installation.
+- 5217b90: Recover invalid desktop preferences with a preserved copy and a visible notice without changing Open at login.
+- 1a623d6: Explain how to stop hosted workflows on a default local stack.
+  
+  The workflow guide and issue-orchestrator example now name `cotal down --yes` for a manager started without a saved service and state its whole-stack impact. A retained manager addressed as `stack-manager` refuses stop and restart with the supported stop path instead of suggesting a service definition. Prepared controller stacks keep their manager stop followed by `cotal up` path.
+- 784144e: Allow slow entry version verification during self-update and report timeouts distinctly from version mismatches.
+- Updated dependencies [5b96741]
+- Updated dependencies [c1734e0]
+- Updated dependencies [fb871f5]
+- Updated dependencies [3eeb06f]
+- Updated dependencies [efa97b0]
+- Updated dependencies [ec9b5cb]
+- Updated dependencies [1a623d6]
+- Updated dependencies [9bd3a9c]
+- Updated dependencies [de1995a]
+- Updated dependencies [f4c46bb]
+  - @cotal-ai/cli@0.166.3
+  - @cotal-ai/auth@0.166.3
+  - @cotal-ai/workspace@0.166.3
+  - @cotal-ai/core@0.166.3
+  - @cotal-ai/connector-core@0.166.3
+  - @cotal-ai/manager@0.166.3
+  - @cotal-ai/delivery@0.166.3
+  - @cotal-ai/runtime@0.166.3
+  - @cotal-ai/registry@0.166.3
+  - @cotal-ai/seat@0.166.3
+
+## 0.166.2
+
+### Patch Changes
+
+- 2361917: Let pre-install checks briefly observe a seatless preserving Manager while its daemon releases a dead updater's hold.
+  
+  The read-only check stays bound to the same daemon and Manager and refuses live, unknown, occupied or changed custody without releasing holds or restarting services.
+- fb7041c: Release a Manager's update preservation when the requesting updater has exited.
+  
+  The daemon checks the authenticated updater's process lifetime and releases its exact preservation attempt. Live or unknown owners keep their fences, and update admission and service ownership behavior remain unchanged.
+- e7f9ee0: Remove unused retained connector release sets after publication while keeping releases used by local Managers, the daemon and surviving seats, and preserving older sets with unknown seat provenance.
+- e73eb92: Keep a local conversation's requested name when reconnecting after its previous host was killed.
+- 56b8180: Show the daemon generation wait line when a quiet update reconciliation refuses, while keeping successful updates to one wait line.
+- e97754f: Restore capability census ownership for dashboard launch flags and the waiting update parent marker, with references to their existing smoke coverage.
+- Updated dependencies [e7f9ee0]
+- Updated dependencies [e73eb92]
+- Updated dependencies [99afd1d]
+- Updated dependencies [f85c802]
+  - @cotal-ai/workspace@0.166.2
+  - @cotal-ai/manager@0.166.2
+  - @cotal-ai/cli@0.166.2
+  - @cotal-ai/auth@0.166.2
+  - @cotal-ai/connector-core@0.166.2
+  - @cotal-ai/delivery@0.166.2
+  - @cotal-ai/runtime@0.166.2
+  - @cotal-ai/registry@0.166.2
+  - @cotal-ai/core@0.166.2
+  - @cotal-ai/seat@0.166.2
+
+## 0.166.1
+
+### Patch Changes
+
+- 5d4ffaf: Daemon uninstall waits through a macOS peer disconnect during shutdown.
+  
+  The bounded shutdown check reobserves a connection closed before its kernel identity could be read. It still requires the daemon process and endpoint to be gone before removing the recorded installation.
+- 6cacf74: Recover an unchanged Linux daemon service after its local Cotal home was deleted. Install and uninstall verify the surviving protected service source and native unit before restoring its receipt or removing it, and refuse modified or overridden units.
+- 41f261a: Repeating daemon installation on Linux succeeds when the recorded service is unchanged and belongs to this installation. It verifies the existing unit without rewriting it or restarting the daemon.
+- ae73950: Self-update reports a stopped service owned by another installation once.
+  
+  The reconcile child honors the updater's existing reporting marker for this fact. A child started by an older updater without that marker still reports it. Service ownership checks and stopped-service behavior are unchanged.
+- b0ae04c: Keep the installer launcher on the updated CLI when reconciliation repairs installation permissions, and verify the selected version before reporting success.
+- 85608df: Applications without a native Cotal connector can serve the gateway tools with `cotal mcp`. The stdio host keeps one local mesh identity until disconnect, uses the existing terminal-seat lifetime on static spaces, and retires that identity on shutdown. Signed-in spaces still require a native or hosted connector.
+- 646122b: Remove unused internal CLI exports and an uncalled manager cleanup helper without changing command behavior.
+- 8b0c336: Bound Linux daemon service startup to 60 seconds so systemd restarts a hung daemon even after its updater stops observing readiness.
+- 927e317: Reconcile retained shell-installed daemon services when reinstalling after removal of their Node runtime.
+- 3fb9ae2: Reconcile a POSIX installation after a manual upgrade without stopping its standalone Manager or seats.
+  
+  Authenticate the Manager and seat inventory, then reconcile connectors in a separate installation-and-release prefix while retaining the previous prefix at its original paths. Initial installed reconciliation also preserves the shared prefix so a Manager started from another copy can keep launching its loaded connector generation until restart. Windows, source checkouts and version-changing admission are unchanged.
+- 45fcbb8: Retry transient package download failures during self-update with a short bounded backoff.
+- b434656: Let Linux daemon commands reach the existing private runtime directory and user manager from non-login sessions without runtime environment variables.
+- Updated dependencies [8acd8b7]
+- Updated dependencies [5d4ffaf]
+- Updated dependencies [04338d1]
+- Updated dependencies [1eed7a4]
+- Updated dependencies [43cbc00]
+- Updated dependencies [b0ae04c]
+- Updated dependencies [eaffa0a]
+- Updated dependencies [85608df]
+- Updated dependencies [ad4775c]
+- Updated dependencies [ef7e5c4]
+- Updated dependencies [d4eee72]
+- Updated dependencies [927e317]
+- Updated dependencies [2708bfd]
+- Updated dependencies [3fb9ae2]
+- Updated dependencies [7debbae]
+- Updated dependencies [45fcbb8]
+- Updated dependencies [512ad63]
+- Updated dependencies [88d8b80]
+- Updated dependencies [ec18250]
+  - @cotal-ai/cli@0.166.1
+  - @cotal-ai/seat@0.166.1
+  - @cotal-ai/workspace@0.166.1
+  - @cotal-ai/core@0.166.1
+  - @cotal-ai/manager@0.166.1
+  - @cotal-ai/connector-core@0.166.1
+  - @cotal-ai/auth@0.166.1
+  - @cotal-ai/delivery@0.166.1
+  - @cotal-ai/runtime@0.166.1
+  - @cotal-ai/registry@0.166.1
+
+## 0.166.0
+
+### Minor Changes
+
+- eb012be: Withdraw harness permission requests, released in 0.165.0. A Claude Code connector no longer holds a permission prompt for its owner to answer from another session, so Claude Code's own dialog is the only way to answer one. This removes the `perm` answer subject, the `cotal_permissions_<space>` bucket and its readers, the `@cotal-ai/core/permissions` export, the `request` field on a presence condition and `permissionRequests` on a Manager `status.connectors` row. The Manager cluster advances to revision 51. A space set up on 0.165 keeps the bucket, which this release neither reads nor writes.
+
+### Patch Changes
+
+- ac3c362: Fix the daemon generation smoke fixture to verify a replacement whose CLI reports the new version.
+- 7fddf2e: Reject extra persona names in legacy `personas` commands before reading or changing the catalog.
+- cc7a9af: Remove an unused auth smoke probe that still expected Mesh manifests to deploy through spawn --file, keeping the maintained user-mode teardown suite as coverage.
+- 172b44b: Linux daemon installation now accepts home and config directories containing spaces.
+  Decode systemd's quoted environment values without evaluating shell text, while retaining directory validation and refusal of malformed values.
+- af715ee: Self-updates without a machine daemon now finish successfully after reconciliation.
+  Keep the no-daemon return even when the version-changing updater has already waited for its installed generation.
+- b4ae407: `cotal update --self` from a release before 0.166.0 prints the daemon wait line again. The reconcile step of the new version stayed quiet whenever an updater had started it, on the assumption that the updater prints `machine daemon: waiting up to 120s for Cotal <version> and its hosted Managers before the continuity check` afterwards. An updater from 0.164.10 does not wait there, so the update waited up to two minutes without saying why. The updater now tells its reconcile step that it waits, and the step stays quiet only then.
+- 417ad60: Windows setup now waits for the matching service reply when recovering from a timed-out preparation request.
+  
+  The installer keeps partial replies across reads and discards only replies to requests that timed out. Malformed or unknown replies refuse the connection, and a missing abort reply remains unconfirmed. This also works when setup talks to an older installed runtime.
+- Updated dependencies [3bebc51]
+- Updated dependencies [126e7e5]
+- Updated dependencies [af1cfe4]
+- Updated dependencies [764846a]
+- Updated dependencies [0bc52e5]
+- Updated dependencies [6eea404]
+- Updated dependencies [18b3348]
+- Updated dependencies [5c46721]
+- Updated dependencies [38ce17f]
+- Updated dependencies [a5e152a]
+- Updated dependencies [2947faa]
+- Updated dependencies [09fcc8a]
+- Updated dependencies [7fddf2e]
+- Updated dependencies [c2d9d90]
+- Updated dependencies [a1093f9]
+- Updated dependencies [cb88e19]
+- Updated dependencies [6faefbd]
+- Updated dependencies [3d2ef16]
+- Updated dependencies [0ee3034]
+- Updated dependencies [7a97e03]
+- Updated dependencies [459d5be]
+- Updated dependencies [cc7a9af]
+- Updated dependencies [2e6753b]
+- Updated dependencies [c6fdddb]
+- Updated dependencies [bab5d96]
+- Updated dependencies [3b09cff]
+- Updated dependencies [6446895]
+- Updated dependencies [b70b433]
+- Updated dependencies [8a17372]
+- Updated dependencies [172b44b]
+- Updated dependencies [69a37b7]
+- Updated dependencies [98466e7]
+- Updated dependencies [f18740d]
+- Updated dependencies [dd50061]
+- Updated dependencies [b4ae407]
+- Updated dependencies [501c465]
+- Updated dependencies [eb012be]
+- Updated dependencies [c826ae0]
+  - @cotal-ai/cli@0.166.0
+  - @cotal-ai/workspace@0.166.0
+  - @cotal-ai/core@0.166.0
+  - @cotal-ai/manager@0.166.0
+  - @cotal-ai/auth@0.166.0
+  - @cotal-ai/connector-core@0.166.0
+  - @cotal-ai/delivery@0.166.0
+  - @cotal-ai/runtime@0.166.0
+  - @cotal-ai/registry@0.166.0
+  - @cotal-ai/seat@0.166.0
+
+## 0.165.4
+
+### Patch Changes
+
+- e50f5af: Refresh local computer vitals while the daemon is signed out.
+- Updated dependencies [62a04ab]
+- Updated dependencies [e7d413b]
+- Updated dependencies [16d0381]
+- Updated dependencies [20ed7a7]
+- Updated dependencies [e61f1d5]
+- Updated dependencies [5413861]
+- Updated dependencies [b1c2fb9]
+- Updated dependencies [d2923ec]
+- Updated dependencies [5d9c40b]
+- Updated dependencies [d5ecb99]
+- Updated dependencies [0ba9fe1]
+- Updated dependencies [ff2dc46]
+  - @cotal-ai/cli@0.165.4
+  - @cotal-ai/core@0.165.4
+  - @cotal-ai/connector-core@0.165.4
+  - @cotal-ai/workspace@0.165.4
+  - @cotal-ai/manager@0.165.4
+  - @cotal-ai/auth@0.165.4
+  - @cotal-ai/delivery@0.165.4
+  - @cotal-ai/registry@0.165.4
+  - @cotal-ai/runtime@0.165.4
+  - @cotal-ai/seat@0.165.4
+
+## 0.165.3
+
+### Patch Changes
+
+- 1c0b96f: A leading flag typed with a typographic dash, such as `cotal ––json status` or `cotal −−version`, is now refused naming the flag to type with hyphens, as the same word after the command word already was. It was reported as an unknown command, and `−−version` was offered the `version` command.
+- c6a9c64: Explain the required administrator privileges for updating a non-writable npm installation and the separate normal-account reconciliation step.
+- 9620b5b: Keep the selected release and working Node runtime links when rerunning the shell installer.
+- 91b3067: Output redirected to a file that a file-size limit or a full disk cuts short now reports `✗ could not write to stdout` on stderr and exits 3. Before, Node's file stream counted a partial write as done, so `cotal docs cli-usage --json > report.json` under `ulimit -f 1` left 1024 bytes of invalid JSON and exited 0.
+- a4dd00e: `cotal update --self` no longer stops when a Manager for the selected hosted space runs on this machine from another Cotal installation. That Manager keeps its own files, so the update installs, reconciles and exits 0. Before, the update installed the new version, refused on that Manager and rolled back.
+- Updated dependencies [ac95cec]
+- Updated dependencies [070a882]
+- Updated dependencies [e67578a]
+- Updated dependencies [5d57737]
+- Updated dependencies [1c0b96f]
+- Updated dependencies [2072e00]
+- Updated dependencies [21f46ae]
+- Updated dependencies [4f52a07]
+- Updated dependencies [9620b5b]
+- Updated dependencies [91b3067]
+- Updated dependencies [a4dd00e]
+- Updated dependencies [3b68b85]
+  - @cotal-ai/cli@0.165.3
+  - @cotal-ai/runtime@0.165.3
+  - @cotal-ai/auth@0.165.3
+  - @cotal-ai/manager@0.165.3
+  - @cotal-ai/connector-core@0.165.3
+  - @cotal-ai/delivery@0.165.3
+  - @cotal-ai/registry@0.165.3
+  - @cotal-ai/core@0.165.3
+  - @cotal-ai/seat@0.165.3
+  - @cotal-ai/workspace@0.165.3
+
+## 0.165.2
+
+### Patch Changes
+
+- ef35bc2: An already-current Linux self-update no longer asks you to stop a standalone Manager that keeps its loaded generation. It reports the same retention policy as a staged update, while hosted daemon checks and in-place updates stay unchanged.
+- Updated dependencies [f419ba9]
+- Updated dependencies [e36b376]
+- Updated dependencies [f57b717]
+- Updated dependencies [9c47f34]
+- Updated dependencies [575d7c6]
+- Updated dependencies [4767c1d]
+- Updated dependencies [9edbf60]
+- Updated dependencies [3d3b1dd]
+- Updated dependencies [c040eec]
+- Updated dependencies [614bd86]
+- Updated dependencies [88919a2]
+  - @cotal-ai/core@0.165.2
+  - @cotal-ai/cli@0.165.2
+  - @cotal-ai/connector-core@0.165.2
+  - @cotal-ai/workspace@0.165.2
+  - @cotal-ai/auth@0.165.2
+  - @cotal-ai/delivery@0.165.2
+  - @cotal-ai/manager@0.165.2
+  - @cotal-ai/registry@0.165.2
+  - @cotal-ai/runtime@0.165.2
+  - @cotal-ai/seat@0.165.2
+
+## 0.165.1
+
+### Patch Changes
+
+- 78aa32d: Pin the NATS client packages (`@nats-io/nats-core`, `transport-node`, `jetstream`, `kv`, `obj`) to 3.4.0, the versions every suite runs against. They were declared as `^3.4.0`, so an install made after their 3.5.0 release ran a client the product was never tested with.
+- Updated dependencies [78aa32d]
+- Updated dependencies [467f84b]
+  - @cotal-ai/auth@0.165.1
+  - @cotal-ai/cli@0.165.1
+  - @cotal-ai/connector-core@0.165.1
+  - @cotal-ai/core@0.165.1
+  - @cotal-ai/delivery@0.165.1
+  - @cotal-ai/manager@0.165.1
+  - @cotal-ai/registry@0.165.1
+  - @cotal-ai/runtime@0.165.1
+  - @cotal-ai/workspace@0.165.1
+  - @cotal-ai/seat@0.165.1
+
+## 0.165.0
+
+### Patch Changes
+
+- 6703b26: Retain and verify a Linux migration's Node executable beside the existing native package generation, binding both in the maintenance resume document under the root and installation locks. This adds no public migration or activation command; controller preservation remains unsupported until its complete custody integration is available.
+- 8cddd39: Staged updates now remove abandoned staging folders and finished transactions while keeping all execution generations.
+  Cleanup runs under the installation's update lock when an update starts, after it succeeds, and when the daemon starts. It skips another account's store and reports removal failures without failing the update.
+- 7d0e4f8: Daemon login and setup now report invalid provider URLs as usage refusals without echoing or recording the rejected URL. Validation runs before account selection or native setup effects, and help consistently describes auth URLs and discovery hostnames.
+- 85e8596: Keep a manually reinstalled CLI usable when another account's old generation store is unreadable.
+  
+  A plain start leaves inaccessible retired descriptors untouched and runs the installed version.
+- Updated dependencies [1b5a7ed]
+- Updated dependencies [6c77c15]
+- Updated dependencies [8325513]
+- Updated dependencies [e3777e8]
+- Updated dependencies [0fa02a8]
+- Updated dependencies [71c39a3]
+- Updated dependencies [afd22be]
+- Updated dependencies [18d2cda]
+- Updated dependencies [6703b26]
+- Updated dependencies [155234c]
+- Updated dependencies [100ea17]
+- Updated dependencies [9eb591d]
+- Updated dependencies [ab8290f]
+- Updated dependencies [8cddd39]
+- Updated dependencies [7ecfa90]
+- Updated dependencies [2896d81]
+- Updated dependencies [5cd2046]
+  - @cotal-ai/manager@0.165.0
+  - @cotal-ai/core@0.165.0
+  - @cotal-ai/auth@0.165.0
+  - @cotal-ai/cli@0.165.0
+  - @cotal-ai/workspace@0.165.0
+  - @cotal-ai/connector-core@0.165.0
+  - @cotal-ai/delivery@0.165.0
+  - @cotal-ai/registry@0.165.0
+  - @cotal-ai/runtime@0.165.0
+  - @cotal-ai/seat@0.165.0
+
+## 0.164.18
+
+### Patch Changes
+
+- 9b42da0: `cotal update --self` and the daemon's automatic update now work where the package manager's folders are group-writable, as the Homebrew Node's `lib` is and as npm under a umask of 0002 leaves the package, and where Node before 24.22 copied the new version with group-writable folders. 0.164.16 and 0.164.17 refused there with `unprotected execution entry`, and each automatic attempt left a 66 MB folder behind. Those two versions cannot update themselves on such a machine: run the installer again or `npm install -g cotal-ai@latest` once. Their automatic attempts now print that instruction and remove the leftover folders. Staging folders are removed after every update. Connector reconciliation no longer refuses its own staging folder under a umask of 0002 on a machine without `getfacl`. The daemon's automatic update now works after an earlier staged update: a 0.164.16 or 0.164.17 daemon that had updated itself once ended every later attempt with `staged update requires an installed npm or pnpm package` and kept showing `updating to <version>`; install the new version once by hand on such a machine, with the installer or `npm install -g cotal-ai@latest`. An updater that ends without recording an outcome is now counted as a failure and its last lines are shown in `cotal daemon status`. `cotal update --self` works again in a Linux session without `XDG_RUNTIME_DIR` when no daemon is running, and a refused staged update no longer leaves its copy of the new version behind. On a system-wide installation that root owns, an update by root, or only an attempt, left the generation store and the command private to root, so every other account got a permission error from `cotal`; the store is now as readable as the package beside it, its owner opens an older private one at the next start, and root repairs such a machine with `npm install -g cotal-ai@latest`.
+- Updated dependencies [9b42da0]
+  - @cotal-ai/cli@0.164.18
+  - @cotal-ai/connector-core@0.164.18
+  - @cotal-ai/auth@0.164.18
+  - @cotal-ai/delivery@0.164.18
+  - @cotal-ai/manager@0.164.18
+  - @cotal-ai/registry@0.164.18
+  - @cotal-ai/runtime@0.164.18
+  - @cotal-ai/core@0.164.18
+  - @cotal-ai/seat@0.164.18
+  - @cotal-ai/workspace@0.164.18
+
+## 0.164.17
+
+### Patch Changes
+
+- 997d973: Configured Windows desktop apps can download and apply verified updates while hidden in the system tray or when **Restart to update** is chosen. The Windows updater launches the guarded NSIS setup in update mode, reconciles its setup result into the post-relaunch session receipt, and restores the pre-update window state.
+- ba5e806: Desktop service installation and setup now allow up to 30 seconds to read the account's application PATH and report when that read timed out. On Windows, timed-out PATH reads advise waiting a moment and choosing Try again, and non-timeout PATH read failures point to retrying or running `cotal daemon install` rather than checking a login shell.
+- @cotal-ai/connector-core@0.164.17
+  - @cotal-ai/auth@0.164.17
+  - @cotal-ai/cli@0.164.17
+  - @cotal-ai/delivery@0.164.17
+  - @cotal-ai/manager@0.164.17
+  - @cotal-ai/registry@0.164.17
+  - @cotal-ai/runtime@0.164.17
+  - @cotal-ai/core@0.164.17
+  - @cotal-ai/seat@0.164.17
+  - @cotal-ai/workspace@0.164.17
+
+## 0.164.16
+
+### Patch Changes
+
+- 9c68b92: The desktop app now checks background service status every 60 seconds while its window is hidden instead of every second, and refreshes immediately when the window is shown. Tray icon click events also request an immediate refresh where the platform delivers them, while on Linux the system panel renders the tray menu from `dbusmenu` without emitting tray icon click events, so the hidden tray menu can reflect state up to 60 seconds old until the window is opened.
+- e433bee: Reconcile installed extensions automatically after a manual `npm install -g` upgrade. When automatic updates are on, the background service's scheduled check finishes any pending extension reconciliation even when the CLI is already at the latest release, and the CLI launch gate brings operator-installed official extensions current alongside the built-in connectors or refuses with `cotal update --self` if it cannot.
+- f305af8: Stage complete execution generations before switching the installed CLI during updates.
+  
+  The updater checks the retained target before publication, keeps the original execution graph intact for running commands, refuses staged generation retention inside bundled desktop runtimes, normalizes execution identity paths with native realpaths across platforms, retires superseded active descriptors when an in-place global install takes over, and reports retained-generation provenance under `cotal status --verbose` and `--json`. Retained execution journals restore the previous selection without reinstalling the live package, while interrupted records from earlier releases keep their existing recovery path.
+- ae15dac: Start a stopped owned daemon service during manual `cotal update --self` across Linux, macOS, and Windows and require the daemon to answer at the target version before completing the update. When no daemon is running before a manual update, the updater checks that the recorded service belongs to this installation and is enabled before starting the systemd user service, LaunchAgent, or Windows scheduled task, leaving disabled or foreign-owned services stopped and waiting for readiness on enabled owned services instead of accepting a reconciliation child exit code alone.
+- Updated dependencies [e433bee]
+- Updated dependencies [f305af8]
+- Updated dependencies [ae15dac]
+  - @cotal-ai/cli@0.164.16
+  - @cotal-ai/manager@0.164.16
+  - @cotal-ai/workspace@0.164.16
+  - @cotal-ai/auth@0.164.16
+  - @cotal-ai/delivery@0.164.16
+  - @cotal-ai/runtime@0.164.16
+  - @cotal-ai/connector-core@0.164.16
+  - @cotal-ai/registry@0.164.16
+  - @cotal-ai/core@0.164.16
+  - @cotal-ai/seat@0.164.16
+
+## 0.164.15
+
+### Patch Changes
+
+- 1047b80: Windows setup no longer refuses an upgrade when an exiting, elevated, or another account's process on the computer has an empty WMI executable path. During setup preparation and interrupted-setup recovery, the census identifies every process matching an installed executable name through its own limited-query kernel handle, ignores processes that have already exited, records another account's unopenable processes in the setup result without blocking the upgrade, and keeps refusing when a live process runs from the installation folder or cannot be identified.
+- @cotal-ai/connector-core@0.164.15
+  - @cotal-ai/auth@0.164.15
+  - @cotal-ai/cli@0.164.15
+  - @cotal-ai/delivery@0.164.15
+  - @cotal-ai/manager@0.164.15
+  - @cotal-ai/registry@0.164.15
+  - @cotal-ai/runtime@0.164.15
+  - @cotal-ai/core@0.164.15
+  - @cotal-ai/seat@0.164.15
+  - @cotal-ai/workspace@0.164.15
+
+## 0.164.14
+
+### Patch Changes
+
+- 7917eec: On macOS and Linux, the desktop app now leaves relative entries out of the login shell PATH when starting the background service or connecting a computer, instead of refusing the whole step. Left-out entries are named in the setup progress lines, the service receipt, the operation result, and any failure message, while `cotal daemon install` in a terminal continues to refuse relative PATH entries.
+- 6cc4068: When the desktop app asks the background service on this computer to start and it does not answer within 15 seconds, the app now reports that the background service has not started, shows any startup refusal from that launch in Details, and offers Check status in the app instead of blaming the network or directing you to a terminal command. While that screen is shown, a stopped-service status check keeps it on screen and a ready answer clears it.
+- 0d7b571: Configured macOS desktop builds can install verified app updates while hidden or after Restart to update is pressed. App operations hold replacement back, the shared automatic-update preference is checked again before replacement, and the app relaunches without adding a daemon restart path. The app reports success only after the target background service and ready inventories are observed. Builds without an updater key keep their existing installer and notification controls. Windows and Linux remain installer-only.
+- 517000a: Keep Windows CLI installations current through a separate Task Scheduler update helper.
+  
+  The helper holds a no-breakaway native job until its accounting and full process list confirm it is empty. It then restarts the verified daemon service under one activation deadline and records activation separately from the installed release. Interrupted helpers pause automatic installation in the same boot and show a restart or manual-update remedy. A successful manual update or a later verified boot clears that pause. Desktop runtimes still use their signed installer.
+- Updated dependencies [517000a]
+  - @cotal-ai/workspace@0.164.14
+  - @cotal-ai/cli@0.164.14
+  - @cotal-ai/auth@0.164.14
+  - @cotal-ai/delivery@0.164.14
+  - @cotal-ai/manager@0.164.14
+  - @cotal-ai/runtime@0.164.14
+  - @cotal-ai/connector-core@0.164.14
+  - @cotal-ai/registry@0.164.14
+  - @cotal-ai/core@0.164.14
+  - @cotal-ai/seat@0.164.14
+
+## 0.164.13
+
+### Patch Changes
+
+- 75cdde2: Keep daemon-hosted Manager status checks within the CLI connect rate limit during updates.
+  
+  The daemon now retains one instance-pinned control session per live hosted Manager, coalesces concurrent status refreshes for the same space, and backs off for five seconds after a failed control exchange. If a status probe is still rate-limited, the daemon preserves any earlier observation of that child instead of resetting an answering Manager to starting.
+- a4c9747: Windows desktop setup preserves the background service across newer-version upgrades and refuses to interrupt hosted agents.
+  
+  Setup holds hosted launch admission before gracefully stopping the verified service, disables its scheduled task while replacing files, and restores its previous running or stopped state. Interrupted setup blocks service startup until the installer completes recovery. Silent refusals and unconfirmed startup write a persistent result for callers.
+- Updated dependencies [e2c838e]
+  - @cotal-ai/workspace@0.164.13
+  - @cotal-ai/manager@0.164.13
+  - @cotal-ai/auth@0.164.13
+  - @cotal-ai/cli@0.164.13
+  - @cotal-ai/delivery@0.164.13
+  - @cotal-ai/runtime@0.164.13
+  - @cotal-ai/connector-core@0.164.13
+  - @cotal-ai/registry@0.164.13
+  - @cotal-ai/core@0.164.13
+  - @cotal-ai/seat@0.164.13
+
+## 0.164.12
+
+### Patch Changes
+
+- 959b278: Fix the Windows desktop app's first screen. In 0.164.10 and 0.164.11 the bundled CLI did nothing when Node was given its script through an extended-length (`\\?\`) path, which is how the app starts it, so every request from the app ended in "This operation could not finish". Installing the 0.164.12 app repairs it; the `cotal` command installed with npm was not affected.
+- Updated dependencies [9ac390d]
+- Updated dependencies [4bc2211]
+- Updated dependencies [152dceb]
+- Updated dependencies [201785c]
+  - @cotal-ai/delivery@0.164.12
+  - @cotal-ai/workspace@0.164.12
+  - @cotal-ai/connector-core@0.164.12
+  - @cotal-ai/cli@0.164.12
+  - @cotal-ai/manager@0.164.12
+  - @cotal-ai/auth@0.164.12
+  - @cotal-ai/runtime@0.164.12
+  - @cotal-ai/registry@0.164.12
+  - @cotal-ai/core@0.164.12
+  - @cotal-ai/seat@0.164.12
+
+## 0.164.11
+
+### Patch Changes
+
+- 5fce3ef: Fix the closing step of `cotal update --self` on a machine with the service installed. Since 0.164.10 that step compared the restarted daemon with the release that started the update instead of the release now installed. On Windows the update ended with exit 3 and "Outcome unconfirmed" although the new release was installed and reconciled. The closing step compares the daemon with the installed release again, as it did up to 0.164.9. Scheduled updates were not affected.
+- Updated dependencies [5fce3ef]
+  - @cotal-ai/cli@0.164.11
+  - @cotal-ai/connector-core@0.164.11
+  - @cotal-ai/auth@0.164.11
+  - @cotal-ai/delivery@0.164.11
+  - @cotal-ai/manager@0.164.11
+  - @cotal-ai/registry@0.164.11
+  - @cotal-ai/runtime@0.164.11
+  - @cotal-ai/core@0.164.11
+  - @cotal-ai/seat@0.164.11
+  - @cotal-ai/workspace@0.164.11
+
+## 0.164.10
+
+### Patch Changes
+
+- 4359750: The desktop app's Details no longer tells you to install the background service when it is already installed and stopped. It now says the service is stopped and that Start service starts it. A computer with no installed service keeps the install sentence.
+- 44ce7f5: Add verified execution generations to the CLI entry without changing the update transaction.
+  
+  The built-ins-only bootstrap accepts an artifact-bound descriptor, validates the retained package inventory and runs the selected generation. Fresh installations run their installed tree without copying it or writing startup state. Invalid matching descriptors refuse with reinstall guidance.
+- 1ad9989: Keep the installed Windows background service running after a manual update.
+  
+  The replacement updater starts only its verified enabled scheduled task after the old daemon exits, and checks target readiness under the existing deadline. Windows updater ownership uses retained process creation identity, including guarded compatibility with published records that lack a start token.
+- Updated dependencies [44ce7f5]
+- Updated dependencies [2a4d8fa]
+- Updated dependencies [1ad9989]
+  - @cotal-ai/cli@0.164.10
+  - @cotal-ai/core@0.164.10
+  - @cotal-ai/workspace@0.164.10
+  - @cotal-ai/connector-core@0.164.10
+  - @cotal-ai/auth@0.164.10
+  - @cotal-ai/delivery@0.164.10
+  - @cotal-ai/manager@0.164.10
+  - @cotal-ai/registry@0.164.10
+  - @cotal-ai/runtime@0.164.10
+  - @cotal-ai/seat@0.164.10
+
+## 0.164.9
+
+### Patch Changes
+
+- 322ce33: The desktop app shares the command line's automatic-update preference and can verify signed update downloads when its build has an updater key. Builds without a key keep their release summary, notification preference and platform installer path. Configured builds check the manifest again when Check now is pressed, while automatic checks stay daily. Release preparation stays in Settings without a main-view error. This change does not install downloaded updates or add automatic rollback.
+- 35db3ae: Keep the machine service responsive during manual updates.
+  
+  Daemon startup checks the updater's full closure identity before taking restoration ownership, so it can answer readiness without waiting on the updater's installation lock. If that updater ends without finishing, the running daemon performs the existing guarded recovery or reports why recovery remains paused. A paused installation whose rollback completed can reconcile through the newly installed CLI after acquiring fresh hosted-Manager admission, without reinstalling the older defective updater.
+- 483e348: Windows daemon uninstall and restart wait for the daemon they stopped to finish shutting down.
+  
+  A probe that reaches the same kernel process lifetime after its record becomes empty remains pending without sending a request. Other ownership refusals stay unchanged, and completion still requires endpoint absence and process exit.
+- Updated dependencies [cf93466]
+- Updated dependencies [3664f96]
+- Updated dependencies [35db3ae]
+- Updated dependencies [082d0e6]
+- Updated dependencies [0bf357b]
+- Updated dependencies [a926514]
+  - @cotal-ai/auth@0.164.9
+  - @cotal-ai/core@0.164.9
+  - @cotal-ai/delivery@0.164.9
+  - @cotal-ai/cli@0.164.9
+  - @cotal-ai/workspace@0.164.9
+  - @cotal-ai/connector-core@0.164.9
+  - @cotal-ai/manager@0.164.9
+  - @cotal-ai/registry@0.164.9
+  - @cotal-ai/runtime@0.164.9
+  - @cotal-ai/seat@0.164.9
+
+## 0.164.8
+
+### Patch Changes
+
+- c2db3ac: Updates can continue after an interrupted update leaves an unusable snapshot record.
+  
+  Keep abandoned records in a timestamped folder without touching their snapshots. Fence live or unreadable owners, wait one hour for records without a valid owner, and report the same recovery guidance in status, notices and unattended updates.
+- Updated dependencies [8d27412]
+- Updated dependencies [57aaed2]
+- Updated dependencies [c2db3ac]
+  - @cotal-ai/cli@0.164.8
+  - @cotal-ai/workspace@0.164.8
+  - @cotal-ai/auth@0.164.8
+  - @cotal-ai/delivery@0.164.8
+  - @cotal-ai/manager@0.164.8
+  - @cotal-ai/runtime@0.164.8
+  - @cotal-ai/connector-core@0.164.8
+  - @cotal-ai/registry@0.164.8
+  - @cotal-ai/core@0.164.8
+  - @cotal-ai/seat@0.164.8
+
+## 0.164.7
+
+### Patch Changes
+
+- 38947c4: Windows daemon ownership checks load fewer modules before reading the scheduled task.
+  
+  The observer uses the installer's shared receipt, source, action and principal checks through a small read-only entry. Native command and observation budgets stay unchanged, and each observation reads fresh ownership facts.
+- Updated dependencies [38947c4]
+- Updated dependencies [1c18181]
+- Updated dependencies [84f1298]
+- Updated dependencies [ddf8ced]
+- Updated dependencies [d826322]
+  - @cotal-ai/workspace@0.164.7
+  - @cotal-ai/core@0.164.7
+  - @cotal-ai/auth@0.164.7
+  - @cotal-ai/manager@0.164.7
+  - @cotal-ai/cli@0.164.7
+  - @cotal-ai/delivery@0.164.7
+  - @cotal-ai/runtime@0.164.7
+  - @cotal-ai/connector-core@0.164.7
+  - @cotal-ai/registry@0.164.7
+  - @cotal-ai/seat@0.164.7
+
+## 0.164.6
+
+### Patch Changes
+
+- 9905ad2: Sign in through an issuer-authorized product discovery name.
+  
+  `cotal login <name>` and daemon sign-in or setup with `--idp <name>` resolve the provider's HTTPS root document and require the issuer's own root to endorse the name with `discoveryNames`. The roots must agree on issuer and audience. The typed root may use its own HTTPS auth origin or the issuer root's complete IdP URL, and other third-origin URLs are refused before approval. Login proofs retain the typed root's pins. Saved accounts and catalog origin checks keep using the resolved IdP URL. Cloud defaults and explicit account migration keep their current behavior.
+- 50d24a9: Updates wait for a newly announced release that npm does not serve yet instead of reporting a failed installation.
+  
+  When npm returns ETARGET for the selected latest cotal-ai version, the updater leaves installed packages unchanged and reports that the release is still arriving. Manual updates exit successfully with a deferred message. Automatic updates retry on the next scheduled attempt without consuming the version's failure budget. Other npm resolution errors retain their existing failure handling.
+- b4f3020: Installer reruns now reconcile installed extensions after updating the CLI. If reconciliation fails, the installer exits with an error and prints the command to finish the update.
+- e09456f: The macOS background service now installs updates automatically when automatic updates are on. It hands the existing guarded updater to a separate one-shot launchd job so restarting the service does not stop installation or extension reconciliation. Failed handoffs report their reason and the manual update command. A Mac on a version before this one needs one `cotal update --self`, and updates itself from then on.
+- Updated dependencies [9905ad2]
+- Updated dependencies [50d24a9]
+- Updated dependencies [e09456f]
+- Updated dependencies [b86b5c5]
+  - @cotal-ai/workspace@0.164.6
+  - @cotal-ai/auth@0.164.6
+  - @cotal-ai/cli@0.164.6
+  - @cotal-ai/core@0.164.6
+  - @cotal-ai/delivery@0.164.6
+  - @cotal-ai/manager@0.164.6
+  - @cotal-ai/runtime@0.164.6
+  - @cotal-ai/connector-core@0.164.6
+  - @cotal-ai/registry@0.164.6
+  - @cotal-ai/seat@0.164.6
+
+## 0.164.5
+
+### Patch Changes
+
+- Updated dependencies [fab6162]
+- Updated dependencies [3ed7f12]
+- Updated dependencies [250cff2]
+- Updated dependencies [14e9268]
+  - @cotal-ai/connector-core@0.164.5
+  - @cotal-ai/auth@0.164.5
+  - @cotal-ai/runtime@0.164.5
+  - @cotal-ai/manager@0.164.5
+  - @cotal-ai/cli@0.164.5
+  - @cotal-ai/delivery@0.164.5
+  - @cotal-ai/registry@0.164.5
+  - @cotal-ai/core@0.164.5
+  - @cotal-ai/seat@0.164.5
+  - @cotal-ai/workspace@0.164.5
+
+## 0.164.4
+
+### Patch Changes
+
+- d779cec: Move fresh Cloud sign-ins to cotal.cloud and support deliberate migration of existing account registrations with fresh approval.
+  
+  The old issuer must endorse the new native origin. Migration checks the same issuer, subject, audience and catalog spaces before replacing registrations. Existing service sessions and native authority records retain their saved endpoints, and upgrading alone leaves legacy registrations unchanged.
+- Updated dependencies [e61e70d]
+- Updated dependencies [e61e70d]
+- Updated dependencies [e61e70d]
+- Updated dependencies [e61e70d]
+- Updated dependencies [e61e70d]
+- Updated dependencies [7b4f4b4]
+- Updated dependencies [d779cec]
+- Updated dependencies [1013fed]
+  - @cotal-ai/core@0.164.4
+  - @cotal-ai/cli@0.164.4
+  - @cotal-ai/connector-core@0.164.4
+  - @cotal-ai/workspace@0.164.4
+  - @cotal-ai/auth@0.164.4
+  - @cotal-ai/delivery@0.164.4
+  - @cotal-ai/manager@0.164.4
+  - @cotal-ai/registry@0.164.4
+  - @cotal-ai/runtime@0.164.4
+  - @cotal-ai/seat@0.164.4
+
+## 0.164.3
+
+### Patch Changes
+
+- 688601b: The desktop app no longer shows a blank where a label is missing or only whitespace: a space shows its id, a space kind shows Space, the settings account line shows the account subject, and a running agent with no name shows (unnamed).
+- 1a73aea: The desktop app recovers when its background service restarts or stops. An error that a background status check raised clears on the next check that succeeds, and a stopped service offers Start service, which starts it and returns to the view the person was on.
+- Updated dependencies [31efd24]
+- Updated dependencies [688601b]
+- Updated dependencies [f775e30]
+  - @cotal-ai/manager@0.164.3
+  - @cotal-ai/connector-core@0.164.3
+  - @cotal-ai/cli@0.164.3
+  - @cotal-ai/auth@0.164.3
+  - @cotal-ai/delivery@0.164.3
+  - @cotal-ai/registry@0.164.3
+  - @cotal-ai/runtime@0.164.3
+  - @cotal-ai/core@0.164.3
+  - @cotal-ai/seat@0.164.3
+  - @cotal-ai/workspace@0.164.3
+
+## 0.164.2
+
+### Patch Changes
+
+- Updated dependencies [ad89bcd]
+  - @cotal-ai/cli@0.164.2
+  - @cotal-ai/workspace@0.164.2
+  - @cotal-ai/auth@0.164.2
+  - @cotal-ai/delivery@0.164.2
+  - @cotal-ai/manager@0.164.2
+  - @cotal-ai/runtime@0.164.2
+  - @cotal-ai/connector-core@0.164.2
+  - @cotal-ai/registry@0.164.2
+  - @cotal-ai/core@0.164.2
+  - @cotal-ai/seat@0.164.2
+
+## 0.164.1
+
+### Patch Changes
+
+- e13f910: Finish manual updates after stopping agents with explicit consent, and show when installation reconciliation is pending.
+  
+  Terminal updates list affected agents and ask once before stopping them. Scripts can use `cotal update --self --stop-agents`. Automatic updates continue to defer without stopping agents.
+- Updated dependencies [30c1f57]
+- Updated dependencies [45a4655]
+- Updated dependencies [85da7da]
+- Updated dependencies [653ca96]
+- Updated dependencies [e13f910]
+  - @cotal-ai/cli@0.164.1
+  - @cotal-ai/connector-core@0.164.1
+  - @cotal-ai/core@0.164.1
+  - @cotal-ai/delivery@0.164.1
+  - @cotal-ai/manager@0.164.1
+  - @cotal-ai/workspace@0.164.1
+  - @cotal-ai/auth@0.164.1
+  - @cotal-ai/registry@0.164.1
+  - @cotal-ai/runtime@0.164.1
+  - @cotal-ai/seat@0.164.1
+
+## 0.164.0
+
+### Patch Changes
+
+- bc02107: A desktop space that was refused, ended, disconnected, or otherwise failed names that state. It no longer says Starting, and the window and tray say Needs attention for it and for a space with a saved refusal. A space that was just turned on still says Starting.
+- Updated dependencies [471b464]
+- Updated dependencies [f1376f1]
+- Updated dependencies [f01f90a]
+- Updated dependencies [7d62677]
+- Updated dependencies [471b464]
+- Updated dependencies [b16460a]
+- Updated dependencies [91c9136]
+  - @cotal-ai/core@0.164.0
+  - @cotal-ai/workspace@0.164.0
+  - @cotal-ai/connector-core@0.164.0
+  - @cotal-ai/auth@0.164.0
+  - @cotal-ai/cli@0.164.0
+  - @cotal-ai/manager@0.164.0
+  - @cotal-ai/delivery@0.164.0
+  - @cotal-ai/registry@0.164.0
+  - @cotal-ai/runtime@0.164.0
+  - @cotal-ai/seat@0.164.0
+
+## 0.163.5
+
+### Patch Changes
+
+- Updated dependencies [a1cef07]
+- Updated dependencies [5dcfb75]
+- Updated dependencies [9f933ce]
+- Updated dependencies [d8607d7]
+- Updated dependencies [0aa6f6a]
+- Updated dependencies [23e3171]
+- Updated dependencies [aa9d3c8]
+  - @cotal-ai/core@0.163.5
+  - @cotal-ai/connector-core@0.163.5
+  - @cotal-ai/cli@0.163.5
+  - @cotal-ai/manager@0.163.5
+  - @cotal-ai/delivery@0.163.5
+  - @cotal-ai/workspace@0.163.5
+  - @cotal-ai/auth@0.163.5
+  - @cotal-ai/registry@0.163.5
+  - @cotal-ai/runtime@0.163.5
+  - @cotal-ai/seat@0.163.5
+
+## 0.163.4
+
+### Patch Changes
+
+- 4f982d6: A sign-out whose discovered-space cleanup fails after the cached login was removed reports the login as cleared again. It had started to report that local cleanup was not confirmed. The daemon also declares the skipped Manager services list that its sign-out result already carries.
+- 035b4de: Desktop onboarding links work in WebViews that do not parse custom URL schemes as hierarchical URLs. Validate the route before parsing its public coordinates with a standard HTTPS URL parser, retaining strict refusals and explicit sign-in and connection consent.
+- 742e5b9: Windows background task checks import their PowerShell utility commands explicitly. Task lookup imports Microsoft.PowerShell.Utility alongside ScheduledTasks before using New-Object or ConvertTo-Json, retaining the existing ownership checks and 30-second native tool budget.
+- Updated dependencies [9222e04]
+- Updated dependencies [6ee44bb]
+- Updated dependencies [4f982d6]
+- Updated dependencies [4548c30]
+- Updated dependencies [08befed]
+- Updated dependencies [d127034]
+- Updated dependencies [6903567]
+- Updated dependencies [7ca7580]
+- Updated dependencies [a8775ea]
+- Updated dependencies [d9a44bd]
+  - @cotal-ai/core@0.163.4
+  - @cotal-ai/connector-core@0.163.4
+  - @cotal-ai/cli@0.163.4
+  - @cotal-ai/auth@0.163.4
+  - @cotal-ai/workspace@0.163.4
+  - @cotal-ai/manager@0.163.4
+  - @cotal-ai/delivery@0.163.4
+  - @cotal-ai/registry@0.163.4
+  - @cotal-ai/runtime@0.163.4
+  - @cotal-ai/seat@0.163.4
+
+## 0.163.3
+
+### Patch Changes
+
+- 0d10441: The issued-profile census models the anycast records bucket and treats a publish of one key as not covering that stream. The smoke runs in the CI suite.
+- b486b50: Manual self-updates fence empty hosted Managers before replacing packages. The updater acquires the daemon's caller-owned preparation claim, refuses seats admitted after its custody report, and holds admission through reconciliation and the installed-generation handoff.
+- cc11f40: A serving endpoint can keep command dispatch across a planned credential swap. With overlapOnConnectionRenewal, the endpoint subscribes on a second connection and flushes it before reconnecting the resident connection. The daemon's machine-status serve uses this. Endpoints that do not set the option still reconnect in place.
+- Updated dependencies [ec3de95]
+- Updated dependencies [b41c7e0]
+- Updated dependencies [0d10441]
+- Updated dependencies [68a9227]
+- Updated dependencies [7c950c1]
+- Updated dependencies [cc11f40]
+- Updated dependencies [4cef4bb]
+  - @cotal-ai/cli@0.163.3
+  - @cotal-ai/auth@0.163.3
+  - @cotal-ai/core@0.163.3
+  - @cotal-ai/connector-core@0.163.3
+  - @cotal-ai/manager@0.163.3
+  - @cotal-ai/runtime@0.163.3
+  - @cotal-ai/delivery@0.163.3
+  - @cotal-ai/registry@0.163.3
+  - @cotal-ai/workspace@0.163.3
+  - @cotal-ai/seat@0.163.3
+
+## 0.163.2
+
+### Patch Changes
+
+- 4e65a2a: Fresh CLI guidance points to Cotal Cloud sign-in when no space is known.
+  Correct sign-in help and empty-space guidance, avoid connector installation during login, and point status at the shipped default launch without warnings about nonexistent folder personas. Keep multiline seed refusals readable while preserving permission checks and local broker alternatives.
+- 4f19d7c: Keep concrete recovery commands when a manually registered space cannot connect this computer. Manual service requests use their registration flow without requiring account-catalog intent, preserving the selected daemon and space in JSON and plain refusals.
+- 869bc76: Keep Manager restart preparation held until every preparing caller releases it. Local requests are attributed to their authenticated process identity, so another updater cannot release a caller's admission fence.
+- 5d54679: Updates refuse unreadable seed journals and invalid installed daemon receipts before replacing packages or reconciling connectors.
+- Updated dependencies [7c965d7]
+- Updated dependencies [4e65a2a]
+- Updated dependencies [5712551]
+- Updated dependencies [5d54679]
+- Updated dependencies [7c965d7]
+- Updated dependencies [7c11c40]
+- Updated dependencies [0c372d5]
+- Updated dependencies [5d54679]
+  - @cotal-ai/auth@0.163.2
+  - @cotal-ai/cli@0.163.2
+  - @cotal-ai/workspace@0.163.2
+  - @cotal-ai/core@0.163.2
+  - @cotal-ai/connector-core@0.163.2
+  - @cotal-ai/manager@0.163.2
+  - @cotal-ai/delivery@0.163.2
+  - @cotal-ai/runtime@0.163.2
+  - @cotal-ai/registry@0.163.2
+  - @cotal-ai/seat@0.163.2
+
+## 0.163.1
+
+### Patch Changes
+
+- ed58f6f: The daemon update smoke suite covers fresh Cloud setup before exercising updates.
+  Separate supported bare setup from invalid usage and verify service refusal writes no connector or daemon state.
+- 7d4973c: Linux self-updates check every local Manager sharing the installation before replacing packages.
+  
+  Continuity reads use each local instance identity and no longer follow only the selected space or ask the authority to choose a Manager on another computer. When no newer version exists and the installed package closure is current, Linux self-updates report custody without repairing connector integrations or restarting the daemon. Plain `cotal update` still repairs integrations. macOS and Windows keep their existing behavior.
+- Updated dependencies [18905f9]
+- Updated dependencies [3b0377e]
+- Updated dependencies [7d4973c]
+  - @cotal-ai/cli@0.163.1
+  - @cotal-ai/connector-core@0.163.1
+  - @cotal-ai/auth@0.163.1
+  - @cotal-ai/delivery@0.163.1
+  - @cotal-ai/manager@0.163.1
+  - @cotal-ai/registry@0.163.1
+  - @cotal-ai/runtime@0.163.1
+  - @cotal-ai/core@0.163.1
+  - @cotal-ai/seat@0.163.1
+  - @cotal-ai/workspace@0.163.1
+
+## 0.163.0
+
+### Patch Changes
+
+- ef6651a: Signing in as a different account at the same provider now deletes the previous account's discovered-space credential files along with their registrations.
+  This applies to `cotal login` and to the default daemon's `cotal daemon login` and `setup`. Only the sentinel file each discovered registration kept in its catalog folder is deleted, and never one reached through a symbolic link below the account's catalog folder; manual registrations and their files stay. A file that cannot be deleted is named and the run exits 4 (`OPERATION_PARTIAL`) after signing in; `daemon login` JSON lists such files in `credentialsKept`, and the desktop app keeps the new sign-in while showing the same files and cleanup. A separate `--daemon-home` still never changes the shared registry or its credentials.
+- fcdcfdd: Reject invalid daemon sign-in provider URLs with a typed usage refusal before selecting a provider.
+  
+  Keep fresh daemon setup and login checks aligned with the Cotal Cloud default, while preserving explicit providers and refusing before service changes when the user service manager is unavailable.
+- 56ab4ea: Keep daemon command discovery from loading the Manager implementation before an operation needs it. Load the vitals sampler and registration cleanup helper at their existing asynchronous operation boundaries.
+- f8801fc: Sign in to Cotal Cloud from the terminal without knowing its provider URL.
+  
+  Default fresh sign-in to Cotal Cloud, add the same --cloud shorthand to account and daemon sign-in, select a personal or sole space after approval, and open approval in a browser when a desktop terminal supports it. Keep custom providers and printed approval instructions available.
+- Updated dependencies [ef6651a]
+- Updated dependencies [2040519]
+- Updated dependencies [85a09e4]
+- Updated dependencies [4c53a5c]
+- Updated dependencies [f8801fc]
+- Updated dependencies [94985e3]
+- Updated dependencies [d1b321c]
+- Updated dependencies [4d2d755]
+- Updated dependencies [9da8da8]
+  - @cotal-ai/auth@0.163.0
+  - @cotal-ai/workspace@0.163.0
+  - @cotal-ai/cli@0.163.0
+  - @cotal-ai/manager@0.163.0
+  - @cotal-ai/connector-core@0.163.0
+  - @cotal-ai/delivery@0.163.0
+  - @cotal-ai/runtime@0.163.0
+  - @cotal-ai/registry@0.163.0
+  - @cotal-ai/core@0.163.0
+  - @cotal-ai/seat@0.163.0
+
+## 0.162.0
+
+### Patch Changes
+
+- Updated dependencies [28ac475]
+- Updated dependencies [1207cf2]
+- Updated dependencies [21f573f]
+- Updated dependencies [03b2e19]
+- Updated dependencies [967dfb7]
+- Updated dependencies [74e192c]
+- Updated dependencies [55a5cc8]
+  - @cotal-ai/runtime@0.162.0
+  - @cotal-ai/auth@0.162.0
+  - @cotal-ai/manager@0.162.0
+  - @cotal-ai/core@0.162.0
+  - @cotal-ai/connector-core@0.162.0
+  - @cotal-ai/workspace@0.162.0
+  - @cotal-ai/cli@0.162.0
+  - @cotal-ai/delivery@0.162.0
+  - @cotal-ai/registry@0.162.0
+  - @cotal-ai/seat@0.162.0
+
+## 0.161.1
+
+### Patch Changes
+
+- 5879d1c: Explain when a saved automatic-update preference has no active daemon schedule.
+  Enabling or reading the Linux preference now checks the daemon and names the service installation and status commands when needed, without installing or starting anything.
+- 522c4b7: Approved machine services reconnect after a daemon restart without a human sign-in while their stored service renewal proof remains valid.
+  Recover the original registration witness from that proof, retain the pinned account and request identities, and let the stock service authority validate renewal before serving.
+- c732226: Keep hosted Manager registration cleanup recoverable after a local space is removed. Save the original authority and instance identity without copying credentials, retain pending and unknown outcomes across restarts and uninstall, and never automatically repeat an unconfirmed removal.
+- Updated dependencies [5879d1c]
+- Updated dependencies [fa2aece]
+- Updated dependencies [c732226]
+  - @cotal-ai/cli@0.161.1
+  - @cotal-ai/core@0.161.1
+  - @cotal-ai/auth@0.161.1
+  - @cotal-ai/connector-core@0.161.1
+  - @cotal-ai/delivery@0.161.1
+  - @cotal-ai/manager@0.161.1
+  - @cotal-ai/registry@0.161.1
+  - @cotal-ai/runtime@0.161.1
+  - @cotal-ai/workspace@0.161.1
+  - @cotal-ai/seat@0.161.1
+
+## 0.161.0
+
+### Minor Changes
+
+- b003fb5: Disconnecting or uninstalling the daemon now removes its local service credentials and identity records.
+  
+  Disconnect removes the selected connection's resume intent, private service store, registration request and identity after closing the responder and renewal source. Uninstall removes those records for every space under lifetime exclusion. Removal failures exit non-zero and keep the installation receipt for retry. These commands do not revoke remote authority, and their output names dashboard removal for that action.
+  
+  Sign-out output now explains that an already connected daemon continues on its own service proof and names local disconnect and dashboard removal as the ways to end it. Reconnecting after explicit disconnect requires a new registration and approval.
+
+### Patch Changes
+
+- a8373df: Computers report CPU, memory, home-volume storage and uptime through the daemon's account heartbeat and local status.
+- Updated dependencies [b003fb5]
+- Updated dependencies [c24b2e8]
+- Updated dependencies [29810d2]
+- Updated dependencies [a8373df]
+  - @cotal-ai/auth@0.161.0
+  - @cotal-ai/cli@0.161.0
+  - @cotal-ai/manager@0.161.0
+  - @cotal-ai/connector-core@0.161.0
+  - @cotal-ai/delivery@0.161.0
+  - @cotal-ai/registry@0.161.0
+  - @cotal-ai/runtime@0.161.0
+  - @cotal-ai/core@0.161.0
+  - @cotal-ai/seat@0.161.0
+  - @cotal-ai/workspace@0.161.0
+
+## 0.160.8
+
+### Patch Changes
+
+- 771a25d: Manage update preferences and see available desktop releases in Cotal Settings.
+  
+  The daemon exposes closed preference and cached-check requests shared with the update CLI. The desktop announces newer versions and opens a matching published installer without replacing itself.
+- 4cda366: Daemon sign-in now names the replaced account in human and plain output when you switch accounts at the same provider. First sign-ins, same-account repeats and JSON output are unchanged.
+- 68a9ac5: Add confirmed sign-out and disconnect controls to desktop Settings.
+  
+  Sign-out shares the CLI's provider-session revocation and local sign-in cleanup while leaving existing computer connections running. Disconnect uses the existing per-space operations and reports incomplete outcomes without claiming credential erasure or remote revocation.
+- ea02ceb: Shrink the Cotal desktop app bundle by over 80 MB across macOS, Linux and Windows. Desktop runtime staging now prunes build-only source maps, TypeScript declarations, Windows PDB symbols, package test trees, duplicate non-runtime package outputs and the local `nats-server` binary before sealing `desktop-runtime.json`, strips debug and local symbols from the bundled Node and Tauri binaries, verifies every `@cotal-ai/*` package import, CLI command `--help`, `daemon status` and native `.node` addon in `check-runtime.mjs`, and enforces installed and installer size budgets in the desktop build workflow.
+- a0b9202: Keep desktop navigation reachable when many spaces use this computer.
+  
+  Long space lists scroll inside a keyboard-accessible region while the header and connection controls stay visible.
+- bb849c8: Keep desktop Settings name editing and installer feedback beside their controls.
+  
+  Settings shows catalog space names when available, and approval guidance consistently calls the device a computer.
+- c4c4d34: Show the agents running on this computer in daemon status and the desktop app. Read bounded public seat facts from each hosted Manager over its parent channel and report spaces whose inventory could not be read.
+- c7c509c: Browse directories on your computer when choosing where to launch an agent.
+  The Manager serves a bounded directory-only listing through the same authorized control path as working-directory validation, without opening another host service.
+- Updated dependencies [68a9ac5]
+- Updated dependencies [a331933]
+- Updated dependencies [3d20eda]
+- Updated dependencies [c4c4d34]
+- Updated dependencies [c7c509c]
+  - @cotal-ai/auth@0.160.8
+  - @cotal-ai/cli@0.160.8
+  - @cotal-ai/connector-core@0.160.8
+  - @cotal-ai/manager@0.160.8
+  - @cotal-ai/core@0.160.8
+  - @cotal-ai/delivery@0.160.8
+  - @cotal-ai/registry@0.160.8
+  - @cotal-ai/runtime@0.160.8
+  - @cotal-ai/workspace@0.160.8
+  - @cotal-ai/seat@0.160.8
+
+## 0.160.7
+
+### Patch Changes
+
+- 7551eb9: The daemon's account computer registration now lists the Managers the computer hosts, so the account host can show a Manager under the name you gave the computer.
+- 8e68a95: `cotal daemon status` no longer keeps saying "account computer request failed" after the account host answers again with nothing changed.
+- c0f7b08: Keep authenticated automatic updater processes outside the Linux daemon service during replacement.
+  
+  The reconcile child moves itself and its waiting parent into a systemd user scope before reconciliation. This requires cgroup v2, systemctl, busctl, and user-manager permission to adopt existing PIDs. Migration denial fails visibly after package replacement, leaving existing parent retry and restoration behavior unchanged. Restart and startup verification behavior are unchanged.
+  
+  The custody inspector accepts group-writable owned paths when bounded local account records prove the caller's primary group has no other member or account. Unknown account sources fail closed. This inspector does not examine extended ACLs.
+- Updated dependencies [7551eb9]
+- Updated dependencies [c0f7b08]
+  - @cotal-ai/auth@0.160.7
+  - @cotal-ai/cli@0.160.7
+  - @cotal-ai/workspace@0.160.7
+  - @cotal-ai/connector-core@0.160.7
+  - @cotal-ai/manager@0.160.7
+  - @cotal-ai/delivery@0.160.7
+  - @cotal-ai/runtime@0.160.7
+  - @cotal-ai/registry@0.160.7
+  - @cotal-ai/core@0.160.7
+  - @cotal-ai/seat@0.160.7
+
+## 0.160.6
+
+### Patch Changes
+
+- 0d40691: A space turned on for an account computer now reads as connected as soon as its hosted Manager answers. On spaces that also host service endpoints, the daemon and the app used to show `approval-required` and "This computer is starting" until the space owner approved the machine status service, although agent applications could already be launched. That approval is now reported apart, as `machineService` in `cotal daemon status --json` and one clause in the text view, and it is no longer a refusal.
+- @cotal-ai/connector-core@0.160.6
+  - @cotal-ai/auth@0.160.6
+  - @cotal-ai/cli@0.160.6
+  - @cotal-ai/delivery@0.160.6
+  - @cotal-ai/manager@0.160.6
+  - @cotal-ai/registry@0.160.6
+  - @cotal-ai/runtime@0.160.6
+  - @cotal-ai/core@0.160.6
+  - @cotal-ai/seat@0.160.6
+  - @cotal-ai/workspace@0.160.6
+
+## 0.160.5
+
+### Patch Changes
+
+- 2a5fdcc: The macOS desktop app starts its bundled runtime again. Installers built from 0.159.1 to 0.160.4 were signed without the entitlements Node needs under the hardened runtime, so on macOS 26 every action in the app ended in "This operation could not finish". Install the app from this release to replace an affected copy.
+- @cotal-ai/connector-core@0.160.5
+  - @cotal-ai/auth@0.160.5
+  - @cotal-ai/cli@0.160.5
+  - @cotal-ai/delivery@0.160.5
+  - @cotal-ai/manager@0.160.5
+  - @cotal-ai/registry@0.160.5
+  - @cotal-ai/runtime@0.160.5
+  - @cotal-ai/core@0.160.5
+  - @cotal-ai/seat@0.160.5
+  - @cotal-ai/workspace@0.160.5
+
+## 0.160.4
+
+### Patch Changes
+
+- 3e77cc9: Fix the unattended update on Linux, which could leave the daemon restarting in a loop.
+  
+  The daemon restarted into the new version while its own update was still running. The service restart stopped the update midway, and the daemon then refused to start. The update now finishes and exits before the daemon restarts, the daemon never restarts for a new version while its own update runs, and a daemon that finds a paused update starts and names `cotal update --self` in its status.
+  
+  If a computer is already affected: stop the daemon service, check that no `cotal update` is running, remove `.cotal-update-child` from npm's global `node_modules` directory, and run `cotal update --self`.
+- Updated dependencies [3e77cc9]
+  - @cotal-ai/cli@0.160.4
+  - @cotal-ai/connector-core@0.160.4
+  - @cotal-ai/auth@0.160.4
+  - @cotal-ai/delivery@0.160.4
+  - @cotal-ai/manager@0.160.4
+  - @cotal-ai/registry@0.160.4
+  - @cotal-ai/runtime@0.160.4
+  - @cotal-ai/core@0.160.4
+  - @cotal-ai/seat@0.160.4
+  - @cotal-ai/workspace@0.160.4
+
+## 0.160.3
+
+### Patch Changes
+
+- 94313d0: Keep recovery commands copyable in narrow terminals and command help examples concise.
+  
+  Mark embedded commands as code spans in daemon diagnostics, update notices, and operator guidance so the terminal renderer keeps each command together.
+- 89f3296: The unreadable computer name warning now writes its repair command as a command, so the terminal keeps it on one line.
+- 30bca7e: Refuse daemon setup with --no-manager on account-managed computers before changing any space.
+  The refusal directs operators to the account dashboard without registering a machine service or starting an agent host. Per-space hosts retain service-only registration and approval waiting, without agent-host startup progress.
+- Updated dependencies [0cbf6e4]
+- Updated dependencies [94313d0]
+  - @cotal-ai/core@0.160.3
+  - @cotal-ai/workspace@0.160.3
+  - @cotal-ai/cli@0.160.3
+  - @cotal-ai/manager@0.160.3
+  - @cotal-ai/auth@0.160.3
+  - @cotal-ai/delivery@0.160.3
+  - @cotal-ai/runtime@0.160.3
+  - @cotal-ai/connector-core@0.160.3
+  - @cotal-ai/registry@0.160.3
+  - @cotal-ai/seat@0.160.3
+
+## 0.160.2
+
+### Patch Changes
+
+- a526258: You can name this computer before connecting and change its saved name later from Settings or the command line.
+- 98469c6: Disconnect per-space services promptly while their registration or connection is waiting on a network response.
+  
+  Cancel network work before joining the reconciliation queue and avoid another account-host poll when that host has already reported per-space operation.
+- b748f06: Keep the daemon available when its saved computer name is unreadable. Status reports the repair command, and setting a name replaces the damaged record.
+- 65cc576: Preserve a hosted Manager's last observation timestamp when it stops. Entering retirement no longer replaces that timestamp, while bounded seat retirement waits remain unchanged.
+- Updated dependencies [4c9c2a1]
+- Updated dependencies [eebfd4f]
+- Updated dependencies [7acdf93]
+  - @cotal-ai/connector-core@0.160.2
+  - @cotal-ai/cli@0.160.2
+  - @cotal-ai/manager@0.160.2
+  - @cotal-ai/auth@0.160.2
+  - @cotal-ai/delivery@0.160.2
+  - @cotal-ai/registry@0.160.2
+  - @cotal-ai/runtime@0.160.2
+  - @cotal-ai/core@0.160.2
+  - @cotal-ai/seat@0.160.2
+  - @cotal-ai/workspace@0.160.2
+
+## 0.160.1
+
+### Patch Changes
+
+- 8c95a0d: Updating a computer that hosts a Manager no longer fails while the daemon restarts. `cotal daemon status` keeps answering while a hosted Manager starts or stops, and the update waits through that restart.
+- @cotal-ai/manager@0.160.1
+  - @cotal-ai/connector-core@0.160.1
+  - @cotal-ai/auth@0.160.1
+  - @cotal-ai/cli@0.160.1
+  - @cotal-ai/delivery@0.160.1
+  - @cotal-ai/registry@0.160.1
+  - @cotal-ai/runtime@0.160.1
+  - @cotal-ai/core@0.160.1
+  - @cotal-ai/seat@0.160.1
+  - @cotal-ai/workspace@0.160.1
+
+## 0.160.0
+
+### Patch Changes
+
+- 7986d0e: `cotal --version` prints an update line only when a newer version is known or an update needs repair. It no longer prints "update status unknown" or "up to date" under the version.
+- d347fa7: Updating from a version before 0.159.1 on a computer that hosts a Manager no longer fails its first run at the continuity check. The update waits for the restarted daemon before it checks, as it did before 0.159.1.
+- Updated dependencies [98f6f43]
+- Updated dependencies [7986d0e]
+- Updated dependencies [d347fa7]
+- Updated dependencies [27135c6]
+- Updated dependencies [409fbe8]
+  - @cotal-ai/connector-core@0.160.0
+  - @cotal-ai/cli@0.160.0
+  - @cotal-ai/workspace@0.160.0
+  - @cotal-ai/manager@0.160.0
+  - @cotal-ai/auth@0.160.0
+  - @cotal-ai/delivery@0.160.0
+  - @cotal-ai/runtime@0.160.0
+  - @cotal-ai/registry@0.160.0
+  - @cotal-ai/core@0.160.0
+  - @cotal-ai/seat@0.160.0
+
+## 0.159.1
+
+### Patch Changes
+
+- d2f4b32: Signing in to a working host no longer fails because another saved host is unavailable.
+- c43b597: Cotal checks for updates on every platform and can keep a Linux machine daemon current through the guarded updater, with independent controls for automatic installation and notices. Automatic installation is available only on Linux in this release. Manual updates remain available on every platform.
+- 0494fec: Remove abandoned Manager registrations when a computer returns after its space was removed.
+  The daemon uses the governing authority's ownership and broker-liveness guard after stopping
+  its child. Unsupported, refused or unconfirmed cleanup remains visible in daemon status with
+  the recorded instance and a recovery command, without hosting the removed space again.
+  Explicit disconnection still closes the machine service and forgets its connection intent when
+  Manager registration cleanup cannot complete.
+  Failed attempts to re-enable hosting retain an unconfirmed cleanup fence across restarts, so they
+  cannot cause another registration removal request before a successor Manager answers.
+- Updated dependencies [c43b597]
+- Updated dependencies [0494fec]
+  - @cotal-ai/workspace@0.159.1
+  - @cotal-ai/cli@0.159.1
+  - @cotal-ai/manager@0.159.1
+  - @cotal-ai/auth@0.159.1
+  - @cotal-ai/delivery@0.159.1
+  - @cotal-ai/runtime@0.159.1
+  - @cotal-ai/connector-core@0.159.1
+  - @cotal-ai/registry@0.159.1
+  - @cotal-ai/core@0.159.1
+  - @cotal-ai/seat@0.159.1
+
+## 0.159.0
+
+### Patch Changes
+
+- 61f6f77: Windows daemon restart failures now include the daemon's refusal code and message.
+  The restart handshake validates the response version, request ID and response shape before retaining the refusal in the command's native cause.
+- 61f6f77: Retry native daemon ownership checks before restart and uninstall when startup could not verify ownership. Distinguish missing provenance from an unknown observation, keep checks bounded and cache only verified ownership.
+- 61f6f77: Confirm Windows daemon restarts replace the running process before setup or update reports success.
+  
+  Pause the recorded scheduled task around a pinned two-phase daemon shutdown, then verify a fresh daemon lifetime and the expected version. Application refresh and version updates share this restart path. Preserve restart fences and installation evidence when a native operation has an uncertain outcome.
+- 61f6f77: Recover owned disabled Windows daemon tasks during setup and show progress while restarting.
+  
+  Failed restarts restore autostart only after verifying the pinned old listener or unchanged installation with no running daemon. Unresolved native End operations retain the disabled task and restart fence for inspection.
+- Updated dependencies [b6abf6c]
+  - @cotal-ai/core@0.159.0
+  - @cotal-ai/connector-core@0.159.0
+  - @cotal-ai/auth@0.159.0
+  - @cotal-ai/cli@0.159.0
+  - @cotal-ai/delivery@0.159.0
+  - @cotal-ai/manager@0.159.0
+  - @cotal-ai/registry@0.159.0
+  - @cotal-ai/runtime@0.159.0
+  - @cotal-ai/workspace@0.159.0
+  - @cotal-ai/seat@0.159.0
+
+## 0.158.1
+
+### Patch Changes
+
+- Updated dependencies [884b619]
+  - @cotal-ai/core@0.158.1
+  - @cotal-ai/manager@0.158.1
+  - @cotal-ai/connector-core@0.158.1
+  - @cotal-ai/auth@0.158.1
+  - @cotal-ai/cli@0.158.1
+  - @cotal-ai/delivery@0.158.1
+  - @cotal-ai/registry@0.158.1
+  - @cotal-ai/runtime@0.158.1
+  - @cotal-ai/workspace@0.158.1
+  - @cotal-ai/seat@0.158.1
+
+## 0.158.0
+
+### Patch Changes
+
+- 278d279: Prevent a restarted computer from briefly hosting a space it was removed from while offline.
+  Read current account intent before resuming saved Managers and service connections, while preserving saved-intent recovery when the account request fails.
+- Updated dependencies [8962134]
+- Updated dependencies [f7f5cc6]
+  - @cotal-ai/workspace@0.158.0
+  - @cotal-ai/core@0.158.0
+  - @cotal-ai/auth@0.158.0
+  - @cotal-ai/cli@0.158.0
+  - @cotal-ai/manager@0.158.0
+  - @cotal-ai/delivery@0.158.0
+  - @cotal-ai/runtime@0.158.0
+  - @cotal-ai/connector-core@0.158.0
+  - @cotal-ai/registry@0.158.0
+  - @cotal-ai/seat@0.158.0
+
+## 0.157.9
+
+### Patch Changes
+
+- Updated dependencies [e3438f8]
+  - @cotal-ai/auth@0.157.9
+  - @cotal-ai/connector-core@0.157.9
+  - @cotal-ai/cli@0.157.9
+  - @cotal-ai/manager@0.157.9
+  - @cotal-ai/delivery@0.157.9
+  - @cotal-ai/registry@0.157.9
+  - @cotal-ai/runtime@0.157.9
+  - @cotal-ai/core@0.157.9
+  - @cotal-ai/seat@0.157.9
+  - @cotal-ai/workspace@0.157.9
+
+## 0.157.8
+
+### Patch Changes
+
+- 3515b97: Update the native CI smoke to recognize verified artifact reuse and require source verification before downloading the selected native artifacts.
+- 7092c62: Confirm the daemon has stopped before reporting a successful uninstall.
+  
+  Uninstall keeps a kernel-authenticated connection to the recorded daemon across native service removal, asks a verified native launch to close its own resources, and waits for both its process and endpoint to disappear. Uncertain shutdown retains the source and receipt for inspection instead of leaving an answering orphan behind a successful removal result.
+- a21d285: Run daemon setup without arguments to refresh applications for its signed-in account and see the spaces using this computer.
+- @cotal-ai/connector-core@0.157.8
+  - @cotal-ai/auth@0.157.8
+  - @cotal-ai/cli@0.157.8
+  - @cotal-ai/delivery@0.157.8
+  - @cotal-ai/manager@0.157.8
+  - @cotal-ai/registry@0.157.8
+  - @cotal-ai/runtime@0.157.8
+  - @cotal-ai/core@0.157.8
+  - @cotal-ai/seat@0.157.8
+  - @cotal-ai/workspace@0.157.8
+
+## 0.157.7
+
+### Patch Changes
+
+- 43a8973: Cotal update waits through short hosting outages before checking running Manager continuity.
+  Remote credential exchanges retry timeouts and HTTP 5xx responses within a shared two-minute budget, while HTTP 4xx denials still fail without retry. An exhausted wait names the host and asks you to run the update again without re-registering the space.
+- 4246cca: Connect a headless computer to your account with one setup command, refresh its agent applications on rerun, and show recovery guidance when none are available.
+- Updated dependencies [43a8973]
+- Updated dependencies [f93e549]
+- Updated dependencies [4246cca]
+  - @cotal-ai/auth@0.157.7
+  - @cotal-ai/manager@0.157.7
+  - @cotal-ai/connector-core@0.157.7
+  - @cotal-ai/cli@0.157.7
+  - @cotal-ai/delivery@0.157.7
+  - @cotal-ai/registry@0.157.7
+  - @cotal-ai/runtime@0.157.7
+  - @cotal-ai/core@0.157.7
+  - @cotal-ai/seat@0.157.7
+  - @cotal-ai/workspace@0.157.7
+
+## 0.157.6
+
+### Patch Changes
+
+- cff5c31: Exercise account reconciliation with service endpoints disabled and wait for Manager shutdown before grading local removal in the account smoke suite.
+- 4b072d8: Hosted Managers retire running agents without crashing when the machine daemon stops them, with a bounded shutdown window that grows with the seat count and account removal guidance that points back to the dashboard.
+- a580039: Keep the Windows daemon responsive while its native service ownership is verified.
+  
+  Run the exact recorded-service checks off the serving event loop once and reuse their result for generation activation. Pending or failed verification does not grant activation authority.
+- Updated dependencies [041941a]
+- Updated dependencies [4ad09f7]
+- Updated dependencies [ca6f40b]
+  - @cotal-ai/connector-core@0.157.6
+  - @cotal-ai/core@0.157.6
+  - @cotal-ai/manager@0.157.6
+  - @cotal-ai/auth@0.157.6
+  - @cotal-ai/cli@0.157.6
+  - @cotal-ai/delivery@0.157.6
+  - @cotal-ai/registry@0.157.6
+  - @cotal-ai/runtime@0.157.6
+  - @cotal-ai/workspace@0.157.6
+  - @cotal-ai/seat@0.157.6
+
+## 0.157.5
+
+### Patch Changes
+
+- 53c4fea: Account computer spaces can run agents when their space does not host machine-service endpoints.
+- a722365: Enable unused-local checks in the shared TypeScript configuration and remove unused imports and declarations from source and smoke tests. Preserve initialization, validation and build-time inbox compatibility checks.
+- 53c4fea: Keep this computer's space connections synchronized with account dashboard choices.
+- Updated dependencies [a722365]
+- Updated dependencies [53c4fea]
+  - @cotal-ai/core@0.157.5
+  - @cotal-ai/workspace@0.157.5
+  - @cotal-ai/seat@0.157.5
+  - @cotal-ai/runtime@0.157.5
+  - @cotal-ai/cli@0.157.5
+  - @cotal-ai/manager@0.157.5
+  - @cotal-ai/delivery@0.157.5
+  - @cotal-ai/connector-core@0.157.5
+  - @cotal-ai/auth@0.157.5
+  - @cotal-ai/registry@0.157.5
+
+## 0.157.4
+
+### Patch Changes
+
+- 4865117: Connect the desktop app through your account and manage the spaces using this computer from its Ready screen.
+- 560f0b3: Connect computers to signed-in accounts and reconcile dashboard space bindings through the machine daemon.
+- 45beca4: Windows background service installation avoids slow PowerShell command discovery on a new user profile. Task lookup imports ScheduledTasks directly, retaining the existing ownership checks and 30-second budget. Native failures also distinguish timeout, startup errors, output overflow and terminating signals with elapsed time and the native error code.
+- Updated dependencies [560f0b3]
+- Updated dependencies [db0aac7]
+  - @cotal-ai/auth@0.157.4
+  - @cotal-ai/cli@0.157.4
+  - @cotal-ai/connector-core@0.157.4
+  - @cotal-ai/manager@0.157.4
+  - @cotal-ai/delivery@0.157.4
+  - @cotal-ai/registry@0.157.4
+  - @cotal-ai/runtime@0.157.4
+  - @cotal-ai/core@0.157.4
+  - @cotal-ai/seat@0.157.4
+  - @cotal-ai/workspace@0.157.4
+
+## 0.157.3
+
+### Patch Changes
+
+- 8ad8b1b: Retry a rate-limited IdP token read once when its advertised delay fits the original timeout. Honor Retry-After and X-Retry-After without replaying Manager startup, authority preparation or any other operation that consumes the proof.
+- Updated dependencies [8ad8b1b]
+- Updated dependencies [2772665]
+  - @cotal-ai/auth@0.157.3
+  - @cotal-ai/cli@0.157.3
+  - @cotal-ai/connector-core@0.157.3
+  - @cotal-ai/manager@0.157.3
+  - @cotal-ai/delivery@0.157.3
+  - @cotal-ai/registry@0.157.3
+  - @cotal-ai/runtime@0.157.3
+  - @cotal-ai/core@0.157.3
+  - @cotal-ai/seat@0.157.3
+  - @cotal-ai/workspace@0.157.3
+
+## 0.157.2
+
+### Patch Changes
+
+- 5072833: Hosted Managers return sooner after a daemon restart without exhausting readiness authentication attempts.
+  Publish independent contract artifacts concurrently while retaining native create-only acknowledgements and digest verification. Probe the pinned endpoint after child initialization and report startup stages.
+- Updated dependencies [5072833]
+  - @cotal-ai/manager@0.157.2
+  - @cotal-ai/connector-core@0.157.2
+  - @cotal-ai/auth@0.157.2
+  - @cotal-ai/cli@0.157.2
+  - @cotal-ai/delivery@0.157.2
+  - @cotal-ai/registry@0.157.2
+  - @cotal-ai/runtime@0.157.2
+  - @cotal-ai/core@0.157.2
+  - @cotal-ai/seat@0.157.2
+  - @cotal-ai/workspace@0.157.2
+
+## 0.157.1
+
+### Patch Changes
+
+- b90b527: Desktop and update checks keep answering hosted Managers available on slower connections.
+  Allow the complete credential exchange and endpoint observation to finish, and verify retained Manager custody before refusing an update.
+- @cotal-ai/connector-core@0.157.1
+  - @cotal-ai/auth@0.157.1
+  - @cotal-ai/cli@0.157.1
+  - @cotal-ai/delivery@0.157.1
+  - @cotal-ai/manager@0.157.1
+  - @cotal-ai/registry@0.157.1
+  - @cotal-ai/runtime@0.157.1
+  - @cotal-ai/core@0.157.1
+  - @cotal-ai/seat@0.157.1
+  - @cotal-ai/workspace@0.157.1
+
+## 0.157.0
+
+### Minor Changes
+
+- c854ece: Guide new desktop users through connecting their computer and open the dashboard from a clear connected screen.
+  
+  The private `@cotal-ai/desktop` app defaults to Cotal Cloud, keeps custom hosts available, and shows only the current welcome, browser approval, space or connection step. Carry structured setup progress beside unchanged terminal diagnostics, preserve refusals under Details, and keep later opens focused on the verified connection and its secondary controls.
+
+### Patch Changes
+
+- Updated dependencies [5494fa8]
+- Updated dependencies [9989f22]
+- Updated dependencies [196314c]
+- Updated dependencies [df601ae]
+- Updated dependencies [3bd9391]
+  - @cotal-ai/cli@0.157.0
+  - @cotal-ai/core@0.157.0
+  - @cotal-ai/workspace@0.157.0
+  - @cotal-ai/connector-core@0.157.0
+  - @cotal-ai/auth@0.157.0
+  - @cotal-ai/delivery@0.157.0
+  - @cotal-ai/manager@0.157.0
+  - @cotal-ai/registry@0.157.0
+  - @cotal-ai/runtime@0.157.0
+  - @cotal-ai/seat@0.157.0
+
+## 0.156.0
+
+### Minor Changes
+
+- 0ff6bca: Connect a computer for Cloud agent launches from the desktop app.
+  
+  The app runs stock daemon setup with streamed progress, reports hosted Manager launch-readiness,
+  and lets users check again after installing an agent application. Application discovery reads the
+  account PATH outside the renderer and preserves the daemon's guarded service refresh.
+
+### Patch Changes
+
+- 24bf62a: Daemon service connections now identify credentials that are not yet valid by the machine's clock.
+  The refusal tells you to check the machine's and space authority's clocks instead of reporting an
+  unreachable space. Bearer verification still fails closed and retries preserve the saved request IDs.
+- 80b1c38: Daemon disconnect and graceful shutdown cancel pending service HTTP requests instead of waiting for network timeouts.
+  
+  Cancellation reaches startup metadata, registration, credential and ready requests, including sign-in proof acquisition. Explicit disconnect still forgets resume intent, while shutdown preserves it.
+- ccc9d7e: Daemon service connections now report locally expired credentials instead of an unreachable space or broker.
+  The renewal source preserves a fixed expiry classification, and the daemon reports `LIFECYCLE_BLOCKED`
+  with native code `CREDENTIAL_EXPIRED` and a clock-check remedy. A newly returned sign-in proof
+  already expired by the local clock uses the same diagnosis before any space request. Expiry checks
+  and request replay stay unchanged.
+- c68579c: Include the Windows daemon startup entry in CLI builds so an installed scheduled task can start the daemon.
+- ca34053: Daemon setup rejects invalid space names before installing a service and stops on failed connection prerequisites.
+  
+  Service-only setup reports the original refusal without a misleading sign-in message or a duplicate registration check. Manager setup still reports unsupported machine services independently of agent launch readiness.
+- d2c020e: Windows daemon services now start with the native entry included in the CLI build. Native launches retain bounded private output, unavailable status names the log and Task Scheduler diagnostics, and the real-service smoke reports the task state and last result on failure.
+- Updated dependencies [24bf62a]
+- Updated dependencies [80b1c38]
+- Updated dependencies [f167bea]
+- Updated dependencies [ccc9d7e]
+- Updated dependencies [33f22ee]
+- Updated dependencies [8b0bdf7]
+- Updated dependencies [b814b95]
+  - @cotal-ai/core@0.156.0
+  - @cotal-ai/auth@0.156.0
+  - @cotal-ai/workspace@0.156.0
+  - @cotal-ai/cli@0.156.0
+  - @cotal-ai/runtime@0.156.0
+  - @cotal-ai/connector-core@0.156.0
+  - @cotal-ai/delivery@0.156.0
+  - @cotal-ai/manager@0.156.0
+  - @cotal-ai/registry@0.156.0
+  - @cotal-ai/seat@0.156.0
+
+## 0.155.2
+
+### Patch Changes
+
+- 16e601f: Daemon setup now reports connection progress on stderr in every output format.
+  The service-only setup reports its final connection state after waiting, on the first successful
+  attempt, and when the approval wait expires. JSON output remains one document on stdout.
+- 6bfa747: The desktop app reports a startup timeout when its installed background service does not answer, instead of asking you to install it again.
+  
+  The readiness timeout is distinct from a missing daemon, whether the app just installed the service or started its recorded installation.
+- ded3180: Self-updates wait for the daemon and its hosted Managers to return on the new version before reconciling connectors.
+  
+  The verified replacement allows up to 120 seconds for automatic activation and retains the continuity check before connector writes. A timeout names the last observed state and the recovery command.
+- 4bf8b26: Daemon setup rejects a different sign-in provider before asking for device approval.
+  For a locally registered space that needs sign-in, both setup modes check the supplied provider
+  against the space's pinned provider and name the corrected setup command on refusal.
+- a1b0ee1: Show recovery commands when running agents block an update, without suggesting another update that would also be refused.
+  
+  The daemon-hosted Manager refusal explains the restart impact and names how to list and stop the agents on that Manager and space. Update keeps classified recovery guidance and offers a CLI upgrade only after successful reconciliation.
+- 5c5831c: Daemon setup rechecks a temporarily unobserved Manager before refusing an application PATH refresh.
+  
+  Readiness reobservation has a 15-second bound. Refusals retain their actual cause, give a retry step and record the cause in the daemon journal without bypassing the idle-seat fence.
+- Updated dependencies [12fb034]
+- Updated dependencies [ded3180]
+- Updated dependencies [f06e8cc]
+- Updated dependencies [a1b0ee1]
+  - @cotal-ai/cli@0.155.2
+  - @cotal-ai/connector-core@0.155.2
+  - @cotal-ai/auth@0.155.2
+  - @cotal-ai/delivery@0.155.2
+  - @cotal-ai/manager@0.155.2
+  - @cotal-ai/registry@0.155.2
+  - @cotal-ai/runtime@0.155.2
+  - @cotal-ai/core@0.155.2
+  - @cotal-ai/seat@0.155.2
+  - @cotal-ai/workspace@0.155.2
+
+## 0.155.1
+
+### Patch Changes
+
+- 297fbcc: Daemon service status consistently identifies spaces without a registration request, including after a restart.
+- cda961a: Daemon space listings report names its scoped requests cannot address as unreadable instead of offering them for selection.
+- 6fb9f63: Daemon sign-in now reports an initial device-authorization refusal without suggesting a session was saved.
+  It exits 2 with guidance to check the provider auth base URL and client ID. Failures that may occur after persistence keep their warning.
+- bf6e552: Daemon help and setup follow-up commands now show the required space argument.
+  Scoped help includes usage and examples, and setup's provider options no longer carry a login-only label.
+  Setup attaches the space value to its option so follow-up commands also work for names beginning with a hyphen.
+- 49d919d: Daemon peer refusals now explain how to select the default daemon's Cotal home as well as an explicit daemon home.
+  The plain and JSON recovery advice retains operating-system listener inspection and makes clear that no process was stopped.
+- e694188: Remembered daemon service connections recover automatically after a startup dependency outage.
+  The daemon retries unavailable connections with bounded backoff and cancels retries on disconnect or shutdown.
+- 435b339: Daemon recovery commands retain the selected daemon home, space and known sign-in provider.
+  Refusals expose actionable remedies in terminal and JSON output, and service-only setup retries
+  keep their mode.
+  Recovery commands also preserve space names beginning with a hyphen when copied into a shell.
+  Plain terminal output preserves literal command punctuation instead of changing quoted paths.
+- 6af46a5: Linux daemon installation refuses unsafe unit directories during dry runs and before changing linger.
+  The installer checks existing directory ancestors without creating them, then publishes the unit and its receipt before enabling linger so a later refusal remains recoverable with uninstall. It verifies the published source and directory protection again after the linger calls before requesting service registration.
+- c43bcd9: Local write failures now name the file, explain the storage limit and give a next step.
+  Space preparation, preferences and local persona saves report storage failures separately from
+  invalid input and unknown outcomes. A failed default-persona seed reports the prepared record
+  that was already saved and warns that the persona file may be incomplete. Initial project
+  directory creation failures carry the same storage diagnosis and retry guidance.
+  Native POSIX quota errors are recognized even when Node lacks their symbolic error name.
+- 976620f: Daemon setup now asks for a new sign-in when the provider rejects a cached session. Connection checks validate the session through the existing bounded token cache, and provider outages or unusable JWT proofs stop setup without starting another device sign-in. Caller deadlines allow for the sequential token exchange and authority reads.
+- Updated dependencies [6fb9f63]
+- Updated dependencies [435b339]
+- Updated dependencies [6af46a5]
+- Updated dependencies [ac8d4c5]
+- Updated dependencies [c43bcd9]
+- Updated dependencies [bfa37d3]
+- Updated dependencies [13a8a8b]
+  - @cotal-ai/auth@0.155.1
+  - @cotal-ai/workspace@0.155.1
+  - @cotal-ai/cli@0.155.1
+  - @cotal-ai/manager@0.155.1
+  - @cotal-ai/connector-core@0.155.1
+  - @cotal-ai/delivery@0.155.1
+  - @cotal-ai/runtime@0.155.1
+  - @cotal-ai/registry@0.155.1
+  - @cotal-ai/core@0.155.1
+  - @cotal-ai/seat@0.155.1
+
+## 0.155.0
+
+### Patch Changes
+
+- be80749: Daemon service connections now report when a space's account differs from the pinned identity.
+  
+  `service-connect` and `service-status` preserve the `ACCOUNT_MISMATCH` diagnosis and recovery guidance instead of reporting a generic registration conflict. The daemon leaves its identity and registration request unchanged.
+- a9260af: The machine daemon now reports a malformed IdP timeout setting before it starts.
+  It uses the same timeout validation as direct sign-in, so an invalid
+  `COTAL_IDP_TIMEOUT_MS` no longer appears as a provider refusal during daemon sign-in.
+  The setting accepts whole milliseconds from 1 to 2147483647, preventing fractional
+  values from failing inside a request and oversized delays from becoming a 1ms timeout.
+- 83fe543: Linux daemon installation now explains how to recover when loginctl is unavailable, including during a dry run.
+  The process guide documents the linger read and its prerequisites.
+- a925dcb: Cancelling daemon sign-in no longer prints command help, and SIGTERM cancels it cleanly.
+  Both setup sign-in paths use the same cancellation handling as daemon login, including structured output.
+- c787def: Refreshing daemon spaces continues when an unrelated local registration is damaged.
+  Healthy catalog entries update while the damaged file stays untouched and the listing reports
+  the unreadable count with a partial outcome.
+  Failure reporting and catalog removal also preserve damaged canonical registrations when a usable
+  legacy duplicate exists.
+- 9c93075: Running daemon setup again now finds agent applications installed after the service was first set up. On Linux and macOS, setup keeps existing PATH directories, adds the invoking terminal's directories first, and reloads the recorded service only when no hosted seats are running. The no-connector remedy names applications and asks you to run them in the setup terminal.
+- 21d2938: Linux daemon installation now refuses an existing unrecorded unit path before changing linger or starting a service. Dry runs report the same conflict, and an uninspectable path refuses instead of being treated as absent.
+- e1f7def: Report when space catalogs cannot be refreshed because the daemon has no signed-in provider. The CLI returns AUTH_REQUIRED with a sign-in step while retaining saved spaces, and the desktop prompts for sign-in instead of treating the refresh as complete.
+- 3029762: Keep pending machine approval visible in the desktop app and disable connection requests for an already connected space. The daemon retains registration outcomes for offline status without replacing an existing live connection.
+- 53dd69c: Daemon sign-in and space refresh now identify damaged local caches and explain how to recover.
+  Sign-in checks both caches before requesting device approval or saving a replacement session.
+  Malformed provider keys and session records receive the same cache recovery guidance.
+- Updated dependencies [fb752e3]
+- Updated dependencies [c179f8f]
+- Updated dependencies [a9260af]
+- Updated dependencies [c787def]
+- Updated dependencies [1847f14]
+- Updated dependencies [b0bfafa]
+- Updated dependencies [43cbaa0]
+- Updated dependencies [53dd69c]
+- Updated dependencies [f35b309]
+- Updated dependencies [d0186cf]
+  - @cotal-ai/core@0.155.0
+  - @cotal-ai/connector-core@0.155.0
+  - @cotal-ai/cli@0.155.0
+  - @cotal-ai/auth@0.155.0
+  - @cotal-ai/workspace@0.155.0
+  - @cotal-ai/delivery@0.155.0
+  - @cotal-ai/manager@0.155.0
+  - @cotal-ai/registry@0.155.0
+  - @cotal-ai/runtime@0.155.0
+  - @cotal-ai/seat@0.155.0
+
+## 0.154.0
+
+### Minor Changes
+
+- 488646a: Daemon setup makes a computer ready to launch agents from its space.
+  The machine daemon supervises a stock Manager per space, resumes it after restart, and reports
+  launch-readiness separately from machine-service approval. Setup re-probes the pinned Manager on
+  reruns and reports its identity at `manager.instanceId`, while top-level `instanceId` remains the
+  machine-service registration. Use `--no-manager` for connection-only setup; `--wait` requires it.
+  Hosted status includes observation time, exit and stop diagnostics, and bounded private rotating logs.
+  Setup restarts a mismatched daemon through its recorded native service. Installed npm replacement
+  verifies the new entry before releasing the daemon to its recorded supervisor. `cotal update`
+  checks hosted custody and waits for hosted Manager readiness to return. Self-update also reloads
+  a mismatched default daemon from the same installation when it hosts no Managers.
+  Setup and update never restart a service pinned to another installation. Setup reuses compatible
+  hosting operations or names both installations and the reinstall choices. Update reports the
+  other daemon's installation and version after reconciling its own installation.
+  Update reports and skips hosted records without a live child, and gives a disconnect remedy for
+  live custody that cannot be confirmed. Native restart failures retain their cause and name
+  `cotal daemon start`; a failed rollback no longer hides the primary failure.
+  Update keeps its ordinary continuity checks when Linux has no runtime directory for a daemon.
+  New native jobs mark their launch, and generation activation verifies that marker against the
+  recorded same-install source before exiting for the supervisor.
+  Setup reports unsupported machine-service registration with the same state as service status and
+  preserves the provider session check in its sign-in step.
+  Setup requires an available connector in the hosted Manager's fresh status before reporting launch-ready,
+  and allows time for daemon reconciliation before Manager readiness.
+  Setup validates usage without installing or reconciling connector packages in the invoking shell.
+  The daemon reconciles stock connectors in its own environment before hosting and prepares the
+  default persona in the Manager's own catalog. A bare npm upgrade prepares idle Managers and
+  restarts first. The new daemon refuses stale connectors with a repair command and backed-off
+  retry, so the old generation never reopens launches after a partial shared-store reconciliation.
+  Uninstall removes only per-space hosting records and works with the default daemon home's lock file.
+  Corrupt hosting records refuse only their space and setup repairs them after readiness succeeds.
+  Periodic liveness uses the parent IPC channel without auth callouts and never restarts for the
+  daemon's own authority outage. Fresh pinned status probes withdraw stale readiness. Child recovery
+  requires repeated IPC misses and an empty-seat preservation fence. Stopped status retains the
+  Manager identity and observation, and daemon sign-in refusals consistently name daemon login.
+  Pending upgrades count seats without fencing admission, back off activation attempts, and show the
+  installed version and waiting cause in status. Foreground daemons stay running after replacement.
+  Endpoint limit refusals stop parsing immediately and allow already accepted finite replies a bounded
+  flush before closing the connection.
+
+### Patch Changes
+
+- 71dbfad: Expose an optional non-secret store-failure classification in service renewal state. Report damaged daemon ready and renewal records as local-state conflicts rather than remote outages, preserving records and request IDs for deliberate recovery.
+- 72b307b: Daemon setup recovers when no agent application was available.
+  After one is installed, running setup again restarts an idle hosted Manager under its seat-preservation fence and reads application availability again. A Manager with active seats stays running and reports the seat cause. Missing-application remedies name the applications to install.
+  
+  Updating Cotal succeeds when a running machine daemon has no recorded user service. The update reports its PID and version and leaves it running.
+- ac1afc9: Keep machine-daemon commands available when preferences are malformed or the invoking project folder is missing or has a conflicting .cotal file. Preserve machine-home validation and safety checks for ordinary project commands.
+- ed8962e: Hosted Managers refuse new launches when first-party connector generations differ from their running generation.
+  
+  The daemon checks for a replaced installation before trusting the seed stamp. Refusals name the cause and the restart step for the recorded service or foreground daemon. Existing seats and stock Manager connector loading remain unchanged.
+- Updated dependencies [221cab0]
+- Updated dependencies [488646a]
+- Updated dependencies [71dbfad]
+- Updated dependencies [ac1afc9]
+- Updated dependencies [ed8962e]
+- Updated dependencies [27c1356]
+- Updated dependencies [f579412]
+- Updated dependencies [05bb3d3]
+- Updated dependencies [f45357d]
+  - @cotal-ai/runtime@0.154.0
+  - @cotal-ai/auth@0.154.0
+  - @cotal-ai/cli@0.154.0
+  - @cotal-ai/manager@0.154.0
+  - @cotal-ai/core@0.154.0
+  - @cotal-ai/workspace@0.154.0
+  - @cotal-ai/connector-core@0.154.0
+  - @cotal-ai/delivery@0.154.0
+  - @cotal-ai/registry@0.154.0
+  - @cotal-ai/seat@0.154.0
+
+## 0.153.1
+
+### Patch Changes
+
+- 058a3e6: Run checks now identify unchanged programs, show both hashes for edits, and name terminal runs.
+  The read-only comparison no longer implies that it moves a run to another program or makes a completed or failed run resumable.
+- Updated dependencies [058a3e6]
+  - @cotal-ai/runtime@0.153.1
+  - @cotal-ai/manager@0.153.1
+  - @cotal-ai/connector-core@0.153.1
+  - @cotal-ai/auth@0.153.1
+  - @cotal-ai/cli@0.153.1
+  - @cotal-ai/delivery@0.153.1
+  - @cotal-ai/registry@0.153.1
+  - @cotal-ai/core@0.153.1
+  - @cotal-ai/seat@0.153.1
+  - @cotal-ai/workspace@0.153.1
+
+## 0.153.0
+
+### Patch Changes
+
+- 5a54686: Clear the previous account's cached catalog and discovered registrations when the default daemon signs in as a different account. Separate daemon homes clean only their own cache. Credential files are retained.
+- 05bfec0: Enable shell path completion for the daemon's `--daemon-home` option.
+- 63f38d9: Distinguish unreadable or unwritable daemon identity and registration records from remote outages. Report a local-state conflict without replacing records or exposing their contents, and stop setup rather than waiting for approval.
+- 33995bb: Enforce the daemon request-line byte limit before buffering each fragment, including unfinished tails after valid requests. Close oversized connections consistently while accepting multiple valid lines independently.
+- 0224fc9: Read desktop host metadata without requiring a daemon runtime directory. Return daemon-path failures through the bounded desktop JSON protocol instead of unframed CLI errors.
+- 9bdc7f4: Failed preference and prepared-space writes now clean up their temporary files.
+  Exclusive private-record writes also remove a newly created partial file on failure without
+  removing a file that already belonged to another writer.
+- Updated dependencies [f98799a]
+- Updated dependencies [be11326]
+- Updated dependencies [ba1d826]
+- Updated dependencies [b2f7b0b]
+- Updated dependencies [05bfec0]
+- Updated dependencies [c967868]
+- Updated dependencies [bd1008e]
+- Updated dependencies [e8b4a5f]
+- Updated dependencies [b4eba66]
+- Updated dependencies [8d15e70]
+- Updated dependencies [3646835]
+- Updated dependencies [d7888be]
+- Updated dependencies [853378d]
+- Updated dependencies [3d2e1f4]
+- Updated dependencies [7aaa5bf]
+- Updated dependencies [9bdc7f4]
+  - @cotal-ai/cli@0.153.0
+  - @cotal-ai/manager@0.153.0
+  - @cotal-ai/workspace@0.153.0
+  - @cotal-ai/delivery@0.153.0
+  - @cotal-ai/runtime@0.153.0
+  - @cotal-ai/core@0.153.0
+  - @cotal-ai/auth@0.153.0
+  - @cotal-ai/connector-core@0.153.0
+  - @cotal-ai/registry@0.153.0
+  - @cotal-ai/seat@0.153.0
+
+## 0.152.0
+
+### Patch Changes
+
+- c7b64d4: Keep a separate daemon's catalog refresh from changing shared registrations, sentinel files or the default selected space.
+- 3b0dae8: Preserve a dead daemon's socket recovery record when a startup preflight refuses, so correcting the runtime directory lets the next start recover normally. Rejected socket claims and clean shutdown still clear the record.
+- 1f4700a: Use the selected daemon home's sign-in for service registration and activation. Authority and renewal calls carry an explicit provider-session directory, so a separate daemon cannot borrow the default home's account; callers that omit the directory keep their existing behavior.
+- 362c59b: Refuse Linux daemon service receipts whose home, unit name or path differs from the selected daemon and the user manager's unit directory before starting or removing a service.
+- Updated dependencies [d6e7b75]
+- Updated dependencies [4bd669c]
+- Updated dependencies [c7b64d4]
+- Updated dependencies [1f4700a]
+- Updated dependencies [1fec76f]
+- Updated dependencies [e044ab0]
+- Updated dependencies [4b75e8b]
+- Updated dependencies [f40b049]
+- Updated dependencies [d26134d]
+  - @cotal-ai/cli@0.152.0
+  - @cotal-ai/core@0.152.0
+  - @cotal-ai/runtime@0.152.0
+  - @cotal-ai/manager@0.152.0
+  - @cotal-ai/auth@0.152.0
+  - @cotal-ai/workspace@0.152.0
+  - @cotal-ai/connector-core@0.152.0
+  - @cotal-ai/delivery@0.152.0
+  - @cotal-ai/registry@0.152.0
+  - @cotal-ai/seat@0.152.0
+
+## 0.151.3
+
+### Patch Changes
+
+- 35ddf95: A connected chat session ends and says its inbox is gone when a manager restart removes that inbox.
+  
+  The endpoint warns as soon as the broker reports that DM consumer deleted, and the session closes with that reason instead of staying connected with no record. The process exits 5 when the connection close is confirmed, including when the old manager does not answer the retirement. A later send to the old name is refused rather than stored (#6017).
+- 97e0466: Keep the daemon mode and accepted target in JSON failure reports. The shared operation scope carries this context to the existing error renderer without changing outcomes, exit codes or credential handling.
+- 635d9d2: Refuse daemon flags that do not belong to the selected mode before performing any action. The missing-mode error now lists the declared modes, including desktop, and points to help that works without a running daemon.
+- d948e5e: A membership follow stays running through a broker outage that lasts longer than the connection's own reconnect.
+  
+  When the watch closes, the follow reports the lost connection once and reads the feed again once the endpoint re-establishes it. The gap and the current census follow, and the follow ends on an interrupt or a credential that can no longer connect (#6041).
+- Updated dependencies [6b64880]
+- Updated dependencies [35ddf95]
+- Updated dependencies [15b04d7]
+- Updated dependencies [97e0466]
+- Updated dependencies [a0eaa04]
+- Updated dependencies [d948e5e]
+- Updated dependencies [de5f4e4]
+- Updated dependencies [1ed400a]
+  - @cotal-ai/workspace@0.151.3
+  - @cotal-ai/cli@0.151.3
+  - @cotal-ai/core@0.151.3
+  - @cotal-ai/auth@0.151.3
+  - @cotal-ai/delivery@0.151.3
+  - @cotal-ai/manager@0.151.3
+  - @cotal-ai/runtime@0.151.3
+  - @cotal-ai/connector-core@0.151.3
+  - @cotal-ai/registry@0.151.3
+  - @cotal-ai/seat@0.151.3
+
 ## 0.151.2
 
 ### Patch Changes

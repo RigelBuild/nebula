@@ -19,15 +19,19 @@ import type {
   RemoteManagedAgentPrepareRetirementResult,
   RemoteManagedAgentRuntimeRequest,
   RemoteManagedAgentRuntimeResult,
+  RemoteRetainedAgentValidationAnswer,
   RemoteRetainedAgentValidationRequest,
-  RemoteRetainedAgentValidationResult,
   RemoteRunAdmissionRequest,
   RemoteRunAdmissionResult,
   RemoteRunAttemptRequest,
   RemoteRunAttemptResult,
 } from "./remote-manager-authority.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import type { PlacementEnrollmentRequest, PlacementEnrollmentResult } from "./placement-enrollment.js";
 import type { ConversationSelection } from "./conversation-selection.js";
+=======
+import type { ConversationSelection, ConversationSuggested } from "./conversation-selection.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { assertLifecycleToken } from "./subjects.js";
 
 /** Who holds one managed lifecycle, recorded on its managed-agent grant row by the writer that
@@ -144,6 +148,12 @@ export interface AgentLifecycleRelease {
  */
 export interface AuthProvider extends Extension {
   readonly kind: "auth-provider";
+  /** Remove an explicitly named, broker-affirmed-gone Manager through the governing host only. */
+  deregisterEndpoint?(opts: {
+    store: SecretStore;
+    dir: string;
+    request: import("./remote-endpoint-deregister.js").RemoteEndpointDeregisterRequest;
+  }): Promise<import("./remote-endpoint-deregister.js").RemoteEndpointDeregisterResult>;
   /**
    * Ensure this space's user-auth material exists (generated + persisted on the first call, reused
    * verbatim after — account identities and signing keys MUST be stable across restarts or
@@ -182,6 +192,12 @@ export interface AuthProvider extends Extension {
    * `spawn -f`) ride. An under-scoped or unknown view MUST fail loud with the exact re-grant.
    */
   userCredentials(opts: UserCredentialsRequest): Promise<UserCredentialsResult>;
+  /**
+   * CLIENT side: the signed-in person's own Manager instances, as the space's auth service lists
+   * them to a human (`POST /manager-instances`), from the same session state {@link userCredentials}
+   * reads. A failed or partial scan MUST throw; an empty array is an owner with no Manager.
+   */
+  listManagerInstances?(opts: { store: SecretStore; dir: string; space: string }): Promise<ManagerInstanceListing[]>;
   /**
    * Admit ONE distinct chat session for the signed-in human: the provider fetches the IdP
    * proof itself, and the minting authority derives the owner, draws the session actor and its
@@ -239,14 +255,18 @@ export interface AuthProvider extends Extension {
   /** Clear one account's provider cache and return its opaque registry ownership key. */
   removeSpaceCatalog?(opts: { dir: string; idpUrl: string; sub: string }): string;
   /** Read this space's DATA-account identity from the pinned authority endpoint. A client persists
-   * it before first service registration and refuses a later mismatch rather than silently repinning. */
-  serviceEndpointInfo?(opts: { store: SecretStore; dir: string; space: string }): Promise<ServiceAuthorityInfo>;
+   * it before first service registration and refuses a later mismatch rather than silently repinning.
+   * `signal` cancels the metadata request and its response body. */
+  serviceEndpointInfo?(opts: { store: SecretStore; dir: string; space: string; signal?: AbortSignal }): Promise<ServiceAuthorityInfo>;
   /** Generic user-auth service registration. The provider supplies IdP proof when no service
    * proof is supplied, validates its pinned authority origin, and returns that space's deny-all
    * sentinel alongside the checked result. It never enrolls an actor or falls back to static auth. */
   serviceEndpointAuthority?(opts: {
     store: SecretStore;
     dir: string;
+    /** The caller's provider-session directory. Omitted uses the provider's default. An explicit
+     *  directory must never fall back to a session from another directory. */
+    sessionDir?: string;
     request: ServiceAuthorityRequest;
     proof?: Exclude<ServiceAuthorityProof, { kind: "idp" }>;
     /** Remaining local query budget. Describe queries are capped at two seconds. */
@@ -257,10 +277,12 @@ export interface AuthProvider extends Extension {
    * A renewal source for one registered service witness: the bearer function a long-lived service
    * endpoint passes as `EndpointOptions.bearer`. Its first pull activates and later pulls renew, each
    * replaying one requestId per operation that is persisted in `store` before its first send. The
-   * source holds the material; it owns no timers, and the endpoint's own schedule drives it. Optional,
-   * so a provider without service endpoints refuses at the caller.
+   * source holds the material; it owns no timers, and the endpoint's own schedule drives it.
+   * `sessionDir` selects the caller's provider-session directory for activation and reactivation,
+   * with the same no-fallback rule as serviceEndpointAuthority. Optional, so a provider without
+   * service endpoints refuses at the caller.
    */
-  serviceEndpointRenewal?(opts: { store: SecretStore; dir: string; witness: ServiceRegistrationWitness }): ServiceEndpointRenewal;
+  serviceEndpointRenewal?(opts: { store: SecretStore; dir: string; sessionDir?: string; witness: ServiceRegistrationWitness }): ServiceEndpointRenewal;
   /**
    * Request the closed remote manager-service authority material from the host's loopback/operator
    * exchange. This is an explicitly typed lifecycle protocol, not a generic profile mint: the
@@ -273,6 +295,9 @@ export interface AuthProvider extends Extension {
     store: SecretStore;
     dir: string;
     request: RemoteManagerAuthorityRequest;
+    /** The request belongs to a Manager's start, which begins again from nothing if it fails. The provider may
+     * then wait longer for its own sign-in proof. A request without it keeps the ordinary wait. */
+    starting?: boolean;
   }): Promise<RemoteManagerAuthorityMaterial>;
   /** The registered host resolves issued admission and native run state before returning a
    * closed admission or fixed JWT set for a caller-held nkey. No signer reaches the manager. */
@@ -305,6 +330,8 @@ export interface AuthProvider extends Extension {
     store: SecretStore;
     dir: string;
     request: RemoteManagerMaintenanceRequest;
+    /** As in managerServiceAuthority. */
+    starting?: boolean;
   }): Promise<RemoteManagerMaintenanceResult>;
   /** Host-owned manager boot scan. The provider authenticates the human and returns only parsed,
    * owner-scoped manager goal-index entries. No raw records or consumer authority crosses. */
@@ -335,7 +362,7 @@ export interface AuthProvider extends Extension {
     store: SecretStore;
     dir: string;
     request: RemoteRetainedAgentValidationRequest;
-  }): Promise<RemoteRetainedAgentValidationResult>;
+  }): Promise<RemoteRetainedAgentValidationAnswer>;
   /**
    * Ask the host to enroll one FRESH managed agent under the authenticated owner (#1972). The
    * participant has already generated the standing `actorToken` and written it at 0600, so the
@@ -421,7 +448,8 @@ export interface AuthProvider extends Extension {
     url: string;
     idpUrl: string;
     method: "POST" | "DELETE";
-    body?: { v: 1; requestId: string; tokenHash: string; label?: string; selection?: ConversationSelection };
+    signal?: AbortSignal;
+    body?: { v: 1; requestId: string; tokenHash: string; label?: string; selection?: ConversationSelection; suggested?: ConversationSuggested };
   }): Promise<{ status: number; body: unknown }>;
   /**
    * CLIENT side of a REMOTE mesh's one-time enrollment redeem: GET the secret-bearing enrollment
@@ -468,11 +496,14 @@ export interface AuthProvider extends Extension {
     store: SecretStore;
     dir: string;
     space: string;
+    /** Explicit trusted broker target for delegation. If omitted, the provider can use the space's bound registration. */
+    broker?: { server: string; tlsRequired?: boolean };
     owner: string;
     actor: string;
     scope: string[];
     allowSubscribe: string[];
     allowPublish: string[];
+    eventPayloads?: false;
     role?: string;
     /** The spawning principal (`<owner>.<actor>` dot-form) — the grant's audit link. */
     parent?: string;
@@ -500,6 +531,12 @@ export interface AuthProvider extends Extension {
    * fresh so a scope edit bites the caller's next control op with no restart or reconnect.
    */
   actorScope(opts: { dir: string; owner: string; actor: string }): Promise<string[] | undefined>;
+  /**
+   * Read-only FRESH read of one granted principal's scope and channel lists, `undefined` when it
+   * holds no grant (fail-closed, as {@link actorScope}). Never a mint, never a write. The manager's
+   * `define-persona` bounds a persona's capabilities and channel lists against it.
+   */
+  actorGrant(opts: { dir: string; owner: string; actor: string }): Promise<{ scope: string[]; allowSubscribe: string[]; allowPublish: string[] } | undefined>;
   /**
    * Remove this provider's SECRET material for a space from the given store — the DELETE half of
    * the seam pair (every kind that reads and writes through a {@link SecretStore} must be
@@ -535,6 +572,8 @@ export interface AuthProvider extends Extension {
     actor: string;
     actorToken: string;
     sentinelCreds: string;
+    /** Include the current root's expiry from the local auth service, when supported. */
+    includeRootExpiry?: boolean;
   }): Promise<RetainedAgentAuthority>;
   /**
    * Registry name of the provider's self-registered {@link Command} that prints ONE fresh agent
@@ -567,6 +606,16 @@ export interface UserCredentialsResult {
   authority?: { owner: string; grant: UserAuthGrant };
 }
 
+/** One Manager instance of the signed-in person's owner, as the auth service lists it (SPEC §10).
+ *  `candidate` is the verdict an unpinned selection reads: an open gate whose registration and status
+ *  match. It is registration evidence, not proof that the instance answers. */
+export interface ManagerInstanceListing {
+  instanceId: string;
+  /** `remote` is a Manager the owner registered; `local` is the space host's own. */
+  placement: "remote" | "local";
+  state: "candidate" | "unknown" | "not open" | "not this owner's" | "not registered";
+}
+
 /** The error for a failed run of an {@link AuthProvider.agentBearerCommand} argv. The command prints
  *  an operator sentence on stderr for every failure it handles, and that sentence is the error.
  *  Empty stderr means the child never reached its handler, and Node's `Command failed` message
@@ -597,7 +646,7 @@ export function runAgentBearer(
     execFile(
       argv[0],
       argv.slice(1),
-      { timeout: timeoutMs, maxBuffer: 64 * 1024, env: opts.env, signal: opts.signal },
+      { timeout: timeoutMs, maxBuffer: 64 * 1024, env: opts.env, signal: opts.signal, windowsHide: true },
       (err, stdout, stderr) => err ? reject(bearerCommandFailure(err, stderr, timeoutMs, stdout)) : resolve(stdout.trim()),
     );
   });
@@ -620,6 +669,8 @@ export interface AuthSpaceCatalogResult {
   snapshot?: unknown;
   fetchedAt?: string;
   error?: string;
+  /** On `failed`: the provider explicitly rejected the cached session used for this refresh. */
+  sessionRejected?: true;
   /** On `failed`: the previous refresh of this account failed too, with no success since, so this
    *  failure continues an outage an earlier preparation already returned. */
   ongoing?: boolean;
@@ -632,6 +683,9 @@ export interface SpaceCatalogConsumer extends Extension {
   readonly kind: "space-catalog-consumer";
   validate(snapshot: unknown, account: AuthSpaceCatalogAccount): void;
   apply(result: AuthSpaceCatalogResult): void;
+  /** Validate a deliberate account-origin migration without writes, returning its local commit.
+   * Session approval and identity pin checks belong to the auth provider before this call. */
+  prepareMigration?(oldAccount: AuthSpaceCatalogAccount, newAccount: AuthSpaceCatalogAccount, snapshot: unknown): () => void;
 }
 
 export function resolveSpaceCatalogConsumer(): SpaceCatalogConsumer {
@@ -660,6 +714,8 @@ export interface RetainedAgentAuthority {
   allowPublish: string[];
   role?: string;
   parent?: string;
+  /** Epoch milliseconds of this incarnation's root credential. Absent when that credential does not exist yet. */
+  rootExpiresAt?: number;
 }
 
 /** The ONE registered auth provider, or a thrown sentence naming the fix. More than one registered
@@ -676,13 +732,14 @@ export function resolveAuthProvider(): AuthProvider {
   return providers[0];
 }
 
-/** Where a {@link ServiceEndpointRenewal} stands. `unavailable` is an outage the next pull retries with
- *  the same request; `ended` is terminal, and every later pull refuses without sending anything. No
- *  state carries a token. */
+/** Where a {@link ServiceEndpointRenewal} stands. `unavailable` can be retried with the same request;
+ *  `cause: "store"` identifies a persistence problem; `cause: "credential-expired"` means the
+ *  returned access bearer has expired by the caller's clock. `ended` is terminal,
+ *  and every later pull refuses without sending anything. No state carries a token. */
 export type ServiceEndpointRenewalState =
   | { readonly state: "idle" }
   | { readonly state: "current"; readonly accessExpiresAt: number; readonly renewalExpiresAt: number }
-  | { readonly state: "unavailable" }
+  | { readonly state: "unavailable"; readonly cause?: "store" | "credential-expired" }
   | { readonly state: "ended"; readonly reason: string }
   | { readonly state: "closed" };
 
@@ -699,7 +756,7 @@ export interface ServiceEndpointRenewal {
    *  Concurrent `bearer()` and `credential()` calls share one request; the persisted request ids
    *  and the terminal behaviour are the same. */
   credential(): Promise<ServiceEndpointCredential>;
-  /** The current state, with expiries only. */
+  /** The current state, with fixed failure classifications and expiries. */
   state(): ServiceEndpointRenewalState;
   /** The space's deny-all sentinel creds the endpoint presents with the bearer, known after the first success. */
   readonly sentinelCreds: string | undefined;

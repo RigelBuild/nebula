@@ -2,8 +2,8 @@
  * `cotal completion`: the status of each shell's stub, `completion script <shell>` as raw shell code,
  * and the refusal of the form it replaced (`completion <shell>`), driven through the built binary in
  * a fresh sandbox per case. HOME, XDG_CONFIG_HOME and COTAL_HOME are sandboxed, so the status reads
- * and `completion install` writes only there. A symlinked startup file is refused by name with the
- * line to add where it points, and a group-writable one with the chmod that fixes it. An edited owned
+ * and `completion install` writes only there. Install refuses a symlinked startup file by name with
+ * the line to add where it points, and a group-writable one with the chmod that fixes it. An edited owned
  * stub or block is refused with `--force` as its way out, which keeps startup content outside the
  * markers. A completer that fails writes its reason to stderr only under COTAL_COMPLETE_DEBUG, which
  * an empty value, `0`, `false` or `off`, in any case, leaves off, and so does the warning for a
@@ -12,10 +12,11 @@
  * Run: pnpm smoke:completion-status
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { platform, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { assertSmokeSandboxDown, createSuite } from "@cotal-ai/smoke-kit";
+import { privateGroupGap } from "@cotal-ai/workspace";
 
 const BIN = join(import.meta.dirname, "..", "..", "..", "bin", "dist", "cotal.js");
 if (!existsSync(BIN)) {
@@ -24,6 +25,7 @@ if (!existsSync(BIN)) {
 }
 const { check, finish } = createSuite();
 const HOST_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("COTAL_") && k !== "ZDOTDIR" && k !== "FORCE_COLOR" && k !== "NO_COLOR"));
+HOST_ENV.DO_NOT_TRACK = "1";
 // A fixture that tests a group-writable path sets that mode itself. Everything else is created at
 // 0755, including on a host whose umask would otherwise make a new directory 0775.
 process.umask(0o022);
@@ -91,29 +93,26 @@ function assignedGroup(gid: string, paths: string[]): boolean {
   return paths.every((path) => spawnSync("stat", ["-c", "%g", path], { encoding: "utf8" }).stdout.trim() === gid);
 }
 
-/** Whether getent shows that the caller's primary group is a user private group. */
-function primaryGroupIsPrivate(): boolean {
+/** Use the production account proof, including whether NSS can enumerate every account. */
+function groupGap(gid: number): string | undefined {
   const uid = process.getuid?.();
-  const gid = process.getgid?.();
-  if (uid === undefined || gid === undefined) return false;
-  const self = spawnSync("getent", ["passwd", String(uid)], { encoding: "utf8" });
-  const group = spawnSync("getent", ["group", String(gid)], { encoding: "utf8" });
-  const all = spawnSync("getent", ["passwd"], { encoding: "utf8" });
-  if (self.status !== 0 || group.status !== 0 || all.status !== 0) return false;
-  const fields = self.stdout.split(":");
-  const name = fields[0];
-  if (!name || Number(fields[3]) !== gid) return false;
-  const members = (group.stdout.split(":")[3] ?? "").trim().split(",").filter(Boolean);
-  if (members.some((member) => member !== name)) return false;
-  return !all.stdout.split("\n").some((row) => {
-    const account = row.split(":");
-    return account[0] !== "" && Number(account[2]) !== uid && Number(account[3]) === gid;
-  });
+  if (uid === undefined) return "the caller has no POSIX uid";
+  const getent = (...args: string[]) => {
+    const result = spawnSync("getent", args, { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 });
+    if (result.error || result.status !== 0) throw new Error("getent failed");
+    return result.stdout;
+  };
+  return privateGroupGap({
+    nameServices: () => readFileSync("/etc/nsswitch.conf", "utf8"),
+    user: (id) => getent("passwd", String(id)),
+    group: (id) => getent("group", String(id)),
+    users: () => getent("passwd"),
+  }, uid, gid);
 }
+const primaryGap = groupGap(process.getgid?.() ?? -1);
 
-/** A PATH that still has getent but not `command`, so a missing-tool refusal is that tool's. */
-function pathWithout(command: string): string | undefined {
-  if (spawnSync("sh", ["-c", `command -v ${command}`], { encoding: "utf8" }).status !== 0) return undefined;
+/** A PATH with getent but neither ACL reader, to exercise the missing-tool refusal. */
+function pathWithoutAclReaders(): string | undefined {
   const bin = mkdtempSync(join(tmpdir(), "cotal-completion-path-"));
   roots.push(bin);
   const getent = spawnSync("sh", ["-c", "command -v getent"], { encoding: "utf8" }).stdout.trim();
@@ -122,6 +121,33 @@ function pathWithout(command: string): string | undefined {
   return bin;
 }
 const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+if (platform() === "win32") {
+  const s = sandbox();
+  const fresh = s.run(["completion", "-j"]);
+  const report = fresh.stdout ? JSON.parse(fresh.stdout) : undefined;
+  check("Windows completion -j succeeds without warnings in a fresh home", fresh.status === 0 && report?.outcome === "ok" && report.warnings.length === 0 && fresh.stderr === "", shown(fresh));
+  for (const shell of ["bash", "zsh", "fish"]) {
+    const row = s.shellOf(report, shell);
+    check(`Windows reports missing ${shell} files without claiming ownership`, row?.state === "missing" && row.ownership === "unrecorded" && row.wiredIn === null, row);
+  }
+  const human = s.run(["completion"]);
+  check("Windows completion succeeds and offers the script instead of managed changes", human.status === 0 && human.stderr === "" && human.stdout.includes("completion script") && !/completion (?:install|uninstall)/.test(human.stdout) && !existsSync(s.xdg), shown(human));
+
+  const folder = join(s.xdg, "cotal");
+  const stub = join(folder, "completion.bash");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(stub, "# custom stub\n");
+  const existing = s.run(["completion", "-j"]);
+  const partial = existing.stdout ? JSON.parse(existing.stdout) : undefined;
+  check("An existing Windows completion file stays unreadable, with exit 4", existing.status === 4 && partial?.outcome === "partial" && s.shellOf(partial, "bash")?.state === "unreadable", shown(existing));
+  for (const operation of ["install", "uninstall"]) {
+    const r = s.run(["completion", operation, "bash", "-j"]);
+    check(`Windows completion ${operation} still refuses without changing the stub`, r.status === 2 && codeOf(r.stdout) === "UNSUPPORTED" && readFileSync(stub, "utf8") === "# custom stub\n", shown(r));
+  }
+  finish();
+  process.exit(process.exitCode ?? 0);
+}
 
 // ── Status on a fresh machine ─────────────────────────────────────────────────────────────────────
 {
@@ -137,6 +163,11 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
   s.run(["completion"]);
   s.run(["completion", "--plain"]);
   check("the status writes nothing", JSON.stringify(files()) === JSON.stringify(before), { before, after: files() });
+  for (const shell of ["fish", "bash", "zsh"]) {
+    const removed = s.run(["completion", "uninstall", shell, "--json"]);
+    const report = JSON.parse(removed.stdout);
+    check(`uninstall ${shell} on a clean home is a no-op without creating folders`, removed.status === 0 && report.outcome === "no-op" && report.result.changed.length === 0 && JSON.stringify(files()) === JSON.stringify(before), { report, before, after: files() });
+  }
   const tcsh = sandbox("/usr/bin/tcsh");
   check("an unknown $SHELL names no shell", tcsh.json().env?.result.shell === null);
   const tcshPlain = tcsh.run(["completion", "--plain"]);
@@ -197,6 +228,7 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
   check("--plain writes the report with no ANSI", plain.status === 0 && !/\x1b\[/.test(plain.stdout) && plain.stdout.includes("modified owned integration"), shown(plain));
   const both = s.run(["completion", "--json", "--plain"]);
   check("--json with --plain is a USAGE_INVALID refusal", both.status === 1 && codeOf(both.stdout) === "USAGE_INVALID", shown(both));
+  check("completion reads and refusals do not create a telemetry identity for the fixture", !existsSync(join(s.home, ".cotal", "telemetry.json")));
 }
 
 // ── A machine with no completion installed: every cell says something ──────────────────────────────
@@ -239,6 +271,21 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
   check("the report says that rc sources a missing stub", danglingReport.status === 0 && danglingReport.stdout.includes(`${rc} sources ${stub}, which is missing`), shown(danglingReport));
 }
 
+// ── Uninstall ignores a comment that only names the stub ─────────────────────────────────────────────
+// A comment cannot load the stub, so removing the stub cannot break it.
+{
+  const s = sandbox();
+  s.run(["completion", "install", "bash"]);
+  const rc = join(s.home, ".bashrc");
+  const stub = join(s.xdg, "cotal", "completion.bash");
+  appendFileSync(rc, `# Completion script: ${stub}\n`);
+  const removed = s.run(["completion", "uninstall", "bash", "--json"]);
+  const report = removed.stdout.startsWith("{") ? JSON.parse(removed.stdout) : undefined;
+  check("uninstall removes the managed block and stub but keeps a comment naming the stub",
+    removed.status === 0 && report?.result?.changed?.includes(stub) === true && !existsSync(stub) && readFileSync(rc, "utf8") === `# Completion script: ${stub}\n`,
+    { ...shown(removed), rc: readFileSync(rc, "utf8") });
+}
+
 // ── A file the status cannot read ───────────────────────────────────────────────────────────────────
 {
   const s = sandbox();
@@ -276,6 +323,28 @@ if (process.platform !== "win32") {
   const report = s.run(["completion", "--json"]);
   const reportEnv = report.stdout.startsWith("{") ? JSON.parse(report.stdout) : undefined;
   check("the report warns that the rc is a symlink", report.status === 4 && reportEnv?.warnings.some((w: { code: string; message: string }) => w.code === "COMPLETION_UNREADABLE" && w.message === `${rc} is a symlink, which completion does not follow; its contents were not printed`) === true, shown(report));
+  const folder = join(s.xdg, "cotal"), stub = join(folder, "completion.bash"), record = `${stub}.ownership.json`;
+  const absent = s.run(["completion", "uninstall", "bash", "--plain"]);
+  check("uninstall with no stub or record leaves a symlinked rc untouched and reports zero changes",
+    absent.status === 0 && absent.stdout.includes("Shell completion unchanged") && absent.stdout.includes("Changed files: 0") &&
+      !existsSync(folder) && realpathSync(rc) === realpathSync(linked) && readFileSync(linked, "utf8") === "# mine\n", shown(absent));
+  rmSync(rc);
+  const installed = s.run(["completion", "install", "bash"]);
+  rmSync(rc, { force: true });
+  symlinkSync(linked, rc);
+  const kept = s.run(["completion", "uninstall", "bash", "--json"]);
+  check("uninstall with an installed stub and record still refuses a symlinked rc and keeps both files",
+    installed.status === 0 && kept.status === 2 && codeOf(kept.stdout) === "PERMISSION_DENIED" && existsSync(stub) && existsSync(record) &&
+      realpathSync(rc) === realpathSync(linked) && readFileSync(linked, "utf8") === "# mine\n", { install: shown(installed), uninstall: shown(kept) });
+  rmSync(stub, { force: true });
+  const recordOnly = s.run(["completion", "uninstall", "bash", "--json"]);
+  check("a record alone still requires the real startup file",
+    recordOnly.status === 2 && codeOf(recordOnly.stdout) === "PERMISSION_DENIED" && existsSync(record), shown(recordOnly));
+  rmSync(record, { force: true });
+  const empty = s.run(["completion", "uninstall", "bash", "--json"]);
+  check("an existing stub directory does not make uninstall open the symlinked rc",
+    empty.status === 0 && outcomeOf(empty.stdout) === "no-op" && readdirSync(folder).length === 0 &&
+      realpathSync(rc) === realpathSync(linked) && readFileSync(linked, "utf8") === "# mine\n", shown(empty));
 }
 
 // ── a startup file another local account could write, and a stub folder it could write, share one refusal ─
@@ -295,10 +364,10 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   if (assigned) {
     const refused = s.run(["completion", "install", "bash", "--json"]);
     const error = refused.stdout.startsWith("{") ? JSON.parse(refused.stdout).error : undefined;
-    check("install refuses a group-writable rc and stub folder at once, exit 2, naming each with its mode and writing nothing", refused.status === 2 && error?.code === "PERMISSION_DENIED" && error.message.includes(`${rc} is group-writable and its group is not your primary group (mode 0664)`) && error.message.includes(`${folder} is group-writable and its group is not your primary group (mode 0775)`) && readdirSync(folder).length === 0 && readFileSync(rc, "utf8") === "# mine\n", shown(refused));
+    check("install refuses a group-writable rc and stub folder at once, exit 2, naming each with its mode and writing nothing", refused.status === 2 && error?.code === "PERMISSION_DENIED" && error.message.includes(`${rc} is group-writable and ${groupGap(Number(shared))} (mode 0664)`) && error.message.includes(`${folder} is group-writable and ${groupGap(Number(shared))} (mode 0775)`) && readdirSync(folder).length === 0 && readFileSync(rc, "utf8") === "# mine\n", shown(refused));
     const report = s.run(["completion", "--json"]);
     const reportEnv = report.stdout.startsWith("{") ? JSON.parse(report.stdout) : undefined;
-    check("the report names the rc and its mode", report.status === 4 && reportEnv?.warnings.some((w: { code: string; message: string }) => w.code === "COMPLETION_UNREADABLE" && w.message.startsWith(`${rc} is group-writable and its group is not your primary group (mode 0664)`)) === true, shown(report));
+    check("the report names the rc and its mode", report.status === 4 && reportEnv?.warnings.some((w: { code: string; message: string }) => w.code === "COMPLETION_UNREADABLE" && w.message.startsWith(`${rc} is group-writable and ${groupGap(Number(shared))} (mode 0664)`)) === true, shown(report));
     const text = s.run(["completion"]);
     const next = text.stdout.slice(text.stdout.indexOf("Next"));
     check("Next offers the file chmod before install", text.status === 4 && next.indexOf(`chmod g-w ${rc}`) >= 0 && next.indexOf(`chmod g-w ${rc}`) < next.indexOf("cotal completion install bash"), shown(text));
@@ -332,36 +401,47 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
 }
 
 // A startup file left group-writable by umask 002 is accepted when its group is the caller's proven
-// user private group and it has no extended ACL. getfacl has to be installed, and the primary group
-// has to be private. A host that has neither does not assert the acceptance.
-if (process.platform === "linux" && process.getuid?.() !== 0 && spawnSync("getfacl", ["--version"], { encoding: "utf8" }).status === 0 && primaryGroupIsPrivate()) {
+// user private group and either getfacl or the Python fallback proves it has no extended ACL.
+// Otherwise assert the account-proof or ACL-read refusal.
+if (process.platform === "linux" && process.getuid?.() !== 0) {
   const s = sandbox("/bin/bash");
   const rc = join(s.home, ".bashrc");
   writeFileSync(rc, "# mine\n");
   chmodSync(rc, 0o664);
   const status = s.run(["completion"]);
   const installed = s.run(["completion", "install", "bash"]);
-  check("install accepts a group-writable rc in the caller's user private group, exit 0, and the status does not warn", status.status === 0 && !status.stderr.includes("group-writable") && installed.status === 0 && readFileSync(rc, "utf8").includes("completion.bash"), { status: shown(status), install: shown(installed) });
+  const acl = spawnSync("getfacl", ["--skip-base", "--absolute-names", "--", rc], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 });
+  const proof = (acl.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
+    ? spawnSync("python3", ["-I", "-c", "import os,sys; attrs=os.listxattr(sys.argv[1], follow_symlinks=False); sys.stdout.write('extended ACL' if any(a in attrs for a in ('system.posix_acl_access', 'system.posix_acl_default')) else '')", rc], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 })
+    : acl;
+  const aclClean = !proof.error && proof.status === 0 && proof.stdout === "";
+  if (primaryGap === undefined && aclClean) {
+    check("install accepts a group-writable rc in the caller's proven private group", status.status === 0 && !status.stderr.includes("group-writable") && installed.status === 0 && readFileSync(rc, "utf8").includes("completion.bash"), { status: shown(status), install: shown(installed) });
+  } else {
+    check("an unproven primary group refuses install without changing the rc or writing a stub", status.status === 4 && status.stderr.includes(primaryGap ?? (proof.status === 0 && !proof.error ? "extended ACL" : "private-group proof is unavailable")) && installed.status === 2 && installed.stderr.includes(primaryGap ?? (proof.status === 0 && !proof.error ? "extended ACL" : "private-group proof is unavailable")) && readFileSync(rc, "utf8") === "# mine\n" && !existsSync(join(s.xdg, "cotal")), { status: shown(status), install: shown(installed) });
+  }
   const group = supplementaryGroup();
   if (group) {
     const inherited = sandbox("/bin/bash");
     const startup = join(inherited.home, ".bashrc");
     const original = "# private-group startup\n";
     writeFileSync(startup, original);
-    chmodSync(startup, 0o664);
+    // Keep the replacement/group/mode regression live even when group write cannot be proven safe.
+    const mode = primaryGap === undefined && aclClean ? 0o664 : 0o644;
+    chmodSync(startup, mode);
     const gid = statSync(startup).gid;
     check("the setgid regression has a supplementary-group parent", assignedGroup(group, [inherited.home]));
     chmodSync(inherited.home, 0o2750);
     const install = inherited.run(["completion", "install", "bash", "--json"]);
-    check("install preserves the startup file's private group and mode under a setgid parent",
-      install.status === 0 && statSync(startup).gid === gid && (statSync(startup).mode & 0o777) === 0o664, shown(install));
+    check("install preserves the startup file's group and safe mode under a setgid parent",
+      install.status === 0 && statSync(startup).gid === gid && (statSync(startup).mode & 0o777) === mode, shown(install));
     const after = inherited.run(["completion", "--json"]);
     check("the replacement remains safe on the next status read", after.status === 0, shown(after));
     const uninstall = inherited.run(["completion", "uninstall", "bash", "--json"]);
-    check("uninstall also preserves the private group, mode and original text",
-      uninstall.status === 0 && statSync(startup).gid === gid && (statSync(startup).mode & 0o777) === 0o664 && readFileSync(startup, "utf8") === original, shown(uninstall));
+    check("uninstall also preserves the group, mode and original text",
+      uninstall.status === 0 && statSync(startup).gid === gid && (statSync(startup).mode & 0o777) === mode && readFileSync(startup, "utf8") === original, shown(uninstall));
   }
-  const barePath = pathWithout("getfacl");
+  const barePath = pathWithoutAclReaders();
   if (barePath) {
     const bare = sandbox("/bin/bash");
     const bareRc = join(bare.home, ".bashrc");
@@ -369,11 +449,11 @@ if (process.platform === "linux" && process.getuid?.() !== 0 && spawnSync("getfa
     chmodSync(bareRc, 0o664);
     const bareStatus = bare.run(["completion"], { PATH: barePath });
     const bareNext = bareStatus.stdout.slice(bareStatus.stdout.indexOf("Next"));
-    check("without getfacl, Next offers chmod before install", bareStatus.status === 4 && bareStatus.stderr.includes("getfacl is not installed") && bareNext.indexOf(`chmod g-w ${bareRc}`) >= 0 && bareNext.indexOf(`chmod g-w ${bareRc}`) < bareNext.indexOf("cotal completion install bash"), shown(bareStatus));
+    check("without either ACL reader, Next offers chmod before install", bareStatus.status === 4 && bareStatus.stderr.includes(primaryGap ?? "python3 is not installed") && bareNext.indexOf(`chmod g-w ${bareRc}`) >= 0 && bareNext.indexOf(`chmod g-w ${bareRc}`) < bareNext.indexOf("cotal completion install bash"), shown(bareStatus));
     const bareInstall = bare.run(["completion", "install", "bash"], { PATH: barePath });
-    check("without getfacl, install refuses and writes nothing", bareInstall.status === 2 && !existsSync(join(bare.xdg, "cotal")), shown(bareInstall));
+    check("without either ACL reader, install refuses and writes nothing", bareInstall.status === 2 && !existsSync(join(bare.xdg, "cotal")), shown(bareInstall));
   }
-  if (spawnSync("setfacl", ["--version"], { encoding: "utf8" }).status === 0) {
+  if (acl.status === 0 && spawnSync("setfacl", ["--version"], { encoding: "utf8" }).status === 0) {
     const acl = sandbox("/bin/bash");
     const aclRc = join(acl.home, ".bashrc");
     writeFileSync(aclRc, "# mine\n");
@@ -381,26 +461,14 @@ if (process.platform === "linux" && process.getuid?.() !== 0 && spawnSync("getfa
     const granted = spawnSync("setfacl", ["-m", "u:nobody:rw", aclRc], { encoding: "utf8" });
     check("an extended ACL can be granted on the private-group file", granted.status === 0, { stderr: granted.stderr.slice(0, 200) });
     if (granted.status === 0) {
+      const aclBefore = spawnSync("getfacl", ["--skip-base", "--absolute-names", "--", aclRc], { encoding: "utf8" });
+      check("the fixture has a named extended ACL", aclBefore.status === 0 && aclBefore.stdout.includes("user:nobody:rw-"), aclBefore.stdout);
       const aclStatus = acl.run(["completion"]);
       const aclNext = aclStatus.stdout.slice(aclStatus.stdout.indexOf("Next"));
       const aclInstall = acl.run(["completion", "install", "bash"]);
-      check("an extended ACL offers chmod before install and install writes nothing", aclStatus.status === 4 && aclStatus.stderr.includes("extended ACL") && aclNext.indexOf(`chmod g-w ${aclRc}`) >= 0 && aclNext.indexOf(`chmod g-w ${aclRc}`) < aclNext.indexOf("cotal completion install bash") && aclInstall.status === 2 && !existsSync(join(acl.xdg, "cotal")), { status: shown(aclStatus), install: shown(aclInstall) });
+      check("an extended ACL offers chmod before install and install writes nothing", aclStatus.status === 4 && aclStatus.stderr.includes(primaryGap ?? "extended ACL") && aclNext.indexOf(`chmod g-w ${aclRc}`) >= 0 && aclNext.indexOf(`chmod g-w ${aclRc}`) < aclNext.indexOf("cotal completion install bash") && aclInstall.status === 2 && !existsSync(join(acl.xdg, "cotal")) && readFileSync(aclRc, "utf8") === "# mine\n" && spawnSync("getfacl", ["--skip-base", "--absolute-names", "--", aclRc], { encoding: "utf8" }).stdout === aclBefore.stdout, { status: shown(aclStatus), install: shown(aclInstall) });
     }
   }
-}
-
-// The acceptance above needs getfacl. When it is not installed, a group-writable file in the proven
-// private group is still refused, and the status offers its chmod before install.
-if (process.platform === "linux" && process.getuid?.() !== 0 && spawnSync("getfacl", ["--version"], { encoding: "utf8" }).status !== 0 && primaryGroupIsPrivate()) {
-  const bare = sandbox("/bin/bash");
-  const bareRc = join(bare.home, ".bashrc");
-  writeFileSync(bareRc, "# mine\n");
-  chmodSync(bareRc, 0o664);
-  const bareStatus = bare.run(["completion"]);
-  const bareNext = bareStatus.stdout.slice(bareStatus.stdout.indexOf("Next"));
-  check("without getfacl, Next offers chmod before install", bareStatus.status === 4 && bareStatus.stderr.includes("getfacl is not installed") && bareNext.indexOf(`chmod g-w ${bareRc}`) >= 0 && bareNext.indexOf(`chmod g-w ${bareRc}`) < bareNext.indexOf("cotal completion install bash"), shown(bareStatus));
-  const bareInstall = bare.run(["completion", "install", "bash"]);
-  check("without getfacl, install refuses and writes nothing", bareInstall.status === 2 && !existsSync(join(bare.xdg, "cotal")), shown(bareInstall));
 }
 
 // ── a config folder a shared group can write, with nothing installed, is one named warning and a complete report ─
@@ -420,7 +488,7 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
     check("absent files under a group-writable config folder are missing and the report is complete, exit 0",
       report.status === 0 && env?.outcome === "ok" && ["bash", "zsh", "fish"].every((shell) => env.result.shells.some((row) => row.shell === shell && row.state === "missing" && row.ownership === "unrecorded")), shown(report));
     check("the folder is one warning naming it, its mode and the chmod that fixes it",
-      env?.warnings.length === 1 && env.warnings[0]!.code === "COMPLETION_FOLDER_UNSAFE" && env.warnings[0]!.message === `${s.xdg} is group-writable and its group is not your primary group (mode 0775); completion does not open the bash, zsh and fish completion files under it, and install and uninstall refuse there; chmod g-w ${s.xdg} fixes it`, env?.warnings);
+      env?.warnings.length === 1 && env.warnings[0]!.code === "COMPLETION_FOLDER_UNSAFE" && env.warnings[0]!.message === `${s.xdg} is group-writable and ${groupGap(Number(shared))} (mode 0775); completion does not open the bash, zsh and fish completion files under it, and install and uninstall refuse there; chmod g-w ${s.xdg} fixes it`, env?.warnings);
     const text = s.run(["completion"]);
     const next = text.stdout.slice(text.stdout.indexOf("Next"));
     check("Next offers the chmod first, then install, and no uninstall with nothing installed",
@@ -439,19 +507,33 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   chmodSync(s.xdg, 0o700);
 }
 
-// ── install refuses before it writes ────────────────────────────────────────────────────────────────
+// Zsh startup folder creation and install refusals.
 {
   const s = sandbox("/bin/zsh");
   const stub = join(s.xdg, "cotal", "completion.zsh");
-  const nowhere = join(s.home, "nowhere");
-  const missingDir = s.run(["completion", "install", "zsh"], { ZDOTDIR: nowhere });
-  check("install refuses a ZDOTDIR that does not exist, exit 2, with nothing written", missingDir.status === 2 && missingDir.stdout === "" && /TARGET_NOT_FOUND/.test(missingDir.stderr) && !existsSync(stub), shown(missingDir));
-  check("the refusal names the folder and ZDOTDIR, with the mkdir that creates it", missingDir.stderr.includes(`the shell startup folder ${nowhere}, which ZDOTDIR names, does not exist; nothing was changed`) && missingDir.stderr.includes(`create it with (umask 077 && mkdir -p ${nowhere}), or unset ZDOTDIR to use ~/.zshrc`), shown(missingDir));
-  const missingJson = s.run(["completion", "install", "zsh", "--json"], { ZDOTDIR: nowhere });
-  const missingEnv = JSON.parse(missingJson.stdout) as { target: { path?: string }; error: { remedy?: string } };
-  check("its JSON names the folder as the target and carries the remedy", missingEnv.target.path === nowhere && missingEnv.error.remedy?.includes(`mkdir -p ${nowhere}`) === true, missingEnv);
+  const parent = join(s.home, "zsh missing dir's");
+  const spaced = join(parent, "nested");
+  const previousUmask = process.umask(0o000);
+  const spacedInstall = s.run(["completion", "install", "zsh"], { ZDOTDIR: spaced });
+  process.umask(previousUmask);
+  check("install creates a missing absolute ZDOTDIR privately even under umask 000",
+    spacedInstall.status === 0 && [parent, spaced].every((path) => (statSync(path).mode & 0o777) === 0o700) &&
+      readFileSync(join(spaced, ".zshrc"), "utf8").includes(stub), shown(spacedInstall));
+  const conflict = s.run(["completion", "uninstall", "zsh", "--json"]);
+  const remedy = JSON.parse(conflict.stdout).error.remedy as string;
+  const assignment = remedy.match(/`(ZDOTDIR=.+) cotal completion`/)?.[1];
+  const assigned = spawnSync("/bin/sh", ["-c", `${assignment ?? "exit 99"} /bin/sh -c 'printf %s "$ZDOTDIR"'`], { cwd: s.home, encoding: "utf8" });
+  check("the printed ZDOTDIR remedy preserves spaces and an apostrophe as one assignment", spacedInstall.status === 0 && conflict.status === 2 && assigned.status === 0 && assigned.stdout === spaced, { remedy, output: assigned.stdout, stderr: assigned.stderr });
+  const spacedStatus = s.run(["completion", "--plain"]);
+  check("completion status carries the same safely quoted ZDOTDIR remedy", spacedStatus.status === 4 && spacedStatus.stderr.includes(remedy), shown(spacedStatus));
+  s.run(["completion", "uninstall", "zsh"], { ZDOTDIR: spaced });
   const relative = s.run(["completion", "install", "zsh"], { ZDOTDIR: "zdot" });
   check("install refuses a relative ZDOTDIR, exit 1, with nothing written", relative.status === 1 && /relative ZDOTDIR/.test(relative.stderr) && !existsSync(stub) && !existsSync(join(s.home, "zdot")), shown(relative));
+  chmodSync(parent, 0o777);
+  const unsafeDir = join(parent, "not-created");
+  const unsafe = s.run(["completion", "install", "zsh"], { ZDOTDIR: unsafeDir });
+  chmodSync(parent, 0o700);
+  check("install does not create a missing ZDOTDIR below an unsafe ancestor", unsafe.status === 2 && /PERMISSION_DENIED/.test(unsafe.stderr) && !existsSync(unsafeDir) && !existsSync(stub), shown(unsafe));
   if (process.platform !== "win32" && process.getuid?.() !== 0) {
     const rc = join(s.home, ".zshrc");
     writeFileSync(rc, "# mine\n");
@@ -460,16 +542,80 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
     check("install refuses an rc it cannot read, exit 2, with nothing written", unreadable.status === 2 && /could not be opened safely/.test(unreadable.stderr) && !existsSync(stub), shown(unreadable));
     chmodSync(rc, 0o400);
     const readOnly = s.run(["completion", "install", "zsh"]);
+    const chmod = `chmod u+w ${rc}`;
+    const cliWords = ["cotal", "pnpm cotal"];
+    check("read-only startup reports partial installation and tells the user to restore permission and retry", readOnly.status === 4 && /OPERATION_PARTIAL/.test(readOnly.stderr) && cliWords.some((cli) => readOnly.stderr.includes(`restore owner write permission with \`${chmod}\`, then run \`${cli} completion install zsh\` again without editing the startup file`)) && (statSync(rc).mode & 0o777) === 0o400 && readFileSync(rc, "utf8") === "# mine\n", shown(readOnly));
     chmodSync(rc, 0o600);
-    // The line is the one the owned block would hold, single-quoted as the shell needs.
-    check("an rc it can read but not extend fails, exit 5, naming the stub it wrote and the line to add", readOnly.status === 5 && /wrote .*completion\.zsh but could not add its line/.test(readOnly.stderr) && readOnly.stderr.includes(`source '${stub}'`) && existsSync(stub) && readFileSync(rc, "utf8") === "# mine\n", shown(readOnly));
-    check("that failure lists the files it changed instead of a receipt count", /Confirmed changes\n {2}\S*completion\.zsh\n/.test(readOnly.stderr) && !readOnly.stderr.includes("change receipt(s)"), shown(readOnly));
+    const record = `${stub}.ownership.json`;
+    check("the partial report lists both files written and does not list the startup file", existsSync(stub) && existsSync(record) && readOnly.stderr.includes(`Confirmed changes\n  ${stub}\n  ${record}\n\n`), shown(readOnly));
     const installed = s.run(["completion", "install", "zsh"]);
+    const wired = readFileSync(rc, "utf8");
+    check("retry after restoring write permission adds the managed startup block", installed.status === 0 && wired.startsWith("# mine\n") && wired.includes(`# >>> cotal completion >>>\nsource '${stub}'\n# <<< cotal completion <<<`), shown(installed));
     chmodSync(rc, 0o400);
-    const lockedOut = s.run(["completion", "uninstall", "zsh"]);
+    const lockedOut = s.run(["completion", "uninstall", "zsh", "--plain"]);
+    check("uninstall refuses a read-only rc and keeps its mode, startup block, stub and record",
+      installed.status === 0 && lockedOut.status === 2 && lockedOut.stderr.includes(`${rc} is read-only, so its completion block was not removed`) &&
+        lockedOut.stderr.includes("PERMISSION_DENIED") && (statSync(rc).mode & 0o777) === 0o400 && readFileSync(rc, "utf8") === wired &&
+        existsSync(stub) && existsSync(record), { install: shown(installed), uninstall: shown(lockedOut) });
+    check("uninstall tells the user to restore write permission and retry without editing the block",
+      cliWords.some((cli) => lockedOut.stderr.includes(`restore owner write permission with \`${chmod}\`, then run \`${cli} completion uninstall zsh\` again without editing the startup block`)), shown(lockedOut));
     chmodSync(rc, 0o600);
-    check("uninstall refuses an rc it cannot write, exit 2, and keeps the stub and its line", installed.status === 0 && lockedOut.status === 2 && /is read-only, so its completion line was not removed/.test(lockedOut.stderr) && existsSync(stub) && readFileSync(rc, "utf8").includes(stub), { install: shown(installed), uninstall: shown(lockedOut) });
+    const retried = s.run(["completion", "uninstall", "zsh", "--plain"]);
+    check("uninstall succeeds after restoring owner write permission without editing the block",
+      retried.status === 0 && !existsSync(stub) && !existsSync(record) && readFileSync(rc, "utf8") === "# mine\n", shown(retried));
+    chmodSync(rc, 0o400);
+    s.run(["completion", "install", "zsh"]);
+    chmodSync(rc, 0o600);
+    appendFileSync(rc, `source '${stub}'\n`);
+    const customStatus = s.run(["completion", "--plain"]);
+    check("status shows a custom startup reference without offering a managed refresh", customStatus.status === 0 && customStatus.stdout.includes("startup reference found") && cliWords.some((cli) => customStatus.stdout.includes(`${cli} completion script zsh`)) && !cliWords.some((cli) => customStatus.stdout.includes(`${cli} completion install zsh`)), shown(customStatus));
   }
+}
+
+// ── Uninstall needs no startup folder ───────────────────────────────────────────────────────────────
+{
+  const s = sandbox("/bin/zsh");
+  const nowhere = join(s.home, "not-yet-created"), stub = join(s.xdg, "cotal", "completion.zsh");
+  const clean = s.run(["completion", "uninstall", "zsh", "--json"], { ZDOTDIR: nowhere });
+  check("uninstall under a ZDOTDIR that does not exist, with nothing installed, is a no-op, exit 0, and creates no folder",
+    clean.status === 0 && outcomeOf(clean.stdout) === "no-op" && !existsSync(nowhere) && !existsSync(join(s.xdg, "cotal")), shown(clean));
+  s.run(["completion", "install", "bash"]);
+  const beside = s.run(["completion", "uninstall", "zsh", "--json"], { ZDOTDIR: nowhere });
+  check("so is one beside another shell's installed stub", beside.status === 0 && outcomeOf(beside.stdout) === "no-op" && !existsSync(nowhere) && existsSync(join(s.xdg, "cotal", "completion.bash")), shown(beside));
+  const zd = join(s.home, "zd");
+  mkdirSync(zd, { mode: 0o700 });
+  const installed = s.run(["completion", "install", "zsh"], { ZDOTDIR: zd });
+  const elsewhere = s.run(["completion", "uninstall", "zsh"], { ZDOTDIR: nowhere });
+  check("a missing ZDOTDIR does not hide an integration installed under another one: uninstall names that one, exit 2, and keeps the stub",
+    installed.status === 0 && elsewhere.status === 2 && elsewhere.stderr.includes(`wired into ${join(zd, ".zshrc")}`) && existsSync(stub) && !existsSync(nowhere), { install: shown(installed), uninstall: shown(elsewhere) });
+  rmSync(zd, { recursive: true });
+  const gone = s.run(["completion", "uninstall", "zsh", "--json"], { ZDOTDIR: zd });
+  check("with its ZDOTDIR removed, uninstall still removes the recorded stub and record, and does not recreate the folder",
+    gone.status === 0 && outcomeOf(gone.stdout) === "ok" && !existsSync(stub) && !existsSync(`${stub}.ownership.json`) && !existsSync(zd), shown(gone));
+}
+
+// ── A stub with no ownership record is left to its owner ───────────────────────────────────────────
+{
+  const s = sandbox();
+  const stub = join(s.xdg, "cotal", "completion.bash"), rc = join(s.home, ".bashrc");
+  mkdirSync(join(s.xdg, "cotal"), { recursive: true });
+  writeFileSync(stub, s.run(["completion", "script", "bash"]).stdout);
+  const removed = s.run(["completion", "uninstall", "bash", "--json"]);
+  const env = JSON.parse(removed.stdout) as { target: { path?: string }; error: { code: string; message: string; remedy?: string } };
+  check("uninstall refuses an unrecorded stub, exit 2, naming it and keeping it",
+    removed.status === 2 && env.error.code === "LIFECYCLE_BLOCKED" && env.error.message.startsWith(`${stub} has no recorded ownership`) && env.target.path === stub && existsSync(stub), shown(removed));
+  check("its remedy says to remove the startup lines and the stub by hand, and offers no install, which refuses that stub too",
+    env.error.remedy?.startsWith(`to remove it, delete the lines that source it from ${rc} and any other startup file, then delete or move `) === true && !/cotal completion install/.test(env.error.remedy) && s.run(["completion", "install", "bash"]).status === 2, env.error);
+  const status = s.run(["completion", "--plain"]);
+  const next = status.stdout.slice(status.stdout.indexOf("Next"));
+  check("bare completion offers neither install nor uninstall for it, and still offers the script",
+    status.status === 0 && !/cotal completion (?:un)?install/.test(next) && /cotal completion script bash/.test(next), shown(status));
+  const fish = join(s.xdg, "fish", "completions", "cotal.fish");
+  mkdirSync(join(s.xdg, "fish", "completions"), { recursive: true });
+  writeFileSync(fish, s.run(["completion", "script", "fish"]).stdout);
+  const fishRemoved = s.run(["completion", "uninstall", "fish", "--json"]);
+  check("for fish, which has no startup line, the remedy names only the stub",
+    fishRemoved.status === 2 && JSON.parse(fishRemoved.stdout).error.remedy === `to remove it, delete or move ${fish} yourself` && existsSync(fish), shown(fishRemoved));
 }
 
 // ── A relative XDG_CONFIG_HOME ──────────────────────────────────────────────────────────────────────
@@ -492,11 +638,28 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const s = sandbox("/bin/zsh");
   const zdot = join(s.home, "zdot");
   mkdirSync(zdot);
+  const relative = { ZDOTDIR: "zdot" };
+  const offersZshWrite = (output: string) => /cotal completion (?:install|uninstall) zsh/.test(output);
+  const fresh = s.run(["completion", "--plain"], relative);
+  const next = fresh.stdout.split("\nNext\n")[1] ?? "";
+  check("relative ZDOTDIR keeps zsh status available and points to an absolute path or the script",
+    fresh.status === 0 && next.includes("relative ZDOTDIR makes the startup target depend on the shell's working directory") &&
+      next.includes("use an absolute ZDOTDIR") && next.includes("cotal completion script zsh") && !offersZshWrite(next), shown(fresh));
   s.run(["completion", "install", "zsh"], { ZDOTDIR: zdot });
   const zsh = s.shellOf(s.json({ ZDOTDIR: "zdot" }).env, "zsh");
   // Compared by realpath: the working directory a child reports can be the resolved form of tmpdir().
   const wiredIn = typeof zsh?.wiredIn === "string" ? zsh.wiredIn : "";
   check("the status reads a relative ZDOTDIR from its working directory and names the absolute file", isAbsolute(wiredIn) && existsSync(wiredIn) && realpathSync(wiredIn) === join(realpathSync(zdot), ".zshrc"), zsh);
+  const installed = s.run(["completion", "--plain"], relative);
+  check("relative ZDOTDIR also suppresses managed removal of an installed integration", installed.status === 0 && !offersZshWrite(installed.stdout), shown(installed));
+  const stub = join(s.xdg, "cotal", "completion.zsh");
+  const original = readFileSync(stub);
+  appendFileSync(stub, "\n# local edit\n");
+  const modified = s.run(["completion", "--plain"], { ...relative, SHELL: "/bin/bash" });
+  check("a modified zsh integration offers manual setup instead of a forced install, even when bash is selected",
+    modified.status === 0 && !offersZshWrite(modified.stdout) && modified.stdout.includes("cotal completion script zsh") &&
+      modified.stdout.includes("cotal completion install bash"), shown(modified));
+  writeFileSync(stub, original);
 
   // Without that ZDOTDIR, the record names the startup file it was wired into and the ZDOTDIR to use.
   const record = join(s.xdg, "cotal", "completion.zsh.ownership.json");
@@ -526,6 +689,9 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   check("completion bash --json is refused with nothing on stdout", oldJson.status === 1 && oldJson.stdout === "" && oldJson.stderr.includes("cotal completion script bash"), shown(oldJson));
   const missing = s.run(["completion", "script"]);
   check("completion script without a shell is refused", missing.status === 1 && missing.stdout === "" && /choose a supported shell/.test(missing.stderr), shown(missing));
+  const unknownFlag = s.run(["completion", "script", "bash", "--not-a-flag"], { LC_ALL: "C.UTF-8" });
+  check("completion script asks to drop an unknown option instead of passing it as another shell", unknownFlag.status === 1 && unknownFlag.stdout === ""
+    && /Unknown option '--not-a-flag'\n  drop the unknown option\n/.test(unknownFlag.stderr) && !unknownFlag.stderr.includes("put -- before it"), shown(unknownFlag));
   for (const word of ["tcsh", "bsah"]) {
     const other = s.run(["completion", word]);
     check(`completion ${word} exits 1, writes nothing on stdout, and puts the help on stderr`, other.status === 1 && other.stdout === "" && new RegExp(`no subcommand "${word}"`).test(other.stderr) && /^Usage$/m.test(other.stderr), shown(other));
@@ -539,6 +705,7 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const installJson = s.run(["completion", "install", "bash", "--json"]);
   const bashrc = join(s.home, ".bashrc");
   check("completion install --json is one ok envelope and writes the managed block", installJson.status === 0 && outcomeOf(installJson.stdout) === "ok" && existsSync(bashrc) && readFileSync(bashrc, "utf8").includes(`# >>> cotal completion >>>\nsource '${join(s.xdg, "cotal", "completion.bash")}'\n# <<< cotal completion <<<\n`), shown(installJson));
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   // Without pwsh there is no profile to wire, so install refuses without guessing one.
   const noPwshPath = pathWithout("pwsh");
   const pwsh = s.run(["completion", "install", "powershell"], noPwshPath ? { PATH: noPwshPath } : {});
@@ -551,6 +718,25 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   chmodSync(fakePwsh, 0o755);
   const missingProfile = s.run(["completion", "install", "powershell"], { PATH: `${profileTool}:${process.env.PATH ?? ""}`, PROFILE_DIR: profileFolder });
   check("PowerShell completion install refuses a missing profile directory without creating it", missingProfile.status === 2 && missingProfile.stdout === "" && missingProfile.stderr.includes(`the shell startup folder ${profileFolder} does not exist; nothing was changed`) && !existsSync(profileFolder) && !existsSync(join(s.xdg, "cotal", "completion.ps1")) && !existsSync(join(s.xdg, "cotal", "completion.ps1.ownership.json")), shown(missingProfile));
+=======
+  // PowerShell takes several seconds to start on a busy computer, and only it knows where its profile is.
+  if (process.platform !== "win32") {
+    const slow = join(s.home, "slow"), profile = join(s.home, "profile.ps1"), waitedOut = join(s.home, "waited-out");
+    mkdirSync(slow);
+    // It answers only the question cotal asks, and leaves a file once it has slept to the end.
+    writeFileSync(join(slow, "pwsh"), `#!/bin/sh
+[ "$*" = '-NoLogo -NoProfile -NonInteractive -Command [Console]::Out.Write($PROFILE.CurrentUserAllHosts)' ] || exit 9
+sleep 4 || exit 8
+: > '${waitedOut}'
+printf %s '${profile}'
+`, { mode: 0o755 });
+    const waited = s.json({ PATH: `${slow}:${process.env.PATH ?? ""}` });
+    check("a PowerShell that takes four seconds to start is waited for", waited.status === 0 && existsSync(waitedOut) && s.shellOf(waited.env, "powershell")?.state === "missing", { waitedOut: existsSync(waitedOut), ...shown(waited) });
+  }
+  // With no pwsh on PATH there is no profile to wire, so install refuses without guessing one.
+  const pwsh = s.run(["completion", "install", "powershell"]);
+  check("completion install powershell is refused, naming the supported loading command", pwsh.status === 2 && pwsh.stdout === "" && pwsh.stderr.includes("the supported loading command is: `cotal completion script powershell | Out-String | Invoke-Expression`"), shown(pwsh));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const fromShell = s.run(["completion", "install"], { SHELL: "/bin/tcsh" });
   check("a SHELL that names an unsupported shell is refused UNSUPPORTED, exit 2, naming it without the whole help",
     fromShell.status === 2 && /completion does not support tcsh, the shell SHELL names/.test(fromShell.stderr) && /UNSUPPORTED/.test(fromShell.stderr) && !/^Usage$/m.test(fromShell.stderr), shown(fromShell));
@@ -572,7 +758,7 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
 // the prepared space, as `space show` does.
 {
   const s = sandbox();
-  for (const words of [["run", "start", "--file", ""], ["run", "simulate", "p.cotal.js", "--handler", ""], ["auth", "mint", "x", "--out", ""], ["watch", "--creds", ""]]) {
+  for (const words of [["run", "start", "--file", ""], ["run", "simulate", "p.cotal.js", "--handler", ""], ["auth", "mint", "x", "--out", ""], ["watch", "--creds", ""], ["daemon", "serve", "--daemon-home", ""], ["daemon", "status", "--daemon-home", ""], ["daemon", "setup", "--daemon-home", ""]]) {
     const r = s.run(["__complete", ...words]);
     check(`${words.join(" ")} completes from the shell's file names`, r.status === 0 && r.stdout.trimEnd() === ":default", shown(r));
   }
@@ -717,13 +903,42 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   for (const name of ["plain.yaml", "my team.yaml"]) writeFileSync(join(work, name), "");
   const env = { ...HOST_ENV, HOME: s.home, XDG_CONFIG_HOME: s.xdg, COTAL_HOME: join(s.home, ".cotal"), COTAL_SKIP_CONNECTOR_SEED: "1", PATH: `${bin}:${process.env.PATH ?? ""}` };
   const drive = (shell: string, script: string) => spawnSync(shell, shell === "bash" ? ["--norc", "--noprofile", "-c", script] : ["-f", "-c", script], { cwd: work, env, encoding: "utf8", timeout: 60_000 });
-  const bash = (words: string) => drive("bash", `source <(cotal completion script bash); COMP_WORDS=(${words}); COMP_CWORD=$(( \${#COMP_WORDS[@]} - 1 )); _cotal_complete; printf '%s\\n' "\${COMPREPLY[@]}"`);
+  const bash = (words: string, fnArgs = "", line = "") => drive("bash", `source <(cotal completion script bash); COMP_WORDS=(${words}); COMP_CWORD=$(( \${#COMP_WORDS[@]} - 1 )); COMP_LINE=${JSON.stringify(line)}; COMP_POINT=\${#COMP_LINE}; _cotal_complete ${fnArgs}; printf '%s\\n' "\${COMPREPLY[@]}"`);
   const files = bash(`cotal team check ""`);
   check("bash completes file names where the value takes a path, one per file", files.status === 0 && files.stdout.split("\n").filter(Boolean).sort().join("|") === "my team.yaml|plain.yaml", { status: files.status, stdout: files.stdout, stderr: files.stderr.slice(0, 300) });
   const prefix = bash("cotal team check pl");
   check("bash narrows them to the typed prefix", prefix.status === 0 && prefix.stdout === "plain.yaml\n", { status: prefix.status, stdout: prefix.stdout });
   const keys = bash(`cotal config set ""`);
   check("bash offers no file names where the value takes none", keys.status === 0 && keys.stdout.includes("color\n") && !keys.stdout.includes("plain.yaml"), { status: keys.status, stdout: keys.stdout });
+  const daemonHome = join(work, "daemon home");
+  mkdirSync(daemonHome, { mode: 0o700 });
+  const homes = bash(`cotal daemon serve --daemon-home "${join(work, "daemon")}"`);
+  check("bash completes an absolute daemon-home directory containing spaces", homes.status === 0 && homes.stdout === `${daemonHome}\n`, { status: homes.status, stdout: homes.stdout });
+  const idp = bash(`cotal daemon login --idp ""`);
+  check("bash does not offer paths for the daemon's provider URL", idp.status === 0 && idp.stdout.trim() === "", { status: idp.status, stdout: idp.stdout });
+  const prepared = s.run(["space", "create", "completion-check", "--root", work]);
+  check("fixture: prepare a space for bash persona completion", prepared.status === 0, shown(prepared));
+  const leadingSpace = bash("cotal --json watch --space completion-ch");
+  check("bash offers the target space after a leading JSON flag", leadingSpace.status === 0 && leadingSpace.stdout === "completion-check\n", shown(leadingSpace));
+  const leadingView = bash("cotal --no-color -j -- w --view ro");
+  check("bash finds the watch alias after leading flags and their separator", leadingView.status === 0 && leadingView.stdout === "roster\n", shown(leadingView));
+  const role = "cotal send --space completion-check --role";
+  for (const suffix of ["", "d"]) {
+    const attached = bash(`${role} = ${suffix}`, "", `${role}=${suffix}`);
+    check(`bash returns only the role suffix for an attached value '${suffix}'`, attached.status === 0 && attached.stdout === "default\n", shown(attached));
+  }
+  const spaced = bash(`${role} = d`, "", `${role} = d`);
+  check("bash does not join a separate equals sign to a role", spaced.status === 0 && !spaced.stdout.includes("default"), shown(spaced));
+  writeFileSync(join(work, ".cotal", "agents", "two words.md"), "---\nname: release-check\n---\nReview the release.\n");
+  const persona = bash("cotal persona show --space completion-check tw");
+  check("bash completes a persona selector with spaces as one candidate", persona.status === 0 && persona.stdout === "two words\n", shown(persona));
+  const escaped = bash(`cotal persona show --space completion-check 'two\\ w'`, `cotal 'two\\ w'`);
+  check("bash matches a persona selector after a backslash-escaped space", escaped.status === 0 && escaped.stdout === "two words\n", shown(escaped));
+  mkdirSync(join(work, ".cotal", "agents", "directory.md"));
+  const directory = bash("cotal persona show --space completion-check dir");
+  check("bash does not offer a directory as a persona to show", directory.status === 0 && directory.stdout.trim() === "", shown(directory));
+  const listed = s.run(["persona", "--space", "completion-check", "--plain"]);
+  check("the catalog still reports the directory as unreadable", listed.status === 4 && /directory\s+not set\s+user default\s+unreadable/.test(listed.stdout), shown(listed));
   const zshStub = s.run(["completion", "script", "zsh"]).stdout;
   check("the zsh stub calls _files for a path value", /\[\[ "\$directive" == default \]\] && _files/.test(zshStub), zshStub);
   if (spawnSync("zsh", ["-fc", "true"]).status === 0) {
@@ -745,8 +960,8 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
     s.run(["persona", "create", "beta", "--prompt", "x", "--subscribe", "review", "--space", "rr"]),
   ];
   check("fixture: a prepared space, a registered one and its persona", setup.every((r) => r.status === 0), setup.map(shown));
-  const offered = (words: string[]) => {
-    const r = s.run(["__complete", ...words, ""]);
+  const offered = (words: string[], cursor = "") => {
+    const r = s.run(["__complete", ...words, cursor]);
     const lines = r.stdout.split("\n").filter(Boolean);
     return { ...r, values: lines.filter((line) => !line.startsWith(":")).map((line) => line.split("\t")[0]!), directive: lines.at(-1) };
   };
@@ -754,6 +969,14 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   for (const words of [["config"], ["config", "get"], ["config", "set"], ["status"], ["up"], ["down"], ["watch"], ["history"], ["send"], ["team", "boot"]]) {
     const r = offered([...words, "--space"]);
     check(`${words.join(" ")} --space offers the spaces registered or prepared here`, exactly(r, ["cc", "rr"]), shown(r));
+  }
+  for (const cmd of ["watch", "status"]) {
+    const attached = offered([cmd], "--space=c");
+    check(`${cmd} completes an attached space as one word`, exactly(attached, ["--space=cc", "--space=rr"]), shown(attached));
+  }
+  for (const words of [["watch", "--"], ["version"]]) {
+    const other = offered(words, "--space=c");
+    check("a positional or undeclared option does not offer attached space names", other.status === 0 && !other.values.includes("--space=cc"), shown(other));
   }
   const short = offered(["status", "-s"]);
   check("-s offers them too", exactly(short, ["cc", "rr"]), shown(short));
@@ -774,8 +997,13 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   check("docs offers the pages, the spec among them", pages.status === 0 && pages.directive === ":nofiles" && ["architecture", "cli", "spec", "lang", "schema"].every((page) => pages.values.includes(page)), shown(pages));
   const afterPage = offered(["docs", "architecture"]);
   check("docs offers nothing after a page", exactly(afterPage, []), shown(afterPage));
+  const publicViews = ["feed", "events", "messages", "roster", "channels", "waiting", "dms", "topology"];
   const views = offered(["watch", "--view"]);
-  check("watch --view offers its views", exactly(views, ["feed", "events", "messages", "roster", "channels", "waiting", "dms", "topology"]), shown(views));
+  check("watch --view offers its views", exactly(views, publicViews), shown(views));
+  const attachedView = offered(["watch"], "--view=ro");
+  check("attached watch views keep their option prefix", exactly(attachedView, publicViews.map(view => `--view=${view}`)), shown(attachedView));
+  const endedWatch = offered(["watch", "--"], "--view=ro");
+  check("watch takes no positional completions after the option separator", exactly(endedWatch, []), shown(endedWatch));
   const modes = offered(["space", "add", "x", "--mode"]);
   check("space add --mode offers its modes", exactly(modes, ["auth", "open", "user"]), shown(modes));
   const history = offered(["history", "--space", "rr"]);
@@ -786,6 +1014,12 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
     [["send", "--space", "cc", "--role"], ["default"]], [["spawn", "--space", "cc", "--role"], ["default"]], [["send", "--space", "nosuch", "--channel"], []]] as const) {
     const r = offered([...words]);
     check(`${words.join(" ")} offers ${values.length ? values.join(" ") : "nothing for a space that does not resolve"}`, exactly(r, [...values]), shown(r));
+  }
+  for (const [space, flag, value] of [["rr", "channel", "review"], ["cc", "role", "default"]] as const) {
+    const words = ["send", "--space", space], cursor = `--${flag}=${value[0]}`;
+    const attached = offered(words, cursor), positional = offered([...words, "--"], cursor);
+    check(`send completes an attached ${flag} as one word`, exactly(attached, [`--${flag}=${value}`]), shown(attached));
+    check(`send does not complete ${flag} in a positional body`, exactly(positional, []), shown(positional));
   }
   // A catalog file name holding a control character is not offered: the shell would write it to the
   // terminal, and a newline or tab would forge another candidate or the directive line.
@@ -816,15 +1050,19 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
     chmodSync(agents, 0o700);
   }
   // A persona file that does not parse leaves the declared set incomplete, so those completions fail
-  // and name it rather than offer part of it. A persona name needs no parse, so it is still offered.
+  // and name it rather than offer part of it.
   writeFileSync(join(agents, "broken.md"), "no frontmatter\n", { mode: 0o600 });
   for (const words of declared) {
     const r = s.run(["__complete", ...words, ""], { COTAL_COMPLETE_DEBUG: "1" });
     check(`${words.join(" ")} fails its completion on a persona file that does not parse and names it`,
       r.status === 1 && r.stdout === "" && r.stderr.includes(`persona "broken" is unparseable`), shown(r));
   }
+  if (process.platform !== "win32") symlinkSync("default.md", join(agents, "linked.md"));
   const names = offered(["persona", "show", "--space", "cc"]);
-  check("persona show still offers the name of a persona file that does not parse", names.status === 0 && names.values.includes("broken") && names.values.includes("default"), shown(names));
+  check("persona show offers readable regular personas, not malformed files or links", exactly(names, ["default"]), shown(names));
+  const remove = offered(["persona", "remove", "--space", "cc"]);
+  check("persona remove can still complete a malformed file by name", remove.status === 0 && remove.values.includes("broken"), shown(remove));
+  if (process.platform !== "win32") rmSync(join(agents, "linked.md"));
   rmSync(join(agents, "broken.md"));
   // A catalog folder that does not exist is an empty catalog.
   renameSync(agents, `${agents}.away`);

@@ -29,6 +29,7 @@ function check(name: string, condition: unknown, detail?: unknown): void {
   else { failed++; console.log(`  ✗ FAIL: ${name}`, detail ?? ""); }
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const positive = fixture.cases.find((c: { pr: number }) => c.pr === 1087);
 if (!positive) throw new Error("positive PR-head fixture case is missing");
 // Windows, Changesets and Mutation reproof are retired on this fork; the other workflow readers stay active.
@@ -39,6 +40,32 @@ check(
   JSON.stringify(expectedPullRequestWorkflows(workflows, ["package.json"])) === JSON.stringify(packageExpectedNames) &&
     JSON.stringify(expectedPullRequestWorkflows(workflows, ["package.json", "docs/cli.md"])) === JSON.stringify(["CI", "Docs", "Remotion typecheck"]) &&
     JSON.stringify(expectedPullRequestWorkflows(workflows, ["install.sh"])) === JSON.stringify(["CI", "Installer"]),
+=======
+// "Mutation reproof" is expected on every PR: mutation-reproof.yml (#1272, closing #1217) declares a
+// pull_request trigger with no paths filter, so the declaration-derived set includes it for any
+// changed-path set. Added in sorted position. The matching run row lives in the #1087 fixture below.
+// "Cold setup" too: cold-setup.yml (c2fa6f30a) declares pull_request with no filter. The #1087
+// fixture's run row for it is added beside the others, as for Mutation reproof.
+// "Attribution" left the set when attribution.yml was removed (9cc9117c6).
+// Remotion's workflow includes package.json, which every recorded case here changes.
+const expectedNames = ["CI", "Cold setup", "Docs", "Mutation reproof", "Remotion typecheck", "Upgrade matrix", "Windows"];
+const positive = fixture.cases.find((c: { pr: number }) => c.pr === 1087);
+// Synthetic pending run for the newer declaration; this is not a historical GitHub run. Keep the
+// recorded fixture file intact while exercising a complete current-workflow positive control.
+positive.runs.push({
+  id: -1, name: "Remotion typecheck", event: "pull_request", head_sha: positive.headSha,
+  status: "pending", conclusion: null, pull_requests: [{ number: positive.pr }],
+});
+positive.runs.push({
+  id: -2, name: "Upgrade matrix", event: "pull_request", head_sha: positive.headSha,
+  status: "pending", conclusion: null, pull_requests: [{ number: positive.pr }],
+});
+check(
+  "path-filtered workflows are included only when a changed path matches their declaration",
+  JSON.stringify(expectedPullRequestWorkflows(workflows, ["package.json"])) === JSON.stringify(["CI", "Cold setup", "Docs", "Mutation reproof", "Remotion typecheck", "Upgrade matrix", "Windows"]) &&
+    JSON.stringify(expectedPullRequestWorkflows(workflows, ["remotion/src/Root.tsx"])) === JSON.stringify(["CI", "Cold setup", "Mutation reproof", "Remotion typecheck", "Upgrade matrix", "Windows"]) &&
+    JSON.stringify(expectedPullRequestWorkflows(workflows, ["install.sh"])) === JSON.stringify(["CI", "Cold setup", "Docs", "Installer", "Mutation reproof", "Upgrade matrix", "Windows"]),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 );
 let repositoryWorkflowsParsed = false;
 try {

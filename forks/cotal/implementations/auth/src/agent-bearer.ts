@@ -8,14 +8,28 @@ import { isCredentialTransportUrl } from "@cotal-ai/core/loopback";
 import { writePrivateRecord } from "@cotal-ai/core/secret-fs";
 import { assertLifecycleToken } from "@cotal-ai/core/subjects";
 import type { AgentAuthHealth } from "@cotal-ai/workspace";
+import { CONVERSATION_RESUME_PREFIX, conversationDeviceKeyPath, conversationResumeToken } from "@cotal-ai/workspace/conversation-resume";
 import { probeLiveness } from "@cotal-ai/workspace/liveness";
+import { exchangeWithRetry, type ExchangeLimits } from "./exchange-retry.js";
 import { exchangeRateLimit, readAuthResponseJson } from "./response-json.js";
 import { loadAuthServiceInfo } from "./store-file.js";
+
+// Callers kill this command after 30 s by default, so both attempts and the pause fit inside 28.
+const EXCHANGE_LIMITS: ExchangeLimits = {
+  attemptMs: 15_000, budgetMs: 28_000, minLeftMs: 5_000, waitMs: () => 1_000 + Math.random() * 1_000, retryAfterCapSeconds: 10,
+};
 
 /** Record one `agent-bearer` attempt in the manager-composed health file, 0o600 and never through a
  *  symlink ({@link writePrivateRecord}). */
 export function writeAgentAuthHealth(path: string, state: "ok" | "failed", reason?: string): void {
   writePrivateRecord(path, JSON.stringify({ state, at: new Date().toISOString(), ...(reason ? { reason } : {}) } satisfies AgentAuthHealth));
+}
+
+// Keep the diagnosis from both current and older authorities, without their operator instructions.
+function missingSpawnerDiagnosis(reason: string | undefined, actor: string, space: string): string | undefined {
+  const missing = /^agent "([A-Za-z0-9_]+)": spawner "[A-Za-z0-9_]+\.[A-Za-z0-9_]+"(?: \(an ancestor\))? is no longer granted(?=[. ]|$)/.exec(reason ?? "");
+  if (missing?.[1] !== actor) return reason;
+  return `${missing[0]}. Renewal requires that spawner's grant in space ${JSON.stringify(space)}.`;
 }
 
 /** `cotal agent-bearer` — the ONE thing a spawned user-mode agent execs to refresh its auth: read
@@ -59,6 +73,10 @@ async function runAgentBearer(args: ParsedArgs): Promise<void> {
     } catch (e) {
       throw new Error(`agent-bearer: can't read the actor token file at ${tokenFile} (${e instanceof Error ? e.message : String(e)}) - respawn this agent to re-provision it`);
     }
+    if (actorToken.startsWith(CONVERSATION_RESUME_PREFIX)) {
+      try { actorToken = conversationResumeToken(JSON.parse(actorToken.slice(CONVERSATION_RESUME_PREFIX.length))); }
+      catch { throw new Error(`The conversation proof could not be used with the device key at ${JSON.stringify(conversationDeviceKeyPath())}. Reconnect with \`cotal_connect\`.`); }
+    }
     const remote = v["exchange-url"];
     let exchangeUrl: string;
     let headers: Record<string, string> = { "content-type": "application/json" };
@@ -92,20 +110,15 @@ async function runAgentBearer(args: ParsedArgs): Promise<void> {
       exchangeUrl = `${info.url}/exchange`;
       headers = { ...headers, authorization: `Bearer ${info.cap}` };
     }
+    const requestBody = JSON.stringify({
+      owner,
+      actor,
+      actorToken,
+      ...(managerCall ? { view: "manager-caller", ...(managerInstance !== undefined ? { managerInstanceId: managerInstance } : {}) } : {}),
+    });
     let res: Response;
     try {
-      res = await fetch(exchangeUrl, {
-        method: "POST",
-        headers,
-        redirect: "manual",
-        body: JSON.stringify({
-          owner,
-          actor,
-          actorToken,
-          ...(managerCall ? { view: "manager-caller", ...(managerInstance !== undefined ? { managerInstanceId: managerInstance } : {}) } : {}),
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
+      res = await exchangeWithRetry((signal) => fetch(exchangeUrl, { method: "POST", headers, redirect: "manual", body: requestBody, signal }), EXCHANGE_LIMITS);
     } catch (e) {
       throw new Error(
         remote
@@ -123,7 +136,8 @@ async function runAgentBearer(args: ParsedArgs): Promise<void> {
         process.stdout.write(`retry-after ${limited.retryAfterSeconds}\n`);
         throw Object.assign(new Error(`agent-bearer: ${limited.message}; ${limited.remedy}`), { exitCode: 2 });
       }
-      throw new Error(`agent-bearer: exchange refused: ${body.error ?? `HTTP ${res.status}`}`);
+      const detail = res.status === 401 ? missingSpawnerDiagnosis(body.error, actor, space) : body.error;
+      throw new Error(`agent-bearer: exchange refused: ${detail ?? `HTTP ${res.status}`}`);
     }
     const out = (await readAuthResponseJson(res, `agent-bearer: the exchange at ${exchangeUrl}`)) as { token?: string };
     if (typeof out.token !== "string" || !out.token)

@@ -57,6 +57,9 @@ function sendCallLine(name: string, config: AgentConfig, args: Record<string, un
   // than a bogus concrete target; the settled frame paints the real one.
   const text = String(args.text ?? "");
   if (name === "cotal_dm") return `cotal_dm → ${args.to ? `"${String(args.to)}"` : "…"}: ${text}`;
+  // A status or cancel names a seq and sends nothing, so it must not render as a send.
+  if (name === "cotal_anycast" && (args.seq !== undefined || args.cancel !== undefined))
+    return `cotal_anycast → ${args.cancel === true ? "cancel" : "status of"} seq ${args.seq === undefined ? "…" : String(args.seq)}`;
   if (name === "cotal_anycast") return `cotal_anycast → @${String(args.role ?? "…")}: ${text}`;
   // Same default the tool itself applies (first CONCRETE channel) — subscribe[0] may be a
   // wildcard like `team.>`, which the message can never actually go to. On no channels there is no
@@ -97,10 +100,17 @@ export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: Ag
         // advertises; pi only drops a leading `#`.
         if (spec.name === "cotal_send" && typeof args.channel === "string") args.channel = args.channel.replace(/^#+/, "");
         const r = await spec.run(mesh, config, args);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         const text = spec.name === "cotal_connection_status" && driver
           ? JSON.stringify({ ...JSON.parse(r.text), ...driver.status }, null, 2)
           : r.text;
         return { content: [{ type: "text", text: r.isError ? `⚠ ${text}` : text }], details: undefined };
+=======
+        return {
+          content: [{ type: "text", text: r.isError ? `⚠ ${r.text}` : r.text }, ...(r.images ?? []).map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))],
+          details: undefined,
+        };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       },
     });
   }

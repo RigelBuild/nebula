@@ -39,6 +39,7 @@ const TSX = pjoin(WT, "node_modules", ".bin", "tsx");
 const SPACE = "join-guidance";
 const root = mkdtempSync(pjoin(tmpdir(), `${SMOKE_BROKER_TOKEN}joinguid-root-`));
 const home = mkdtempSync(pjoin(tmpdir(), "cotal-joinguid-home-"));
+const exportsDir = mkdtempSync(pjoin(tmpdir(), "cotal-joinguid-exports-"));
 mkdirSync(pjoin(root, ".cotal"), { recursive: true });
 
 let pass = 0, fail = 0;
@@ -70,6 +71,16 @@ function cli(...args: string[]): { status: number | null; text: string } {
   return { status: r.status, text: strip(`${r.stdout ?? ""}${r.stderr ?? ""}`) };
 }
 
+function checkLinkDial(link: string, host: string, port: number): void {
+  const r = spawnSync(TSX, [CLI, "join", "--link", link], {
+    cwd: root, env: { ...env, DO_NOT_TRACK: "1", NODE_DEBUG: "net" }, encoding: "utf8", timeout: 25_000,
+  });
+  const stderr = strip(r.stderr ?? "");
+  const dials = [...stderr.matchAll(/^NET \d+: connect: attempting to connect to (\S+):(\d+) \(/gm)];
+  check(`join link dials ${host}:${port}`, !r.error && dials.length > 0 &&
+    dials.every(([, dialHost, dialPort]) => dialHost === host && Number(dialPort) === port), stderr);
+}
+
 const port = await freePort();
 const server = `nats://127.0.0.1:${port}`;
 let broker: ChildProcess | undefined;
@@ -77,6 +88,24 @@ let broker: ChildProcess | undefined;
 // is not in scope there, and a suite that fails to compile proves nothing about broker ownership.
 let releaseBroker: (() => void) | undefined;
 try {
+  // Trace the TCP socket, not just the address printed in a broker refusal.
+  checkLinkDial("cotals://127.77.116.89:443/s", "127.77.116.89", 443);
+  checkLinkDial("cotal://127.77.116.89:80/s", "127.77.116.89", 80);
+  checkLinkDial("cotals://127.77.116.89:4443/s", "127.77.116.89", 4443);
+  checkLinkDial("cotals://127.77.116.89/s", "127.77.116.89", 4222);
+  checkLinkDial("cotals://[::1]:443/s", "::1", 443);
+
+  for (const [link, reason] of [
+    ["cotal://fixture-token@host", /Cotal link has no space/],
+    ["cotal://fixture-user:fixture-password@host", /Cotal link has no space/],
+    ["https://fixture-user:fixture-password@host/s", /not a Cotal link/],
+    ["cotal://fixture-token@/s", /Invalid URL/],
+  ] as const) {
+    const refused = cli("join", "--link", link);
+    check(`invalid join link reports ${reason.source} without credentials`, refused.status === 1 &&
+      reason.test(refused.text) && !/fixture-(token|user|password)/.test(refused.text));
+  }
+
   // ONE space, one operator. A second independently-created space cannot share this broker (the
   // product refuses to compose trust across operators, correctly), so the denial is produced the way
   // a real unauthorized joiner produces it: a credential from THIS broker whose profile does not
@@ -103,7 +132,7 @@ try {
   // authority a durable join needs. The broker itself issues the permission denial: the same class
   // the reported incident produced when the responder was unbound. Nothing here fakes an error.
   const foreign = pjoin(root, "foreign.creds");
-  writeFileSync(foreign, await mintCreds(auth, newIdentity(), "observer"), { mode: 0o600 });
+  writeFileSync(foreign, await mintCreds(auth, newIdentity(), "delivery"), { mode: 0o600 });
 
   // `--creds` is lifecycle-paired (SPEC 13.1), so the uid is minted and passed: without it the CLI
   // refuses BEFORE dialing and the cell would grade an argument error rather than a broker denial.
@@ -157,11 +186,31 @@ try {
   // lifecycle, and running `cotal up` cannot make one for it.
   const unprovisioned = pjoin(root, "unprovisioned.creds");
   const unprovisionedUid = mintLifecycleUid();
-  writeFileSync(unprovisioned, await mintCreds(auth, newIdentity(), "agent", { lifecycleUid: unprovisionedUid }), { mode: 0o600 });
+  writeFileSync(unprovisioned, await mintCreds(auth, newIdentity(), "agent", { lifecycleUid: unprovisionedUid, allowSubscribe: ["general"] }), { mode: 0o600 });
   const bare = cli("join", "--space", SPACE, "--server", server, "--creds", unprovisioned, "--lifecycle-uid", unprovisionedUid, "--name", "probe");
   check("CELL: a --creds join with no inbox for its lifecycle names that lifecycle and the provisioning mint, not cotal up",
     bare.status === 2 && /Code: +TARGET_NOT_FOUND/.test(bare.text) && bare.text.includes(`no inbox provisioned for this credential's lifecycle ${unprovisionedUid}`) &&
       bare.text.includes("cotal auth mint <name> --provision") && !/run `cotal up`/.test(bare.text), bare.text);
+
+  // CELL 6 (#7531): observer and admin credentials refuse before lifecycle pairing or dialing, naming
+  // the required agent profile and provisioning command rather than demanding --lifecycle-uid,
+  // blaming the delivery daemon, or failing with dm-durable-missing.
+  for (const profile of ["observer", "admin"] as const) {
+    const profFile = pjoin(exportsDir, `${profile}.creds`);
+    const minted = cli("auth", "mint", `join_${profile}`, "--profile", profile, "--out", profFile);
+    check(`fixture: auth mint --profile ${profile} writes credential`, minted.status === 0, minted.text);
+    const noUid = cli("join", "--space", SPACE, "--server", server, "--creds", profFile, "--name", "probe");
+    const withUid = cli("join", "--space", SPACE, "--server", server, "--creds", profFile, "--lifecycle-uid", uid, "--name", "probe", "--channel", "general");
+    for (const [label, res] of [["without --lifecycle-uid", noUid], ["with --lifecycle-uid", withUid]] as const) {
+      check(`CELL: ${profile} credential ${label} refuses PERMISSION_DENIED (exit 2) naming the agent mint`,
+        res.status === 2 &&
+          /Code: +PERMISSION_DENIED/.test(res.text) &&
+          res.text.includes(`an ${profile}-profile credential cannot join as a mesh participant`) &&
+          res.text.includes("cotal auth mint <name> --provision --allow-subscribe general --out <file>") &&
+          !/lifecycle-paired|DELIVERY DAEMON|dm-durable-missing/i.test(res.text),
+        { status: res.status, out: res.text });
+    }
+  }
 
   console.log(fail === 0
     ? `\nJOIN DENIAL GUIDANCE SMOKE OK ✅  (${pass} passed, ${fail} failed)`
@@ -175,6 +224,7 @@ try {
   if (broker !== undefined) await killAndAwaitExit(broker);
   rmSync(root, { recursive: true, force: true });
   rmSync(home, { recursive: true, force: true });
+  rmSync(exportsDir, { recursive: true, force: true });
   // Released LAST, once the paths are gone, so the signal backstop stays armed for the whole window
   // in which there is still something to clean up.
   releaseBroker?.();

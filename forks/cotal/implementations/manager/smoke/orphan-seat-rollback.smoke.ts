@@ -10,9 +10,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSpaceAuth, isReachable, mintConnectionEvictorCreds, mintCreds, mintMembershipObserverCreds, newIdentity, serverConfig, setupSpaceStreams } from "@cotal-ai/core";
 import { readRecord, recordPath } from "@cotal-ai/seat";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { agentLifecycleSecretFilePaths, authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot } from "@cotal-ai/smoke-kit";
 import { killChild, killOwned, owned, type Owned } from "./_owned-kill.js";
+=======
+import { authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot, createSuite } from "@cotal-ai/smoke-kit";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { bootDeliveryDaemon } from "./_boot-delivery.js";
 
 if (process.platform !== "linux") {
@@ -20,11 +25,7 @@ if (process.platform !== "linux") {
   process.exit(0);
 }
 
-let pass = 0, fail = 0;
-const check = (name: string, condition: boolean, extra?: unknown) => {
-  if (condition) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (read: () => boolean, timeoutMs: number): Promise<boolean> => {
   const deadline = Date.now() + timeoutMs;
@@ -87,9 +88,9 @@ const seats = readdirSync(seatRoot).filter((id) => /^[0-9a-f]{32}$/.test(id) && 
   check("the terminal evicts the seat's broker principal BEFORE the retained reap, never reports the seat gone, and keeps its creds file", evictedAt >= 0 && retainedAt > evictedAt && !new RegExp(`static retirement ${alias}: orphan seat process`).test(err) && creds !== undefined && existsSync(creds), { evictedAt, retainedAt, creds, lines: err.split("\n").filter((l) => l.includes("static retirement")).join("\n") });
 
   const EXPECTED = 4;
-  if (pass + fail !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${pass + fail}; a cell was added or silently skipped`);
-  console.log(`\nORPHAN-SEAT ROLLBACK SMOKE ${fail === 0 ? "OK ✅" : "FAILED ❌"} (${pass} passed, ${fail} failed)`);
-  if (fail) process.exitCode = 1;
+  if (passed() + failed() !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${passed() + failed()}; a cell was added or silently skipped`);
+  console.log(`\nORPHAN-SEAT ROLLBACK SMOKE ${failed() === 0 ? "OK ✅" : "FAILED ❌"} (${passed()} passed, ${failed()} failed)`);
+  finish();
 } finally {
   await killChild(manager);
   for (const p of seatProcs) killOwned(p);

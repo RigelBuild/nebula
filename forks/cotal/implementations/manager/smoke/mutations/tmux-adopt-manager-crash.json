@@ -13,15 +13,21 @@
   "mutations": [
     {
       "name": "the successor retires a surviving tmux seat instead of adopting it",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       "file": "implementations/manager/src/manager.ts",
       "find": "const adoption = await this.adoptSeat(row, record);",
       "replace": "const adoption = { reason: \"adoption disabled\", exited: true };",
+=======
+      "file": "implementations/manager/src/managed-static-lifecycle.ts",
+      "find": "record.supervise ? await this.deps.restartSupervisedSeat(row, record) : await this.deps.adoptSeat(row, record);",
+      "replace": "record.supervise ? await this.deps.restartSupervisedSeat(row, record) : \"adoption disabled\";",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       "expectRed": "the successor adopts the surviving seat",
       "cell": "the successor adopts the surviving seat"
     },
     {
       "name": "an unsupervised tmux seat writes no record",
-      "file": "implementations/manager/src/manager.ts",
+      "file": "implementations/manager/src/seat-custody.ts",
       "find": "    const adoptable = a.handle.reference !== undefined && typeof runtime.adopt === \"function\";",
       "replace": "    const adoptable = false;",
       "expectRed": "the first manager spawns four tmux seats and records all",

@@ -36,8 +36,11 @@ import {
   type AgentHandle,
   type LaunchSpec,
   type Presence,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   type StaticManagedSlotRow,
   gateObserve,
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 } from "@cotal-ai/core";
 import { staticLifecycleTransport, readStaticSlot, activateStaticLifecycle, casStaticSlot } from "../src/static-lifecycle.js";
 import { agentLifecycleSecretFilePaths, agentSecretKeyForFile, workspaceSecretStore } from "@cotal-ai/workspace";
@@ -84,8 +87,10 @@ const fakeHandle = (name: string): AgentHandle => ({ name, kind: "fake", status:
 
 const M = mgr as unknown as {
   agents: Map<string, unknown>;
-  retiredPrincipals: Set<string>;
   reconcileStaticLifecycles: () => Promise<void>;
+  retirement: {
+    retiredPrincipals: Set<string>;
+  };
 };
 
 /** Write an ACTIVE slot row owned by `ownerInstanceId` (undefined = a legacy pre-3b-2 row), backed by
@@ -149,7 +154,7 @@ try {
   check("the SIBLING instance's active row SURVIVES reconcile (not swept-terminalized) — the demotion",
     (await readSlot("sibling-agent"))?.phase === "active", { phase: (await readSlot("sibling-agent"))?.phase });
   check("the sibling's principal is NOT added to this manager's retirement/refusal index",
-    !M.retiredPrincipals.has(principalKey(DEV_OWNER, sibling.actor).key));
+    !M.retirement.retiredPrincipals.has(principalKey(DEV_OWNER, sibling.actor).key));
 
   // OWN + LEGACY rows (no live agent backing them) ARE this instance's to reconcile → terminalized.
   check("this instance's OWN dead-but-active row is reconciled (terminalized)",
@@ -157,6 +162,7 @@ try {
   check("a LEGACY row (pre-3b-2, no owner) is reconciled as the single-manager past",
     await until(async () => (await readSlot("legacy-agent"))?.phase === "retired", 30_000), { phase: (await readSlot("legacy-agent"))?.phase });
   check("the OWN row's principal IS in the refusal index after its terminal",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     M.retiredPrincipals.has(principalKey(DEV_OWNER, own.actor).key));
 
   // An active holder can outlive the manager even when its seat JSON was never written.
@@ -231,6 +237,9 @@ try {
     console.error = originalError;
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
+=======
+    M.retirement.retiredPrincipals.has(principalKey(DEV_OWNER, own.actor).key));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 } finally {
   await mgr.stop({ withAgents: true }).catch(() => {});
   await broker.stop().catch(() => {});

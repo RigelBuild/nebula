@@ -1,9 +1,13 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
-import { mkSecretDir, writeSecretFile } from "@cotal-ai/core";
-import { findCotalRoot, movedRootRemedy, spaceSegment, stackJournalRoot } from "./auth-paths.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { mkSecretDir, writeSecretFile, writeSecretFileAtomic } from "@cotal-ai/core";
+import { findCotalRoot, movedRootRemedy, spaceSegment, stackJournalRoot, userAuthStateDir } from "./auth-paths.js";
 import { homeCotalDir } from "./cotal-home.js";
-import { prepareCotalHomeForWrite } from "./protected-records.js";
+import { decodeLocalJson, prepareCotalHomeForWrite, protectedLocalDirectory } from "./protected-records.js";
+import { migrateProjectTrust } from "./trusted-projects.js";
+import { readLocalRecordSource, shellPath } from "./local-record-source.js";
 
 export { homeCotalDir, userCotalDir } from "./cotal-home.js";
 
@@ -46,7 +50,7 @@ export interface MeshEntry {
   userAuth?: UserAuthInfo;
   /** Closed space policy carried by a user-auth registration. Absent preserves the generic launch
    *  behavior; `events: "required"` forbids a connector session from joining without its event plane. */
-  policy?: { events: "required" };
+  policy?: { events?: "required"; eventPayloads?: "withheld" };
   /** The host the operator bound this mesh to, when they bound it somewhere reachable (`up --host`).
    *  It is the manager's attach/console BIND address, and it is recorded because it is a DECISION,
    *  not a derivable fact: a broker dial address is deliberately not treated as a manager bind
@@ -64,6 +68,11 @@ export interface MeshEntry {
    * The browser console opens one session per pane, so the right number is roughly agents × panes.
    */
   maxSessions?: number;
+  /** The endpoints the operator asked the delivery daemon to serve (`cotal up --serve`). Recorded
+   *  because it is a DECISION: a foreground restart of a dead daemon, a same-root repair, a resume
+   *  and a refused `down --preserve` cut all relaunch the daemon without the operator's flags, and
+   *  without this field each would silently stop serving what was asked for. Absent means none. */
+  serve?: string[];
   /** The JetStream file storage cap in bytes the running broker was started with (`cotal up
    *  --max-file-store`). `down --preserve-state` copies it into the preserved launch so the resume
    *  re-renders it, and a refresh compares a requested cap against it. Absent means the broker runs
@@ -74,6 +83,9 @@ export interface MeshEntry {
    *  `--store-dir` that disagrees is refused. Absent means the record was written before this field
    *  existed, and a repair then opens the root's default store and says so. */
   storeDir?: string;
+  /** Creation-pinned native members retained when the project folder is moved or deleted. */
+  nativeHost?: string;
+  nativeMembers?: { role: "manager" | "delivery" | "auth" | "broker"; process: { pid: number; token: string } }[];
   /** TLS-REQUIRED CLIENT INTENT: this broker serves TLS, so every first-party connection resolved
    *  through this record must REQUIRE it rather than merely tolerate it. Absent means no such
    *  decision was recorded (and is what any record written before this field means).
@@ -135,6 +147,10 @@ export interface MeshEntry {
   unchecked?: boolean;
   /** ISO timestamp of when the record was written. */
   ts: string;
+  /** This folder's completed legacy down kept the registration. The next up clears this receipt. */
+  stoppedByDown?: true;
+  /** The completed legacy down also confirmed the manager's shutdown with agent retirement. */
+  stoppedWithAgents?: true;
 }
 
 /** Non-secret user-auth metadata on a {@link MeshEntry}. TRUST PINS and CONVENIENCE ENDPOINTS are
@@ -240,6 +256,18 @@ export function meshFile(space: string): string {
   return join(meshesDir(), meshFileName(space));
 }
 
+/** Read an exact canonical registration from a home already resolved by the caller. */
+export function readProtectedMeshAt(home: string, space: string): MeshEntry | undefined {
+  const dir = join(home, "meshes");
+  protectedLocalDirectory(dir);
+  const file = join(dir, meshFileName(space));
+  const bytes = readLocalRecordSource(file, undefined, true);
+  if (!bytes) return undefined;
+  const entry = decodeLocalJson(bytes) as MeshEntry;
+  assertMeshEntryShape(entry, file);
+  if (entry.space === space) return entry;
+}
+
 /** Every PRE-HEX registry file (`<encodeURIComponent>.json` stems from older builds), by the space it
  *  records. Matched by each document's own `space` - never by decoding the filename, which would
  *  case-fold on this filesystem - so a legacy record can neither shadow nor resurrect a mesh the
@@ -302,6 +330,7 @@ export function recordMeshes(entries: Iterable<MeshEntry>): void {
     // local users even though the file contents are private. Keep the dir readable only by us
     // (0700 POSIX / hardened ACL win32).
     prepareCotalHomeForWrite();
+    migrateProjectTrust(true);
     mkSecretDir(meshesDir());
     const file = meshFile(m.space);
     // Per-process temp name so two concurrent `up`s for the same space can't stomp each other's
@@ -354,6 +383,17 @@ export function brokerAddressKey(server: string): string | undefined {
   try { address = new URL(server); } catch { return undefined; }
   if (!address.hostname) return undefined;
   return `${address.hostname}:${address.port || "4222"}`;
+}
+
+/** Normalize harmless URL spelling without changing the broker's transport or TLS intent. */
+export function brokerUrlKey(server: string): string {
+  try {
+    const url = new URL(server);
+    if (url.pathname === "/") url.pathname = "";
+    return url.href;
+  } catch {
+    return server;
+  }
 }
 
 /** Canonicalize a project root for comparison. A recorded root is whatever spelling `cotal up` was
@@ -436,12 +476,91 @@ export function localMeshesForRoot(root: string): MeshEntry[] {
   return meshesForRoot(root).filter((m) => m.origin !== "manual" && m.origin !== "catalog");
 }
 
-/** Remove only the discovered entries owned by one proved account. Manual and local entries with
- *  the same root or IdP are never included. Returns removed names and clears a matching selection. */
+/** Remove only the discovered entries owned by one proved account. This registry-only API does
+ *  not delete credentials. Sign-out and account switches use {@link removeCatalogAccount}. */
 export function removeCatalogMeshes(ownerKey: string): string[] {
   const removed = loadMeshes().filter((m) => m.origin === "catalog" && m.catalogOwner === ownerKey).map((m) => m.space);
   removeMeshesReleasingCurrent(removed);
   return removed.sort();
+}
+
+/** A discovered space's sentinel credential file that {@link removeCatalogAccount} did not delete. */
+export interface KeptCatalogCredential {
+  readonly space: string;
+  readonly path: string;
+  /** Why the file stays: an errno code such as `EACCES`, or what was found at the path instead. */
+  readonly reason: string;
+}
+
+function catalogCredentialPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch { return resolve(path); }
+}
+
+/** Remove one account's discovered registrations on sign-out or account switch. Delete unshared
+ *  sentinel files before removing the registrations, so a crash between the two steps does not
+ *  leave a credential without a registration that names it. A file that cannot be deleted is
+ *  returned for the caller to report, and its registration is still removed. Manual and local entries stay. */
+export function removeCatalogAccount(ownerKey: string, options?: { readonly readableOnly?: boolean; readonly spaces?: ReadonlySet<string> }): { removed: string[]; credentialsKept: KeptCatalogCredential[] } {
+  const entries = options?.readableOnly ? readMeshRegistry().entries : loadMeshes();
+  const owned = entries.filter((m) => m.origin === "catalog" && m.catalogOwner === ownerKey && (!options?.spaces || options.spaces.has(m.space)));
+  const removing = new Set(owned);
+  const retainedPaths = new Set(entries.flatMap((m) => {
+    const path = m.userAuth?.sentinelCredsPath;
+    return !removing.has(m) && typeof path === "string" ? [catalogCredentialPath(path)] : [];
+  }));
+  const credentialsKept = owned.flatMap((m) => {
+    const path = m.userAuth?.sentinelCredsPath;
+    if (typeof path === "string" && retainedPaths.has(catalogCredentialPath(path))) return [];
+    const kept = removeCatalogCredential(m, ownerKey);
+    return kept ? [kept] : [];
+  });
+  const removed = owned.map((m) => m.space);
+  removeMeshesReleasingCurrent(removed);
+  return { removed: removed.sort(), credentialsKept };
+}
+
+/** The partial outcome of a sign-in that replaced an account but could not delete some of that
+ *  account's discovered-space credential files. The session and the registrations are already
+ *  switched, so only the named files are left to remove. */
+export function keptCatalogCredentials(kept: readonly KeptCatalogCredential[]): { message: string; remedy: string } {
+  const files = kept.map((k) => `${k.path} (${k.space}: ${k.reason})`).join(", ");
+  return {
+    message: `signed in, but ${kept.length === 1 ? "a credential file" : `${kept.length} credential files`} of the previous account's discovered spaces could not be deleted: ${files}`,
+    remedy: "delete each file named; the previous account's registrations are already removed",
+  };
+}
+
+/** Delete only a regular sentinel inside this space's catalog custody, with no links below the account folder.
+ *  A transferred registration may still point to the canonical sentinel under its first owner key. */
+function removeCatalogCredential(entry: MeshEntry, ownerKey: string): KeptCatalogCredential | undefined {
+  const path = entry.userAuth?.sentinelCredsPath;
+  if (path === undefined) return undefined;
+  const kept = (reason: string): KeptCatalogCredential => ({ space: entry.space, path, reason });
+  try {
+    const catalog = resolve(homeCotalDir(), "catalog");
+    const custodyRoot = entry.catalogRoot ?? entry.root;
+    const custody = userAuthStateDir(custodyRoot, entry.space, { readOnly: true });
+    if (!resolve(path).startsWith(resolve(custody) + sep)) return kept("it is outside the space's catalog credential folder");
+    const parent = resolve(dirname(path));
+    let account = join(catalog, ownerKey);
+    let below = relative(account, parent);
+    if (below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below)) {
+      const [priorKey = "", slug, ...rest] = relative(catalog, resolve(custodyRoot)).split(sep);
+      if (!entry.catalogRoot || !/^[a-f0-9]{64}$/.test(priorKey) || slug !== encodeURIComponent(entry.space) || rest.length || path !== join(resolve(custody), "sentinel.creds"))
+        return kept("it is outside this account's catalog folder");
+      account = join(catalog, priorKey);
+      below = relative(account, parent);
+    }
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (!stat.isFile()) return kept(stat.isSymbolicLink() ? "it is a symbolic link" : "it is not a regular file");
+    if (realpathSync(dirname(path)) !== join(realpathSync(account), below)) return kept("a folder above it is a symbolic link");
+    rmSync(path);
+    return undefined;
+  } catch (e) {
+    return kept((e as NodeJS.ErrnoException).code ?? (e as Error).message);
+  }
 }
 
 /** Validate one parsed registry document as a {@link MeshEntry} a consumer can actually use, or
@@ -469,13 +588,26 @@ export class MeshRegistryError extends Error {
   readonly summary?: string;
   /** The step that clears it, when it is not the restore or remove a damaged record takes. */
   readonly remedy?: string;
-  constructor(file: string, message: string, options?: { cause?: unknown; summary?: string; remedy?: string }) {
+  /** Set when this account may not read the file, which is then intact as far as anyone knows. */
+  readonly refusal?: "PERMISSION_DENIED";
+  /** The record path is occupied by a directory, not a removable record file. */
+  readonly recordDirectory?: true;
+  constructor(file: string, message: string, options?: { cause?: unknown; summary?: string; remedy?: string; refusal?: "PERMISSION_DENIED"; recordDirectory?: true }) {
     super(message, options);
     this.name = "MeshRegistryError";
     this.file = file;
     this.summary = options?.summary;
     this.remedy = options?.remedy;
+    this.refusal = options?.refusal;
+    this.recordDirectory = options?.recordDirectory;
   }
+}
+
+/** A directory at a record path must be moved aside intact before restoring a record. */
+export function registryRecordDirectory(file: string, cause: unknown): MeshRegistryError {
+  const summary = `${file} is a directory, not a space record file`;
+  const remedy = `move the directory ${shellPath(file)} aside to an unused path, then restore the record from backup if available`;
+  return new MeshRegistryError(file, `${summary} - ${remedy}`, { cause, summary, remedy, recordDirectory: true });
 }
 
 /** Detect a {@link MeshRegistryError} without `instanceof`, which two installed copies of this
@@ -500,6 +632,9 @@ function assertMeshEntryShape(entry: MeshEntry, file: string): void {
     throw new MeshRegistryError(file, `${file} is not a usable mesh record: catalogRoot is valid only as a non-empty absolute path on a catalog entry - restore the record or remove it`);
   if (entry.storeDir !== undefined && (typeof entry.storeDir !== "string" || entry.storeDir.length === 0 || !isAbsolute(entry.storeDir)))
     throw new MeshRegistryError(file, `${file} is not a usable mesh record: storeDir "${entry.storeDir}" is not a non-empty absolute path - restore the record or remove it`);
+  if (entry.nativeMembers !== undefined && (!Array.isArray(entry.nativeMembers) || entry.nativeMembers.length > 4 || entry.nativeMembers.some((member) =>
+    !member || !["manager", "delivery", "auth", "broker"].includes(member.role) || !member.process || !Number.isSafeInteger(member.process.pid) || member.process.pid <= 0 || typeof member.process.token !== "string" || member.process.token.length === 0)))
+    throw new MeshRegistryError(file, `${file} has invalid native stack process identities - restore the record before stopping its stack`);
   try {
     spaceSegment(entry.space);
   } catch (e) {
@@ -527,12 +662,19 @@ export function loadMeshes(): MeshEntry[] {
  *  returned beside the usable ones instead of thrown, so a report can name it and still list the
  *  rest. A registry directory that exists and cannot be read throws a {@link MeshRegistryError}. */
 export function readMeshRegistry(): { entries: MeshEntry[]; unusable: MeshRegistryError[] } {
+  const dir = meshesDir();
   let files: string[];
   try {
-    files = readdirSync(meshesDir()).filter((f) => f.endsWith(".json"));
+    files = readdirSync(dir).filter((f) => f.endsWith(".json"));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { entries: [], unusable: [] }; // no registry yet
-    throw new MeshRegistryError(meshesDir(), `the mesh registry ${meshesDir()} could not be read: ${(e as Error).message}`, { cause: e });
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { entries: [], unusable: [] }; // no registry yet
+    if (code === "EACCES" || code === "EPERM") {
+      const summary = `this account cannot list the mesh registry directory ${dir} (${code})`;
+      const remedy = `restore this account's access to list and enter ${shellPath(dir)}, then retry. The registrations are kept.`;
+      throw new MeshRegistryError(dir, `${summary}. ${remedy}`, { cause: e, summary, remedy, refusal: "PERMISSION_DENIED" });
+    }
+    throw new MeshRegistryError(dir, `the mesh registry ${dir} could not be read: ${(e as Error).message}`, { cause: e });
   }
   const bySpace = new Map<string, { entry: MeshEntry; canonical: boolean }>();
   const unusable: MeshRegistryError[] = [];
@@ -560,7 +702,14 @@ function readMeshFile(file: string): MeshEntry | undefined {
   try {
     entry = JSON.parse(readFileSync(file, "utf8")) as MeshEntry;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    if (code === "EISDIR") throw registryRecordDirectory(file, e);
+    if (code === "EACCES" || code === "EPERM") {
+      const summary = `mesh registry file ${file} cannot be read by this account`;
+      const remedy = `restore read access to ${shellPath(file)}, then try again. The record is kept.`;
+      throw new MeshRegistryError(file, `${summary}. ${remedy}`, { cause: e, summary, remedy, refusal: "PERMISSION_DENIED" });
+    }
     // No fallback: the writer is tmp-file + atomic rename, so an unparseable .json here is a
     // damaged or foreign document, and skipping it would hide it from `meshes rm` too.
     throw new MeshRegistryError(file, `${file} does not parse as a mesh record (${e instanceof Error ? e.message : String(e)}) - restore it from backup or remove it`, { cause: e });
@@ -599,22 +748,95 @@ export function getCurrent(): string | undefined {
  *  as unset. {@link setCurrent} writes a name and {@link clearCurrent} removes the file, so an empty
  *  pointer is damage, not a cleared selection. */
 export function readCurrent(): string | undefined {
-  let space: string;
-  try {
-    space = readFileSync(currentFile(), "utf8").trim();
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new MeshRegistryError(currentFile(), `${currentFile()} could not be read: ${(e as Error).message}`, { cause: e });
-  }
-  if (!space) throw new MeshRegistryError(currentFile(), `${currentFile()} is empty - select a mesh with \`cotal use <space>\` or remove the file`);
-  return space;
+  return readCurrentSelection()?.space;
 }
 
+/** How the current space was selected. Legacy bare-name pointers record explicit intent. */
+export interface CurrentSelection {
+  readonly space: string;
+  readonly source: "explicit" | "adopted";
+}
+
+const installCustodyRead = new AsyncLocalStorage<true>();
+
+/** Read install-wide Manager custody without making a damaged space selection a prerequisite. */
+export function withInstallCustodyRead<T>(read: () => T, installWide = true): T {
+  return installWide ? installCustodyRead.run(true, read) : read();
+}
+
+/** Read the bare-name pointer and its optional matching adoption marker. */
+export function readCurrentSelection(): CurrentSelection | undefined {
+  try { return readSavedSelection(); }
+  catch (error) {
+    if (installCustodyRead.getStore() && isMeshRegistryError(error)) return undefined;
+    throw error;
+  }
+}
+
+const resetSelection = "clear the selection with `cotal use --clear`, or select a known space again";
+
+function readSelectionFile(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8").trim();
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    const summary = `${file} could not be read: ${(cause as Error).message}`;
+    if (code === "EACCES" || code === "EPERM") {
+      const remedy = `restore this account's read access to ${shellPath(file)}, then retry. The selection is kept.`;
+      throw new MeshRegistryError(file, `${summary}. ${remedy}`, { cause, summary, remedy, refusal: "PERMISSION_DENIED" });
+    }
+    throw new MeshRegistryError(file, summary, { cause, summary, remedy: resetSelection });
+  }
+}
+
+function readSavedSelection(): CurrentSelection | undefined {
+  const file = currentFile(), space = readSelectionFile(file);
+  if (space === undefined) return undefined;
+  if (!space) {
+    const summary = `${file} is empty - select a mesh with \`cotal use <space>\` or remove the file`;
+    throw new MeshRegistryError(file, summary, { summary, remedy: resetSelection });
+  }
+  return { space, source: readSelectionFile(`${file}.adopted`) === space ? "adopted" : "explicit" };
+}
+
+/** Record a selection made by the person, including promotion of an adopted selection. */
 export function setCurrent(space: string): void {
+  writeCurrentSelection(space, "explicit");
+}
+
+/** Record an automatic selection, which does not override another project's running space. */
+export function setAdoptedCurrent(space: string): void {
+  writeCurrentSelection(space, "adopted");
+}
+
+function writeCurrentSelection(space: string, source: CurrentSelection["source"]): void {
+  if (!space.trim()) throw new Error("a selection needs a space name");
   prepareCotalHomeForWrite();
-  writeSecretFile(currentFile(), space);
+  const file = currentFile();
+  removeSelectionRecord(`${file}.adopted`);
+  const prior = lstatSync(file, { throwIfNoEntry: false });
+  if (prior?.isDirectory()) removeSelectionRecord(file);
+  try { writeSecretFile(file, space); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EACCES" || source !== "explicit" || !prior?.isFile() ||
+        (process.getuid !== undefined && prior.uid !== process.getuid())) throw error;
+    writeSecretFileAtomic(file, space);
+  }
+  if (source === "adopted") writeSecretFile(`${file}.adopted`, space);
 }
 
 export function clearCurrent(): void {
-  rmSync(currentFile(), { force: true });
+  removeSelectionRecord(`${currentFile()}.adopted`);
+  removeSelectionRecord(currentFile());
+}
+
+/** A directory at a record path belongs aside, not in a recursive deletion. */
+function removeSelectionRecord(file: string): void {
+  try { rmSync(file, { force: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ERR_FS_EISDIR" || !lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) throw error;
+    prepareCotalHomeForWrite();
+    renameSync(file, `${file}.corrupt.${randomUUID()}`);
+  }
 }

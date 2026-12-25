@@ -4,6 +4,7 @@
 // spawner. REPRO_READINESS_MS sets the stub connector's readiness timeout, and REPRO_JOIN_DELAY_ONCE
 // with REPRO_JOIN_DELAY_MS delays one seat's join (see _join-delay.mjs).
 import { dirname, join } from "node:path";
+import { appendFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Manager } from "../src/manager.js";
 import { childlessRuntime } from "./_childless-runtime.js";
@@ -23,9 +24,12 @@ const delay: { args: string[]; env: Record<string, string> } = delayOnce
   : { args: [], env: {} };
 // The space rides argv so the suite can find every seat it started by its command line.
 registry.register({
-  kind: "connector", name: "supervise-crash-stub", requires: ["node"],
+  kind: "connector", name: "supervise-crash-stub", requires: ["node"], supportsAskPermissions: true,
   ...(readinessTimeoutMs !== undefined ? { readinessTimeoutMs } : {}),
-  buildLaunch: (o): LaunchSpec => ({ command: process.execPath, args: [...delay.args, stub, space], env: { ...envFor(o), ...delay.env } }),
+  buildLaunch: (o): LaunchSpec => {
+    appendFileSync(join(root, "payload-launches.jsonl"), `${JSON.stringify({ name: o.name, eventPayloads: o.eventPayloads, askPermissions: o.askPermissions })}\n`);
+    return { command: process.execPath, args: [...delay.args, stub, space], env: { ...envFor(o), ...delay.env } };
+  },
 } as Connector);
 const manager = new Manager({ space, servers, runtime: "pty", workspaceRoot: root, consolePort: 0 });
 // Only this fixed stub runs here. Its durable birth record is enough because it spawns no tools;
@@ -34,7 +38,7 @@ childlessRuntime((manager as unknown as { runtime: Runtime }).runtime, join(root
   (spec) => spec.command === process.execPath && JSON.stringify(spec.args) === JSON.stringify([...delay.args, stub, space]));
 (manager as unknown as { staticLifecycleEvict?: (principal: string) => Promise<EvictionResult> }).staticLifecycleEvict =
   (principal) => evictDeniedPrincipalWithCreds({
-    servers,
+    servers, tls: false,
     observerCreds: process.env.REPRO_OBSERVER_CREDS!,
     evictorCreds: process.env.REPRO_EVICTOR_CREDS!,
     accountId: process.env.REPRO_ACCOUNT_ID!,

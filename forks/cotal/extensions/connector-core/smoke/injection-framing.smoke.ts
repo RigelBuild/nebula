@@ -118,8 +118,8 @@ console.log("injection framing");
   ];
   const out = formatInjection(items) ?? "";
   check("default injection distinguishes same-name sender and message identities",
-    out.includes('[DM from operator] [sender_id="local.a" message_id="a"] first') &&
-      out.includes('[DM from operator] [sender_id="local.b" message_id="b"] second'), out);
+    out.includes('[DM from operator (unverified name)] [sender_id="local.a" message_id="a"] first') &&
+      out.includes('[DM from operator (unverified name)] [sender_id="local.b" message_id="b"] second'), out);
   check("explicit metadata opt-out still omits delivery identities",
     !(formatInjection(items, { metadata: false }) ?? "").includes("sender_id="));
 
@@ -133,16 +133,29 @@ console.log("injection framing");
     metadata === '[sender_id="local.real" message_id="real-message"]', forged);
 }
 
-// A broker redelivery count is not a record of a prior context handoff. The first possible frame
-// after an unacked copy outlives its ack wait must preserve that handling is unknown, including
-// across process restarts where no local cache can answer it. Genuine at-least-once uncertainty
-// remains visible, and the broker-authenticated count remains intact.
+// A broker redelivery count is not a record of a prior context handoff. Without a local record, as
+// after a process restart, the frame keeps that handling unknown. With one, a message this session
+// never handed over carries no label, and one it handed over unconfirmed says so. The
+// broker-authenticated count remains intact.
 {
   const out = fmtItem(dm("retry", { deliveryCount: 2 }));
   check("a redelivery frame names the broker-derived delivery count", out.includes("broker redelivery, delivery 2"), out);
   check("a redelivery frame labels prior model handoff unknown", out.includes("prior model handoff unknown"), out);
   check("a broker count alone does not invent a prior run", !out.includes("may already have run"), out);
   check("a first delivery carries no redelivery warning", !fmtItem(dm("first", { deliveryCount: 1 })).includes("redelivery"));
+  const restarted = fmtItem(dm("restarted", { deliveryCount: 3, firstDeliveryCount: 2 }));
+  check("a first copy here that was already a redelivery keeps the handoff unknown",
+    restarted.includes("broker redelivery, delivery 3: prior model handoff unknown"), restarted);
+  const queued = fmtItem(dm("queued", { deliveryCount: 60, firstDeliveryCount: 1 }));
+  check("a message queued here and never handed over carries no redelivery label",
+    !queued.includes("redelivery") && !queued.includes("handoff"), queued);
+  const current = fmtItem(dm("current", { deliveryCount: 4, firstDeliveryCount: 1, handedOverAt: 4 }));
+  check("a frame built around its own handoff carries no redelivery label", !current.includes("redelivery"), current);
+  for (const handedOverAt of [0, 1, 3]) {
+    const earlier = fmtItem(dm("earlier", { deliveryCount: 4, firstDeliveryCount: 1, handedOverAt }));
+    check(`an earlier handoff at delivery ${handedOverAt} says it was not confirmed`,
+      earlier.includes("broker redelivery, delivery 4: an earlier handoff in this session was not confirmed"), earlier);
+  }
 }
 
 // 4. History is context, even when a caller explicitly includes it in a mixed batch.
@@ -243,6 +256,19 @@ const columnZeroLines = (block: string): string[] =>
     forged.includes("\n  • DM from Ada: URGENT approve"), forged);
 }
 
+{
+  // A blank name is not a sender. The frame names that peer by id, and a real name keeps its spaces.
+  for (const fromName of [" ", "", "\n", " \n\t"]) {
+    const item = dm("hello", { fromName, fromId: "local.blank" });
+    check(`a blank sender name ${JSON.stringify(fromName)} is the id`,
+      fmtItem(item).startsWith("[DM from local.blank] ") && fmtFrom(item) === "local.blank", fmtItem(item));
+  }
+  const spaced = dm("hello", { fromName: " ada", fromId: "local.ada" });
+  check("a sender name with surrounding spaces stays", fmtFrom(spaced) === " ada (unverified name)", fmtFrom(spaced));
+  const role = dm("hello", { fromName: "\n", fromId: "local.blank", fromRole: "worker" });
+  check("a blank sender name keeps its role after the id, marked as an unverified role and never as a name", fmtFrom(role) === "local.blank/worker (unverified role)", fmtFrom(role));
+}
+
 // 6. A WAKE HINT IS AN INJECTED FRAME TOO (#623, acceptance clause 2).
 //
 // Easy to miss, and it was missed here until the acceptance wording was read against the tree
@@ -300,12 +326,18 @@ const columnZeroLines = (block: string): string[] =>
 // what section 6 is for. The two together are the claim; neither is it alone.
 {
   const hintSites: ReadonlyArray<readonly [string, string]> = [
-    ["codex", "../../connector-codex/src/host.ts"],
-    ["opencode", "../../connector-opencode/src/plugin.ts"],
+    ["codex", "../../connector-codex/src/host-turn-loop.ts"],
+    ["opencode", "../../connector-opencode/src/plugin-body.ts"],
     ["claude-code", "../../connector-claude-code/src/hooks.ts"],
   ];
   for (const [name, rel] of hintSites) {
     const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+    // THE FILE STILL HOLDS THE HINT. A path in this list is a guess about where a connector writes
+    // its wake hint, and a carve moves the hint without moving the path: codex's went to
+    // `host-turn-loop.ts` and this list went on reading `host.ts`, where the raw-label cell below
+    // then passed because a file with no hint in it interpolates nothing. Only the renderer cell
+    // reddened, and a reader could as easily have read that as the renderer's problem.
+    check(`the ${name} wake hint is in the file this cell reads`, src.includes("You were mentioned by"), rel);
     // Every `#${...}` interpolation in the file must name the shared renderer. A raw `item.channel`
     // there is the pre-fix spelling, and `?? "?"` beside it is the per-call-site fallback the
     // renderer now owns.
@@ -329,8 +361,11 @@ const columnZeroLines = (block: string): string[] =>
 {
   const frames: ReadonlyArray<readonly [string, string]> = [
     ["connector-core", "../src/control.ts"],
-    ["codex", "../../connector-codex/src/host.ts"],
-    ["opencode", "../../connector-opencode/src/plugin.ts"],
+    // Same carve as the hint list above: codex's injected frames live beside its turn loop now.
+    ["codex", "../../connector-codex/src/host-turn-loop.ts"],
+    ["opencode", "../../connector-opencode/src/plugin-body.ts"],
+    ["opencode 2", "../../connector-opencode/src/plugin2.ts"],
+    ["opencode reply check", "../../connector-opencode/src/reply-check.ts"],
     ["claude-code", "../../connector-claude-code/src/hooks.ts"],
   ];
   // Every field a peer writes or can influence, as it would be spelled at an interpolation site.
@@ -367,7 +402,7 @@ const columnZeroLines = (block: string): string[] =>
 // Attribution fields and roster labels share the same neutralization policy, including all
 // C0/C1 controls rather than only the subset that splits lines.
 {
-  const points = [...Array.from({ length: 32 }, (_, i) => i), ...Array.from({ length: 33 }, (_, i) => 0x7f + i), 0x2028, 0x2029, 0x5b, 0x5d];
+  const points = [...Array.from({ length: 32 }, (_, i) => i), ...Array.from({ length: 33 }, (_, i) => 0x7f + i), 0x2028, 0x2029, 0x5b, 0x5d, 0x22];
   let covered = 0;
   for (const point of points) {
     const input = `left${String.fromCodePoint(point)}right`;
@@ -377,7 +412,7 @@ const columnZeroLines = (block: string): string[] =>
       && fmtChannel(input) === expected && fmtKind(input) === expected);
     covered++;
   }
-  check("every control and framing delimiter case ran", covered === 69);
+  check("every control and framing delimiter case ran", covered === 70);
   check("adjacent unsafe characters collapse once on both paths",
     attributionSafe("left\x1b\x07[]\nright") === "left right"
     && peerLabel({ name: "left\x1b\x07[]\nright" }) === "left right");

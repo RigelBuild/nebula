@@ -2,8 +2,9 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertValidKind, loadAgentFile, saveAgentFile, type AgentDef } from "../src/agent-file.js";
+import { assertValidKind, composeWirePersona, loadAgentFile, saveAgentFile, type AgentDef } from "../src/agent-file.js";
 import { CotalEndpoint } from "../src/endpoint.js";
+import { lowerPersonaEndpoints, parsePersonaEndpoints } from "../src/persona-endpoints.js";
 import type { EndpointKind } from "../src/types.js";
 
 // Every cell runs and the suite reports at the end. Throwing on the first failure stopped the run
@@ -172,8 +173,36 @@ const throws = (name: string, body: string) => {
 };
 throws("launchOptions as scalar throws", "---\nname: x\nlaunchOptions: nope\n---\n");
 throws("launchOptions as sequence throws", "---\nname: x\nlaunchOptions:\n  - a\n---\n");
+throws("launchOptions with an empty YAML value throws", "---\nname: x\nlaunchOptions:\n---\n");
+const emptyOptions = join(dir, "empty-options.md");
+writeFileSync(emptyOptions, "---\nname: x\nrole: worker_1-a\nlaunchOptions: {}\n---\n");
+const empty = loadAgentFile(emptyOptions);
+ok("an empty launchOptions mapping and a valid role are retained", JSON.stringify(empty.launchOptions) === "{}" && empty.role === "worker_1-a");
+ok("omitting launchOptions leaves it unset", bare.launchOptions === undefined);
 throws("renamed field 'channels' still fails loud", "---\nname: x\nchannels: [general]\n---\n");
 throws("malformed YAML fails loud", "---\nname: x\n  bad: : indent\n\t- weird\n---\n");
+
+for (const key of ["name", "role", "description", "model", "variant", "agent", "owner", "kind"]) {
+  for (const [value, type] of [["42", "number"], ["false", "boolean"], ["{}", "mapping"], ["[]", "array"], ["null", "null"]]) {
+    const file = join(dir, "wrong-type.md");
+    writeFileSync(file, `---\n${key === "name" ? "" : "name: typed\n"}${key}: ${value}\n---\n`);
+    let error = "";
+    try { loadAgentFile(file); } catch (e) { error = (e as Error).message; }
+    ok(`${key} refuses YAML ${type} with file and expected type`, error.includes(file) && error.includes(`"${key}" must be a string`) && error.includes(`got ${type}`), error);
+  }
+}
+for (const key of ["subscribe", "allowSubscribe", "allowPublish", "quiet", "muted", "tags", "capabilities"]) {
+  for (const [value, type] of [["42", "number"], ["true", "boolean"], ["general", "string"], ["{}", "mapping"], ["null", "null"], ["[42]", "number"], ["[false]", "boolean"], ["[{}]", "mapping"], ["[[]]", "array"], ["[null]", "null"]]) {
+    const file = join(dir, "wrong-list.md");
+    writeFileSync(file, `---\nname: typed\n${key}: ${value}\n---\n`);
+    let error = "";
+    try { loadAgentFile(file); } catch (e) { error = (e as Error).message; }
+    ok(`${key} refuses ${value} with file and expected type`, error.includes(file) && error.includes(`"${key}"`) && error.includes("array of strings") && error.includes(`got ${type}`), error);
+  }
+}
+writeFileSync(join(dir, "quoted.md"), '---\nname: "42"\nmodel: "false"\nsubscribe: ["true"]\nallowPublish: ["true"]\ntags: ["42", "false"]\n---\n');
+const quoted = loadAgentFile(join(dir, "quoted.md"));
+ok("quoted scalar-like strings retain their declared types", quoted.name === "42" && quoted.model === "false" && quoted.subscribe?.[0] === "true" && quoted.tags?.join() === "42,false", quoted);
 
 // 6b) #869: a HAND-WRITTEN `agent:` pin parses as a modelled field, not meta. Half this fleet's
 //     personas already carry the key; before the fix it swept into the verbatim meta bag and no
@@ -223,6 +252,33 @@ for (const [k, v] of [["model", "   "], ["name", "bob"], ["owner", "mallory-id"]
 const hinted = reread(join(dir, "hinted.md"), { name: "hinted", subscribe: [], model: "valid", meta: { theme: "dark", retries: "3" } });
 ok("unknown scalar hints round-trip beside a modeled model", hinted.model === "valid" && JSON.stringify(hinted.meta) === JSON.stringify({ theme: "dark", retries: "3" }), hinted);
 
+// Directory selection belongs to the spawn request, regardless of the frontmatter value's type.
+for (const key of ["cwd", "worktree"]) {
+  const reason = `"${key}" is not supported in frontmatter; the working directory comes from the spawn request (use --cwd)`;
+  for (const [index, value] of ["../other-tree", '""', "null", "false", "0", "[]", "{}"].entries()) {
+    const file = join(dir, `directory-${key}-${index}.md`);
+    writeFileSync(file, `---\nname: worker\nsubscribe: []\n${key}: ${value}\n---\nbody\n`);
+    let error = "";
+    try { loadAgentFile(file); } catch (e) { error = (e as Error).message; }
+    ok(`load refuses ${key}: ${value} with launch guidance`, error === `agent file ${file}: ${reason}`, error);
+  }
+
+  const prompt = `---\n${key}: ../other-tree\n---\nbody`;
+  let promptError = "";
+  try { composeWirePersona({ name: "worker", prompt }); } catch (e) { promptError = (e as Error).message; }
+  ok(`wire persona frontmatter refuses ${key}`, promptError === `prompt-frontmatter: agent file <prompt>: ${reason}`, promptError);
+
+  const target = join(dir, `save-directory-${key}`, "worker.md");
+  const definition: AgentDef = { name: "worker", subscribe: [], meta: { [key]: "../other-tree" } };
+  let saveError = "";
+  try { saveAgentFile(target, definition); } catch (e) { saveError = (e as Error).message; }
+  ok(`saving meta.${key} is refused before creating its directory`,
+    saveError === `it would not load: ${reason}` && !existsSync(join(dir, `save-directory-${key}`)), saveError);
+  const before = readFileSync(p, "utf8");
+  try { saveAgentFile(p, definition); } catch { /* the refused save must preserve the existing file */ }
+  ok(`saving meta.${key} leaves an existing file unchanged`, readFileSync(p, "utf8") === before);
+}
+
 // 10) A file saved with CRLF line endings or a UTF-8 BOM, as Windows editors and git's autocrlf
 //     write it, reads as the LF file does. Both used to fail the frontmatter fence.
 const lf = "---\nname: crlf\nrole: reviewer\nsubscribe: [general]\n---\nReviews code.\nSecond line.\n";
@@ -234,6 +290,25 @@ for (const [label, text] of [["CRLF", lf.replaceAll("\n", "\r\n")], ["a BOM", "\
   let read: AgentDef | undefined;
   try { read = loadAgentFile(file); } catch { read = undefined; }
   ok(`a file with ${label} reads as the LF file`, JSON.stringify(read) === JSON.stringify(plain), read);
+}
+
+for (const trailing of [" ", "\t", " \t"]) {
+  const file = join(dir, "closing-fence.md");
+  writeFileSync(file, lf.replace("\n---\n", `\n---${trailing}\n`));
+  const read = loadAgentFile(file);
+  ok(`closing fence accepts ${JSON.stringify(trailing)} without changing the body`, read.persona === plain.persona, read);
+  writeFileSync(file, lf.replace(/^---\n/, `---${trailing}\n`));
+  let error = "";
+  try { loadAgentFile(file); } catch (e) { error = (e as Error).message; }
+  ok(`opening fence rejects ${JSON.stringify(trailing)}`, error === `agent file ${file}: missing "---" frontmatter block`, error);
+}
+{
+  const file = join(dir, "malformed-closing-fence.md");
+  writeFileSync(file, lf.replace("\n---\n", "\n---oops\n"));
+  let error = "";
+  try { loadAgentFile(file); } catch (e) { error = (e as Error).message; }
+  ok("a malformed closing fence names the missing closing delimiter",
+    error === `agent file ${file}: missing closing "---" frontmatter fence on its own line`, error);
 }
 
 // 11) A file saved as UTF-16, as Windows PowerShell 5.1 writes it, is refused by its encoding, with
@@ -286,6 +361,126 @@ ok("saveAgentFile refuses a family wider than every read entry and writes no fil
 // the rule once and names neither this function nor the path of a file that was never written.
 ok("the refusal reads as the rule the file broke",
   wideErr === 'it would not load: subscribe "perm.>" is not within allowSubscribe [perm.*]', wideErr);
+
+// 14) `endpoints` (SPEC 13.15): a closed list of { endpoint, commands, instanceId? }. It round-trips,
+//     folds duplicates into one canonical entry, and refuses every other shape by name, so a list a
+//     file names is never dropped the way an unmodeled array is.
+{
+  const epPath = join(dir, "ep.md");
+  writeFileSync(epPath, "---\nname: ep\nsubscribe: []\nendpoints:\n  - endpoint: com.example.orders\n    commands: [list, create, list]\n  - endpoint: com.example.orders\n    commands: [refund]\n  - endpoint: com.example.billing\n    commands: [quote]\n---\nbody\n");
+  const loaded = loadAgentFile(epPath);
+  ok("an endpoints list loads into one canonical entry per endpoint, commands deduplicated and sorted",
+    JSON.stringify(loaded.endpoints) === JSON.stringify([
+      { endpoint: "com.example.billing", commands: ["quote"] },
+      { endpoint: "com.example.orders", commands: ["create", "list", "refund"] },
+    ]), loaded.endpoints);
+  ok("endpoints never land in meta", loaded.meta?.endpoints === undefined, loaded.meta);
+  const again = join(dir, "ep-again.md");
+  saveAgentFile(again, loaded);
+  ok("saveAgentFile writes endpoints back and they load the same", JSON.stringify(loadAgentFile(again).endpoints) === JSON.stringify(loaded.endpoints));
+  const noneSaved = join(dir, "ep-none.md");
+  saveAgentFile(noneSaved, { name: "epnone", subscribe: [], endpoints: [] });
+  ok("an empty endpoints list is written as none", !readFileSync(noneSaved, "utf8").includes("endpoints") && loadAgentFile(noneSaved).endpoints === undefined);
+  const pinned = join(dir, "ep-pin.md");
+  writeFileSync(pinned, "---\nname: pin\nsubscribe: []\nendpoints:\n  - endpoint: com.example.orders\n    commands: [list]\n    instanceId: i0000000000000000000000000a\n---\n");
+  ok("an instanceId is kept on its own entry", loadAgentFile(pinned).endpoints?.[0]?.instanceId === "i0000000000000000000000000a");
+  // Entry order never changes the result: the same (endpoint, instanceId) folds, two instances of one
+  // endpoint stay two entries, and a reordered list parses and lowers to the same set.
+  const forward = [
+    { endpoint: "com.example.orders", commands: ["list"] },
+    { endpoint: "com.example.orders", commands: ["list"], instanceId: "i0000000000000000000000000a" },
+    { endpoint: "com.example.orders", commands: ["create", "list"] },
+    { endpoint: "com.example.orders", commands: ["list"], instanceId: "i0000000000000000000000000b" },
+  ];
+  const a = parsePersonaEndpoints(forward, "t");
+  const b = parsePersonaEndpoints([...forward].reverse(), "t");
+  ok("a reordered endpoints list parses to the same canonical list", JSON.stringify(a) === JSON.stringify(b), { a, b });
+  ok("two instances of one endpoint stay two entries beside the class entry",
+    a?.length === 3 && a.filter((e) => e.instanceId !== undefined).length === 2, a);
+  ok("a reordered list, pinned entries included, lowers to the same capabilities",
+    JSON.stringify(lowerPersonaEndpoints(a)) === JSON.stringify(lowerPersonaEndpoints(b)));
+  ok("each pinned entry lowers to its instance rail alone plus that instance's describe",
+    JSON.stringify(lowerPersonaEndpoints(a).filter((c) => c.instanceId !== undefined).map((c) => `${c.command}@${c.instanceId}:${c.instanceOnly}`)) ===
+      JSON.stringify(["list@i0000000000000000000000000a:true", "describe@i0000000000000000000000000a:true", "list@i0000000000000000000000000b:true", "describe@i0000000000000000000000000b:true"]),
+    lowerPersonaEndpoints(a));
+  const refuse = (label: string, body: string, want: RegExp) => {
+    const f = join(dir, `ep-bad-${label.replace(/\W+/g, "-")}.md`);
+    writeFileSync(f, `---\nname: bad\nsubscribe: []\nendpoints: ${body}\n---\n`);
+    let err = "";
+    try { loadAgentFile(f); } catch (e) { err = (e as Error).message; }
+    ok(`endpoints refuses ${label}`, want.test(err), err);
+  };
+  refuse("an explicit null", "null", /"endpoints" must be a list, not null/);
+  refuse("a scalar", "com.example.orders", /must be a list/);
+  refuse("an unknown entry key", "[{ endpoint: com.example.orders, commands: [list], target: self }]", /unknown key target/);
+  refuse("a journal flag", "[{ endpoint: com.example.orders, commands: [list], journal: true }]", /unknown key journal/);
+  refuse("a single-label endpoint", "[{ endpoint: manager, commands: [spawn] }]", /single-label endpoint/);
+  refuse("the reserved describe", "[{ endpoint: com.example.orders, commands: [describe] }]", /reserved command "describe"/);
+  refuse("the reserved cancel", "[{ endpoint: com.example.orders, commands: [cancel] }]", /reserved command "cancel"/);
+  refuse("a wildcard command", "[{ endpoint: com.example.orders, commands: ['*'] }]", /not a valid command token/);
+  refuse("an empty commands list", "[{ endpoint: com.example.orders, commands: [] }]", /non-empty commands/);
+  refuse("a non-string command", "[{ endpoint: com.example.orders, commands: [[list]] }]", /commands must be strings/);
+  refuse("a malformed instance", "[{ endpoint: com.example.orders, commands: [list], instanceId: X }]", /not a valid lifecycle token/);
+}
+
+// 15) define-persona treats endpoints as policy, as it treats capabilities: only the explicit argument
+//     sets it, a redefine that omits it keeps the stored list, and prompt frontmatter grants nothing.
+{
+  const ep = [{ endpoint: "com.example.orders", commands: ["list"] }];
+  const fromPrompt = composeWirePersona({ name: "w", prompt: "---\nsubscribe: []\nendpoints:\n  - endpoint: com.example.orders\n    commands: [list]\n---\nbody" });
+  ok("an endpoints block in the prompt's frontmatter grants nothing", fromPrompt.endpoints === undefined, fromPrompt.endpoints);
+  const set = composeWirePersona({ name: "w", prompt: "body", endpoints: ep });
+  ok("the explicit argument sets endpoints on create", JSON.stringify(set.endpoints) === JSON.stringify(ep));
+  const kept = composeWirePersona({ name: "w", prompt: "new body" }, { ...set });
+  ok("a redefine that omits endpoints keeps the stored list", JSON.stringify(kept.endpoints) === JSON.stringify(ep));
+  const cleared = composeWirePersona({ name: "w", prompt: "new body", endpoints: [] }, { ...set });
+  ok("a redefine with [] clears it", Array.isArray(cleared.endpoints) && cleared.endpoints.length === 0);
+  const promptOnRedefine = composeWirePersona({ name: "w", prompt: "---\nsubscribe: []\nendpoints:\n  - endpoint: com.example.billing\n    commands: [quote]\n---\nbody" }, { ...set });
+  ok("prompt frontmatter on a redefine does not replace the stored list", JSON.stringify(promptOnRedefine.endpoints) === JSON.stringify(ep));
+}
+
+// 16) `stacks`: the persona's launch profile. Core validates the shape and never the names, because
+//     which stacks a build ships is the connector's business, not the wire contract's.
+{
+  const path = join(dir, "stacked.md");
+  saveAgentFile(path, { name: "stacked", subscribe: [], stacks: ["coding"], persona: "body" });
+  const back = loadAgentFile(path);
+  ok("stacks round-trips through the writer and the parser", JSON.stringify(back.stacks) === JSON.stringify(["coding"]), back.stacks);
+  const written = readFileSync(path, "utf8");
+  ok("the writer emits it in the frontmatter block", /^stacks:/m.test(written) && written.split("\n---")[0].includes("coding"), written);
+
+  const none = join(dir, "unstacked.md");
+  saveAgentFile(none, { name: "unstacked", subscribe: [], persona: "body" });
+  ok("a persona that does not ask has none", loadAgentFile(none).stacks === undefined, loadAgentFile(none).stacks);
+  ok("and the writer emits no key for it", !readFileSync(none, "utf8").includes("stacks"), readFileSync(none, "utf8"));
+
+  const notList = join(dir, "stacks-scalar.md");
+  writeFileSync(notList, "---\nname: s\nsubscribe: []\nstacks: coding\n---\nbody\n");
+  let scalarError = "";
+  try { loadAgentFile(notList); } catch (e) { scalarError = (e as Error).message; }
+  ok("a scalar stacks is refused as a list", /"stacks" must be an array of strings/.test(scalarError), scalarError);
+
+  const blank = join(dir, "stacks-blank.md");
+  writeFileSync(blank, '---\nname: s\nsubscribe: []\nstacks: ["coding", "  "]\n---\nbody\n');
+  let blankError = "";
+  try { loadAgentFile(blank); } catch (e) { blankError = (e as Error).message; }
+  ok("a blank entry is refused, naming its position", /"stacks" item 1 must not be empty/.test(blankError), blankError);
+
+  ok("core keeps no list of known stack names: an unknown one parses and the connector refuses it",
+    JSON.stringify(composeWirePersona({ name: "s", prompt: "---\nsubscribe: []\nstacks: [later]\n---\nbody" }).stacks) === JSON.stringify(["later"]));
+
+  // define-persona: the prompt's frontmatter is the only wire slot `stacks` has, so a fresh
+  // definition keeps it and a redefine keeps what the stored file holds.
+  const fresh = composeWirePersona({ name: "w", prompt: "---\nsubscribe: []\nstacks: [coding]\n---\nbody" });
+  ok("a define-persona prompt's stacks reaches the written definition", JSON.stringify(fresh.stacks) === JSON.stringify(["coding"]), fresh.stacks);
+  ok("a prompt without it defines none", composeWirePersona({ name: "w", prompt: "body" }).stacks === undefined);
+  const redefined = composeWirePersona({ name: "w", prompt: "new body" }, { ...fresh });
+  ok("a redefine that says nothing keeps the stored stacks", JSON.stringify(redefined.stacks) === JSON.stringify(["coding"]), redefined.stacks);
+  const savedPath = join(dir, "defined.md");
+  saveAgentFile(savedPath, fresh);
+  ok("and the file definePersona writes loads with it, which is what a later spawn by name reads",
+    JSON.stringify(loadAgentFile(savedPath).stacks) === JSON.stringify(["coding"]));
+}
 
 console.log(`\nagent-file yaml smoke: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

@@ -6,7 +6,7 @@ import { assertDerivedOwnerToken, assertLifecycleToken, assertValidChannel, asse
 
 /** The manager-service authority operations. The request type and the host parser both read this
  *  list, so an operation added here is admitted by the parser too. */
-export const REMOTE_MANAGER_AUTHORITY_OPERATIONS = Object.freeze(["prepare", "activate", "renew", "session", "retire", "renewStandingBundle", "renewRunDriver", "transferReader"] as const);
+export const REMOTE_MANAGER_AUTHORITY_OPERATIONS = Object.freeze(["prepare", "activate", "renew", "session", "retire", "keepPresence", "renewStandingBundle", "renewRunDriver", "transferReader"] as const);
 
 /** The host-owned manager-service maintenance operations. The request type, the host parser, and
  *  the result check all read this list, so an operation added here is admitted by the parser too
@@ -57,6 +57,9 @@ export interface RemoteManagerAuthorityRequest {
     opId: string;
     serveEpoch: number;
   };
+  /** Keep presence only: the current Manager serve epoch and a fresh nkey for one target alias. */
+  serveEpoch?: number;
+  keeper?: { id: string; target: { owner: string; actor: string; lifecycleUid: string } };
   /** Transfer reader only: one fresh caller-generated nkey for one `transcript-receive` or sweep over
    * this instance's own transfer bucket (docs/design/resume-transfer.md section 6). */
   transferReader?: { id: string };
@@ -105,6 +108,8 @@ export interface RemoteManagerAuthorityMaterial {
   processEpoch?: number;
   run?: RemoteManagerAuthorityRequest["run"];
   retirement?: RemoteManagerAuthorityRequest["retirement"];
+  serveEpoch?: number;
+  keeper?: RemoteManagerAuthorityRequest["keeper"];
   issuedAt: number;
   /** Earliest `exp` among the envelope's credentials, in milliseconds, as the issuer computes it.
    * The manager never compares it with a clock: each credential is a signed JWT whose `exp` the
@@ -127,6 +132,7 @@ export interface RemoteManagerAuthorityMaterial {
     runMediator: RemoteManagerCredential;
     sessionServing: RemoteManagerCredential;
     retirementRequester: RemoteManagerCredential;
+    presenceKeeper: RemoteManagerCredential;
     transferReader: RemoteManagerCredential;
   }>;
 }
@@ -197,6 +203,11 @@ export interface RemoteRetainedAgentValidationRequest {
   sentinelCreds: string;
 }
 
+/** Closed refusal reasons returned by retained-agent validation when the host confirms the target
+ *  lifecycle cannot be resumed. Absence or read faults never produce a typed refusal. */
+export const REMOTE_RETAINED_AGENT_REFUSAL_REASONS = Object.freeze(["revoked", "retired", "superseded", "unknown-lifecycle"] as const);
+export type RemoteRetainedAgentRefusalReason = (typeof REMOTE_RETAINED_AGENT_REFUSAL_REASONS)[number];
+
 /** Exact non-secret answer to one retained-agent validation request. */
 export interface RemoteRetainedAgentValidationResult {
   v: 1;
@@ -212,6 +223,28 @@ export interface RemoteRetainedAgentValidationResult {
   target: RemoteRetainedAgentValidationRequest["target"];
   authority: import("./auth-provider.js").RetainedAgentAuthority;
 }
+
+/** Closed non-secret refusal for one retained-agent validation request. Answered only after
+ *  owner-limited Manager authorization, carrying echoed coordinates and a confirmed reason. */
+export interface RemoteRetainedAgentRefusalResult {
+  v: 1;
+  kind: "manager-retained-agent-refusal";
+  space: string;
+  owner: string;
+  actor: string;
+  instanceId: string;
+  managerLifecycleUid: string;
+  requestId: string;
+  registrationProof: string;
+  serveEpoch: number;
+  target: RemoteRetainedAgentValidationRequest["target"];
+  reason: RemoteRetainedAgentRefusalReason;
+}
+
+/** Closed answer union for one retained-agent validation request. */
+export type RemoteRetainedAgentValidationAnswer =
+  | RemoteRetainedAgentValidationResult
+  | RemoteRetainedAgentRefusalResult;
 
 /** Closed host-owned boot scan. The participant supplies no filter and receives parsed manager
  * goal-index rows for its authenticated owner only, never a records credential or raw KV body. */
@@ -362,6 +395,7 @@ export interface RemoteManagedAgentEnrollmentRequest {
     subscribe?: string[];
     allowSubscribe?: string[];
     allowPublish?: string[];
+    eventPayloads?: false;
   };
   /** The spawn request this enrollment answers, when a caller asked for it: the request subject the
    *  manager served, and the run whose driver sent it. The host bounds the helper by the caller it
@@ -394,10 +428,36 @@ export interface RemoteManagedAgentEnrollmentResult {
     allowPublish: string[];
     /** Pinned public auth-service base URL for agent bearer exchange. */
     agentBearerExchangeUrl: string;
+    /** Epoch milliseconds. A lower bound on the incarnation root expiry. An older host omits it. */
+    rootExpiresAt?: number;
   };
   /** Display-only note that the host reserved a hosted runtime intent for this agent. Older hosts
    *  omit it. It authorizes nothing: a runtime create or status is decided by its own door. */
   runtimeIntent?: { state: "reserved" };
+}
+
+/** A present root expiry is a positive safe integer epoch in milliseconds. An omitted field stays omitted. */
+export function parseOptionalRootExpiresAt(value: unknown, what: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
+    throw new Error(`${what} rootExpiresAt must be a positive safe integer epoch in milliseconds`);
+  return value;
+}
+
+/** Check the optional root expiry on a retained-validation authority. The rest of the authority is closed by its caller. */
+export function parseRemoteRetainedAgentValidationResult(result: { authority?: unknown }): { rootExpiresAt?: number } {
+  const authority = result?.authority;
+  if (authority === null || typeof authority !== "object" || Array.isArray(authority))
+    throw new Error("retained agent authority must be an object");
+  return { rootExpiresAt: parseOptionalRootExpiresAt((authority as { rootExpiresAt?: unknown }).rootExpiresAt, "retained agent authority") };
+}
+
+/** Check the optional root lower bound on enrollment material. The rest of the material is closed by its caller. */
+export function parseRemoteManagedAgentEnrollmentResult(result: { material?: unknown }): { rootExpiresAt?: number } {
+  const material = result?.material;
+  if (material === null || typeof material !== "object" || Array.isArray(material))
+    throw new Error("managed agent enrollment material must be an object");
+  return { rootExpiresAt: parseOptionalRootExpiresAt((material as { rootExpiresAt?: unknown }).rootExpiresAt, "managed agent enrollment material") };
 }
 
 /**
@@ -514,6 +574,16 @@ export function remoteManagerActors(instanceId: string): RemoteManagerActors {
 /** Serialize a remote manager's serve principal through the shared owner/actor token validator. */
 export function remoteManagerServePrincipal(owner: string, instanceId: string): string {
   return principalKey(owner, remoteManagerActors(instanceId).serve).key;
+}
+
+/** Derive a keeper actor separate from serve and every other target alias of this Manager. */
+export function remoteManagerKeeperActor(instanceId: string, targetActor: string): string {
+  return `manager_keep_${rawDigest(`${assertLifecycleToken(instanceId)}:${assertValidOwnerToken(targetActor)}`).slice("sha256:".length, "sha256:".length + 32)}`;
+}
+
+/** The Manager credential family holder to verify-evict for this target's keeper. */
+export function remoteManagerKeeperPrincipal(owner: string, instanceId: string, targetActor: string): string {
+  return principalKey(owner, remoteManagerKeeperActor(instanceId, targetActor)).key;
 }
 
 /** Deterministic proof binding one remote Manager lifecycle to its owner, identities, and artifacts.
@@ -704,7 +774,7 @@ function parseTokenHash(value: unknown, what: string): string {
 function parseLaunchTarget(target: unknown, what: string, withTokenHash: boolean): DelegatedUserLaunchTarget {
   if (target === null || typeof target !== "object" || Array.isArray(target)) enrollmentError(what, "requires a target");
   const t = target as Record<string, unknown>;
-  const targetAllowed = new Set(["actor", "role", "label", "capabilities", "subscribe", "allowSubscribe", "allowPublish", ...(withTokenHash ? ["tokenHash"] : [])]);
+  const targetAllowed = new Set(["actor", "role", "label", "capabilities", "subscribe", "allowSubscribe", "allowPublish", "eventPayloads", ...(withTokenHash ? ["tokenHash"] : [])]);
   for (const key of Object.keys(t))
     if (!targetAllowed.has(key)) enrollmentError(what, `target carries unknown field ${JSON.stringify(key)} (the protocol is closed)`);
   if (typeof t.actor !== "string" || t.actor.length === 0) enrollmentError(what, "target requires a non-empty actor");
@@ -721,6 +791,8 @@ function parseLaunchTarget(target: unknown, what: string, withTokenHash: boolean
       if (typeof cap !== "string" || !/^[A-Za-z0-9_:-]{1,64}$/.test(cap))
         enrollmentError(what, "target.capabilities must contain only 1-64 character capability tokens");
   }
+  if (t.eventPayloads !== undefined && t.eventPayloads !== false)
+    enrollmentError(what, "target.eventPayloads must be false when present");
   const subscribe = parseEnrollmentList(t.subscribe, what, "subscribe");
   const allowSubscribe = parseEnrollmentList(t.allowSubscribe, what, "allowSubscribe");
   const allowPublish = parseEnrollmentList(t.allowPublish, what, "allowPublish");
@@ -732,6 +804,7 @@ function parseLaunchTarget(target: unknown, what: string, withTokenHash: boolean
     ...(subscribe !== undefined ? { subscribe } : {}),
     ...(allowSubscribe !== undefined ? { allowSubscribe } : {}),
     ...(allowPublish !== undefined ? { allowPublish } : {}),
+    ...(t.eventPayloads === false ? { eventPayloads: false as const } : {}),
   };
 }
 
@@ -1006,7 +1079,7 @@ export interface RemoteRunRevokeResult {
  * a registered signerless manager. Separate from `renewRunDriver`, which only renews an activated
  * attempt. The manager generates the nkeys and sends public ids only. The host authenticates the
  * registration, then derives every grant coordinate from its own stores: the immutable admission
- * (present, unrevoked, admitted on this instance), the run record's next epoch and fencing token,
+ * (present, unrevoked, admitted on this instance), the next epoch and fencing token above its status and journal activation,
  * the holder under the registered supervisor id, and for an answer the pause the named run's journal
  * records at the named step, still waiting (for an amendment, one whose answer was accepted).
  * Delegation to the registered trusted host; the host signs only the returned grant arguments.
@@ -1088,7 +1161,7 @@ export interface PlatformControlAuthorityRequest<R extends PlatformControlInnerR
 export type PlatformControlAuthorityResult<R extends PlatformControlInnerRequest> =
   R extends RemoteManagerAuthorityRequest ? RemoteManagerAuthorityMaterial
   : R extends RemoteManagerMaintenanceRequest ? RemoteManagerMaintenanceResult
-  : R extends RemoteRetainedAgentValidationRequest ? RemoteRetainedAgentValidationResult
+  : R extends RemoteRetainedAgentValidationRequest ? RemoteRetainedAgentValidationAnswer
   : R extends RemoteManagerGoalIndexScanRequest ? RemoteManagerGoalIndexScanResult
   : R extends RemoteManagerAdminAuthorizationRequest ? RemoteManagerAdminAuthorizationResult
   : R extends RemoteRunAdmissionRequest ? RemoteRunAdmissionResult
@@ -1333,9 +1406,13 @@ export function parseRemoteDelegatedUserIntentExecutionResult(
   if (r.runtimeIntent !== undefined && JSON.stringify(r.runtimeIntent) !== '{"state":"reserved"}')
     throw new Error(`${what} returned a runtimeIntent other than { state: "reserved" }`);
   const m = r.material as Record<string, unknown> | null | undefined;
-  if (m === null || typeof m !== "object" || Array.isArray(m) ||
-      Object.keys(m).sort().join(",") !== "actor,agentBearerExchangeUrl,allowPublish,allowSubscribe,lifecycleUid,owner,sentinelCreds,subscribe")
+  const materialKeys = m !== null && typeof m === "object" && !Array.isArray(m) ? Object.keys(m).sort().join(",") : "";
+  const materialClosed = materialKeys === "actor,agentBearerExchangeUrl,allowPublish,allowSubscribe,lifecycleUid,owner,sentinelCreds,subscribe"
+    || materialKeys === "actor,agentBearerExchangeUrl,allowPublish,allowSubscribe,lifecycleUid,owner,rootExpiresAt,sentinelCreds,subscribe";
+  if (m === null || typeof m !== "object" || Array.isArray(m) || !materialClosed)
     throw new Error(`${what} returned non-closed material`);
+  if (materialKeys.includes("rootExpiresAt"))
+    parseOptionalRootExpiresAt(m.rootExpiresAt, "managed agent enrollment material");
   if (m.actor !== request.execute.target.actor)
     throw new Error(`${what} returned actor "${String(m.actor)}", not the requested "${request.execute.target.actor}"`);
   if (typeof m.owner !== "string") throw new Error(`${what} material requires an owner`);

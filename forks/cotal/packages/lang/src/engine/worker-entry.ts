@@ -25,7 +25,7 @@
 
 import { parentPort, workerData, type MessagePort } from "node:worker_threads";
 import "ses";
-import { EffectResultTooLarge, Journal, JournalAppendRejected, type JournalStore } from "../journal.js";
+import { EffectResultTooLarge, Journal, JournalAppendRejected } from "../journal.js";
 import { EngineUnavailable, messageOf, nameOf } from "../errors.js";
 import { assertCrossable } from "../values.js";
 import { Cancelled, EffectError, RootCancellation, RunHeld, RunReleased, type EffectHandler } from "../effects.js";
@@ -178,6 +178,7 @@ async function run(): Promise<WorkerRunResult> {
     ...(seam.journal !== undefined ? { journal: seam.journal } : {}),
     ...(request.seed !== undefined ? { seed: request.seed } : {}),
     ...(request.effectCeiling !== undefined ? { effectCeiling: request.effectCeiling } : {}),
+    ...(request.ceilings !== undefined ? { ceilings: request.ceilings } : {}),
     ...(request.stepBudget !== undefined ? { stepBudget: request.stepBudget } : {}),
     onLog: (line) => port.postMessage({ kind: "log", line: { scope: line.scope, values: [...line.values] } }),
   });
@@ -221,7 +222,7 @@ async function run(): Promise<WorkerRunResult> {
 /** The class a run failed as, by `instanceof`: a value the program threw is never a host class by its shape. */
 function failureOf(e: unknown): WorkerFailure {
   if (e instanceof Cancelled) return { class: "cancelled", reason: e.reason };
-  if (e instanceof RunReleased) return { class: "released", reason: e.reason };
+  if (e instanceof RunReleased) return { class: "released", reason: e.reason, ...(e.pending ? { pending: true } : {}), ...(e.handover ? { handover: true } : {}) };
   if (e instanceof RunHeld) return { class: "held", step: e.step, reason: e.reason, pending: e.pending };
   if (e instanceof EffectError) return { class: "effect", code: e.code, kind: e.kind, ...(e.detail !== undefined ? { detail: e.detail } : {}) };
   // Ahead of `JournalAppendRejected`, which it extends.

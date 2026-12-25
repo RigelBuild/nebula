@@ -15,7 +15,7 @@
  */
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import IconPicker, { PRESET_ICONS } from './IconPicker';
 
 // Mock i18n
@@ -26,8 +26,8 @@ vi.mock('react-i18next', () => ({
 }));
 
 describe('IconPicker Component', () => {
-  let onClose: ReturnType<typeof vi.fn>;
-  let onSelectIcon: ReturnType<typeof vi.fn>;
+  let onClose: Mock<() => void>;
+  let onSelectIcon: Mock<(icon: string) => void>;
 
   beforeEach(() => {
     onClose = vi.fn();
@@ -107,6 +107,17 @@ describe('IconPicker Component', () => {
     expect(applyButton).not.toBeDisabled();
   });
 
+  it('does not apply whitespace-only custom icons', () => {
+    renderComponent();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Use custom icon' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Custom icon (Iconify)' }), {
+      target: { value: '   ' },
+    });
+
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    expect(onSelectIcon).not.toHaveBeenCalled();
+  });
+
   it('calls onSelectIcon with custom icon value when Apply clicked', () => {
     renderComponent();
 
@@ -121,6 +132,17 @@ describe('IconPicker Component', () => {
 
     expect(onSelectIcon).toHaveBeenCalledWith('mdi:cloud-outline');
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('trims surrounding whitespace from a custom icon', () => {
+    renderComponent();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Use custom icon' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Custom icon (Iconify)' }), {
+      target: { value: '  mdi:cloud-outline  ' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(onSelectIcon).toHaveBeenCalledWith('mdi:cloud-outline');
   });
 
   it('calls onClose when Cancel clicked', () => {

@@ -45,6 +45,7 @@ import { useSelectedClusters } from '../../../lib/k8s';
 import { ApiError } from '../../../lib/k8s/api/v2/ApiError';
 import { KubeObject } from '../../../lib/k8s/KubeObject';
 import { KubeObjectClass } from '../../../lib/k8s/KubeObject';
+import { getListSnapshotCompleteness } from '../../../lib/queryClient';
 import { useFilterFunc } from '../../../lib/util';
 import { DefaultHeaderAction, RowAction } from '../../../redux/actionButtonsSlice';
 import { useNamespaces } from '../../../redux/filterSlice';
@@ -62,9 +63,11 @@ import DeleteButton from './DeleteButton';
 import DownloadButton from './DownloadButton';
 import EditButton from './EditButton';
 import { getResourceRowId } from './getResourceRowId';
+import { hasCompleteListSnapshot } from './hasListSnapshot';
 import ResourceTableMultiActions from './ResourceTableMultiActions';
 import { RestartButton } from './RestartButton';
 import ScaleButton from './ScaleButton';
+import { useIdentityFilteredItems } from './useIdentityFilteredItems';
 import ViewButton from './ViewButton';
 
 export type ResourceTableColumn<RowItem> = {
@@ -84,6 +87,10 @@ export type ResourceTableColumn<RowItem> = {
    * @default true
    **/
   sort?: boolean | ((a: RowItem, b: RowItem) => number);
+  /**
+   * Sort descending on the first click. By default only columns whose values are numbers do.
+   */
+  sortDescFirst?: boolean;
   /** Change how filtering behaves, by default it will just search the text value */
   filterVariant?: TableColumn<any>['filterVariant'];
   disableFiltering?: boolean;
@@ -98,6 +105,10 @@ export type ResourceTableColumn<RowItem> = {
   gridTemplate?: string | number;
   /** Options for the select filter */
   filterSelectOptions?: TableColumn<any>['filterSelectOptions'];
+  /** Custom faceted unique-value extractor for select / multi-select column filters */
+  getUniqueValues?: TableColumn<any>['getUniqueValues'];
+  /** Custom column filter function */
+  filterFn?: TableColumn<any>['filterFn'];
 } & (
   | {
       /** To render a simple value provide property name of the item */
@@ -140,6 +151,9 @@ const DEFAULT_SORT_COLUMN_ID = 'age';
  */
 const MAX_TABLE_ID_LENGTH = 50;
 
+/** What a table asked to list from no cluster shows, kept stable across renders. */
+const NOTHING_LISTED = { items: [], errors: null, watchErrors: undefined };
+
 export interface ResourceTableProps<RowItem> {
   /** The columns to be rendered, like used in Table, or by name. */
   columns: (ResourceTableColumn<RowItem> | ColumnType)[];
@@ -167,18 +181,47 @@ export interface ResourceTableProps<RowItem> {
   data: Array<RowItem> | null;
   /** Filter out rows from the table */
   filterFunction?: (item: RowItem) => boolean;
+  /**
+   * Structured search: return a boolean to decide the row outright (skipping fuzzy matching),
+   * or undefined to fall back to the default search.
+   */
+  searchFilter?: (item: RowItem, search: string) => boolean | undefined;
+  /**
+   * When true, the table's default row filtering ignores the global namespace
+   * filter, so a stale/unrelated namespace selection elsewhere in the app can't
+   * hide this table's rows. Textual/search filtering is unaffected. Has no effect
+   * on cluster-scoped rows (items without metadata.namespace), and is ignored if
+   * a custom filterFunction is provided.
+   */
+  noNamespaceFilter?: boolean;
   /** Display an error message. Table will be hidden even if data is present */
   errorMessage?: string | null;
   /** Display an errors */
   errors?: ApiError[] | null;
+  /** Whether the displayed rows came from a complete LIST snapshot. */
+  hasCompleteSnapshot?: boolean;
+  /** Warnings about live updates for listed resources. */
+  watchErrors?: ApiError[];
   /** State of the Table (page, rows per page) is reflected in the url */
   reflectInURL?: string | boolean;
+  /**
+   * Optional quick-action controls (e.g. "Refresh", "Create <Kind>") shown
+   * below the empty message when the table has no data. Pass `null` to
+   * explicitly suppress the default that `ResourceListView` provides.
+   */
+  emptyActions?: ReactNode;
 }
 
 export interface ResourceTableFromResourceClassProps<KubeClass extends KubeObjectClass>
   extends Omit<ResourceTableProps<InstanceType<KubeClass>>, 'data'> {
   resourceClass: KubeClass;
   namespaces?: string[];
+  /**
+   * The clusters to list from. Defaults to every selected cluster; a resource
+   * served by only some of them passes the subset that serves it, so the others
+   * are not queried. An empty list queries no cluster and shows an empty table.
+   */
+  clusters?: string[];
 }
 
 export default function ResourceTable<KubeClass extends KubeObjectClass>(
@@ -192,20 +235,37 @@ export default function ResourceTable<KubeClass extends KubeObjectClass>(
     return <TableFromResourceClass resourceClass={resourceClass!} {...otherProps} />;
   }
 
-  return <ResourceTableContent {...(props as ResourceTableProps<InstanceType<KubeClass>>)} />;
+  const directProps = props as ResourceTableProps<InstanceType<KubeClass>>;
+  const snapshotComplete =
+    directProps.hasCompleteSnapshot ??
+    (Array.isArray(directProps.data) ? getListSnapshotCompleteness(directProps.data) : undefined);
+  const errorMessage =
+    directProps.errorMessage ??
+    (snapshotComplete === false && directProps.data?.length === 0 && directProps.errors?.length
+      ? directProps.errors[0].message
+      : undefined);
+
+  return <ResourceTableContent {...directProps} errorMessage={errorMessage} />;
 }
 
 function TableFromResourceClass<KubeClass extends KubeObjectClass>(
   props: ResourceTableFromResourceClassProps<KubeClass>
 ) {
-  const { resourceClass, id, ...otherProps } = props;
+  const { resourceClass, id, clusters, watchErrors: providedWatchErrors, ...otherProps } = props;
   const selectedNamespaces = useNamespaces();
-  const { items, errors } = resourceClass.useList({
+  const listed = resourceClass.useList({
     namespace: props.namespaces ?? selectedNamespaces,
+    clusters,
   });
+  const { items, errors, watchErrors } = clusters?.length === 0 ? NOTHING_LISTED : listed;
+  const hasSnapshot = clusters?.length === 0 || hasCompleteListSnapshot(listed) || !!items?.length;
+  const errorMessage =
+    otherProps.errorMessage ??
+    (!hasSnapshot && errors?.length ? resourceClass.getErrorMessage(errors[0]) : undefined);
 
   // throttle the update of the table to once per second
   const throttledItems = useThrottle(items, 1000);
+  const currentItems = useIdentityFilteredItems<InstanceType<KubeClass>>(throttledItems);
   const dispatchHeadlampEvent = useEventCallback(HeadlampEventType.LIST_VIEW);
   const dispatchHeadlampEventRef = useRef(dispatchHeadlampEvent);
 
@@ -226,7 +286,9 @@ function TableFromResourceClass<KubeClass extends KubeObjectClass>(
       errors={errors}
       id={id || `headlamp-${resourceClass.pluralName}`}
       {...otherProps}
-      data={throttledItems}
+      errorMessage={errorMessage}
+      watchErrors={[...(watchErrors ?? []), ...(providedWatchErrors ?? [])]}
+      data={currentItems}
     />
   );
 }
@@ -247,8 +309,8 @@ function initColumnVisibilityState(columns: ResourceTableProps<any>['columns'], 
     }
     if (typeof col === 'string') return;
 
-    if ('show' in col) {
-      visibility[col.id ?? String(index)] = col.show ?? true;
+    if (col.show === false) {
+      visibility[col.id ?? String(index)] = false;
     }
   });
 
@@ -322,6 +384,8 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
     noProcessing = false,
     hideColumns = [],
     filterFunction,
+    searchFilter,
+    noNamespaceFilter,
     errorMessage,
     reflectInURL,
     data,
@@ -330,13 +394,15 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
     enableRowActions = false,
     enableRowSelection = false,
     errors,
+    watchErrors,
+    emptyActions,
   } = props;
   const { t } = useTranslation(['glossary', 'translation']);
   const theme = useTheme();
   const storeRowsPerPageOptions = useSettings('tableRowsPerPageOptions');
   const clusters = useSelectedClusters();
   const tableProcessors = useTypedSelector(state => state.resourceTable.tableColumnsProcessors);
-  const defaultFilterFunc = useFilterFunc();
+  const defaultFilterFunc = useFilterFunc(undefined, noNamespaceFilter);
   const [columnVisibility, setColumnVisibility] = useState(() =>
     initColumnVisibilityState(columns, id)
   );
@@ -430,6 +496,7 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
             filterVariant: column.filterVariant,
             enableMultiSort: !!sort,
             enableSorting: !!sort,
+            sortDescFirst: column.sortDescFirst,
             enableColumnFilter: !column.disableFiltering,
             muiTableBodyCellProps: {
               ...column.cellProps,
@@ -439,6 +506,8 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
             },
             gridTemplate: column.gridTemplate ?? 1,
             filterSelectOptions: column.filterSelectOptions,
+            ...(column.getUniqueValues ? { getUniqueValues: column.getUniqueValues } : {}),
+            ...(column.filterFn ? { filterFn: column.filterFn } : {}),
           };
 
           if ('getValue' in column) {
@@ -499,19 +568,33 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
               header: t('translation|Age'),
               gridTemplate: 'min-content',
               responsivePriority: 1,
-              accessorFn: (item: RowItem) => -new Date(item.metadata.creationTimestamp).getTime(),
+              // Some rows (e.g. a namespace placeholder shown when its
+              // per-name GET was denied) have no known creationTimestamp.
+              // Sort them as null rather than computing -new Date(undefined)
+              // .getTime(), which is NaN and breaks sorting.
+              accessorFn: (item: RowItem) =>
+                item.metadata.creationTimestamp
+                  ? -new Date(item.metadata.creationTimestamp).getTime()
+                  : null,
               enableColumnFilter: false,
               muiTableBodyCellProps: {
                 align: 'right',
               },
-              Cell: ({ row }: { row: MRT_Row<RowItem> }) =>
-                row.original && (
+              Cell: ({ row }: { row: MRT_Row<RowItem> }) => {
+                if (!row.original) {
+                  return null;
+                }
+                if (!row.original.metadata.creationTimestamp) {
+                  return <>{t('translation|Unknown')}</>;
+                }
+                return (
                   <DateLabel
                     date={row.original.metadata.creationTimestamp}
                     format="mini"
                     iconProps={{ color: theme.palette.text.primary }}
                   />
-                ),
+                );
+              },
             };
 
           case 'labels':
@@ -636,7 +719,7 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
                 <ListItemIcon>
                   <Icon icon={meta.icon} width="20" />
                 </ListItemIcon>
-                <ListItemText>{t(meta.labelKey)}</ListItemText>
+                <ListItemText>{t(meta.labelKey, { ns: ['glossary', 'translation'] })}</ListItemText>
               </MenuItem>
             ))}
           </React.Fragment>
@@ -721,13 +804,14 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
   const filterFunc = filterFunction ?? defaultFilterFunc;
 
   // Faceted values build a unique-value map per column across the full dataset.
-  // On large clusters this is the dominant cause of OOM crashes, so we disable
-  // it once the dataset exceeds a threshold where the cost outweighs the UX benefit.
+  // On large clusters this is the dominant cause of OOM crashes, so we disable it once the
+  // dataset exceeds a threshold. Table then fills the select filters from a bounded walk of
+  // the dropdown columns alone, which keeps those filters usable without the full map.
   const enableFacetedValues = (data?.length ?? 0) <= 500;
 
   return (
     <>
-      <ClusterGroupErrorMessage errors={errors} />
+      <ClusterGroupErrorMessage errors={errors} watchErrors={watchErrors} />
       <Table<RowItem>
         enableFullScreenToggle={false}
         enableFacetedValues={enableFacetedValues}
@@ -750,6 +834,10 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
         renderRowActionMenuItems={renderRowActionMenuItems}
         filterFns={{
           kubeObjectSearch: (row, id, filterValue) => {
+            const searchFilterResult = searchFilter?.(row.original, filterValue);
+            if (searchFilterResult !== undefined) {
+              return searchFilterResult;
+            }
             const customFilterResult = filterFunc(row.original, filterValue);
             const fuzzyColumnsResult = MRT_FilterFns.contains(row, id, filterValue);
             return customFilterResult || fuzzyColumnsResult;
@@ -758,6 +846,7 @@ function ResourceTableContent<RowItem extends KubeObject>(props: ResourceTablePr
         globalFilterFn="kubeObjectSearch"
         filterFunction={filterFunc}
         getRowId={getResourceRowId}
+        emptyActions={errorMessage || (errors && errors.length) ? undefined : emptyActions}
       />
     </>
   );

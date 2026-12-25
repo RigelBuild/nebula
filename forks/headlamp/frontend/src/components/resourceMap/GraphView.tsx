@@ -34,11 +34,10 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDispatch } from 'react-redux';
 import Namespace from '../../lib/k8s/namespace';
 import K8sNode from '../../lib/k8s/node';
-import { setNamespaceFilter } from '../../redux/filterSlice';
 import { useTypedSelector } from '../../redux/hooks';
+import { selectEffectiveSettings } from '../../settings/useAdminSettings';
 import { NamespacesAutocomplete } from '../common/NamespacesAutocomplete';
 import { MAP_PERFORMANCE_FEATURES_ENABLED } from './config';
 import { filterGraph, filterGraphIncremental, GraphFilter } from './graph/graphFiltering';
@@ -61,6 +60,7 @@ import {
   SIMPLIFIED_NODE_LIMIT,
   simplifyGraph,
 } from './graph/graphSimplification';
+import { defaultGraphHeight } from './graphConstants';
 import { GraphControlButton } from './GraphControls';
 import { GraphRenderer } from './GraphRenderer';
 import { FullGraphContext, GraphViewContext } from './graphViewContext';
@@ -71,6 +71,7 @@ import { GraphSourceManager, useSources } from './sources/GraphSources';
 import { GraphSourcesView } from './sources/GraphSourcesView';
 import { useGraphViewport } from './useGraphViewport';
 import { useQueryParamsState } from './useQueryParamsState';
+import { useSyncNamespaceParam } from './useSyncNamespaceParam';
 
 // Re-exported here for backwards compatibility with existing consumers that
 // imported these from GraphView.tsx. The actual definitions live in
@@ -103,6 +104,14 @@ export interface GraphViewProps {
 
   /** Default filters to apply */
   defaultFilters?: GraphFilter[];
+
+  /**
+   * Add the graph sources that plugins registered globally to `defaultSources`.
+   *
+   * Set it to false to render only the sources passed in `defaultSources`.
+   * Defaults to true.
+   */
+  includePluginSources?: boolean;
 }
 
 const defaultFiltersValue: GraphFilter[] = [];
@@ -132,17 +141,12 @@ function GraphViewContent({
   defaultFilters = defaultFiltersValue,
 }: GraphViewInternalProps) {
   const { t } = useTranslation();
-  const dispatch = useDispatch();
 
   // List of selected namespaces
   const namespaces = useTypedSelector(state => state.filter).namespaces;
 
   // Sync namespace and URL
-  const [namespacesParam] = useQueryParamsState<string>('namespace', '');
-  useEffect(() => {
-    const list = namespacesParam?.split(' ') ?? [];
-    dispatch(setNamespaceFilter(list));
-  }, [namespacesParam, dispatch]);
+  useSyncNamespaceParam();
 
   // Filters
   const [hasErrorsFilter, setHasErrorsFilter] = useState(false);
@@ -181,7 +185,9 @@ function GraphViewContent({
   // Performance stats visibility
   const [showPerformanceStats, setShowPerformanceStats] = useState(false);
   // Expand by Default
-  const expandLargeGraph = useTypedSelector(state => state.config.settings.expandLargeGraph);
+  const expandLargeGraph = useTypedSelector(
+    state => selectEffectiveSettings(state).expandLargeGraph
+  );
 
   // Load source data
   const { nodes, edges, selectedSources, sourceData, isLoading, toggleSelection } = useSources();
@@ -225,6 +231,12 @@ function GraphViewContent({
         filters.map(filter => {
           if (filter.type === 'namespace') {
             return { type: 'namespace', namespaces: Array.from(filter.namespaces).sort() };
+          }
+          if (filter.type === 'namespaceCluster') {
+            return {
+              type: 'namespaceCluster',
+              namespaceRefs: Array.from(filter.namespaceRefs).sort(),
+            };
           }
           return filter;
         })
@@ -412,8 +424,7 @@ function GraphViewContent({
     if (selectedNodeId) {
       return findGroupContaining(visibleGraph, selectedNodeId, true);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedNodeId, visibleGraph, findGroupContaining]);
+  }, [selectedNodeId, visibleGraph]);
 
   const graphSize = getGraphSize(visibleGraph);
   useEffect(() => {
@@ -470,7 +481,7 @@ function GraphViewContent({
         <Box
           sx={{
             position: 'relative',
-            height: height ?? '800px',
+            height: height ?? defaultGraphHeight,
             display: 'flex',
             flexDirection: 'row',
             flex: 1,
@@ -701,9 +712,10 @@ function GraphViewWithDefinitions({
   // Load plugin defined sources
   const pluginGraphSources = useTypedSelector(state => state.graphView.graphSources);
 
+  const includePluginSources = props.includePluginSources ?? true;
   const sources = useMemo(
-    () => [...propsSources, ...pluginGraphSources],
-    [propsSources, pluginGraphSources]
+    () => (includePluginSources ? [...propsSources, ...pluginGraphSources] : propsSources),
+    [propsSources, pluginGraphSources, includePluginSources]
   );
 
   return (
@@ -730,6 +742,7 @@ function GraphViewWithDefinitions({
  * @param props.defaultSources - Sources to use instead of built-in discovery.
  * @param props.defaultRelations - Relations to use instead of built-in discovery.
  * @param props.defaultFilters - Filters applied before user-selected filters.
+ * @param props.includePluginSources - Set to false to leave out sources registered by plugins.
  * @returns The rendered Kubernetes resource map.
  */
 export function GraphView(props: GraphViewProps) {

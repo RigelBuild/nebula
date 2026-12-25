@@ -26,12 +26,23 @@ import Typography from '@mui/material/Typography';
 import useAutocomplete from '@mui/material/useAutocomplete';
 import { UseAutocompleteReturnValue } from '@mui/material/useAutocomplete';
 import Fuse, { Expression, FuseResultMatch } from 'fuse.js';
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import {
+  HTMLAttributes,
+  lazy,
+  Suspense,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 import { generatePath, useHistory, useLocation, useRouteMatch } from 'react-router';
 import { FixedSizeList } from 'react-window';
-import { getCombinedAllowedNamespaces } from '../../helpers/clusterSettings';
+import {
+  getCombinedAllowedNamespaces,
+  subscribeDiscoveredNamespaces,
+} from '../../helpers/clusterSettings';
 import { useClustersConf, useSelectedClusters } from '../../lib/k8s';
 import ConfigMap from '../../lib/k8s/configMap';
 import CronJob from '../../lib/k8s/cronJob';
@@ -64,6 +75,10 @@ import { setTheme, useAppThemes } from '../App/themeSlice';
 import { LightTooltip } from '../common/Tooltip';
 import { KubeObjectDetails } from '../resourceMap/details/KubeNodeDetails';
 import { KubeIcon } from '../resourceMap/kubeIcon/KubeIcon';
+import {
+  rememberThemeChoiceIfEnabled,
+  useIsThemeLocked,
+} from '../Sidebar/ThemeToggleButton/ThemeToggleButton';
 import { Delayed } from './Delayed';
 import { useLocalStorageState } from './useLocalStorageState';
 import { useRecent } from './useRecent';
@@ -88,6 +103,36 @@ interface SearchResult {
   subLabelMatch?: FuseResultMatch;
   k8sLabelsMatch?: FuseResultMatch;
   namespaceMatch?: FuseResultMatch;
+}
+
+type SearchAutocomplete = UseAutocompleteReturnValue<SearchResult, false, false, true>;
+
+interface VirtualizedSearchListData {
+  autocomplete: SearchAutocomplete;
+  options: SearchResult[];
+}
+
+interface OptionGroup<T> {
+  group?: string;
+  options: readonly T[];
+}
+
+function isOptionGroup<T>(option: T | OptionGroup<T>): option is OptionGroup<T> {
+  return Array.isArray((option as OptionGroup<T>).options);
+}
+
+export function flattenAutocompleteOptions<T>(options: ReadonlyArray<T | OptionGroup<T>>): T[] {
+  return options.flatMap(option => (isOptionGroup(option) ? option.options : [option]));
+}
+
+export function findRenderedOptionIndex<T extends { id: string }>(
+  renderedOptions: readonly T[],
+  highlightedOption: T
+) {
+  const referenceIndex = renderedOptions.findIndex(option => option === highlightedOption);
+  return referenceIndex >= 0
+    ? referenceIndex
+    : renderedOptions.findIndex(option => option.id === highlightedOption.id);
 }
 
 /**
@@ -186,6 +231,9 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
   const clusters = useClustersConf() ?? {};
   const selectedClusters = useSelectedClusters();
   const drawerEnabled = useTypedSelector(state => state?.drawerMode?.isDetailDrawerEnabled);
+  const drawerLocation = useTypedSelector(
+    state => state?.drawerMode?.detailsDrawerLocation ?? 'split-right'
+  );
 
   const [recent, bump] = useRecent('search-recent-items');
 
@@ -196,11 +244,16 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
     const namespaceResource = resources.find(resource => resource.kind === Namespace.kind);
     return (namespaceResource?.items as Namespace[]) ?? [];
   }, [resources]);
+  // The top bar renders outside AllowedNamespacesSelectorGate; read the allowed
+  // namespaces as a store snapshot so the options follow namespace discovery.
+  const allowedNamespacesKey = useSyncExternalStore(subscribeDiscoveredNamespaces, () =>
+    selectedClusters.flatMap(c => getCombinedAllowedNamespaces(c)).join('\n')
+  );
   const namespaceOptions = useMemo(() => {
     const knownNamespaces = new Set<string>(
       [
         ...namespaceItems.map(n => n.metadata.name),
-        ...selectedClusters.flatMap(c => getCombinedAllowedNamespaces(c)),
+        ...(allowedNamespacesKey ? allowedNamespacesKey.split('\n') : []),
       ].filter(Boolean)
     );
 
@@ -242,7 +295,7 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
       .forEach(addOption);
 
     return options;
-  }, [query, selectedClusters, namespaceItems, dispatch, t]);
+  }, [query, namespaceItems, dispatch, t, allowedNamespacesKey]);
   const isMap = useRouteMatch(getClusterPrefixedPath(getDefaultRoutes().map?.path));
   const location = useLocation();
   const items = useMemo(
@@ -260,10 +313,11 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
         if (drawerEnabled) {
           Activity.launch({
             id: item.metadata.uid,
+            kind: 'details',
             content: <KubeObjectDetails resource={item} />,
             hideTitleInHeader: true,
             cluster: item.cluster,
-            location: 'split-right',
+            location: drawerLocation,
             title: item.kind + ': ' + item.metadata.name,
             icon: <KubeIcon kind={item.kind} width="100%" height="100%" />,
           });
@@ -272,7 +326,7 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
         }
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [resources, isMap, location.search]
+    [resources, isMap, location.search, drawerLocation]
   );
 
   // Cluster items
@@ -333,16 +387,24 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
 
   // Themes
   const appThemes = useAppThemes();
+  const themeLocked = useIsThemeLocked();
   const themeActions = useMemo(() => {
+    // A theme forced by configuration or locked by the administrator can't be changed.
+    if (themeLocked) {
+      return [];
+    }
     return appThemes.map(theme => ({
       id: 'switch-theme-' + theme.name,
       subLabel: 'Theme',
       icon: <ThemePreview theme={theme} size={32} />,
       label: theme.name,
-      onClick: () => dispatch(setTheme(theme.name)),
+      onClick: () => {
+        rememberThemeChoiceIfEnabled(theme);
+        dispatch(setTheme(theme.name));
+      },
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appThemes]);
+  }, [appThemes, themeLocked]);
 
   const [, setAdvancedSearchQueryKey] = useLocalStorageState(ADVANCED_SEARCH_QUERY_KEY, '');
 
@@ -485,18 +547,23 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recent, results, query]);
 
+  const displayedOptions = !query ? recentItems : results;
+  const listRef = useRef<FixedSizeList>(null);
+  const renderedOptionsRef = useRef<SearchResult[]>([]);
+
   const autocomplete = useAutocomplete<SearchResult, false, false, true>({
-    options: !query ? recentItems : results,
+    options: displayedOptions,
     freeSolo: true, // free user input, not just autocomplete options
     autoHighlight: true, // highlight first option on open
     openOnFocus: true,
     disableListWrap: true, // wrapping doesn't work with virtualized list
     filterOptions: options => options, // we handle filtering ourself
     onHighlightChange(_, option, reason) {
-      if (reason === 'keyboard' && option) {
-        const index = results.indexOf(option);
-        const list = listRef.current;
-        list?.scrollToItem(index);
+      if ((reason === 'keyboard' || reason === 'auto') && option) {
+        const index = findRenderedOptionIndex(renderedOptionsRef.current, option);
+        if (index >= 0) {
+          listRef.current?.scrollToItem(index);
+        }
       }
     },
     inputValue: query,
@@ -512,7 +579,8 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
     onClose: onBlur,
   });
 
-  const listRef = useRef<FixedSizeList>(null);
+  const renderedOptions = flattenAutocompleteOptions(autocomplete.groupedOptions);
+  renderedOptionsRef.current = renderedOptions;
 
   return (
     <Box {...autocomplete.getRootProps()}>
@@ -565,17 +633,16 @@ export function GlobalSearchContent(props: GlobalSearchContentProps) {
         sx={theme => ({ zIndex: theme.zIndex.modal, width: '100%', maxWidth: maxWidth + 'px' })}
       >
         <Paper
-          component="ul"
           variant="outlined"
           sx={{ position: 'relative', padding: 0, margin: 0 }}
-          {...autocomplete.getListboxProps()}
+          {...(autocomplete.getListboxProps() as unknown as HTMLAttributes<HTMLDivElement>)}
         >
-          {autocomplete.groupedOptions.length > 0 && (
+          {renderedOptions.length > 0 && (
             <FixedSizeList
               ref={listRef}
-              height={Math.min(10, autocomplete.groupedOptions.length) * 50}
-              itemCount={autocomplete.groupedOptions.length}
-              itemData={autocomplete}
+              height={Math.min(10, renderedOptions.length) * 50}
+              itemCount={renderedOptions.length}
+              itemData={{ autocomplete, options: renderedOptions }}
               itemSize={50}
               width={'100%'}
             >
@@ -615,16 +682,16 @@ function SearchRow({
   style,
   index,
 }: {
-  data: UseAutocompleteReturnValue<SearchResult, false, false, true>;
+  data: VirtualizedSearchListData;
   style: any;
   index: number;
 }) {
-  const autocomplete = data;
-  const option = autocomplete.groupedOptions[index] as SearchResult;
+  const { autocomplete, options } = data;
+  const option = options[index];
 
   return (
     <Box
-      {...autocomplete.getOptionProps({ option, index })}
+      {...(autocomplete.getOptionProps({ option, index }) as HTMLAttributes<HTMLDivElement>)}
       key={option.id}
       sx={theme => ({
         display: 'flex',
@@ -639,7 +706,6 @@ function SearchRow({
         },
       })}
       style={style}
-      component="li"
     >
       <Box width="32px" display="flex" alignItems="center" justifyContent="center">
         {option?.icon ?? null}

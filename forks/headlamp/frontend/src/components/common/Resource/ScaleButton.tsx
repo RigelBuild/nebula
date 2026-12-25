@@ -169,7 +169,7 @@ function ScaleDialog(props: ScaleDialogProps) {
                 {t('translation|Desired number of replicas:')}
               </DialogContentText>
             </Grid>
-            <Grid item spacing={2} sm="auto" sx={{ padding: '6px', textAlign: 'left' }}>
+            <Grid item sm="auto" sx={{ padding: '6px', textAlign: 'left' }}>
               <Fab
                 size="small"
                 color="secondary"
@@ -185,7 +185,10 @@ function ScaleDialog(props: ScaleDialogProps) {
                 type="number"
                 value={numReplicas}
                 sx={{ marginLeft: '6px', marginRight: '6px' }}
-                onChange={e => setNumReplicas(Math.max(0, Number(e.target.value)))}
+                onChange={e => {
+                  const parsed = parseInt(e.target.value, 10);
+                  setNumReplicas(isNaN(parsed) ? 0 : Math.max(0, parsed));
+                }}
                 aria-labelledby={desiredNumReplicasLabel}
                 inputProps={{
                   min: 0,

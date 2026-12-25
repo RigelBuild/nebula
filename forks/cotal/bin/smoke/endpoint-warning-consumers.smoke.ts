@@ -73,6 +73,17 @@ const sites: Site[] = [
     limit: "the shipped registration is proven; the colored stderr handler, including the service preset's redacted line, is not executed by this suite",
   },
   {
+    cell: "web dashboard's operator poster endpoint surfaces endpoint warnings through operator stderr",
+    consumer: "web dashboard operator poster endpoint",
+    disposition: "surface",
+    source: "implementations/web/src/web.ts",
+    dist: "implementations/web/dist/web.js",
+    sourceNeedle: 'e.on("warning", (err: Error) => console.error(c.yellow("! operator: " + err.message)));',
+    distNeedle: 'e.on("warning",(err)=>console.error(c.yellow("! operator: "+err.message)));',
+    proof: "structural",
+    limit: "the shipped registration is proven; the operator stderr handler is not executed by this suite",
+  },
+  {
     cell: "feedback intake surfaces endpoint warnings through daemon stderr",
     consumer: "feedback intake daemon",
     disposition: "surface",

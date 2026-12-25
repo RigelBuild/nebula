@@ -29,6 +29,7 @@ type forkConfig struct {
 type syncResult struct {
 	Old, New, Commit string
 	Conflict         bool
+	EarlierConflict  bool
 	KeptDeleted      []string
 	PullRequest      int
 }
@@ -67,14 +68,10 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 	if dryRun {
 		return reportDryRun(ctx, config, temporary, record, tip)
 	}
-	trees, err := prepareUpstreamTrees(ctx, config, temporary, record, tip)
-	if err != nil {
-		return err
-	}
-	return executeSync(ctx, config, recordPath, record, tip, trees)
+	return executeSync(ctx, config, temporary, recordPath, record, tip)
 }
 
-func executeSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, trees upstreamTrees) error {
+func executeSync(ctx context.Context, config forkConfig, temporary, recordPath string, record upstreamRecord, tip string) error {
 	branch := "sync/" + config.Name
 	remote := "origin"
 	if config.Outbox != "" {
@@ -83,22 +80,32 @@ func executeSync(ctx context.Context, config forkConfig, recordPath string, reco
 	if err := fetchSyncMain(ctx, config, remote); err != nil {
 		return err
 	}
-	if mainContainsTip(ctx, config, record, tip) {
-		fmt.Fprintf(syncOutput(config), "%s: main already contains upstream tip %s\n", config.Name, short(tip))
-		return nil
-	}
-	leaseSHA, done, err := selectSyncBranch(ctx, config, remote, branch, tip, recordPath)
-	if err != nil || done {
-		return err
-	}
-	if !trees.changed {
-		return errors.New("upstream commit advanced but its tree diff is empty")
-	}
-	merged, err := mergeUpstream(ctx, config, trees)
+	mainRecord, err := recordAt(ctx, config, syncMainRef, record)
 	if err != nil {
 		return err
 	}
-	result, err := commitSync(ctx, config, recordPath, record, tip, merged)
+	if mainRecord.Commit == tip {
+		fmt.Fprintf(syncOutput(config), "%s: main already contains upstream tip %s\n", config.Name, short(tip))
+		return nil
+	}
+	leaseSHA, err := selectSyncBranch(ctx, config, remote, branch)
+	if err != nil {
+		return err
+	}
+	branchRecord, err := recordAt(ctx, config, "HEAD", mainRecord)
+	if err != nil {
+		return err
+	}
+	if branchRecord.Commit == tip {
+		fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
+		return nil
+	}
+	merged, err := mergeSelectedBranch(ctx, config, temporary, mainRecord, branchRecord, tip)
+	if err != nil {
+		return err
+	}
+	// The title and body describe the whole pull request, so their range starts at main's record.
+	result, err := commitSync(ctx, config, recordPath, mainRecord, tip, merged)
 	if err != nil {
 		return err
 	}
@@ -134,9 +141,6 @@ func fetchUpstreamTip(ctx context.Context, temporary string, record upstreamReco
 func deepenUpstream(ctx context.Context, temporary string, record upstreamRecord, tip string) error {
 	depth := 32
 	for {
-		if _, err := git(ctx, temporary, nil, "fetch", "--quiet", "--deepen", fmt.Sprint(depth), "--", record.Repo, "refs/heads/"+record.Branch); err != nil {
-			return fmt.Errorf("deepen upstream history: %w", err)
-		}
 		if _, err := git(ctx, temporary, nil, "cat-file", "-e", record.Commit+"^{commit}"); err == nil {
 			break
 		}
@@ -146,6 +150,9 @@ func deepenUpstream(ctx context.Context, temporary string, record upstreamRecord
 		}
 		if strings.TrimSpace(string(shallow)) == "false" {
 			return fmt.Errorf("recorded commit %s is not in upstream %s:%s history", record.Commit, record.Repo, record.Branch)
+		}
+		if _, err := git(ctx, temporary, nil, "fetch", "--quiet", "--deepen", fmt.Sprint(depth), "--", record.Repo, "refs/heads/"+record.Branch); err != nil {
+			return fmt.Errorf("deepen upstream history: %w", err)
 		}
 		depth *= 2
 	}
@@ -168,63 +175,49 @@ func reportDryRun(ctx context.Context, config forkConfig, temporary string, reco
 }
 
 func fetchSyncMain(ctx context.Context, config forkConfig, remote string) error {
-	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "refs/heads/main:refs/remotes/fork-sync/main"); err != nil {
+	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "refs/heads/main:"+syncMainRef); err != nil {
 		if gitExitCode(err) != 128 {
 			return fmt.Errorf("fetch main branch: %w", err)
 		}
-		if _, err := git(ctx, config.Root, nil, "update-ref", "refs/remotes/fork-sync/main", "HEAD"); err != nil {
+		if _, err := git(ctx, config.Root, nil, "update-ref", syncMainRef, "HEAD"); err != nil {
 			return fmt.Errorf("initialize fork-sync base ref: %w", err)
 		}
 	}
 	return nil
 }
 
-func mainContainsTip(ctx context.Context, config forkConfig, record upstreamRecord, tip string) bool {
-	path := filepath.ToSlash(filepath.Join("forks", config.Name, "upstream.json"))
-	data, err := git(ctx, config.Root, nil, "show", "refs/remotes/fork-sync/main:"+path)
-	if err != nil {
-		return false
-	}
-	var mainRecord upstreamRecord
-	return json.Unmarshal(data, &mainRecord) == nil && mainRecord.Repo == record.Repo &&
-		mainRecord.Branch == record.Branch && mainRecord.Commit == tip
-}
-
-func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch, tip, recordPath string) (string, bool, error) {
+// selectSyncBranch checks out the sync branch and returns the remote commit that the push must replace.
+func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch string) (string, error) {
 	// The tracking ref must accept a non-fast-forward update when no PR is open.
 	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "+refs/heads/"+branch+":refs/remotes/fork-sync/"+branch); err != nil {
 		if gitExitCode(err) != 128 {
-			return "", false, fmt.Errorf("fetch existing sync branch: %w", err)
+			return "", fmt.Errorf("fetch existing sync branch: %w", err)
 		}
-		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/main"); err != nil {
-			return "", false, fmt.Errorf("create sync branch: %w", err)
+		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
+			return "", fmt.Errorf("create sync branch: %w", err)
 		}
-		return "", false, nil
+		return "", nil
 	}
 	fetched, err := git(ctx, config.Root, nil, "rev-parse", "refs/remotes/fork-sync/"+branch)
 	if err != nil {
-		return "", false, fmt.Errorf("resolve existing sync branch: %w", err)
+		return "", fmt.Errorf("resolve existing sync branch: %w", err)
 	}
 	leaseSHA := strings.TrimSpace(string(fetched))
 	pulls, err := listOpenPullRequests(ctx, config, branch)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if len(pulls) == 0 {
 		// Keep the fetched SHA as a lease while resetting a stale branch to main.
-		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/main"); err != nil {
-			return "", false, fmt.Errorf("reset stale sync branch: %w", err)
+		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
+			return "", fmt.Errorf("reset stale sync branch: %w", err)
 		}
-		return leaseSHA, false, nil
+		return leaseSHA, nil
 	}
 	if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, "refs/remotes/fork-sync/"+branch); err != nil {
-		return "", false, fmt.Errorf("checkout existing sync branch: %w", err)
+		return "", fmt.Errorf("checkout existing sync branch: %w", err)
 	}
-	if onBranch, err := readUpstreamRecord(recordPath); err == nil && onBranch.Commit == tip {
-		fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
-		return leaseSHA, true, nil
-	}
-	return leaseSHA, false, nil
+	return leaseSHA, nil
 }
 
 func commitSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, merged mergeResult) (syncResult, error) {
@@ -252,7 +245,14 @@ func commitSync(ctx context.Context, config forkConfig, recordPath string, recor
 	if err != nil {
 		return syncResult{}, fmt.Errorf("resolve sync commit: %w", err)
 	}
-	return syncResult{Old: old, New: tip, Commit: strings.TrimSpace(string(headBytes)), Conflict: merged.conflict, KeptDeleted: merged.keptDeleted}, nil
+	return syncResult{
+		Old:             old,
+		New:             tip,
+		Commit:          strings.TrimSpace(string(headBytes)),
+		Conflict:        merged.conflict,
+		EarlierConflict: merged.earlierConflict,
+		KeptDeleted:     merged.keptDeleted,
+	}, nil
 }
 
 type rawDiffEntry struct {
@@ -365,7 +365,13 @@ func updatePullRequest(ctx context.Context, config forkConfig, branch string, re
 		if _, _, err := config.Client.Issues.AddLabelsToIssue(ctx, owner, repository, result.PullRequest, []string{"conflict"}); err != nil {
 			return fmt.Errorf("label sync pull request conflict: %w", err)
 		}
-	} else if _, err := config.Client.Issues.RemoveLabelForIssue(ctx, owner, repository, result.PullRequest, "conflict"); err != nil && !isGitHubNotFound(err) {
+		return nil
+	}
+	if result.EarlierConflict {
+		// Only a reviewer can tell whether an earlier conflict without markers is settled, so leave the label alone.
+		return nil
+	}
+	if _, err := config.Client.Issues.RemoveLabelForIssue(ctx, owner, repository, result.PullRequest, "conflict"); err != nil && !isGitHubNotFound(err) {
 		return fmt.Errorf("remove stale conflict label: %w", err)
 	}
 	return nil

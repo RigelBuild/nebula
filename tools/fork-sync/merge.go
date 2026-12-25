@@ -17,10 +17,12 @@ type upstreamTrees struct {
 	changed   bool
 }
 
-// mergeResult lists the paths under forks/<name> that upstream changed and the fork had deleted.
+// mergeResult describes a merge into forks/<name>. keptDeleted lists paths upstream changed and the fork had deleted.
 type mergeResult struct {
-	conflict    bool
-	keptDeleted []string
+	conflict bool
+	// earlierConflict means the pull request's whole range conflicts, though someone may have resolved it since.
+	earlierConflict bool
+	keptDeleted     []string
 }
 
 func prepareUpstreamTrees(ctx context.Context, config forkConfig, temporary string, record upstreamRecord, tip string) (upstreamTrees, error) {
@@ -92,34 +94,42 @@ func transferTrees(ctx context.Context, source, destination string, trees ...str
 
 // mergeUpstream merges the upstream trees into forks/<name> and stages the result in the index and worktree.
 func mergeUpstream(ctx context.Context, config forkConfig, trees upstreamTrees) (mergeResult, error) {
-	directory := "forks/" + config.Name
-	ours, err := git(ctx, config.Root, nil, "rev-parse", "--verify", "HEAD:"+directory)
+	tree, merged, err := mergeForkTree(ctx, config, "HEAD", trees.base, trees.tip)
 	if err != nil {
-		return mergeResult{}, fmt.Errorf("resolve fork tree: %w", err)
+		return mergeResult{}, err
 	}
-	sides := []string{trees.base, strings.TrimSpace(string(ours)), trees.tip}
+	if _, err := git(ctx, config.Root, nil, "restore", "--source="+tree, "--staged", "--worktree", "--", "forks/"+config.Name); err != nil {
+		return mergeResult{}, fmt.Errorf("write merged fork tree: %w", err)
+	}
+	if err := removePaths(ctx, config.Root, merged.keptDeleted); err != nil {
+		return mergeResult{}, err
+	}
+	return merged, nil
+}
+
+// mergeForkTree merges base..tip into revision's fork tree and returns the merged tree. It changes no index or file.
+func mergeForkTree(ctx context.Context, config forkConfig, revision, base, tip string) (string, mergeResult, error) {
+	ours, err := git(ctx, config.Root, nil, "rev-parse", "--verify", revision+":forks/"+config.Name)
+	if err != nil {
+		return "", mergeResult{}, fmt.Errorf("resolve fork tree: %w", err)
+	}
+	sides := []string{base, strings.TrimSpace(string(ours)), tip}
 	for i, tree := range sides {
 		if sides[i], err = nestTree(ctx, config, tree); err != nil {
-			return mergeResult{}, err
+			return "", mergeResult{}, err
 		}
 	}
 	// Directory rename detection would move fork-only files when upstream renames their directory.
 	output, err := git(ctx, config.Root, nil, "-c", "merge.directoryRenames=false", "merge-tree", "--write-tree", "-z", "--messages", "--merge-base="+sides[0], sides[1], sides[2])
 	conflict := gitExitCode(err) == 1
 	if err != nil && !conflict {
-		return mergeResult{}, fmt.Errorf("merge upstream trees: %w", err)
+		return "", mergeResult{}, fmt.Errorf("merge upstream trees: %w", err)
 	}
 	tree, keptDeleted, err := parseMergeTree(output)
 	if err != nil {
-		return mergeResult{}, err
+		return "", mergeResult{}, err
 	}
-	if _, err := git(ctx, config.Root, nil, "restore", "--source="+tree, "--staged", "--worktree", "--", directory); err != nil {
-		return mergeResult{}, fmt.Errorf("write merged fork tree: %w", err)
-	}
-	if err := removePaths(ctx, config.Root, keptDeleted); err != nil {
-		return mergeResult{}, err
-	}
-	return mergeResult{conflict: conflict, keptDeleted: keptDeleted}, nil
+	return tree, mergeResult{conflict: conflict, keptDeleted: keptDeleted}, nil
 }
 
 // nestTree places tree at forks/<name>, so merge attributes match the worktree paths and no other path takes part.

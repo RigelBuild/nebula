@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
@@ -503,21 +506,57 @@ func TestSyncOutboxIsNotReadAsOption(t *testing.T) {
 	}
 }
 
-// TestSyncAcceptsSupportedRecordRepos: supported schemes pass validation and reach the fetch, which fails
-// because the port is closed. The error must not be a refusal.
+// TestSyncAcceptsSupportedRecordRepos: supported record schemes reach the fetch.
+// Each local listener accepts then closes connections for deterministic transport failure.
 func TestSyncAcceptsSupportedRecordRepos(t *testing.T) {
 	for _, test := range []struct {
-		name, repo string
+		name, scheme string
 	}{
-		{name: "https", repo: "https://127.0.0.1:1/widget.git"},
-		{name: "ssh", repo: "ssh://127.0.0.1:1/widget.git"},
+		{name: "https", scheme: "https"},
+		{name: "ssh", scheme: "ssh"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			var accepted atomic.Int32
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					connection, err := listener.Accept()
+					if err != nil {
+						if !errors.Is(err, net.ErrClosed) {
+							t.Errorf("accept connection: %v", err)
+						}
+						return
+					}
+					accepted.Add(1)
+					if err := connection.Close(); err != nil {
+						t.Errorf("close connection: %v", err)
+						return
+					}
+				}
+			}()
+			t.Cleanup(func() {
+				if err := listener.Close(); err != nil {
+					t.Errorf("close listener: %v", err)
+				}
+				<-done
+			})
+
 			fixture := newSyncFixture(t, false)
-			fixture.commitRecordRepo(t, test.repo, fixture.oldCommit)
-			err := syncFork(context.Background(), fixture.config, true)
-			if err != nil && strings.Contains(err.Error(), "refused upstream repo") {
+			fixture.commitRecordRepo(t, test.scheme+"://"+listener.Addr().String()+"/widget.git", fixture.oldCommit)
+			err = syncFork(context.Background(), fixture.config, true)
+			if err == nil {
+				t.Fatal("sync unexpectedly succeeded")
+			}
+			if strings.Contains(err.Error(), "refused upstream repo") {
 				t.Fatalf("supported record repo refused: %v", err)
+			}
+			if got := accepted.Load(); got == 0 {
+				t.Fatalf("sync did not reach fetch: %v", err)
 			}
 		})
 	}
@@ -635,11 +674,12 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 		fixture.updatedPRs++
 		var body struct {
 			Title string `json:"title"`
+			Body  string `json:"body"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decode PR update: %v", err)
 		}
-		fixture.title = body.Title
+		fixture.title, fixture.body = body.Title, body.Body
 		reply(t, w, `{"number":1}`)
 	})
 	mux.HandleFunc("POST /repos/RigelBuild/nebula/issues/1/labels", func(w http.ResponseWriter, r *http.Request) {
@@ -652,7 +692,10 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 		}
 		reply(t, w, `[]`)
 	})
-	mux.HandleFunc("DELETE /repos/RigelBuild/nebula/issues/1/labels/conflict", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux.HandleFunc("DELETE /repos/RigelBuild/nebula/issues/1/labels/conflict", func(w http.ResponseWriter, _ *http.Request) {
+		fixture.label = ""
+		w.WriteHeader(http.StatusNoContent)
+	})
 	return httptest.NewServer(mux)
 }
 

@@ -5,6 +5,8 @@ mod gc;
 mod machines;
 mod search;
 
+pub use gc::collect_garbage;
+
 use self::dotenv::{DotenvConfig, DotenvEnvironment};
 use super::{processes, tasks, util};
 use crate::terminal::IsForegroundTerminal as _;
@@ -180,9 +182,13 @@ pub struct DevenvOptions {
     /// evaluation. Machine installs disable this so bootstrap credentials stay
     /// on the CLI side of the Nix/Rust boundary.
     pub expose_secretspec_values_to_nix: bool,
-    /// Whether a `devenv.nix` project file is required. Commands that operate
-    /// outside of a project (e.g. `gc`) set this to `false` so they can run
-    /// from any directory.
+    /// Prepare output filtering only for shells supervised through a PTY.
+    pub redact_shell_output: bool,
+    /// Process whose exit revokes anonymous `as_path` files. `None` discovers
+    /// the consuming shell automatically for environment exports.
+    pub secretspec_file_owner: Option<u32>,
+    /// Whether to require a `devenv.nix` file when there is no external source
+    /// or module option override.
     pub require_project_file: bool,
 }
 
@@ -241,6 +247,8 @@ impl Default for DevenvOptions {
             shell_cwd: None,
             is_testing: false,
             expose_secretspec_values_to_nix: true,
+            redact_shell_output: false,
+            secretspec_file_owner: Some(std::process::id()),
             require_project_file: true,
         }
     }
@@ -283,12 +291,20 @@ fn should_attach_to_running_manager(
     mode == ClientRunMode::Follow && interactivity == ClientInteractivity::Interactive
 }
 
-fn should_clear_proxy_routes(
-    manager_was_running: bool,
-    owns_foreground_manager: bool,
-    start_failed: bool,
-) -> bool {
-    owns_foreground_manager || (!manager_was_running && start_failed)
+#[derive(Clone, Copy)]
+enum ProcessStartOwnership {
+    Unclaimed,
+    Existing,
+    Foreground,
+    Detached,
+}
+
+fn should_clear_proxy_routes(ownership: ProcessStartOwnership, start_failed: bool) -> bool {
+    match ownership {
+        ProcessStartOwnership::Foreground => true,
+        ProcessStartOwnership::Detached => start_failed,
+        ProcessStartOwnership::Unclaimed | ProcessStartOwnership::Existing => false,
+    }
 }
 
 /// Keep the startup lock and proxy routes while a slow daemon is still alive.
@@ -477,6 +493,8 @@ pub struct Devenv {
 
     // Secretspec resolved data to pass to Nix
     secretspec: OnceCell<ResolvedSecrets>,
+    secretspec_redactor: Option<secretspec::Redactor>,
+    secret_files: crate::secret_files::SecretFiles,
     // Port allocator shared with the backend for holding port reservations.
     port_allocator: Arc<PortAllocator>,
 
@@ -570,6 +588,7 @@ impl Devenv {
         let cache_settings = options.cache_settings;
         let secret_settings = options.secret_settings;
         let expose_secretspec_values_to_nix = options.expose_secretspec_values_to_nix;
+        let secret_files = crate::secret_files::SecretFiles::new(options.secretspec_file_owner);
         let devenv_dot_gc = devenv_dotfile.join("gc");
 
         // TMPDIR for build artifacts - should NOT use XDG_RUNTIME_DIR as that's
@@ -656,7 +675,7 @@ impl Devenv {
         if cache_settings.eval_cache {
             eval_cache_pool
                 .get_or_try_init(|| async {
-                    let db_path = devenv_dotfile.join("nix-eval-cache.db");
+                    let db_path = devenv_dotfile.join(devenv_eval_cache::DB_FILENAME);
                     let db = devenv_cache_core::db::Database::new(
                         db_path,
                         &devenv_eval_cache::db::MIGRATIONS,
@@ -672,6 +691,7 @@ impl Devenv {
 
         let mut secretspec_cell: OnceCell<ResolvedSecrets> = OnceCell::new();
         let mut secretspec_as_paths = HashSet::new();
+        let mut secretspec_redactor = None;
         if !expose_secretspec_values_to_nix {
             disable_core_dumps_for_secret_operation()?;
         }
@@ -686,6 +706,10 @@ impl Devenv {
                 &secret_settings,
                 &mut secretspec_cell,
                 &mut secretspec_as_paths,
+                options
+                    .redact_shell_output
+                    .then_some(&mut secretspec_redactor),
+                &secret_files,
             )?;
         }
         let secretspec_provider_override = secret_settings
@@ -811,6 +835,7 @@ impl Devenv {
                             &store,
                             &paths.root,
                             &flake_settings,
+                            nix_settings.refresh_fetchers,
                         )?;
                         devenv_nix_backend::lock::validate_and_load(
                             &eval_state,
@@ -892,6 +917,8 @@ impl Devenv {
             eval_cache_pool,
             eval_inputs,
             secretspec: secretspec_cell,
+            secretspec_redactor,
+            secret_files,
             port_allocator,
             native_api_server: OnceCell::new(),
             shutdown,
@@ -977,6 +1004,12 @@ impl Devenv {
     /// project root was discovered in a parent directory.
     pub fn shell_cwd(&self) -> Option<&Path> {
         self.shell_cwd.as_deref()
+    }
+
+    /// Keep anonymous files alive after exporting their paths or exec'ing a
+    /// command, until the consuming process exits.
+    pub fn handoff_secret_files(&self) -> Result<()> {
+        self.secret_files.handoff()
     }
 
     /// The options this instance was built from.
@@ -1326,6 +1359,28 @@ impl Devenv {
         }
 
         Ok(())
+    }
+
+    /// The running native manager that owns process tasks for `devenv tasks
+    /// run`, if any.
+    ///
+    /// Without it the task runner starts `devenv:processes:*` dependencies
+    /// itself, which crash-loops services that `devenv up` already supervises
+    /// (#3137). With it, process tasks stay in the schedule with their typed
+    /// edges, the owner starts the ones that are not running, and dependents
+    /// are judged against the owner's live state. The task run never stops
+    /// the owner's processes.
+    async fn task_run_process_owner(&self) -> Result<Option<Arc<tasks::ProcessOwner>>> {
+        if !self.native_manager_running().await {
+            return Ok(None);
+        }
+        match tasks::ProcessOwner::connect(&self.native_socket_path()).await {
+            Ok(owner) => Ok(Some(owner)),
+            Err(error) => {
+                Self::bail_if_stale_daemon(&error.to_string())?;
+                Err(error.wrap_err("Failed to attach to the running process manager"))
+            }
+        }
     }
 
     /// Race a potentially long Start reply against client interruption. The
@@ -1766,8 +1821,8 @@ impl Devenv {
             // Keep Nix activation first so it snapshots the caller's
             // PATH/XDG_DATA_DIRS before the runtime dotenv layer changes either.
             let mut activation = output;
-            activation.push_str(&dotenv.activation_script());
-            activation.push_str(&dotenv.message_script());
+            push_shell_fragment(&mut activation, &dotenv.activation_script());
+            push_shell_fragment(&mut activation, &dotenv.message_script());
             Ok(activation)
         }
     }
@@ -1797,7 +1852,7 @@ impl Devenv {
     }
 
     async fn dotenv_config(&self) -> Result<DotenvConfig> {
-        const ATTR: &str = "devenv.config.dotenv";
+        const ATTR: &str = "dotenvConfig";
         let activity = devenv_activity::start!(
             Activity::evaluate(format!("Reading {ATTR}")).level(ActivityLevel::Debug)
         );
@@ -1857,13 +1912,6 @@ impl Devenv {
 
         let mut shell_cmd = process::Command::new(&bash);
 
-        // When the project root was discovered in a parent directory, run from
-        // where the user actually invoked devenv rather than the root we
-        // chdir'd into. The env is root-scoped; the working directory is not.
-        if let Some(cwd) = &self.shell_cwd {
-            shell_cmd.current_dir(cwd);
-        }
-
         // The Nix output ends with "exec bash" which would start a new shell without
         // the devenv environment. Strip it for ALL modes - we handle shell execution ourselves.
         let output_str = String::from_utf8_lossy(output);
@@ -1909,9 +1957,10 @@ impl Devenv {
         // For non-interactive commands, always use bash directly
         if let Some(cmd) = cmd {
             let mut script = bash_init_script(&shell_env);
-            script.push_str(&dotenv_activation);
-            script.push_str(&task_exports);
-            script.push_str(&dotenv_messages);
+            push_shell_fragment(&mut script, &dotenv_activation);
+            push_shell_fragment(&mut script, &task_exports);
+            push_shell_fragment(&mut script, &dotenv_messages);
+            push_shell_fragment(&mut script, crate::shell_env::CD_INTO_SHELL_CWD);
             // Pass the command via args to avoid changing the script hash.
             // $1 expands before eval; `set --` hides the wrapper's positional parameters.
             // TODO(sander): Add a mode for raw shell source, like `bash -c`.
@@ -1933,10 +1982,15 @@ impl Devenv {
                 // Non-bash: write env script, generate bash wrapper that execs into target shell
                 let env_script_path = self.devenv_dotfile.join("shell-env.sh");
                 let mut env_content = shell_env;
-                env_content.push_str(&dotenv_activation);
-                env_content.push_str(&task_exports);
-                env_content.push_str(&task_messages);
-                env_content.push_str(&dotenv_messages);
+                // `trim_end()` above strips the trailing newline after
+                // `eval "${shellHook:-}"`. Without a separator, the first
+                // `export PATH='…'` lands on that same physical line, bash
+                // consumes the quotes, and PATH values with spaces word-split.
+                push_shell_fragment(&mut env_content, &dotenv_activation);
+                push_shell_fragment(&mut env_content, &task_exports);
+                push_shell_fragment(&mut env_content, &task_messages);
+                push_shell_fragment(&mut env_content, &dotenv_messages);
+                push_shell_fragment(&mut env_content, crate::shell_env::CD_INTO_SHELL_CWD);
                 std::fs::write(&env_script_path, &env_content)
                     .into_diagnostic()
                     .wrap_err("Failed to write env script")?;
@@ -1965,10 +2019,11 @@ impl Devenv {
             } else {
                 // Bash (default)
                 let mut script = bash_init_script(&shell_env);
-                script.push_str(&dotenv_activation);
-                script.push_str(&task_exports);
-                script.push_str(&task_messages);
-                script.push_str(&dotenv_messages);
+                push_shell_fragment(&mut script, &dotenv_activation);
+                push_shell_fragment(&mut script, &task_exports);
+                push_shell_fragment(&mut script, &task_messages);
+                push_shell_fragment(&mut script, &dotenv_messages);
+                push_shell_fragment(&mut script, crate::shell_env::CD_INTO_SHELL_CWD);
                 if self.options.shell_settings.prompt_prefix {
                     script.push_str(BashDialect.prompt_prefix());
                     script.push('\n');
@@ -1988,6 +2043,7 @@ impl Devenv {
             &mut shell_cmd,
             shell_for_env,
             &self.options.shell_settings.clean,
+            self.shell_cwd.as_deref(),
         );
 
         // Inject OTEL trace context so instrumented subprocesses join the trace.
@@ -2127,6 +2183,11 @@ impl Devenv {
         .in_activity(&activity)
         .await?;
 
+        self.show_new_changelogs().await
+    }
+
+    /// Display changes after a project update has completed resolution.
+    pub async fn show_new_changelogs(&self) -> Result<Option<String>> {
         let changelog = crate::changelog::Changelog::new(&self.backend, &self.paths());
         match changelog.show_new().await {
             Ok(output) => Ok(output),
@@ -2193,6 +2254,7 @@ impl Devenv {
     }
 
     /// Run tasks and return their outputs as JSON string.
+    #[allow(clippy::too_many_arguments)]
     pub async fn tasks_run(
         &self,
         roots: Vec<String>,
@@ -2201,53 +2263,81 @@ impl Devenv {
         cli_inputs: Vec<String>,
         input_json: Option<String>,
         verbosity: VerbosityLevel,
+        strict_ports: bool,
     ) -> Result<String> {
-        self.reserve_running_ports().await;
-        self.setup_cachix().await?;
         if roots.is_empty() {
             bail!("No tasks specified.");
         }
-
-        // Capture the shell environment to ensure tasks run with proper devenv setup
-        let envs = self.capture_shell_environment().await?;
-
-        let mut tasks = self.load_tasks().await?;
-
-        // If --show-output flag is present, enable output for all tasks
-        if show_output {
-            for task in &mut tasks {
-                task.show_output = true;
-            }
-        }
-
-        // Parse and merge CLI inputs into root task configs
         let cli_input = parse_cli_task_inputs(&cli_inputs, input_json.as_deref())?;
-        if !cli_input.is_empty() {
+
+        // Nix serializes every process into tasks.json, even for an unrelated
+        // task. Leave allocation disabled so only the scheduler can claim ports.
+        self.load_running_ports(true).await;
+        self.setup_cachix().await?;
+        let owner = self.task_run_process_owner().await?;
+        let schedule = async || -> Result<Tasks> {
+            let mut tasks = self.load_tasks().await?;
             for task in &mut tasks {
-                if roots
-                    .iter()
-                    .any(|root| task.name == *root || task.name.starts_with(&format!("{root}:")))
+                task.show_output |= show_output;
+                if !cli_input.is_empty()
+                    && roots.iter().any(|root| {
+                        task.name == *root || task.name.starts_with(&format!("{root}:"))
+                    })
                 {
                     merge_task_input(task, &cli_input)?;
                 }
             }
+
+            let config = self
+                .make_task_config(roots.clone(), tasks, run_mode, HashMap::new())
+                .await?;
+            debug!(
+                event = devenv_activity::SerdeValuable(&config).as_tracing_value(),
+                "Loaded task config"
+            );
+            let mut builder = Tasks::builder(config, verbosity, Arc::clone(&self.shutdown))
+                .with_refresh_task_cache(self.options.cache_settings.refresh_task_cache);
+            if let Some(owner) = &owner {
+                builder = builder.with_process_owner(Arc::clone(owner));
+            }
+            Ok(builder.build().await?)
+        };
+
+        let mut tasks = schedule().await?;
+        // Keep reservations separate from the evaluator. It must only read
+        // fixed assignments, never allocate for processes outside the schedule.
+        let reservations = PortAllocator::new();
+        reservations.set_enabled(true);
+        reservations.set_strict(strict_ports);
+        let mut ports = tasks.scheduled_process_ports().await;
+        let mut changed = false;
+        for (process, name, port) in &mut ports {
+            let allocated = reservations
+                .allocate(process, name, *port)
+                .map_err(|error| miette!("{error}"))?;
+            changed |= allocated != *port;
+            *port = allocated;
         }
-
-        let config = self.make_task_config(roots, tasks, run_mode, envs).await?;
-
-        debug!(
-            event = devenv_activity::SerdeValuable(&config).as_tracing_value(),
-            "Loaded task config"
-        );
-
-        let tasks = Tasks::builder(config, verbosity, Arc::clone(&self.shutdown))
-            .with_refresh_task_cache(self.options.cache_settings.refresh_task_cache)
-            .build()
-            .await?;
+        if changed {
+            // Commands, probes and the shell can embed the port. Only a moved
+            // port requires another evaluation, keyed by these assignments.
+            self.port_allocator.seed(&ports);
+            self.require_cnix()?.invalidate_eval_state()?;
+            tasks = schedule().await?;
+            if tasks.scheduled_process_ports().await != ports {
+                bail!(
+                    "Task dependencies changed during port allocation. Keep process selection independent of allocated port values."
+                );
+            }
+        }
+        tasks.set_environment(self.capture_shell_environment().await?);
+        tasks.set_port_reservations(reservations.take_reservations());
 
         // Stop processes started as task dependencies. Without this they are
         // orphaned: devenv spawns every process into its own session, so they
-        // survive the CLI's exit and are reparented to init.
+        // survive the CLI's exit and are reparented to init. Processes owned
+        // by a running manager are never registered with this runner, so the
+        // stop leaves them running.
         let (status, outputs) = run_tasks(tasks, true).await?;
 
         if status.has_failures() {
@@ -2514,10 +2604,8 @@ impl Devenv {
         .await
     }
 
-    pub async fn test(&self, verbosity: VerbosityLevel) -> Result<()> {
-        // Enable port allocation before assemble so that ports resolved
-        // during Nix evaluation (e.g. in enterTest) are properly allocated.
-        self.port_allocator.set_enabled(true);
+    pub async fn test(&self, verbosity: VerbosityLevel, strict_ports: bool) -> Result<()> {
+        self.prepare_process_ports(strict_ports).await;
         self.setup_cachix().await?;
 
         // ── Phase 1: Configuring shell ──────────────────────────────
@@ -2575,8 +2663,15 @@ impl Devenv {
                 mode: ClientRunMode::ReturnAfterStart,
                 ..Default::default()
             };
-            self.start_processes(vec![], devenv_tasks::RunMode::All, envs, options, None)
-                .await?;
+            self.start_processes(
+                vec![],
+                devenv_tasks::RunMode::All,
+                envs,
+                options,
+                None,
+                &mut ProcessStartOwnership::Unclaimed,
+            )
+            .await?;
         }
 
         // ── Phase 5: Running tests ──────────────────────────────────
@@ -2728,10 +2823,7 @@ impl Devenv {
         options: ProcessOptions,
         verbosity: VerbosityLevel,
     ) -> Result<ProcessStartOutcome> {
-        // Set strict port mode before backend init triggers port allocation.
-        self.port_allocator.set_strict(options.strict_ports);
-        self.port_allocator.set_enabled(true);
-        self.reserve_running_ports().await;
+        self.prepare_process_ports(options.strict_ports).await;
         self.setup_cachix().await?;
 
         // ── Phase 1: Configuring shell ──────────────────────────────
@@ -2768,18 +2860,18 @@ impl Devenv {
         .await?;
 
         // ── Phase 3: Running processes ──────────────────────────────
-        let manager_was_running =
-            self.native_manager_running().await || self.external_process_manager_state_exists();
-        let owns_foreground_manager =
-            options.mode == ClientRunMode::Follow && !options.daemon && !manager_was_running;
+        let mut ownership = ProcessStartOwnership::Unclaimed;
         let result = self
-            .start_processes(processes, task_mode, envs, options, Some(task_configs))
+            .start_processes(
+                processes,
+                task_mode,
+                envs,
+                options,
+                Some(task_configs),
+                &mut ownership,
+            )
             .await;
-        if should_clear_proxy_routes(
-            manager_was_running,
-            owns_foreground_manager,
-            result.is_err(),
-        ) {
+        if should_clear_proxy_routes(ownership, result.is_err()) {
             crate::proxy::clear(&self.proxy_owner());
         }
         result
@@ -2793,12 +2885,8 @@ impl Devenv {
         envs: HashMap<String, String>,
         mut options: ProcessOptions,
         preloaded_tasks: Option<Vec<tasks::TaskConfig>>,
+        ownership: &mut ProcessStartOwnership,
     ) -> Result<ProcessStartOutcome> {
-        // Release port reservations so processes can bind their allocated ports.
-        // The port allocator holds TcpListeners during Nix evaluation to prevent
-        // race conditions; dropping them here makes the ports available.
-        drop(self.port_allocator.take_reservations());
-
         let phase4 = devenv_activity::start!(Activity::operation("Running processes").parent(None));
         let manager_descriptor = async {
             let implementation_json = self
@@ -2876,6 +2964,18 @@ impl Devenv {
         .in_activity(&phase4)
         .await?;
 
+        // A self-daemonizing manager would leave our process scope and lose
+        // its secret files. Treat configured detachment like `up -d`, but
+        // leave `devenv test` in charge of its own lease and shutdown.
+        if !manager_descriptor.is_native() && options.mode == ClientRunMode::Follow {
+            let detach = self.backend.eval_devenv(&["processManagerDetach"]).await?;
+            if serde_json::from_str::<bool>(&detach).into_diagnostic()? {
+                options.mode = ClientRunMode::ReturnAfterStart;
+                options.daemon = true;
+                options.log_to_file = true;
+            }
+        }
+
         if options.mode == ClientRunMode::ReturnAfterStart {
             manager_descriptor.require(processes::ManagerOperation::BackgroundStart)?;
         }
@@ -2932,12 +3032,31 @@ impl Devenv {
                 .make_task_config(roots, task_configs, task_mode, envs)
                 .await?;
 
+            // Serialize discovery and publication across foreground and detached
+            // cold starts. Release before following a manager or waiting for readiness.
+            let startup_lock = self.lock_native_startup().await?;
+            let pid_file = self.native_manager_pid_file();
+            let pid_status = processes::check_pid_file(&pid_file).await;
+            let manager_running = matches!(&pid_status, Ok(processes::PidStatus::Running(_)));
+            *ownership = if manager_running {
+                ProcessStartOwnership::Existing
+            } else if options.mode == ClientRunMode::Follow && !options.daemon {
+                ProcessStartOwnership::Foreground
+            } else {
+                ProcessStartOwnership::Detached
+            };
+
+            if manager_running {
+                // Attaching hands launch decisions to the existing manager.
+                drop(self.port_allocator.take_reservations());
+            }
             if options.daemon {
                 // Spawn a separate daemon process via re-exec to avoid
                 // fork-safety issues in this multithreaded process.
                 return self
                     .spawn_daemon_processes(
                         config,
+                        manager_running,
                         &launch_names,
                         &capability_requests,
                         capabilities_required_now,
@@ -2950,10 +3069,8 @@ impl Devenv {
             // attach to it over the control socket and start the up-enabled
             // processes instead of starting a second manager (which would
             // clobber the daemon's PID file/socket and orphan it).
-            let pid_file = self.native_manager_pid_file();
-            if let Ok(processes::PidStatus::Running(pid)) =
-                processes::check_pid_file(&pid_file).await
-            {
+            if let Ok(processes::PidStatus::Running(pid)) = pid_status {
+                drop(startup_lock);
                 // Detached callers must not take ownership of another manager,
                 // and unattended callers must not enter a long-running attach.
                 let interactivity = if std::env::var_os("CI").is_none()
@@ -3019,6 +3136,7 @@ impl Devenv {
                     .wrap_err("Failed to connect capability broker")?;
             }
 
+            tasks_runner.set_port_reservations(self.port_allocator.take_reservations());
             let tasks_runner = Arc::new(tasks_runner);
 
             // The persistent manager owns the task execution scope. That scope
@@ -3038,26 +3156,63 @@ impl Devenv {
             // Run process tasks under the Phase 4 activity.
             // Auto start off processes (start.enable = false) are handled by the
             // process manager: they appear in the TUI as stopped.
-            trace!("devenv.up: running process tasks (run_with_parent_activity)");
-            let _outputs = tasks_runner
-                .run_with_parent_activity(Arc::new(phase4))
-                .await;
+            trace!("devenv.up: running process tasks");
+            let (scheduled_tx, scheduled_rx) = tokio::sync::oneshot::channel();
+            let initial_tasks = {
+                let tasks_runner = Arc::clone(&tasks_runner);
+                tokio::spawn(async move {
+                    tasks_runner
+                        .run_with_parent_activity_and_signal_scheduled(
+                            Arc::new(phase4),
+                            scheduled_tx,
+                        )
+                        .await
+                })
+            };
+
+            // Publish the manager once the process graph is scheduled, as the
+            // daemon does, so that another `devenv up` sees it while processes
+            // are still starting instead of starting a second manager.
+            let published = async {
+                scheduled_rx.await.into_diagnostic().wrap_err(
+                    "Initial process scheduling stopped before the manager was available",
+                )?;
+                let api_server = tasks::NativeApiServer::start(manager)?;
+                processes::write_pid(&api_server.manager().manager_pid_file(), std::process::id())
+                    .await
+                    .map_err(|e| miette!("Failed to write manager PID: {}", e))?;
+                Ok::<_, miette::Report>(api_server)
+            }
+            .await;
+            let api_server = match published {
+                Ok(server) => {
+                    drop(startup_lock);
+                    server
+                }
+                Err(error) => {
+                    // Setup tasks and dependency waiters use the command's shutdown
+                    // token, separately from the process supervisors stopped below.
+                    self.shutdown.shutdown();
+                    let _ = tasks_runner.process_runner().stop_all().await;
+                    // Keep the lock until failed startup has finished cleaning up.
+                    let _ = initial_tasks.await;
+                    return Err(error);
+                }
+            };
+
+            let _outputs = initial_tasks.await;
             let task_status = tasks_runner.get_completion_status().await;
             trace!("devenv.up: process tasks completed");
+
+            let pid_file = api_server.manager().manager_pid_file();
 
             if task_status.has_failures() {
                 // A caller such as `devenv test` must not leave successfully
                 // started process siblings behind when another task fails.
                 let _ = tasks_runner.process_runner().stop_all().await;
+                let _ = tokio::fs::remove_file(&pid_file).await;
                 bail!("Process tasks failed");
             }
-
-            let api_server = tasks::NativeApiServer::start(manager)?;
-
-            let pid_file = api_server.manager().manager_pid_file();
-            processes::write_pid(&pid_file, std::process::id())
-                .await
-                .map_err(|e| miette!("Failed to write manager PID: {}", e))?;
 
             if options.mode == ClientRunMode::Follow {
                 trace!(
@@ -3087,7 +3242,15 @@ impl Devenv {
             return Ok(ProcessStartOutcome::Completed);
         }
 
-        // External manager selected by the Nix configuration.
+        // External managers retain their existing lifecycle. Native ownership
+        // is assigned only after taking the startup lock and checking discovery.
+        *ownership = if self.external_process_manager_state_exists() {
+            ProcessStartOwnership::Existing
+        } else if options.mode == ClientRunMode::Follow && !options.daemon {
+            ProcessStartOwnership::Foreground
+        } else {
+            ProcessStartOwnership::Detached
+        };
         let launcher_script = async {
             let gc_root = self.devenv_dot_gc.join("procfilescript");
             let paths = self
@@ -3154,13 +3317,25 @@ impl Devenv {
             warn!(error = %e, "failed to pre-initialize task cache");
         }
 
+        // External managers handle their own per-process startup.
+        drop(self.port_allocator.take_reservations());
         if options.mode == ClientRunMode::ReturnAfterStart {
             let start_request = processes::BackgroundStartRequest {
                 processes,
                 log_to_file: options.log_to_file,
                 env: envs,
             };
-            manager.start_background(start_request).await?;
+            manager
+                .start_background_with(start_request, |scope| {
+                    // `devenv test` still needs the files after a short-lived manager exits.
+                    if !options.daemon {
+                        return Ok(());
+                    }
+                    self.secret_files.handoff_to_scope(scope).wrap_err(
+                        "Failed to hand off SecretSpec files to the detached process manager",
+                    )
+                })
+                .await?;
             Ok(ProcessStartOutcome::Completed)
         } else {
             let command = manager.prepare_follow_command(&processes, &envs).await?;
@@ -3168,15 +3343,63 @@ impl Devenv {
         }
     }
 
+    /// Reserve native manager discovery until startup publishes or finishes cleanup.
+    async fn lock_native_startup(&self) -> Result<nix::fcntl::Flock<std::fs::File>> {
+        use nix::fcntl::{Flock, FlockArg};
+
+        let runtime_dir = self.process_runtime_dir()?;
+        std::fs::create_dir_all(runtime_dir)
+            .into_diagnostic()
+            .wrap_err("Failed to create process runtime directory")?;
+        let lock_path = runtime_dir.join("native-start.lock");
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .into_diagnostic()
+            .wrap_err_with(|| format!("Failed to open startup lock {}", lock_path.display()))?;
+        let mut waiting = false;
+        let cancel = self.shutdown.cancellation_token();
+        loop {
+            if self.shutdown.is_cancelled() {
+                bail!("Process manager startup cancelled");
+            }
+            match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+                Ok(lock) => return Ok(lock),
+                Err((returned_file, nix::errno::Errno::EWOULDBLOCK)) => {
+                    file = returned_file;
+                    if !waiting {
+                        debug!(path = %lock_path.display(), "Waiting for native process manager startup lock");
+                        waiting = true;
+                    }
+                }
+                Err((_, error)) => {
+                    bail!(
+                        "Failed to acquire startup lock {}: {}",
+                        lock_path.display(),
+                        error
+                    );
+                }
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => bail!("Process manager startup cancelled"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+            }
+        }
+    }
+
     /// Spawn a daemon process that runs the native process manager.
     ///
     /// Instead of fork (which is unsafe in multithreaded programs), this
     /// re-execs the current binary with a hidden `daemon-processes` subcommand.
-    /// Standard input/output are disconnected and the daemon is placed in its
-    /// own process group. This does not create a new Unix session.
+    /// The launch socket transfers port reservations before authorizing startup.
+    /// The caller holds the startup lock until the daemon publishes its PID.
     async fn spawn_daemon_processes(
         &self,
         mut config: tasks::Config,
+        manager_running: bool,
         launch_names: &[String],
         capability_requests: &[processes::CapabilityRequest],
         capabilities_required_now: bool,
@@ -3184,48 +3407,9 @@ impl Devenv {
     ) -> Result<ProcessStartOutcome> {
         let pid_file = self.native_manager_pid_file();
 
-        // Serialize the check-and-spawn sequence across concurrent CLI
-        // processes. Without this lock, two cold `up -d` callers can both see
-        // no PID file, spawn daemons, and race to own the same socket/PID
-        // paths, orphaning the loser and its children. The lock is held until
-        // the winning daemon publishes its PID; the next caller then follows
-        // the normal attach path below.
-        #[cfg(unix)]
-        let _startup_lock = {
-            use nix::fcntl::{Flock, FlockArg};
-
-            let runtime_dir = self.process_runtime_dir()?;
-            std::fs::create_dir_all(runtime_dir)
-                .into_diagnostic()
-                .wrap_err("Failed to create process runtime directory")?;
-            let lock_path = runtime_dir.join("native-start.lock");
-            let lock_file = std::fs::OpenOptions::new()
-                .create(true)
-                // The file is only ever flocked, never written; keep whatever
-                // a previous run left in it.
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&lock_path)
-                .into_diagnostic()
-                .wrap_err_with(|| {
-                    format!("Failed to open daemon startup lock {}", lock_path.display())
-                })?;
-            Flock::lock(lock_file, FlockArg::LockExclusive).map_err(|(_, e)| {
-                miette!(
-                    "Failed to acquire daemon startup lock {}: {}",
-                    lock_path.display(),
-                    e
-                )
-            })?
-        };
-
         // If a manager is already running, attach to it and start the requested
         // processes rather than spawning a second daemon.
-        if matches!(
-            processes::check_pid_file(&pid_file).await,
-            Ok(processes::PidStatus::Running(_))
-        ) {
+        if manager_running {
             // A foreground `devenv up` invocation in another terminal owns its
             // processes: scheduling into it from here would silently mutate a
             // view the user is watching, and its exit would tear the
@@ -3282,11 +3466,12 @@ impl Devenv {
         let log_file = std::fs::File::create(&log_file_path)
             .map_err(|e| miette!("Failed to create daemon log: {}", e))?;
 
+        let (launch, daemon) = std::os::unix::net::UnixStream::pair().into_diagnostic()?;
         let mut cmd = std::process::Command::new(&devenv_exe);
         cmd.arg("daemon-processes")
             .arg(&config_file)
             .current_dir(&self.devenv_root)
-            .stdin(std::process::Stdio::null())
+            .stdin(std::os::fd::OwnedFd::from(daemon))
             .stdout(std::process::Stdio::null())
             .stderr(log_file);
 
@@ -3302,6 +3487,25 @@ impl Devenv {
         let mut child = cmd
             .spawn()
             .map_err(|e| miette!("Failed to spawn daemon: {}", e))?;
+        // Close the parent copy of the receiving endpoint so daemon exit
+        // interrupts the sender even for a large set of reservations.
+        drop(cmd);
+        let started = self
+            .secret_files
+            .handoff_to(Some(child.id()))
+            .and_then(|()| {
+                self.port_allocator
+                    .take_reservations()
+                    .send_to_daemon(&launch)
+                    .into_diagnostic()
+                    .wrap_err("Failed to authorize daemon startup")
+            });
+        drop(launch);
+        if let Err(error) = started {
+            // Closing the socket aborts startup before the daemon schedules tasks.
+            let _ = child.wait();
+            return Err(error);
+        }
         wait_for_daemon_pid(
             &mut child,
             &pid_file,
@@ -3633,9 +3837,11 @@ impl Devenv {
         self.load_running_ports(false).await;
     }
 
-    /// Reserve ports already in use by a running native process manager so
-    /// that process-starting commands do not hand them out again.
-    pub async fn reserve_running_ports(&self) {
+    /// Configure allocation before the first Nix evaluation (including Cachix
+    /// setup), even when there is no manager to supply existing assignments.
+    async fn prepare_process_ports(&self, strict_ports: bool) {
+        self.port_allocator.set_strict(strict_ports);
+        self.port_allocator.set_enabled(true);
         self.load_running_ports(true).await;
     }
 
@@ -3651,7 +3857,7 @@ impl Devenv {
     /// guard.
     ///
     /// Best-effort: failures are logged and do not propagate.
-    async fn load_running_ports(&self, enable_new_allocations: bool) {
+    async fn load_running_ports(&self, wait_for_assignments: bool) {
         // A healthy native manager has both a live PID file and an answering
         // socket. If the PID file is not alive, fall back to the generic
         // running-processes check and do not seed from the socket.
@@ -3669,7 +3875,7 @@ impl Devenv {
             &socket_path,
             &processes::ApiRequest::Ports,
         );
-        let response = if enable_new_allocations {
+        let response = if wait_for_assignments {
             // Allocating without the manager's assignments would hand out
             // ports that differ from the running processes, so wait for them.
             request.await
@@ -3697,9 +3903,6 @@ impl Devenv {
                         "Seeded port allocator from native manager"
                     );
                     self.port_allocator.seed(&seeds);
-                    if enable_new_allocations {
-                        self.port_allocator.set_enabled(true);
-                    }
                 }
             }
             Ok(_) => {
@@ -3709,6 +3912,10 @@ impl Devenv {
                 trace!("Could not query native manager for ports: {}", e);
             }
         }
+    }
+
+    pub fn secretspec_redactor(&self) -> Option<secretspec::Redactor> {
+        self.secretspec_redactor.clone()
     }
 
     pub fn secretspec(&self) -> Option<&ResolvedSecrets> {
@@ -3796,6 +4003,10 @@ impl Devenv {
         )
         .await?;
 
+        // Reload swaps the Devenv instance while already-running commands can
+        // still hold paths from its old environment. Successful environments
+        // retain those files until the owning process exits.
+        self.secret_files.retain_for_current_process()?;
         Ok(DevEnv {
             output: env.bash_env,
         })
@@ -3854,6 +4065,23 @@ pub fn format_shell_exports(exports: &BTreeMap<String, String>) -> String {
         ));
     }
     buf
+}
+
+/// Append a shell-script fragment, inserting a newline first if `dest` does
+/// not already end with one.
+///
+/// Empty fragments are a no-op so callers with no task exports or messages
+/// leave the env script unchanged. Used when concatenating the Nix env script
+/// (which `trim_end()` may leave without a trailing newline) with
+/// `format_shell_exports` / task messages.
+pub fn push_shell_fragment(dest: &mut String, fragment: &str) {
+    if fragment.is_empty() {
+        return;
+    }
+    if !dest.is_empty() && !dest.ends_with('\n') {
+        dest.push('\n');
+    }
+    dest.push_str(fragment);
 }
 
 /// Generate a bash init script that sources .bashrc and applies the devenv shell environment.
@@ -4299,6 +4527,8 @@ fn resolve_secretspec_into(
     secret_settings: &SecretSettings,
     cell: &mut OnceCell<ResolvedSecrets>,
     as_paths: &mut HashSet<String>,
+    redactor: Option<&mut Option<secretspec::Redactor>>,
+    secret_files: &crate::secret_files::SecretFiles,
 ) -> Result<()> {
     let secretspec_path = devenv_root.join("secretspec.toml");
     if !secretspec_path.exists() {
@@ -4345,6 +4575,7 @@ fn resolve_secretspec_into(
 
     let mut secrets = secretspec::Secrets::load_from(&secretspec_path)
         .map_err(|e| miette!("Failed to load secretspec configuration: {}", e))?;
+    secret_files.configure(&mut secrets);
 
     if let Some(ref provider_str) = provider {
         secrets.set_provider(provider_str);
@@ -4378,6 +4609,15 @@ fn resolve_secretspec_into(
         }
     };
 
+    if let Some(redactor) = redactor {
+        *redactor = Some(validated_secrets.redactor().map_err(|error| {
+            miette!(
+                help = "Reduce the total size of the resolved secret values, or run `devenv shell --no-reload` to open a shell without PTY redaction.",
+                "Cannot configure SecretSpec shell output redaction ({error})"
+            )
+        })?);
+    }
+
     as_paths.extend(
         validated_secrets
             .resolution
@@ -4391,7 +4631,7 @@ fn resolve_secretspec_into(
         .secrets
         .iter()
         .map(|(key, value)| Ok((key.clone(), secretspec_text(key, value.expose_secret())?)))
-        .collect::<Result<_>>()?;
+        .collect::<Result<HashMap<_, _>>>()?;
     let resolved = validated_secrets.into_resolved(resolved_secrets);
 
     cell.set(resolved)
@@ -4452,7 +4692,7 @@ fn secretspec_text(name: &str, value: &[u8]) -> Result<String> {
 /// already gone; its API socket can keep answering for a window after the PID
 /// file is removed. Seeding those stale allocations made a second project reuse
 /// a port the first still held, crashing its process with "address already in
-/// use". See `Devenv::reserve_running_ports`.
+/// use". See `Devenv::prepare_process_ports`.
 fn native_manager_seedable(pid_status: Option<&processes::PidStatus>) -> bool {
     matches!(pid_status, Some(processes::PidStatus::Running(_)))
 }
@@ -4809,6 +5049,64 @@ mod tests {
     }
 
     #[test]
+    fn secretspec_large_values_only_limit_shell_output_redaction() {
+        let root = tempfile::tempdir().unwrap();
+        let value = "x".repeat(64 * 1024 + 1);
+        std::fs::write(
+            root.path().join("secretspec.toml"),
+            format!(
+                r#"[project]
+name = "large-secret-test"
+revision = "1.0"
+require_reason = false
+[profiles.default]
+VALUE = {{ description = "large value", default = {value:?} }}
+"#
+            ),
+        )
+        .unwrap();
+        let settings = SecretSettings {
+            secretspec: Some(devenv_core::config::SecretspecConfig {
+                enable: true,
+                provider: Some("null://".into()),
+                ..Default::default()
+            }),
+        };
+        let mut cell = OnceCell::new();
+        let mut as_paths = HashSet::new();
+        let secret_files = crate::secret_files::SecretFiles::new(Some(std::process::id()));
+        resolve_secretspec_into(
+            root.path(),
+            &settings,
+            &mut cell,
+            &mut as_paths,
+            None,
+            &secret_files,
+        )
+        .expect("ordinary resolution must not impose a redaction limit");
+        assert_eq!(cell.get().unwrap().secrets["VALUE"], value);
+
+        let error = resolve_secretspec_into(
+            root.path(),
+            &settings,
+            &mut OnceCell::new(),
+            &mut as_paths,
+            Some(&mut None),
+            &secret_files,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("64 KiB"));
+        assert!(
+            error
+                .help()
+                .unwrap()
+                .to_string()
+                .contains("devenv shell --no-reload")
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
     fn project_secretspec_records_and_retains_as_path_values() {
         let root = tempfile::tempdir().expect("create project root");
         std::fs::write(
@@ -4835,8 +5133,17 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
         let mut cell = OnceCell::new();
         let mut as_paths = HashSet::new();
 
-        resolve_secretspec_into(root.path(), &settings, &mut cell, &mut as_paths)
-            .expect("resolve project SecretSpec");
+        let mut redactor = None;
+        resolve_secretspec_into(
+            root.path(),
+            &settings,
+            &mut cell,
+            &mut as_paths,
+            Some(&mut redactor),
+            &crate::secret_files::SecretFiles::new(Some(std::process::id())),
+        )
+        .expect("resolve project SecretSpec");
+        assert_eq!(redactor.unwrap().redact(b"secret-contents"), b"[REDACTED]");
 
         assert!(as_paths.contains("BOOTSTRAP_KEY"));
         let path = PathBuf::from(&cell.get().unwrap().secrets["BOOTSTRAP_KEY"]);
@@ -4897,9 +5204,25 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
 
     #[test]
     fn attached_manager_routes_survive_failed_invocations() {
-        assert!(!should_clear_proxy_routes(true, false, true));
-        assert!(should_clear_proxy_routes(false, false, true));
-        assert!(should_clear_proxy_routes(false, true, false));
+        for ownership in [
+            ProcessStartOwnership::Unclaimed,
+            ProcessStartOwnership::Existing,
+        ] {
+            assert!(!should_clear_proxy_routes(ownership, true));
+            assert!(!should_clear_proxy_routes(ownership, false));
+        }
+        assert!(should_clear_proxy_routes(
+            ProcessStartOwnership::Detached,
+            true
+        ));
+        assert!(!should_clear_proxy_routes(
+            ProcessStartOwnership::Detached,
+            false
+        ));
+        assert!(should_clear_proxy_routes(
+            ProcessStartOwnership::Foreground,
+            false
+        ));
     }
 
     #[tokio::test]
@@ -5483,6 +5806,7 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
         );
     }
 
+<<<<<<< 773b7eb0e98c481ea9a2db3ce7468d372aa5aca4
     // The secretspec activation-reason regression guard (RIG-2828). It pins the
     // RIG-2822 fix: `resolve_secretspec_into` chains
     // `.with_default_reason("devenv shell activation")` before `.validate()?` so
@@ -5676,6 +6000,90 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
                 .and_then(|r| r.secrets.get("DEVENV_RIG2828_SECRET")),
             Some(&"present".to_string()),
             "the declared secret must resolve once the reason gate is satisfied"
+=======
+    #[test]
+    fn push_shell_fragment_skips_empty_additions() {
+        let mut script = r#"eval "${shellHook:-}""#.to_string();
+        push_shell_fragment(&mut script, "");
+        assert_eq!(script, r#"eval "${shellHook:-}""#);
+    }
+
+    #[test]
+    fn push_shell_fragment_is_noop_when_body_already_has_newline() {
+        let mut script = "eval true\n".to_string();
+        push_shell_fragment(&mut script, "export FOO=bar\n");
+        assert_eq!(script, "eval true\nexport FOO=bar\n");
+    }
+
+    /// Reproduces the `.devenv/shell-env.sh` assembly in `prepare_shell`:
+    /// `trim_end()` strips the newline after `eval "${shellHook:-}"`, and
+    /// without a separator the first PATH export is glued onto that line.
+    #[test]
+    fn trimmed_shell_env_keeps_path_exports_on_their_own_line() {
+        let output_str = concat!("export FOO=1\n", r#"eval "${shellHook:-}""#, "\n");
+        let shell_env = output_str
+            .trim_end()
+            .trim_end_matches("exec bash")
+            .trim_end_matches("exec $SHELL")
+            .to_string();
+        assert!(
+            !shell_env.ends_with('\n'),
+            "trim_end() must strip the trailing newline for this regression to apply"
+        );
+
+        let mut exports = BTreeMap::new();
+        exports.insert(
+            "PATH".into(),
+            "/tmp/venv/bin:/tmp/Some App/bin:/usr/bin".into(),
+        );
+        exports.insert("VIRTUAL_ENV".into(), "/tmp/venv".into());
+
+        let mut env_content = shell_env;
+        push_shell_fragment(&mut env_content, &format_shell_exports(&exports));
+
+        assert!(
+            !env_content.contains(r#"eval "${shellHook:-}"export"#),
+            "first export must not be glued onto the eval line:\n{env_content}"
+        );
+        let eval_line = env_content
+            .lines()
+            .find(|line| line.contains("shellHook"))
+            .expect("eval line");
+        assert_eq!(eval_line, r#"eval "${shellHook:-}""#);
+
+        let path_line = env_content
+            .lines()
+            .find(|line| line.starts_with("export PATH="))
+            .expect("PATH export");
+        assert!(
+            path_line.contains("Some App"),
+            "PATH export should keep the space-containing directory: {path_line}"
+        );
+
+        // Source the assembled script and print PATH (the original glue caused
+        // bash to word-split the PATH value and reject the remainder).
+        env_content.push_str("printf '%s\\n' \"$PATH\"\n");
+        let script_path = std::env::temp_dir().join(format!(
+            "devenv-shell-env-path-spaces-{}.sh",
+            std::process::id()
+        ));
+        std::fs::write(&script_path, &env_content).expect("write assembled env script");
+
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc"])
+            .arg(&script_path)
+            .env_remove("shellHook")
+            .output()
+            .expect("run bash");
+        let _ = std::fs::remove_file(&script_path);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "bash failed: {stderr}");
+        assert!(stderr.is_empty(), "bash emitted errors: {stderr}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim_end(),
+            "/tmp/venv/bin:/tmp/Some App/bin:/usr/bin"
+>>>>>>> 6d636e27960af271df872ac46cb9c3ebdcf83d03
         );
     }
 }

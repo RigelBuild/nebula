@@ -37,12 +37,16 @@ type ServiceSeed = ModuleSeed & Required<Pick<ModuleSeed, 'color' | 'darkColor'>
 const colors = ['#73a7f1', '#9a8ee8', '#64b99a', '#df9a62', '#d97583', '#66b7c5'];
 
 const languageSeeds: ModuleSeed[] = [
+  { slug: 'ada', label: 'Ada', icon: 'ada' },
   { slug: 'ansible', label: 'Ansible', icon: 'ansible' },
+  { slug: 'asm', label: 'Assembly', icon: null, aliases: ['asm'] },
   { slug: 'c', label: 'C', icon: 'c', aliases: ['c language', 'gcc', 'clang'] },
   { slug: 'clojure', label: 'Clojure', icon: 'clojure' },
+  { slug: 'coffeescript', label: 'CoffeeScript', icon: 'coffeescript', aliases: ['coffee', 'coffeescript'] },
   { slug: 'cplusplus', label: 'C++', icon: 'cplusplus', aliases: ['cpp'] },
   { slug: 'crystal', label: 'Crystal', icon: 'crystal' },
   { slug: 'cue', label: 'CUE', icon: null },
+  { slug: 'd', label: 'D', icon: 'd', aliases: ['d language', 'dlang'] },
   { slug: 'dart', label: 'Dart', icon: 'dart', aliases: ['flutter'] },
   { slug: 'deno', label: 'Deno', icon: 'deno' },
   { slug: 'dotnet', label: '.NET', icon: 'dotnet', aliases: ['dotnet', 'c#', 'f#'] },
@@ -53,6 +57,7 @@ const languageSeeds: ModuleSeed[] = [
   { slug: 'gawk', label: 'GNU Awk', icon: 'gnu', aliases: ['awk'] },
   { slug: 'gleam', label: 'Gleam', icon: 'gleam' },
   { slug: 'go', label: 'Go', icon: 'go', aliases: ['golang'] },
+  { slug: 'groovy', label: 'Groovy', icon: null },
   { slug: 'hare', label: 'Hare', icon: null },
   { slug: 'haskell', label: 'Haskell', icon: 'haskell', aliases: ['ghc'] },
   { slug: 'helm', label: 'Helm', icon: 'helm' },
@@ -80,6 +85,7 @@ const languageSeeds: ModuleSeed[] = [
   { slug: 'racket', label: 'Racket', icon: 'racket' },
   { slug: 'raku', label: 'Raku', icon: null },
   { slug: 'robotframework', label: 'Robot Framework', icon: 'robotframework' },
+  { slug: 'rocq', label: 'Rocq', icon: null, aliases: ['coq'] },
   { slug: 'ruby', label: 'Ruby', icon: 'ruby', aliases: ['rails'], lines: ['  languages.ruby = {', '    enable = true;', '    version = "3.3";', '  };'] },
   { slug: 'rust', label: 'Rust', icon: 'rust', aliases: ['cargo', 'rustc'], lines: ['  languages.rust = {', '    enable = true;', '    channel = "stable";', '  };'], color: '#CE422B', darkColor: '#E8664A' },
   { slug: 'scala', label: 'Scala', icon: 'scala' },
@@ -94,6 +100,8 @@ const languageSeeds: ModuleSeed[] = [
   { slug: 'unison', label: 'Unison', icon: null },
   { slug: 'v', label: 'V', icon: null },
   { slug: 'vala', label: 'Vala', icon: null },
+  { slug: 'verilog', label: 'Verilog', icon: null, aliases: ['systemverilog'] },
+  { slug: 'vhdl', label: 'VHDL', icon: null },
   { slug: 'zig', label: 'Zig', icon: 'zig' },
 ];
 
@@ -124,6 +132,7 @@ const serviceSeeds: ServiceSeed[] = [
   { slug: 'nats', label: 'NATS', icon: 'natsdotio', color: '#27AAE1', darkColor: '#45BDED' },
   { slug: 'nginx', label: 'nginx', icon: 'nginx', color: '#009639', darkColor: '#33C66A' },
   { slug: 'nixseparatedebuginfod', label: 'Nixseparatedebuginfod', icon: 'nixos', color: '#5277C3', darkColor: '#7FA0E2' },
+  { slug: 'ollama', label: 'Ollama', icon: 'ollama', aliases: ['llm', 'ai'], color: '#000000', darkColor: '#F5F5F5' },
   { slug: 'opensearch', label: 'OpenSearch', icon: 'opensearch', color: '#005EB8', darkColor: '#4A9BE8' },
   { slug: 'opentelemetry-collector', label: 'OpenTelemetry Collector', icon: 'opentelemetry', color: '#000000', darkColor: '#F5F5F5' },
   { slug: 'postgres', label: 'PostgreSQL', icon: 'postgresql', aliases: ['postgres', 'pgsql', 'sql'], color: '#4169E1', darkColor: '#7895F0', lines: ['  services.postgres = {', '    enable = true;', '    initialDatabases = [{ name = "app"; }];', '  };'] },

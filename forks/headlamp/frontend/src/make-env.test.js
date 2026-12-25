@@ -373,6 +373,7 @@ test('container workflows pass the checked-out source revision', () => {
     'build-other-arch.yml',
     'container-publish.yml',
     'nightly-build.yml',
+    'publish-image.yaml',
   ]);
   for (const { fileName, contents } of dockerWorkflows) {
     expect(contents, fileName).toMatch(

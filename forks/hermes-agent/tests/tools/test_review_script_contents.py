@@ -414,6 +414,10 @@ def test_a_command_with_no_shell_on_redirected_stdin_adds_no_block(home, reviewe
     "ssh -o '=StdinNull yes' h 'bash -s' < a.sh",
     "cd link && bash -s < ../a.sh",
     "bash -s < ~/link/../a.sh",
+    "bash -s 2>&1<<'EOF'\nrm x\nEOF",
+    "ssh h 'bash -s' 2>&1<x.sh",
+    "bash -s >&2<<<'rm x'",
+    "test -d /x &&\n  cd /x\nbash -s < a.sh",
 ])
 def test_a_shell_on_unclear_stdin_is_noted_and_no_file_is_shown(home, reviewer, monkeypatch, command):
     """The shell may run something other than the file named, so no file is shown in its place, and the reviewer

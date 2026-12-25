@@ -412,13 +412,13 @@ _CWD_UNSURE = re.compile(
     r"|(?<!\S)\.(?=\s)|\bcd\b[ \t]*(?:$|[;&|\n<>]|-(?!-[ \t]))")
 # With a ``cd``: it may run in the background or not at all.
 _CONDITIONAL = re.compile(r"(?<![<>&])&(?![&>])|\|\|")
-_CD_AFTER_AND = re.compile(r"&&[ \t]*cd\b")
+_CD_AFTER_AND = re.compile(r"&&\s*cd\b")
 # A ``cd`` the loop in :func:`_command_scripts` follows. Any other (``\cd``, ``X=1 cd``, ``sudo cd``) is unsure.
 _TRACKED_CD = re.compile(r"(?:^|[;&|\n])[ \t]*cd[ \t]")
 _HOME_UNSURE = re.compile(r"(?<!\$)(?<!\$\{)\bHOME\b")
 # For the note only.
 _SHELL_WORD = re.compile(r"(?<![^\s;&|()<>`{}])(?:[^\s;&|()<>`{}#!]*/)?(?:bash|sh)(?![\w.+/-])")
-_STDIN_REDIRECT = re.compile(r"(?<![^\s;&|()<>])(?P<fd>[0-9]+)(?:<[<>&]*|>&)|<(?!\()")
+_STDIN_REDIRECT = re.compile(r"(?<![^\s;&|()<>])(?<![<>]&)(?P<fd>[0-9]+)(?:<[<>&]*|>&)|<(?!\()")
 # What follows a shell that does not run its stdin: ``-c`` with its text, or a script path.
 _SHELL_DASH_C = re.compile(r"[ \t]+(?:-s[ \t]+)?-[A-Za-z]*c[ \t]+\S")
 _SHELL_PATH = re.compile(r"[ \t]+(?!-)((?:\$HOME)?[\w~./@%+,:=-]*)(?=[\s;&|()<>]|$)")

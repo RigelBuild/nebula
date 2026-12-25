@@ -1,6 +1,6 @@
 /**
  * Stock PTY refuses supervise; a childless fixture exercises the restart budget and turn relay.
- * Live broker and manager coverage verifies the retained custodial predecessor path.
+ * Live broker and manager coverage verifies that custodial PTY refuses supervise at accept too.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -16,13 +16,10 @@ import {
 import {
   authDir, saveSpaceAuth, agentLifecycleSecretFilePaths, recordMesh, removeMesh, userAuthStateDir, workspaceSecretStore,
 } from "@cotal-ai/workspace";
-import { readRecord, recordPath } from "@cotal-ai/seat";
 import { makeSeatRoot } from "@cotal-ai/smoke-kit";
 import { Manager } from "../src/manager.js";
-import type { ManagerStatus } from "../src/manager-service-contract.js";
 import { LegacyPtyRuntime } from "../src/runtime/pty.js";
 import { CustodialPtyRuntime } from "../src/runtime/custodial-pty.js";
-import { killOwned, owned, type Owned } from "./_owned-kill.js";
 import { childlessRuntime } from "./_childless-runtime.js";
 import { MANAGER_ENDPOINT, MANAGER_CONTRACTS } from "../src/manager-service-contract.js";
 import { bootBroker } from "./_boot-broker.js";
@@ -74,7 +71,6 @@ writeFileSync(join(workspaceRoot, ".cotal", "agents", "user.md"), "---\nname: us
 writeFileSync(join(workspaceRoot, ".cotal", "agents", "ext.md"), "---\nname: ext\n---\n");
 writeFileSync(join(workspaceRoot, ".cotal", "agents", "custody.md"), "---\nname: custody\nrole: worker\n---\n");
 const seatRoot = makeSeatRoot("seats-");
-const seatProcs: Array<Owned | undefined> = [];
 
 const spawnedOpts: LaunchOpts[] = [];
 const envFor = (o: LaunchOpts): Record<string, string> => ({
@@ -271,34 +267,25 @@ try {
     !M.agents.has("fail") && logs.some((l) => l.includes("this manager retired it after a supervised restart failed")),
     logs.filter((l) => /fail|reap|restart/i.test(l)).slice(-6));
 
-  // Custody must prove the predecessor gone before an automatic restart. On stock PTY the
-  // unprovable seat is retained; no numeric process signal is sent and the alias stays held.
+  // The failed seat's retirement reaps through the live runtime, so it settles before the swap.
   const retiring = (manager as unknown as { retiring: Map<string, unknown> }).retiring;
   for (const until = Date.now() + 15_000; retiring.has("fail") && Date.now() < until;) await wait(100);
+
+  // The built-in PTY runtime cannot prove detached tools have stopped, so it refuses explicit
+  // supervise requests before launch. A valid supervised seat's restart path is covered above.
+  const launchesBeforeCustody = spawnedOpts.length;
+  const seatsBeforeCustody = readdirSync(seatRoot).length;
   (manager as unknown as { runtime: unknown }).runtime = new CustodialPtyRuntime({ root: seatRoot });
   const custodyGoal = "spawn-custody".padEnd(43, "k");
   const custodySpawned = await call("spawn", {
     name: "custody", agent: "supervise-stub", cwd: repoRoot, events: false, supervise: { restarts: 2, windowMs: 60_000 },
   }, { id: custodyGoal }).then((r) => r.reply, asValue);
-  const custodyReady = await resultOf(custodyGoal, 60_000);
-  const custodyRow = (M.agents as Map<string, ManagedRow & { handle: { reference?: { id: string } } }>).get("custody");
-  const custodyRef = custodyRow?.handle.reference;
-  let custodyRefused = false;
-  let custodyItem: ManagerStatus["staticReconciliation"]["failures"][number] | undefined;
-  const seatsBeforeCrash = readdirSync(seatRoot).length;
-  if ((custodySpawned as { ok?: boolean }).ok === true && custodyReady?.state === "succeeded" && custodyRef !== undefined) {
-    const rec = readRecord(recordPath(seatRoot, custodyRef.id));
-    const child = owned(rec.childPid, rec.childStart);
-    seatProcs.push(owned(rec.custodianPid, rec.custodianStart), child);
-    killOwned(child);
-    const status = (): ManagerStatus => (manager as unknown as { managerStatusData: () => ManagerStatus }).managerStatusData();
-    const until = Date.now() + 30_000;
-    while (Date.now() < until && (custodyItem = status().staticReconciliation.failures.find((f) => f.alias === "custody"))?.retainedReason === undefined) await wait(200);
-    custodyRefused = custodyItem?.retainedReason !== undefined;
-  }
-  c("custodial pty: an unproven predecessor is retained and starts no replacement",
-    custodyRefused && custodyItem?.retainedReason === "unprovable" && readdirSync(seatRoot).length === seatsBeforeCrash && /release-seat/.test(custodyItem.remedy ?? ""),
-    { custodySpawned, custodyReady, custodyItem, seats: readdirSync(seatRoot).length - seatsBeforeCrash });
+  const custodyText = JSON.stringify(custodySpawned);
+  c("custodial pty refuses supervise without local-work closure and creates no seat",
+    custodyText.includes('"ok":false') && custodyText.includes("cannot prove prior local work ended")
+      && !M.agents.has("custody") && spawnedOpts.length === launchesBeforeCustody
+      && readdirSync(seatRoot).length === seatsBeforeCustody,
+    { custodySpawned, seats: readdirSync(seatRoot).length - seatsBeforeCustody, launches: spawnedOpts.length - launchesBeforeCustody });
   (manager as unknown as { runtime: unknown }).runtime = new LegacyPtyRuntime();
 
   // The public in-process start validates the same positive-integer limits as the spawn schema.
@@ -359,7 +346,6 @@ try {
   await runnerNc?.drain().catch(() => runnerNc?.close());
   await userMgr?.stop({ withAgents: true }).catch(() => {});
   await manager?.stop({ withAgents: true }).catch(() => {});
-  for (const p of seatProcs) killOwned(p);
   await delivery?.stop().catch(() => {});
   await broker.stop().catch(() => {});
   if (prevHome === undefined) delete process.env.COTAL_HOME;

@@ -380,7 +380,8 @@ const NETWORK_ERROR =
 const fetchCommit = (remote: string, sha: string, depth: string): void => {
   for (let attempt = 0; ; attempt++) {
     try {
-      git(["fetch", "--no-tags", depth, remote, sha]);
+      // Background maintenance can rewrite the shallow file while the next fetch reads it.
+      git(["fetch", "--no-tags", "--no-auto-maintenance", depth, remote, sha]);
       return;
     } catch (e) {
       const stderr = e instanceof Error && "stderr" in e ? String(e.stderr).trim() : "";

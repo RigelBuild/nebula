@@ -371,6 +371,56 @@ func TestSyncSecondRunAdvancesSyncBranch(t *testing.T) {
 	}
 }
 
+// TestSyncExistingBranchBase seeds sync/widget with a commit unrelated to main. Without an open PR the sync must
+// restart from main; with one it must build on the branch. A later sync with an open PR keeps the pushed history.
+func TestSyncExistingBranchBase(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		existingPR bool
+	}{
+		{name: "no open PR resets to main"},
+		{name: "open PR keeps branch history", existingPR: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newSyncFixture(t, false)
+			fixture.existingPR = test.existingPR
+			server := fixture.github(t)
+			defer server.Close()
+			fixture.config.Client = newGitHubClient(t, server.URL)
+			stale := strings.TrimSpace(string(gitOutput(t, fixture.root, "commit-tree", "main^{tree}", "-m", "stale sync")))
+			gitTest(t, fixture.root, "push", "origin", stale+":refs/heads/sync/widget")
+			wantParent := outboxBranch(t, fixture.outbox, "main")
+			if test.existingPR {
+				wantParent = stale
+			}
+
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			first := outboxBranch(t, fixture.outbox, "sync/widget")
+			requireSyncCommit(t, fixture.outbox, first, wantParent, "upstream")
+
+			fixture.advanceUpstream(t)
+			fixture.existingPR = true
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("second sync: %v", err)
+			}
+			requireSyncCommit(t, fixture.outbox, outboxBranch(t, fixture.outbox, "sync/widget"), first, "third")
+		})
+	}
+}
+
+// requireSyncCommit checks the parent of a pushed sync commit and the value.txt it carries.
+func requireSyncCommit(t *testing.T, outbox, commit, wantParent, wantValue string) {
+	t.Helper()
+	if got := strings.TrimSpace(string(gitOutput(t, outbox, "rev-parse", commit+"^"))); got != wantParent {
+		t.Fatalf("sync commit parent = %s, want %s", got, wantParent)
+	}
+	if got := strings.TrimSpace(string(gitOutput(t, outbox, "show", commit+":forks/widget/value.txt"))); got != wantValue {
+		t.Fatalf("sync commit value.txt = %q, want %q", got, wantValue)
+	}
+}
+
 // TestSyncRepeatAtSameTipIsNoop syncs once, then syncs again at the same upstream tip while the sync PR
 // is still open. The second run must succeed without a new commit or a PR write.
 func TestSyncRepeatAtSameTipIsNoop(t *testing.T) {

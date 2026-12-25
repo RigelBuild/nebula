@@ -30,14 +30,18 @@ type upstreamRecord struct {
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 
-// readUpstreamRecord loads a fork's upstream.json and checks it. Its repo is passed to git,
-// so it is validated here, before any fetch.
 func readUpstreamRecord(path string) (upstreamRecord, error) {
-	var record upstreamRecord
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return record, fmt.Errorf("read upstream record: %w", err)
+		return upstreamRecord{}, fmt.Errorf("read upstream record: %w", err)
 	}
+	return decodeUpstreamRecord(data)
+}
+
+// decodeUpstreamRecord parses and checks an upstream.json. Its repo is passed to git,
+// so it is validated here, before any fetch.
+func decodeUpstreamRecord(data []byte) (upstreamRecord, error) {
+	var record upstreamRecord
 	if err := json.Unmarshal(data, &record); err != nil {
 		return record, fmt.Errorf("decode upstream record: %w", err)
 	}

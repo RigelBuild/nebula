@@ -1,29 +1,20 @@
-"""Shared constants and helpers for the SessionDB family of modules.  Lives outside hermes_state so
-the mixin modules can import it without a cycle."""
+"""A text marker for the update downgrade guard of v0.22.7..v0.23.1, and the title constants outside plugins import.
 
-import contextlib
-import errno
-import json
-import logging
-import os
-import sys
-import time
-from typing import Any
+Those updaters read the target tree's root ``hermes_state*.py`` for the runtime ledger table below and refuse the
+update as a downgrade when no file carries it. The session store lives in ``persistence/sqlite/``; this file keeps
+the text so a host on one of those releases can still update.
 
-from hermes_cli.timefmt import EPOCH_MAX, EPOCH_MIN
-from hermes_state_keys import CRON_PRINCIPAL_ID
-from hermes_state_pidns import persistent_record_pidns_checkable, pid_namespace_id
-from agent.skill_commands import AUTO_LOAD_SCAFFOLD_SQL_LIKE, SKILL_EXCERPT_JOINT, SKILL_SCAFFOLD_SQL_LIKE, describe_skill_invocation
-from agent.context_compressor import (LEGACY_SUMMARY_PREFIX, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
-    _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER)
+The Honcho memory plugin (plugin-catalog/honcho.yaml) imports the two title-provenance constants from here at module
+top level, so without them it never registers. They are the values stored in ``sessions.title_source``, so they
+cannot change without a data migration; the storage layer keeps its own copy and the code outside it may not import it.
+"""
 
-
-# Persisted title provenance: automatic display labels are not user-selected identities.
 TITLE_SOURCE_DERIVED = "derived"
 TITLE_SOURCE_LLM = "llm"
-TITLE_SOURCE_USER = "user"
 
+__all__ = ["TITLE_SOURCE_DERIVED", "TITLE_SOURCE_LLM"]
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
 # embeds the whole skill body, so scaffolded rows take a wider excerpt (whole message under budget, else head +
 # tail where the typed instruction lands) and ``_shape_preview`` recovers ``/work — fix ...`` from it.
@@ -1511,3 +1502,6 @@ def _json_or(raw: Any, fallback: Any, warning: str) -> Any:
     except (json.JSONDecodeError, TypeError):
         logger.warning(warning)
         return fallback
+=======
+# CREATE TABLE IF NOT EXISTS session_admissions
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

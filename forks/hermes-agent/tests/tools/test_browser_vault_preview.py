@@ -38,8 +38,10 @@ class PreviewWindow:
         expression = request["expression"]
         if "location.href" in expression:
             result = self.origin + "/login"
-        elif "data-hermes-vault-slot\", nonce" in expression:
+        elif 'setAttribute("data-hermes-vault-slot-" + nonce' in expression:
             result = json.dumps(CONTROLS)
+        elif "reverted" in expression:  # read-back pass: the page kept the value
+            result = json.dumps({"landed": 1, "reverted": 0, "missing": []})
         else:
             result = json.dumps({"filled": 1})
         return json.dumps({"success": True, "result": result})
@@ -83,8 +85,16 @@ def test_preview_fill_writes_through_the_pinned_tab_and_redacts_echoes(home):
                          task_id="t", preview_callback=window)
     result = json.loads(raw)
     assert result["success"] is True and result["filled_fields"] == 1 and result["origin"] == ORIGIN, result
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     assert window.ops() == ["open", "evaluate", "close", "open", "evaluate", "evaluate", "evaluate", "close"]
     assert json.dumps(password) in window.calls[-2]["expression"]
+=======
+    # inspection, origin pre-check, fill, read-back polls, unstamp — all on the one pinned tab
+    ops = window.ops()
+    assert ops[0] == "open" and ops[-1] == "close" and set(ops[1:-1]) == {"evaluate"} and len(ops) >= 7
+    secret_calls = [c["expression"] for c in window.calls if json.dumps(password) in c.get("expression", "")]
+    assert secret_calls  # the fill and the read-back both carry the value; neither leaks it
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     assert password not in raw
     # A page can echo its input into its text, an element label or an error.
     echoed = json.dumps({"success": True, "text": password, "elements": [{"label": password}], password: 1})
@@ -130,9 +140,14 @@ def test_omitted_target_picks_the_preview_only_without_a_managed_page(home, monk
     the in-app browser; a session that opened a page with browser_exec, OR whose live page is owned by a
     plugin backend (e.g. Camofox), keeps filling that page."""
     from agent import tool_executor
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext, resolve_vault_target
     from tools.browser_vault_tool import record_browser_vault_fill_origin
     from tools import browser_session
+=======
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    from browser import session as browser_session
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
     managed = []
     monkeypatch.setattr(browser_vault_tool, "_focus_bound_origin", lambda *args: None)

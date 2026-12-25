@@ -7,9 +7,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+
 from agent.message_sanitization import (
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     apply_reasoning_content_policy, reapply_reasoning_echo, reasoning_replay_route,
     rejected_reasoning_carriers,
+=======
+    apply_reasoning_content_policy, reapply_reasoning_echo, reasoning_replay_route, rejected_reasoning_carriers,
+    rejected_reasoning_fields,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 )
 from agent.transports.chat_completions import ChatCompletionsTransport
 
@@ -46,6 +54,7 @@ def _wire(provider, base_url, model="m", rejected=()):
     ("ollama-cloud", "https://ollama.com/v1", "m", {"reasoning_content", "reasoning"}, None),
     ("custom", "http://127.0.0.1:8080/v1", "m", {"reasoning_content", "reasoning"}, None),
     # everyone else: the de-facto standard alias
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     ("zai", "https://api.z.ai/api/paas/v4", "glm-5.3", {"reasoning_content"}, None),
     ("openai-api", "https://api.openai.com/v1", "gpt-5", {"reasoning_content"}, None),
     # must-echo DeepSeek: the pad is required, a missing reasoning_content is an HTTP 400
@@ -58,6 +67,13 @@ def _wire(provider, base_url, model="m", rejected=()):
      {"reasoning_content", "reasoning"}, " "),
     ("custom", "https://llm-gateway.internal.rigel.build/v1", "gpt-6-luna", {"reasoning_content", "reasoning"}, None),
     (None, "https://llm-gateway.internal.rigel.build/v1", "claude-opus-5-5", set(), None),
+=======
+    ("zai", "https://api.z.ai/api/paas/v4", "glm-5.3", {"reasoning_content"}),
+    ("openai-api", "https://api.openai.com/v1", "gpt-5", {"reasoning_content"}),
+    # a remote gateway named under `providers:` resolves to "custom"; local-engine carriers would
+    # send the `reasoning` alias next to `reasoning_content` -> 400 duplicate field (#136486)
+    ("custom", "https://api.inference.wandb.ai/v1", "m", {"reasoning_content"}),
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 ])
 def test_each_route_gets_exactly_the_carriers_it_reads(provider, base_url, model, expected, pad):
     turn, bare = _wire(provider, base_url, model)
@@ -161,6 +177,7 @@ def _agent(model, db=None):
         provider="nous", model=model, base_url="https://inference-api.nousresearch.com/v1",
         api_mode="chat_completions", _force_ascii_payload=False, _image_rejecting_models=set(),
         log_prefix="", _vprint=lambda *a, **k: None, session_id="s1" if db else None, _session_db=db,
+        persistence=db,
     )
 
 
@@ -174,10 +191,8 @@ def _recover(agent, body, sent):
 
 
 def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
-    from hermes_state import SessionDB
-
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("s1", source="cli", model="z-ai/glm-5.3-flash:US")
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli", model="z-ai/glm-5.3-flash:US")
     lane = _agent("z-ai/glm-5.3-flash:US", db)
     sent = [{"role": "user", "content": "hi"}, deepcopy(_TURN)]
     sent[1].pop("tool_calls")
@@ -201,6 +216,27 @@ def test_named_field_rejection_strips_once_per_model_and_never_loops(tmp_path):
     # A sibling model on the same gateway keeps every carrier.
     sibling = reasoning_replay_route("chat_completions", "nous", "moonshotai/kimi-k3", lane.base_url)
     assert "reasoning_details" in sibling.carriers
+
+
+def test_a_rejection_is_stored_and_reloaded_through_the_writer_handle(tmp_path):
+    import persistence_assembly
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli", model="z-ai/glm-5.3-flash:US")
+    sent = [{"role": "user", "content": "hi"}, deepcopy(_TURN)]
+    sent[1].pop("tool_calls")
+    body = "Extra inputs are not permitted, field: 'messages[1].reasoning_details'"
+
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=tmp_path)) as handle:
+        lane = _agent("z-ai/glm-5.3-flash:US", db)
+        lane.persistence = handle
+        assert _recover(lane, body, sent) is True
+        resumed = _agent(lane.model, db)
+        resumed.persistence = handle
+        assert rejected_reasoning_carriers(resumed) == {"reasoning", "reasoning_details"}
+
+    assert db.sessions.get_model_config_value("s1", "reasoning_rejected_carriers") == [
+        ["nous", "inference-api.nousresearch.com", "z-ai/glm-5.3-flash:US", ["reasoning", "reasoning_details"]]]
 
 
 def test_route_shaping_keeps_private_native_carrier_for_the_transport():
@@ -231,3 +267,86 @@ def test_value_complaint_never_strips_reasoning_content_from_a_must_echo_route()
                  "Extra inputs are not permitted, field: 'messages[1].reasoning_content'"):
         assert record_reasoning_field_rejection(agent, body, sent) == frozenset()
     assert agent._reasoning_rejecting_routes == {}
+
+
+@pytest.mark.parametrize("provider,model,base_url,expected_pad", [
+    # must-echo family (mimo): the learned strip keeps the echoed field and the pad.
+    ("custom", "mimo-v2.6-pro", "https://api.example-relay.test/v1", True),
+    # a plain vLLM-style custom route does NOT must-echo; the strip must still keep
+    # reasoning_content there — a duplicate-field error means the schema READS it.
+    ("custom", "qwen3-32b", "http://vllm.local/v1", False),
+])
+def test_duplicate_field_rejection_strips_the_alias_and_keeps_reasoning_content(
+        provider, model, base_url, expected_pad):
+    """A schema that treats ``reasoning`` as an alias of ``reasoning_content`` rejects a replayed message
+    that carries both with ``duplicate field `reasoning_content``` (serde alias collision). The learned
+    strip must drop the alias carrier and keep ``reasoning_content`` (the field the schema reads) on
+    every route; an identical repeat must not retry."""
+    from types import SimpleNamespace
+    from agent.message_sanitization import record_reasoning_field_rejection
+
+    agent = SimpleNamespace(provider=provider, model=model, base_url=base_url,
+                            api_mode="chat_completions", _reasoning_rejecting_routes={}, session_id=None)
+    sent = [{"role": "assistant", "content": "", "reasoning": "thought", "reasoning_content": "thought"}]
+    body = ("litellm.BadRequestError: OpenAIException - Invalid JSON data: Failed to deserialize the JSON body "
+            "into the target type: messages[0]: duplicate field `reasoning_content`")
+    assert record_reasoning_field_rejection(agent, body, sent) == frozenset({"reasoning"})
+    # The re-shaped route keeps only the carrier the schema reads, still padded for must-echo routes.
+    route = reasoning_replay_route("chat_completions", agent.provider, agent.model, agent.base_url,
+                                   rejected=rejected_reasoning_carriers(agent))
+    assert route.carriers == {"reasoning_content"}
+    assert route.pad is expected_pad
+    assert record_reasoning_field_rejection(agent, body, sent) == frozenset()  # already learned -> no loop
+
+
+def test_single_reasoning_field_error_learns_only_the_replayed_alias():
+    """Flint's keyless alias-collision rejection needs the same one-retry recovery (#136486)."""
+    gw = _agent("flint")
+    gw.provider, gw.base_url = "custom", "http://127.0.0.1:11500/v1"
+    sent = [{"role": "assistant", "content": "", "reasoning_content": "thought", "reasoning": "thought"}]
+    body = '{"error": "Use one reasoning field per message"}'
+
+    assert _recover(gw, body, sent) is True
+    assert rejected_reasoning_carriers(gw) == frozenset({"reasoning"})
+    assert _recover(gw, body, sent) is False  # the identical rejection cannot re-trigger recovery
+    route = reasoning_replay_route("chat_completions", gw.provider, gw.model, gw.base_url,
+                                   rejected=rejected_reasoning_carriers(gw))
+    reapply_reasoning_echo(sent, route.pad, route.carriers)
+    assert sent[0]["reasoning_content"] == "thought" and "reasoning" not in sent[0]
+
+    # A single-carrier message cannot cause the alias collision; don't learn from it.
+    solo = _agent("flint")
+    solo.provider, solo.base_url = "custom", "http://127.0.0.1:11500/v1"
+    assert _recover(solo, body, [{"role": "assistant", "reasoning_content": "thought"}]) is False
+    assert not rejected_reasoning_carriers(solo)
+
+
+_PAIR = {"role": "assistant", "content": "", "reasoning": "t", "reasoning_content": "t"}
+_SERDE = "Failed to deserialize the JSON body into the target type: "
+
+
+@pytest.mark.parametrize("body,sent,expected", [
+    # serde names whichever spelling its struct declares, with or without the message path (#136486)
+    (_SERDE + "duplicate field `reasoning_content` at line 1 column 259", [_PAIR], {"reasoning"}),
+    (_SERDE + "duplicate field `reasoning` at line 1 column 259", [_PAIR], {"reasoning"}),
+    (_SERDE + "messages[2]: duplicate field 'reasoning' at line 1 column 845", [_PAIR], {"reasoning"}),
+    # reasoning_details is its own serde field, not the alias: a named collision keeps it
+    (_SERDE + "messages[2]: duplicate field `reasoning_content`",
+     [{**_PAIR, "reasoning_details": _DETAILS}], {"reasoning"}),
+    # ...and with no `reasoning` next to reasoning_content there is no named collision to undo
+    (_SERDE + "duplicate field `reasoning`",
+     [{"role": "assistant", "reasoning_content": "t", "reasoning_details": _DETAILS}], set()),
+    # rec rejects ANY second carrier, so the keyless wording drops details too
+    ('{"error": "Use one reasoning field per message"}',
+     [{"role": "assistant", "reasoning_content": "t", "reasoning_details": _DETAILS}], {"reasoning_details"}),
+    # only aliases that rode next to reasoning_content in ONE message collide
+    ('{"error": "Use one reasoning field per message"}',
+     [{"role": "assistant", "reasoning_content": "t"}, {"role": "assistant", "reasoning": "t"}], set()),
+    # nothing left to drop: a route that sends only reasoning_content learns nothing (no retry)
+    (_SERDE + "messages[0]: duplicate field `reasoning_content`", [{"role": "assistant", "reasoning_content": "t"}], set()),
+    # the duplicate is not a carrier; reasoning is only mentioned in passing
+    ("messages[1]: duplicate field `content`, reasoning is fine", [_PAIR], set()),
+    ("messages[2]: duplicate field `x`, reasoning ok", [_PAIR], set()),
+])
+def test_alias_collision_keeps_reasoning_content_and_drops_only_colliding_aliases(body, sent, expected):
+    assert rejected_reasoning_fields(body, sent) == frozenset(expected)

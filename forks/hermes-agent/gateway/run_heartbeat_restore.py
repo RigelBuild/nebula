@@ -12,17 +12,25 @@ async def restore_heartbeat_watches(runner) -> None:
 
     All storage reads and profile scope entries run in the executor.
     """
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     from gateway.run import _profile_runtime_scope, _multiplex_profile_homes
     from gateway.run_heartbeat_acceptance import NO_SESSION, note_heartbeat_skip
     from gateway.run_idle_gates import profile_has_active_heartbeat
     from hermes_cli.heartbeat import HeartbeatManager, HeartbeatState, _legacy_route, migrate_heartbeat_to_route
     from hermes_cli.goals import _get_session_db
     from hermes_constants import get_hermes_home, set_hermes_home_override, reset_hermes_home_override
+=======
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_idle_gates import profile_active_heartbeat_ids
+    from hermes_cli.heartbeat import HeartbeatManager
+    from hermes_constants import get_hermes_home
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
     store = runner.session_store
 
     def scan():
         home = getattr(store, "_routing_home", None) or get_hermes_home()
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
         multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
         profile_homes = list(_multiplex_profile_homes(runner.config)) if multiplex else []
         watched_homes = [home, *(profile_home for _name, profile_home in profile_homes)]
@@ -32,13 +40,39 @@ async def restore_heartbeat_watches(runner) -> None:
         unwatched = {}  # route -> why the scan cannot watch it; None for a watchable route
         token = set_hermes_home_override(str(home))
         try:
+=======
+        # Cheap gate: with no heartbeat persisted in any served profile there is nothing to
+        # restore — skip the per-origin profile-scope re-parse over every routed session.
+        per_home = [profile_active_heartbeat_ids(h) for h in _watched_homes(runner, home)]
+        if not any(ids is None or ids for ids in per_home):
+            return restored
+        # Only routes whose session holds an active row anywhere need a profile resolve; the
+        # resolved profile still confirms below. An unprovable store keeps the full sweep.
+        wanted: set[str] | None = set()
+        for ids in per_home:
+            if ids is None:
+                wanted = None
+                break
+            wanted.update(ids)
+        with _profile_runtime_scope(home):
+            # Enter each profile's scope once per scan, not once per routed session: a scope entry
+            # hydrates the secret scope and terminal policy, so N sessions cost N parses otherwise.
+            # Sources are read through _restored_source so the persisted receiving bot is re-pinned
+            # before the scope key is derived; the same source object is what gets registered.
+            by_scope: dict = {}
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
             for entry in store.list_sessions():
                 if entry.origin is None or not entry.session_id or entry.suspended:
                     unwatched[entry.session_key] = (
                         "its session is suspended" if entry.suspended else
                         "its session has no saved origin" if entry.session_id else NO_SESSION)
                     continue
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
                 unwatched[entry.session_key] = None
+=======
+                if wanted is not None and entry.session_id not in wanted:
+                    continue
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
                 try:
                     source = runner._restored_source(entry)
                     groups.setdefault(runner._profile_scope_key_for_source(source), []).append((entry, source))

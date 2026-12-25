@@ -52,6 +52,7 @@ def test_query_runs_main_hermes_cli(routed):
     m, calls = routed
     m.cmd_chat(_args(query="hello"))
     assert calls["cli_main"]["query"] == "hello" and "gateway" not in calls
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 
 
 def test_query_file_forwards_request_id(routed, tmp_path):
@@ -68,3 +69,5 @@ def test_cli_main_does_not_hand_off_to_thin_client():
 
     import cli
     assert "launch_from_kwargs" not in inspect.getsource(cli.main)
+=======
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

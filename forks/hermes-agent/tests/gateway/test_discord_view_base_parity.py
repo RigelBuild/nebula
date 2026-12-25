@@ -94,9 +94,13 @@ async def test_answered_view_is_released(monkeypatch, tmp_path, name, call):
     """An answer stops the view: its timeout can't later stamp "expired" over the answer, and
     a long ``discord_prompt_timeout`` doesn't keep answered views registered (exec cards:
     test_discord_approval_lifecycle)."""
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     from tools import slash_confirm
     import json
     from hermes_constants import get_hermes_home
+=======
+    from approval import slash_confirm
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (get_hermes_home() / ".update_prompt.json").write_text(json.dumps({"id": "current"}))

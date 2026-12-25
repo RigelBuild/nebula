@@ -7,10 +7,15 @@ JsonObject = Mapping[str, object]
 
 # Authenticated local WebSocket family, separate from the legacy Desktop API contract.
 CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 # A turn the gateway stops for its own shutdown carries one of these as its interrupt_message.
 GATEWAY_SHUTDOWN_CAUSE = 'Gateway shutting down'
 GATEWAY_RESTART_CAUSE = 'Gateway restarting'
 GATEWAY_STOP_CAUSES = frozenset({GATEWAY_SHUTDOWN_CAUSE, GATEWAY_RESTART_CAUSE})
+=======
+# Refusal tags for requests that require an active ``session.resume`` subscription on this connection.
+SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,7 @@ class Submission:
     ref: SessionRef
     payload: JsonObject
     intent: Literal["queue", "steer", "redirect"]
+    interrupt_admission_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,13 @@ class AdmissionReceipt:
 
 
 @dataclass(frozen=True)
+class DetachedHoldWindow:
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
+
+
+@dataclass(frozen=True)
 class PendingAdmission(AdmissionReceipt):
     input_id: str
     text: str
@@ -73,6 +86,14 @@ class PendingAdmission(AdmissionReceipt):
     # A queued admission in transfer to the running turn (``prompt.steer_queued``): it reads ``started``
     # but goes back to its queue place if its text never reached that turn.
     steering: bool = False
+    # Who sent it, so a viewer that did not can show where a turn came from: the label the submitting
+    # connection announced (``client.capabilities``; attribution only, it grants nothing), and whether
+    # the gateway admitted it for an automation (a background-process result, a plugin or bot wake).
+    client: dict | None = None
+    automation: bool = False
+    # ``hidden`` for model-facing text no client may show as a user bubble (``session_display``).
+    display_kind: str | None = None
+    detached_hold: DetachedHoldWindow | None = None
 
 
 @dataclass(frozen=True)
@@ -84,7 +105,7 @@ class SubscriptionSnapshot:
     history: tuple[JsonObject, ...]
     pending: tuple[PendingAdmission, ...]
     prompts: tuple[JsonObject, ...]
-    # The physical transcript a history-less attach resolved under the stream lock (``history=False``).
+    # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
 
 
@@ -93,7 +114,8 @@ class SessionAuthority(Protocol):
     async def resolve(self, actor: SessionActor, ref: SessionRef) -> SessionHandle: ...
     async def attach(self, actor: SessionActor, ref: SessionRef, *, history: bool = True,
                      replay_from: tuple[str, int] | None = None) -> SubscriptionSnapshot: ...
-    async def detach(self, actor: SessionActor, subscription_id: str, *, end_reason: str | None = None) -> None: ...
+    async def detach(self, actor: SessionActor, subscription_id: str, *, end_reason: str | None = None,
+                     reset_to: str | None = None) -> None: ...
     async def submit(self, actor: SessionActor, request: Submission) -> AdmissionReceipt: ...
     async def receipt(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...
     async def cancel_queued(self, actor: SessionActor, ref: SessionRef, admission_id: str) -> AdmissionReceipt: ...

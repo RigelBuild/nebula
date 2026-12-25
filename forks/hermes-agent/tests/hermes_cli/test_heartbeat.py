@@ -99,6 +99,7 @@ def test_parse_scheduled_heartbeat(text):
 # ──────────────────────────────────────────────────────────────────────
 
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 def test_state_roundtrip():
     s = HeartbeatState(prompt="check CI", interval_seconds=600, created_at=time.time())
     loaded = HeartbeatState.from_json(s.to_json())
@@ -401,6 +402,8 @@ def test_scheduled_list_displays_next_fire(capsys):
     assert "30 7 * * *" in output
 
 
+=======
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 def test_is_due_anchors_on_created_then_last_fired():
     now = time.time()
     s = HeartbeatState(prompt="p", interval_seconds=600, created_at=now)
@@ -463,6 +466,7 @@ def test_manager_persists_across_instances():
     assert again.state.prompt == "persisted prompt"
 
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 def test_due_prompt_fires_once_and_reanchors():
     mgr = HeartbeatManager(session_id="hb-due-sid")
     mgr.set("tick", 600)
@@ -474,6 +478,8 @@ def test_due_prompt_fires_once_and_reanchors():
     assert mgr.due_prompt() is None
 
 
+=======
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 @pytest.mark.parametrize("stop,stored", [("clear", None), ("pause", "paused")])
 def test_a_stale_manager_does_not_fire_a_heartbeat_stopped_since(stop, stored):
     mgr = HeartbeatManager(session_id=f"hb-stale-{stop}")

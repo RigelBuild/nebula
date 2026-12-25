@@ -3,17 +3,55 @@
  * Release script for pi-mono
  *
  * Usage:
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
  *   bun scripts/release.ts <version|major|minor|patch|canary>   Full release
  *   bun scripts/release.ts X.Y.Z-rigel.N                       Prepare tracking bump for a rigel-release PR
  *   bun scripts/release.ts watch                               Watch CI for current commit
  *   bun scripts/release.ts deps                                Refresh third-party dependencies
+=======
+ *   bun scripts/release.ts <version|major|minor|patch|canary> [--signing best-effort|required|skip]
+ *                                                        Full release (preflight, version, changelog, commit,
+ *                                                        push, watch); --signing writes a `Signing:` line into
+ *                                                        the release commit, which CI's release_metadata reads:
+ *                                                        required (its default) fails the release when signing
+ *                                                        fails, best-effort ships the file unsigned instead,
+ *                                                        skip signs nothing; the update manifest is signed always
+ *   bun scripts/release.ts watch                         Watch CI for current commit
+ *   bun scripts/release.ts deps                          Full third-party dependency refresh (bun.lock + Cargo.lock);
+ *                                                        land it via PR/main CI before the next release
+ *
+ * Example: bun scripts/release.ts minor
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
  */
+import { parseArgs } from "node:util";
 import { $, Glob } from "bun";
 import { compareVersions } from "../packages/utils/src/version.ts";
+import { STENCIL_RELEASE_KEYS, verifyBuildManifest } from "../packages/coding-agent/src/cli/build-manifest.ts";
 import { runChangelogFixer } from "./fix-changelogs";
 import { generateNixBunDeps, resolveNixBunDepsGenerator } from "./gen-nix-bun";
 import { expectedNextVersion, parseTrackingVersion } from "./release-tag";
 import { applyCargoWorkspaceVersion, applyPackageVersion, applyCatalogVersion } from "./release-version";
+
+/**
+ * Whether build.stencil.so serves omp `version`'s manifest with a signature that verifies
+ * under a pinned release key and names that stable version: what the install scripts
+ * require before they accept a release, so only such a release may become their floor.
+ */
+async function servesSignedManifest(version: string): Promise<boolean> {
+	const base = `https://build.stencil.so/web/omp/${version}/omp-build-manifest.txt`;
+	const [manifest, signature] = await Promise.all([fetch(base), fetch(`${base}.sig`)]);
+	if (!manifest.ok || !signature.ok) return false;
+	try {
+		const verified = verifyBuildManifest(
+			new Uint8Array(await manifest.arrayBuffer()),
+			new Uint8Array(await signature.arrayBuffer()),
+			STENCIL_RELEASE_KEYS,
+		);
+		return verified.product === "omp" && verified.version === version && verified.channel === "stable";
+	} catch {
+		return false;
+	}
+}
 
 const changelogGlob = new Glob("packages/*/CHANGELOG.md");
 const packageJsonGlob = new Glob("packages/*/package.json");
@@ -365,7 +403,11 @@ async function cmdDeps(): Promise<void> {
 	console.log("let CI go green BEFORE the next release; `release` no longer refreshes third-party deps.");
 }
 
-async function cmdRelease(versionOrBump: string): Promise<void> {
+/** How a release's CI treats signing; see the usage above. */
+const SIGNING_MODES = ["best-effort", "required", "skip"] as const;
+type SigningMode = (typeof SIGNING_MODES)[number];
+
+async function cmdRelease(versionOrBump: string, signing: SigningMode | undefined): Promise<void> {
 	console.log("\n=== Release Script ===\n");
 	// Validate before any compare: compareVersions never throws, so garbage would reach every manifest.
 	if (
@@ -512,7 +554,7 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 	}
 	console.log();
 
-	// pi-natives addons carry no per-release Rust edit: every install stamps
+	// omp-natives addons carry no per-release Rust edit: every install stamps
 	// `packages/natives/package.json#version` into the addon post-link
 	// (scripts/stamp-native-version.ts via scripts/bazel-natives.ts), so the
 	// version bump above is the only native-facing change.
@@ -523,9 +565,9 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 	await $`bun install`;
 	await $`cargo update --workspace`;
 	await generateNixBunDeps(nixBunDepsGenerator);
-	// bazel/clippy.bazelrc mirrors [workspace.lints] in Cargo.toml; regenerate
-	// it here (like the lockfiles) so the bazel clippy policy can never drift.
-	// The release_gate CI job runs the matching `--check`.
+	// bazel/clippy.bazelrc and bazel/lints/BUILD.bazel mirror [workspace.lints]
+	// in Cargo.toml; regenerate them here (like the lockfiles) so the bazel
+	// clippy policy can never drift. The release_gate CI job runs the matching `--check`.
 	await $`bun scripts/gen-clippy-bazelrc.ts`;
 	// MODULE.bazel.lock caches the crate_universe extension result keyed by
 	// Cargo.toml/Cargo.lock hashes, which the bump just rewrote. Unrefreshed,
@@ -553,15 +595,45 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 		}
 		await updateChangelogsForRelease(version);
 		console.log();
+
+		// The install scripts refuse a latest install older than their floor: the newest
+		// stable release of an earlier minor line. Trailing a whole minor keeps installs
+		// working while this release publishes and after pulling a bad patch release.
+		// Never lowered: the floor starts at the first release with a signed manifest.
+		// Only a release whose signed manifest is actually served counts: a tag whose
+		// publish failed would refuse every install of what the service still answers.
+		const current = /^OMP_VERSION_FLOOR="([^"]+)"$/m.exec(await Bun.file("scripts/install.sh").text())?.[1];
+		if (!current) throw new Error("scripts/install.sh has no OMP_VERSION_FLOOR");
+		const [major, minor] = version.split(".").map(Number) as [number, number];
+		let floor: string | undefined;
+		for (const tag of (await git(["tag", "--list", "v*", "--sort=-v:refname"]).text()).split("\n")) {
+			const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag.trim());
+			if (!match || Number(match[1]) > major || (Number(match[1]) === major && Number(match[2]) >= minor)) continue;
+			const candidate = match[0].slice(1);
+			if (compareVersions(candidate, current) <= 0) break;
+			if (await servesSignedManifest(candidate)) {
+				floor = candidate;
+				break;
+			}
+			console.log(`  ${candidate} has no published signed manifest; not a floor`);
+		}
+		if (floor) {
+			console.log(`Raising the install scripts' version floor from ${current} to ${floor}\n`);
+			await $`sd '^OMP_VERSION_FLOOR="[^"]+"' ${`OMP_VERSION_FLOOR="${floor}"`} scripts/install.sh`;
+			await $`sd '^\$OmpVersionFloor = "[^"]+"' ${`$$OmpVersionFloor = "${floor}"`} scripts/install.ps1`;
+		}
 	}
 
 	// 6. Run checks
 	console.log("Running checks...");
 	await $`bun run check`;
+	// The check compares setting defaults with the last stable release; from here on, that is this one.
+	if (versionOrBump !== "canary") await $`bun packages/coding-agent/scripts/setting-defaults.ts --release`;
 	console.log();
 
 	// 7. Commit
 	console.log("Committing...");
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const success = await finishRelease(version, plan, {
 		writeRigelVersion: async contents => {
 			await Bun.write(".github/rigel-version", contents);
@@ -609,6 +681,40 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 		console.log(`Open a PR to rigel-release; merging it mints v${version}.`);
 		return;
 	}
+=======
+	await git(["add", "."]);
+	await git(["commit", "-m", `chore: bump version to ${version}`, ...(signing ? ["-m", `Signing: ${signing}`] : [])]);
+	console.log();
+
+	// 8. Tag, then push branch + tag atomically — pushing the tag by object id.
+	//
+	// This repo is in the global `[maintenance] repo = …` list, so a scheduled
+	// `git maintenance run` fetches origin with `fetch.pruneTags=true` (set
+	// globally) and deletes any local tag not yet on the remote — i.e. the
+	// brand-new release tag. The `-c fetch.pruneTags=false` on our git wrapper
+	// only governs our own git calls, not the concurrent maintenance process, so
+	// a local tag ref may vanish before or while the push resolves it.
+	//
+	// A bare push refspec (`refs/tags/v…` with no `:dst`) re-resolves the tag on
+	// disk during refspec matching (git's remote.c:match_explicit); if the prune
+	// lands in that window git dies with
+	// "refs/tags/v… cannot be resolved to branch", and if it lands before the
+	// push it dies with "src refspec … does not match any". We sidestep both by
+	// pushing the HEAD commit object id straight into the remote tag ref
+	// (`<sha>:refs/tags/v…`): the push has no dependency on a local tag, and the
+	// commit is reachable from main so maintenance cannot prune it. The local
+	// tag we still create is only for `git describe`; losing it is harmless.
+	console.log("Tagging and pushing to remote...");
+	const tagRef = `v${version}`;
+	const sha = (await git(["rev-parse", "HEAD"]).text()).trim();
+	await git(["tag", "-f", tagRef]);
+	await git(["push", "--atomic", "origin", "refs/heads/main:refs/heads/main", `${sha}:refs/tags/${tagRef}`]);
+	console.log();
+
+	// 9. Watch CI
+	console.log("Watching CI...");
+	const success = await watchCI();
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 	if (success) {
 		console.log(`=== Released v${version} ===`);
@@ -618,7 +724,8 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 		// so retries that keep that subject also get the per-sha, never-cancel
 		// group. Reword the body, not the subject.
 		console.log("\nTo retry after fixing (repeat until CI passes):");
-		console.log(`  git commit -m "chore: bump version to ${version}" -m "<what was fixed>"`);
+		const signingLine = signing ? ` -m "Signing: ${signing}"` : "";
+		console.log(`  git commit -m "chore: bump version to ${version}" -m "<what was fixed>"${signingLine}`);
 		console.log(`  git tag -f v${version}`);
 		console.log(
 			`  git push --atomic origin refs/heads/main:refs/heads/main "+$(git rev-parse HEAD):refs/tags/v${version}"`,
@@ -633,18 +740,32 @@ async function cmdRelease(versionOrBump: string): Promise<void> {
 // =============================================================================
 
 if (import.meta.main) {
-	const arg = process.argv[2];
+	const { values, positionals } = parseArgs({
+		args: process.argv.slice(2),
+		allowPositionals: true,
+		options: { signing: { type: "string" } },
+	});
+	const [arg] = positionals;
+	const signing = SIGNING_MODES.find(mode => mode === values.signing);
 	const usage = () => {
 		console.error("Usage:");
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		console.error("  bun scripts/release.ts <version|major|minor|patch|canary>   Full release");
 		console.error(
 			"  bun scripts/release.ts X.Y.Z-rigel.N                       Prepare tracking bump for a rigel-release PR",
 		);
 		console.error("  bun scripts/release.ts watch                               Watch CI for current commit");
 		console.error("  bun scripts/release.ts deps                                Refresh third-party dependencies");
+=======
+		console.error(
+			"  bun scripts/release.ts <version|major|minor|patch|canary> [--signing best-effort|required|skip]   Full release",
+		);
+		console.error("  bun scripts/release.ts watch                         Watch CI for current commit");
+		console.error("  bun scripts/release.ts deps                          Full third-party dependency refresh");
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	};
 
-	if (!arg) {
+	if (!arg || (values.signing !== undefined && !signing)) {
 		usage();
 		process.exit(1);
 	}
@@ -660,7 +781,7 @@ if (import.meta.main) {
 		arg === "canary" ||
 		validateExplicitVersion(arg) !== null
 	) {
-		await cmdRelease(arg);
+		await cmdRelease(arg, signing);
 	} else {
 		console.error(`Unknown command or invalid version: ${arg}`);
 		usage();

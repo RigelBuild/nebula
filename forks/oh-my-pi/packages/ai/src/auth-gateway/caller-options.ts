@@ -18,15 +18,21 @@ const OPTION_TIERS = {
 	topP: "client",
 	topK: "client",
 	minP: "client",
+	doses: "client",
 	presencePenalty: "client",
 	frequencyPenalty: "client",
 	repetitionPenalty: "client",
 	stopSequences: "client",
 	maxTokens: "client",
+	prewarm: "client",
+	cacheReplay: "client",
 	reasoning: "client",
 	disableReasoning: "client",
 	forceReasoningOff: "client",
 	hideThinkingSummary: "client",
+	reasoningSummary: "client",
+	thinkingProgressUpdates: "client",
+	thinkingTitles: "client",
 	thinkingBudgets: "client",
 	toolChoice: "client",
 	taskBudget: "client",
@@ -35,6 +41,8 @@ const OPTION_TIERS = {
 	anthropicCompaction: "client",
 	anthropicPrefixMismatchBehavior: "client",
 	sessionId: "client",
+	// Local host-lifecycle hint: never accepted from the wire.
+	oneOff: "server",
 	promptCacheKey: "client",
 	promptCache: "client",
 	statefulResponses: "client",
@@ -43,8 +51,12 @@ const OPTION_TIERS = {
 	// A session that learned to leave other models' reasoning out of Claude
 	// requests must keep doing so through the gateway.
 	omitDemotedReasoning: "client",
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	// Foreign-model reasoning replay policy: demote to text or drop (RIG-10349).
 	foreignThinkingReplay: "client",
+=======
+	textVerbosity: "client",
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 	// Attribution.
 	headers: "gateway",
@@ -57,6 +69,8 @@ const OPTION_TIERS = {
 	openrouterVariant: "gateway",
 	codexAccessPrograms: "gateway",
 	cacheRetention: "gateway",
+	// Renewals spend the gateway owner's subscription.
+	anthropicCacheKeepalive: "gateway",
 	storeResponses: "gateway",
 	cachedContent: "gateway",
 	guardrailIdentifier: "gateway",
@@ -66,6 +80,8 @@ const OPTION_TIERS = {
 	kimiApiFormat: "gateway",
 	syntheticApiFormat: "gateway",
 	preferWebsockets: "gateway",
+	deltaTunnel: "gateway",
+	streamFunctionCallArguments: "gateway",
 	maxHttpAttempts: "gateway",
 	maxRetryDelayMs: "gateway",
 	streamFirstEventTimeoutMs: "gateway",
@@ -75,13 +91,19 @@ const OPTION_TIERS = {
 	apiKey: "server",
 	credentialId: "server",
 	oauthIdentity: "server",
+	estimatedPromptTokens: "server",
 	fetch: "server",
 	cwd: "server",
 	providerOptions: "server",
 	providerSessionState: "server",
 	thinkingCapabilityDbPath: "server",
 	providerRetryWait: "server",
+	onDiscardedAttempt: "server",
+	cacheAffinitySessionId: "server",
 	parentSessionId: "server",
+	cursorRole: "server",
+	parentProviderSessionState: "server",
+	forkEffortControls: "server",
 	minimizeEffort: "server",
 	liveSteering: "server",
 	maxInFlightRequests: "server",
@@ -90,7 +112,13 @@ const OPTION_TIERS = {
 	onPayload: "server",
 	onResponse: "server",
 	onSseEvent: "server",
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	onDroppedAttempt: "server",
+=======
+	onProviderRetry: "server",
+	onProviderLatch: "server",
+	stallSignal: "server",
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	execHandlers: "server",
 	cursorExecHandlers: "server",
 	cursorOnToolResult: "server",
@@ -99,10 +127,12 @@ const OPTION_TIERS = {
 	codexSseMaxAttempts: "server",
 	fallbackCreditRedemption: "server",
 	anthropicSlowMode: "server",
-	antigravityEndpointMode: "server",
 	fallbacks: "server",
-	disableServerSideFallback: "server",
-	textVerbosity: "server",
+	// Writes request bodies to the gateway host's disk.
+	dumpRefusals: "server",
+	// Lets text the model writes run as a tool call: the host's decision, never a caller's.
+	textToolCalls: "server",
+	textCallLacksIntent: "server",
 } as const satisfies Record<keyof SimpleStreamOptions, OptionTier>;
 
 const TIERED_KEYS = Object.entries(OPTION_TIERS) as [keyof SimpleStreamOptions, OptionTier][];

@@ -2,14 +2,34 @@ import { type } from "@oh-my-pi/omptype";
 import { logger, VERSION } from "@oh-my-pi/pi-utils";
 import { buildModel } from "./build";
 import { collapseBuiltVariants } from "./compat/collapse";
+import { isRosterManagedModel } from "./compat/providers";
 import { applyCatalogMetrics, CatalogMetricsIndex } from "./identity/metrics";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { type CacheEntry, forEachInSlices, readModelCache, writeModelCacheAsync } from "./model-cache";
 import { type GeneratedProvider, getBundledModels } from "./models";
+=======
+import { type CacheEntry, forEachInSlices, readCacheForHeaderRestore, writeModelCacheAsync } from "./model-cache";
+import {
+	getBundledModelSlice,
+	getBundledModelSliceHash,
+	getBundledProviderModelHash,
+	isBundledModelSlice,
+} from "./models";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import { TimeBasedCostShape } from "./pricing";
-import { type Api, type Model, modelKind, type ModelSpec, type Provider } from "./types";
+import {
+	type Api,
+	INPUT_MODALITIES,
+	type Model,
+	type ModelCost,
+	modelKind,
+	type ModelSpec,
+	type Provider,
+} from "./types";
 import { isRecord } from "./utils";
 
-const DEFAULT_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+/** Cache age after which a discovered roster is stale, unless a manager sets `cacheTtlMs`. */
+export const DEFAULT_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 const NON_AUTHORITATIVE_RETRY_MS = 5 * 60 * 1000;
 
 /**
@@ -22,7 +42,7 @@ export type ModelRefreshStrategy = "online" | "offline" | "online-if-uncached";
  */
 export interface ModelsDevFallback<TApi extends Api = Api, TPayload = unknown> {
 	/** Fetches raw fallback payload (for example from stencil.so). */
-	fetch(): Promise<TPayload>;
+	fetch(signal?: AbortSignal): Promise<TPayload>;
 	/** Maps payload into provider models. */
 	map(payload: TPayload, providerId: Provider): readonly ModelSpec<TApi>[];
 	/** When true, mapped rows can add model ids but cannot replace static metadata. */
@@ -72,16 +92,6 @@ export interface ModelManagerOptions<TApi extends Api = Api, TModelsDevPayload =
 	 * Set from the provider's `keep-bundled-names` catalog entry.
 	 */
 	keepStaticNames?: boolean;
-	/**
-	 * When true, a fresh cache never satisfies an online-eligible refresh: the
-	 * dynamic fetch always runs (an explicit `"offline"` strategy is still
-	 * honored), and the cache serves only as the fetch-failure fallback. For
-	 * providers whose dynamic result encodes fast-changing live state that a
-	 * TTL cache would replay wrongly — e.g. Factory discovery includes live
-	 * organization model policy and upstream blocks. Cached eligibility is
-	 * an offline snapshot, not current entitlement.
-	 */
-	alwaysRefetchDynamicModels?: boolean;
 	/** Cached model ids whose presence forces refresh when the static or migration-policy fingerprint changes. */
 	dropCachedModelIdsOnStaticMismatch?: readonly string[];
 	/**
@@ -100,7 +110,7 @@ export interface ModelManagerOptions<TApi extends Api = Api, TModelsDevPayload =
 	 */
 	restoreCachedHeaders?: (model: Readonly<Model>) => Pick<Model, "headers" | "resolveHeaders"> | undefined;
 	/** Optional dynamic endpoint fetcher. */
-	fetchDynamicModels?: () => Promise<readonly ModelSpec<TApi>[] | null>;
+	fetchDynamicModels?: (signal?: AbortSignal) => Promise<readonly ModelSpec<TApi>[] | null>;
 	/** Optional stencil.so fallback hook. */
 	modelsDev?: ModelsDevFallback<TApi, TModelsDevPayload>;
 	/** Clock override for deterministic tests. */
@@ -135,7 +145,7 @@ export interface ModelResolutionResult<TApi extends Api = Api> {
  * Stateful facade over provider model resolution.
  */
 export interface ModelManager<TApi extends Api = Api> {
-	refresh(strategy?: ModelRefreshStrategy): Promise<ModelResolutionResult<TApi>>;
+	refresh(strategy?: ModelRefreshStrategy, signal?: AbortSignal): Promise<ModelResolutionResult<TApi>>;
 }
 
 /**
@@ -145,10 +155,15 @@ export function createModelManager<TApi extends Api = Api, TModelsDevPayload = u
 	options: ModelManagerOptions<TApi, TModelsDevPayload>,
 ): ModelManager<TApi> {
 	return {
-		refresh(strategy: ModelRefreshStrategy = "online-if-uncached") {
-			return resolveProviderModels(options, strategy);
+		refresh(strategy: ModelRefreshStrategy = "online-if-uncached", signal?: AbortSignal) {
+			return resolveProviderModels(options, strategy, undefined, signal);
 		},
 	};
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+	if (!signal?.aborted) return;
+	throw signal.reason instanceof Error ? signal.reason : new DOMException("Model discovery aborted", "AbortError");
 }
 
 function isBuiltModel<TApi extends Api>(value: ModelSpec<TApi> | Model<TApi>): value is Model<TApi> {
@@ -159,10 +174,13 @@ function isBuiltModel<TApi extends Api>(value: ModelSpec<TApi> | Model<TApi>): v
  * Materialize caller-provided raw static specs while preserving explicitly
  * prebuilt override rows. Cache and bundled rows use separate trusted paths.
  */
-function materializeStaticModels<TApi extends Api>(value: readonly (ModelSpec<TApi> | Model<TApi>)[]): Model<TApi>[] {
+function materializeStaticModels<TApi extends Api>(
+	value: readonly (ModelSpec<TApi> | Model<TApi>)[],
+): readonly Model<TApi>[] {
 	if (!Array.isArray(value)) {
 		return [];
 	}
+	if (isBundledModelSlice(value)) return value as readonly Model<TApi>[];
 	const out: Model<TApi>[] = [];
 	for (let index = 0; index < value.length; index++) {
 		const item: ModelSpec<TApi> | Model<TApi> = value[index];
@@ -171,9 +189,14 @@ function materializeStaticModels<TApi extends Api>(value: readonly (ModelSpec<TA
 	}
 	return out;
 }
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 /** Cached rows after header restoration plus ids that still lack a trusted header source. */
 export interface CachedHeaderRestoreResult<TApi extends Api> {
 	models: Model<TApi>[];
+=======
+interface CachedHeaderRestoreResult<TApi extends Api> {
+	models: readonly Model<TApi>[];
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	unresolvedModelIds: ReadonlySet<string>;
 }
 
@@ -241,10 +264,16 @@ function restoreCachedModelHeaders<TApi extends Api>(
 	cachedModels: readonly Model<TApi>[],
 	policy: CachedHeaderRestorePolicy<TApi> | undefined,
 ): CachedHeaderRestoreResult<TApi> {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	if (!policy) {
 		return { models: [...cachedModels], unresolvedModelIds: new Set() };
+=======
+	if (headerOmittedModelIds.length === 0) {
+		return { models: cachedModels, unresolvedModelIds: new Set() };
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 	const unresolvedModelIds = new Set<string>();
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const restored = cachedModels.map(model => {
 		if (!policy.omittedIds.has(model.id)) return model;
 		const source = cachedHeaderSource(model, policy);
@@ -256,6 +285,41 @@ function restoreCachedModelHeaders<TApi extends Api>(
 		return { ...model, ...source };
 	});
 	return { models: restored, unresolvedModelIds };
+=======
+	for (const model of cachedModels) {
+		if (!omittedIds.has(model.id)) continue;
+		const unrestorable = unrestorableIds.has(model.id);
+		// Current unrestorable markers prove that neither same-id nor request-model
+		// static headers matched the live model. Only the old id-only writer's
+		// markers may recover a synthesized variant through `requestModelId`.
+		const staticModel = unrestorable
+			? legacyHeaderRestoreMarkers && model.requestModelId
+				? staticById.get(model.requestModelId)
+				: undefined
+			: (staticById.get(model.id) ?? (model.requestModelId ? staticById.get(model.requestModelId) : undefined));
+		if (!staticModel?.headers && !staticModel?.resolveHeaders) {
+			// A non-unrestorable row whose static source is gone was cached with
+			// headers matching the provider's trusted constant (e.g. a Copilot
+			// model with no bundled entry). Reattach the constant by value instead
+			// of dropping the model on this offline read.
+			if (!unrestorable && restorableHeaderFallback) {
+				model.headers = { ...restorableHeaderFallback };
+				continue;
+			}
+			const configured = restoreCachedHeaders?.(model);
+			if (configured?.headers || configured?.resolveHeaders) {
+				model.headers = configured.headers;
+				model.resolveHeaders = configured.resolveHeaders;
+			} else {
+				unresolvedModelIds.add(model.id);
+			}
+			continue;
+		}
+		model.headers = staticModel.headers;
+		model.resolveHeaders = staticModel.resolveHeaders;
+	}
+	return { models: cachedModels, unresolvedModelIds };
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }
 
 /** Static slice and cache identity that cached rows are compared against. */
@@ -394,30 +458,55 @@ export function modelCacheNeedsFetch(verdict: ModelCacheVerdict, strategy: Model
  * when at least one configured remote source did not refresh successfully.
  * After a network fetch, models are built, merged and persisted in
  * time-budgeted slices across event-loop turns; the returned promise settles
- * once the cache row is stored.
+ * once the cache row is stored. An offline batch can supply shared snapshots from
+ * the same cache database, keyed by the requested cache namespaces (unlisted rows
+ * are misses); live refreshes always read their own current row. Aborting
+ * `signal` cancels the in-flight fetches and any cache write not yet stored, and
+ * rejects with its reason (an `AbortError` when the reason is not an `Error`).
  */
 export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPayload = unknown>(
 	options: ModelManagerOptions<TApi, TModelsDevPayload>,
 	strategy: ModelRefreshStrategy = "online-if-uncached",
+	offlineSnapshots?: ReadonlyMap<string, CacheEntry<TApi>>,
+	signal?: AbortSignal,
 ): Promise<ModelResolutionResult<TApi>> {
-	if (options.alwaysRefetchDynamicModels && strategy === "online-if-uncached") {
-		strategy = "online";
-	}
+	throwIfAborted(signal);
 	const cacheProviderId = options.cacheProviderId ?? options.providerId;
 	const now = options.now ?? Date.now;
 	const ttlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
 	const dbPath = options.cacheDbPath;
 	const restorableHeaderFallback = options.restorableHeaderFallback;
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const staticCatalog = resolveModelManagerStaticCatalog(options);
 	const staticModels = staticCatalog.models;
 	const staticFingerprint = staticCatalog.fingerprint;
 	const modelsDevAdditiveStaticModelIds =
 		options.modelsDev?.additiveOnly && staticModels.length > 0
 			? new Set(staticModels.map(model => model.id))
+=======
+	const staticOverride = options.staticModels ? materializeStaticModels<TApi>(options.staticModels) : undefined;
+	const cache = readCacheForHeaderRestore<TApi>(
+		cacheProviderId,
+		ttlMs,
+		now,
+		dbPath,
+		strategy === "offline" ? offlineSnapshots : undefined,
+	);
+	// A matching cache needs bundled rows only to restore omitted headers. Use
+	// the generator's digest for the comparison; decode on the merge path instead.
+	const bundledHash =
+		staticOverride === undefined && strategy !== "online" && cache?.fresh && cache.headerOmittedModelIds.length === 0
+			? getBundledProviderModelHash(options.providerId)
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			: undefined;
-	const cache = readModelCache<TApi>(cacheProviderId, ttlMs, now, dbPath);
+	const cacheStaticModels =
+		staticOverride ??
+		(bundledHash === undefined ? (getBundledModelSlice(options.providerId) as readonly Model<TApi>[]) : []);
+	const additiveStatic =
+		Boolean(options.modelsDev?.additiveOnly) && (bundledHash !== undefined || cacheStaticModels.length > 0);
 	const dynamicModelsAuthoritative = options.dynamicModelsAuthoritative ?? false;
 	const isAuthoritativeDynamicCache = dynamicModelsAuthoritative && (cache?.payloadAuthoritative ?? false);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const assessment = assessModelCache(options, staticCatalog, cache, now());
 	const restoredCache = assessment.restoredCache;
 	const usableCachedModels = assessment.usableCachedModels;
@@ -433,6 +522,45 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	};
 	const cacheAdditiveStaticModelIds =
 		isAuthoritativeDynamicCache || cacheFingerprintMatches ? undefined : modelsDevAdditiveStaticModelIds;
+=======
+	const restoredCache = restoreCachedModelHeaders(
+		cache?.models ?? [],
+		cacheStaticModels,
+		cache?.headerOmittedModelIds ?? [],
+		cache?.unrestorableHeaderModelIds ?? [],
+		cache?.legacyHeaderRestoreMarkers ?? false,
+		restorableHeaderFallback,
+		options.restoreCachedHeaders,
+	);
+	const cacheHasUnresolvedHeaders = restoredCache.unresolvedModelIds.size > 0;
+	const usableCachedModels = cacheHasUnresolvedHeaders
+		? restoredCache.models.filter(model => !restoredCache.unresolvedModelIds.has(model.id))
+		: restoredCache.models;
+	const cacheDropIds = options.dropCachedModelIdsOnStaticMismatch;
+	// Additive mode is cache identity: a snapshot written while shared-catalog
+	// rows could replace bundled metadata must not match an additive resolver.
+	const policy = { authoritative: dynamicModelsAuthoritative, additive: additiveStatic };
+	const staticCatalogFingerprint =
+		bundledHash === undefined
+			? fingerprintStaticModels(cacheStaticModels, policy)
+			: staticFingerprintForHash(bundledHash, policy);
+	// Endpoint-migration policy is cache identity: adding an id must invalidate
+	// matching-static-catalog caches written by the prior resolver.
+	const staticFingerprint =
+		cacheDropIds && cacheDropIds.length > 0
+			? `${staticCatalogFingerprint}:drop:${Bun.hash(cacheDropIds.join("\0")).toString(36)}`
+			: staticCatalogFingerprint;
+	const cacheFingerprintMatches = cache?.staticFingerprint === staticFingerprint && staticFingerprint.length > 0;
+	const cacheNeedsModelMigration =
+		!cacheFingerprintMatches &&
+		cacheDropIds !== undefined &&
+		usableCachedModels.some(model => cacheDropIds.includes(model.id));
+	const hasUsableFreshCache =
+		(cache?.fresh ?? false) &&
+		!cacheHasUnresolvedHeaders &&
+		!cacheNeedsModelMigration &&
+		(!dynamicModelsAuthoritative || cacheFingerprintMatches);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	const dynamicFetcher = options.fetchDynamicModels;
 	const hasDynamicFetcher = typeof dynamicFetcher === "function";
 	const hasModelsDevFetcher = options.modelsDev !== undefined;
@@ -460,9 +588,28 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 		};
 	}
 
+	const staticModels =
+		bundledHash === undefined
+			? cacheStaticModels
+			: (getBundledModelSlice(options.providerId) as readonly Model<TApi>[]);
+	const modelsDevAdditiveStaticModelIds = additiveStatic ? new Set(staticModels.map(model => model.id)) : undefined;
+	// Same-id rows of a matching cache are live discovery merged over bundled
+	// rows, not shared-catalog overrides. Strip them only for a static mismatch.
+	const cacheAdditiveStaticModelIds =
+		isAuthoritativeDynamicCache || cacheFingerprintMatches ? undefined : modelsDevAdditiveStaticModelIds;
+	const mergeAuthority: DynamicMergeAuthority = {
+		input: options.dynamicInputAuthoritative ?? false,
+		reasoning: options.dynamicReasoningAuthoritative ?? false,
+		cost: options.dynamicCostAuthoritative ?? false,
+		staticNames: options.keepStaticNames ? new Map(staticModels.map(model => [model.id, model.name])) : undefined,
+	};
 	const [fetchedModelsDevModels, dynamicFetch] = shouldFetchFromNetwork
-		? await Promise.all([fetchModelsDev(options), dynamicFetcher ? fetchDynamicModels(dynamicFetcher) : undefined])
+		? await Promise.all([
+				fetchModelsDev(options, signal),
+				dynamicFetcher ? fetchDynamicModels(dynamicFetcher, signal) : undefined,
+			])
 		: [null, undefined];
+	throwIfAborted(signal);
 	const fetchedDynamicModels = dynamicFetch?.models ?? null;
 	const modelsDevFetchSucceeded = fetchedModelsDevModels !== null;
 	const normalizedModelsDevModels = fetchedModelsDevModels?.models ?? [];
@@ -533,6 +680,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 	const resolutionAuthoritative = !hasRemoteFetcher || remoteResolutionComplete || shouldUseFreshCacheAsAuthoritative;
 	const remoteUpdatedAt = anyRemoteFetchSucceeded ? now() : undefined;
 	if (shouldFetchFromNetwork) {
+		throwIfAborted(signal);
 		if (anyRemoteFetchSucceeded) {
 			await writeModelCacheAsync(
 				cacheProviderId,
@@ -543,6 +691,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 				dbPath,
 				staticModels,
 				restorableHeaderFallback,
+				signal,
 			);
 		} else {
 			// Remote fetch failed. Re-persist any prior catalog as a
@@ -557,11 +706,26 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 			// models cannot be restored offline: rewriting it would drop them and
 			// mark the remainder fresh, while the untouched row keeps forcing a
 			// refetch that recovers them (#18227).
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 			const latestCache = readModelCache<TApi>(cacheProviderId, ttlMs, now, dbPath) ?? cache;
 			const latestRestoredCache = restoreCachedModelHeaders(
 				latestCache?.models ?? [],
 				cachedHeaderRestorePolicy(latestCache, staticModels, options),
 			);
+=======
+			const latestCache = readCacheForHeaderRestore<TApi>(cacheProviderId, ttlMs, now, dbPath);
+			const latestRestoredCache = latestCache
+				? restoreCachedModelHeaders(
+						latestCache.models,
+						staticModels,
+						latestCache.headerOmittedModelIds,
+						latestCache.unrestorableHeaderModelIds,
+						latestCache.legacyHeaderRestoreMarkers,
+						restorableHeaderFallback,
+						options.restoreCachedHeaders,
+					)
+				: restoredCache;
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			const latestUsableCacheModels = latestRestoredCache.models.filter(
 				model => !latestRestoredCache.unresolvedModelIds.has(model.id),
 			);
@@ -600,9 +764,12 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 					dbPath,
 					staticModels,
 					restorableHeaderFallback,
+					signal,
 				);
 			}
 		}
+		// A write the signal cancelled stored nothing; the caller has already given up.
+		throwIfAborted(signal);
 	}
 	const cacheContributed = cacheModels.length > 0;
 	const source: ModelResolutionSource = dynamicFetchSucceeded
@@ -633,13 +800,14 @@ interface DiscoveredModelSet<TApi extends Api> {
 
 async function fetchModelsDev<TApi extends Api, TModelsDevPayload>(
 	options: ModelManagerOptions<TApi, TModelsDevPayload>,
+	signal?: AbortSignal,
 ): Promise<DiscoveredModelSet<TApi> | null> {
 	if (!options.modelsDev) {
 		return null;
 	}
 
 	try {
-		const payload = await options.modelsDev.fetch();
+		const payload = await options.modelsDev.fetch(signal);
 		return await buildDiscoveredModelSpecs<TApi>(options.modelsDev.map(payload, options.providerId));
 	} catch {
 		return null;
@@ -648,17 +816,19 @@ async function fetchModelsDev<TApi extends Api, TModelsDevPayload>(
 
 /** The endpoint's catalog (`models: null` when it answered none), and why it threw, if it did. */
 async function fetchDynamicModels<TApi extends Api>(
-	fetcher: () => Promise<readonly ModelSpec<TApi>[] | null>,
+	fetcher: (signal?: AbortSignal) => Promise<readonly ModelSpec<TApi>[] | null>,
+	signal?: AbortSignal,
 ): Promise<{ models: DiscoveredModelSet<TApi> | null; error?: string }> {
 	try {
-		const models = await fetcher();
+		const models = await fetcher(signal);
 		return { models: models === null ? null : await buildDiscoveredModelSpecs<TApi>(models) };
 	} catch (error) {
 		return { models: null, error: error instanceof Error ? error.message : String(error) };
 	}
 }
 
-function shouldFetchRemoteSources(
+/** Whether a refresh under `strategy` fetches remote sources given the cached roster's state. */
+export function shouldFetchRemoteSources(
 	strategy: ModelRefreshStrategy,
 	hasFreshCache: boolean,
 	hasAuthoritativeCache: boolean,
@@ -687,13 +857,8 @@ function prepareCacheModelsForStaticMismatch<TApi extends Api>(
 	staticModels: readonly Model<TApi>[],
 	cacheFingerprintMatches: boolean,
 	ids: readonly string[] | undefined,
-): Model<TApi>[] {
-	if (models.length === 0) {
-		return [];
-	}
-	if (cacheFingerprintMatches) {
-		return [...models];
-	}
+): readonly Model<TApi>[] {
+	if (models.length === 0 || cacheFingerprintMatches) return models;
 
 	const droppedIds = ids && ids.length > 0 ? new Set(ids) : undefined;
 	const staticIds = staticModels.length > 0 ? new Set(staticModels.map(model => model.id)) : undefined;
@@ -708,9 +873,9 @@ function prepareCacheModelsForStaticMismatch<TApi extends Api>(
 }
 
 function mergeCatalogMetrics<TApi extends Api>(
-	models: Model<TApi>[],
+	models: readonly Model<TApi>[],
 	catalogModels: readonly Model<TApi>[],
-): Model<TApi>[] {
+): readonly Model<TApi>[] {
 	if (models.length === 0 || catalogModels.length === 0) return models;
 	return applyCatalogMetrics(models, new CatalogMetricsIndex(catalogModels));
 }
@@ -733,12 +898,12 @@ async function mergeDynamicModels<TApi extends Api>(
 	dynamicModels: readonly Model<TApi>[],
 	authority: DynamicMergeAuthority,
 	explicitKindModels?: ReadonlySet<Model<TApi>>,
-): Promise<Model<TApi>[]> {
+): Promise<readonly Model<TApi>[]> {
 	// Empty-side fast paths: `mergeDynamicModels(base, [])` is the common shape
 	// after we've already merged the first pair, and `(...)` with no base
 	// happens for providers without static catalogs.
-	if (dynamicModels.length === 0) return baseModels.length === 0 ? [] : [...baseModels];
-	if (baseModels.length === 0) return [...dynamicModels];
+	if (dynamicModels.length === 0) return baseModels;
+	if (baseModels.length === 0) return dynamicModels;
 	const merged = new Map<string, Model<TApi>>(baseModels.map(model => [model.id, model]));
 	await forEachInSlices(dynamicModels, dynamicModel => {
 		if (!dynamicModel?.id) return;
@@ -766,7 +931,7 @@ async function mergeCachedModels<TApi extends Api>(
 	staticModels: readonly Model<TApi>[],
 	cacheModels: readonly Model<TApi>[],
 	options: { authority: DynamicMergeAuthority; matchesStatic: boolean },
-): Promise<Model<TApi>[]> {
+): Promise<readonly Model<TApi>[]> {
 	if (!options.matchesStatic) return await mergeDynamicModels(staticModels, cacheModels, options.authority);
 	const merged = new Map<string, Model<TApi>>(staticModels.map(model => [model.id, model]));
 	for (const cachedModel of cacheModels) merged.set(cachedModel.id, cachedModel);
@@ -779,7 +944,7 @@ function retainModelIds<TApi extends Api>(
 ): Model<TApi>[] {
 	if (models.length === 0) return [];
 	const retainedIds = new Set(retainedModels.map(model => model.id));
-	return models.filter(model => modelKind(model) !== "chat" || retainedIds.has(model.id));
+	return models.filter(model => retainedIds.has(model.id) || !isRosterManagedModel(model));
 }
 
 const MODEL_CACHE_FINGERPRINT_VERSION = `merge-v5:${VERSION}`;
@@ -795,18 +960,21 @@ export interface StaticFingerprintPolicy {
 	additive?: boolean;
 }
 
-/**
- * Return the versioned content identity for a static provider slice. Callers
- * may mutate or freeze their arrays, so every call observes current content
- * and never attaches a stale sidecar fingerprint to caller-owned data.
- */
+/** Return the versioned identity, always observing current content for caller-owned models. */
 export function fingerprintStaticModels<TApi extends Api>(
 	models: readonly (ModelSpec<TApi> | Model<TApi>)[],
 	policy: StaticFingerprintPolicy = {},
 ): string {
+	const hash =
+		models.length === 0
+			? "empty"
+			: (getBundledModelSliceHash(models) ?? Bun.hash(JSON.stringify(models)).toString(36));
+	return staticFingerprintForHash(hash, policy);
+}
+
+function staticFingerprintForHash(hash: string, policy: StaticFingerprintPolicy): string {
 	const policyKey = `${policy.authoritative ? ":authoritative" : ""}${policy.additive ? ":additive" : ""}`;
-	if (models.length === 0) return `${MODEL_CACHE_FINGERPRINT_VERSION}${policyKey}:empty`;
-	return `${MODEL_CACHE_FINGERPRINT_VERSION}${policyKey}:${Bun.hash(JSON.stringify(models)).toString(36)}`;
+	return `${MODEL_CACHE_FINGERPRINT_VERSION}${policyKey}:${hash}`;
 }
 
 function mergeDynamicModel<TApi extends Api>(
@@ -825,10 +993,10 @@ function mergeDynamicModel<TApi extends Api>(
 	// bundled reference's image support and the agent would go on sending
 	// images to a now text-only route.
 	const endpointChanged = existingModel.baseUrl !== dynamicModel.baseUrl;
-	const dynamicInputAuthoritative = endpointChanged || authority.input;
-	const supportsImage = dynamicInputAuthoritative
-		? dynamicModel.input.includes("image")
-		: existingModel.input.includes("image") || dynamicModel.input.includes("image");
+	const liveInput = endpointChanged || authority.input;
+	const mergedInput = INPUT_MODALITIES.filter(
+		modality => dynamicModel.input.includes(modality) || (!liveInput && existingModel.input.includes(modality)),
+	);
 	// Providers with authoritative reasoning metadata must not regain a
 	// stale bundled dial after explicitly reporting no reasoning. Others
 	// retain the additive fallback for discovery that omits capabilities.
@@ -841,8 +1009,6 @@ function mergeDynamicModel<TApi extends Api>(
 		: liveReasoning === true || fallbackReasoning === true
 			? true
 			: (liveReasoning ?? fallbackReasoning);
-	const longContextCost = dynamicModel.cost.longContext ?? existingModel.cost.longContext;
-	const timeBasedCost = dynamicModel.cost.timeBased ?? existingModel.cost.timeBased;
 	const existingHeaders = existingModel.resolveHeaders ?? existingModel.headers;
 	const dynamicHeaders = dynamicModel.resolveHeaders ?? dynamicModel.headers;
 	let resolveHeaders = dynamicModel.resolveHeaders ?? existingModel.resolveHeaders;
@@ -858,9 +1024,14 @@ function mergeDynamicModel<TApi extends Api>(
 	// override is transport-scoped, so a bundled row authored for one API must
 	// not follow an id whose discovered route moved: Copilot's chat-completions
 	// rows carry `supportsReasoningEffort: false`, which would silently strip
-	// the effort dial once the id is pinned to Responses (#12901).
+	// the effort dial once the id is pinned to Responses (#12901). On the same
+	// transport the live keys win key by key, so a static-only override such as
+	// `openRouterRouting` survives discovery that reports other facts.
+	const staticCompat = dynamicModel.api === existingModel.api ? existingModel.compatConfig : undefined;
 	const compat =
-		dynamicModel.compatConfig ?? (dynamicModel.api === existingModel.api ? existingModel.compatConfig : undefined);
+		staticCompat && dynamicModel.compatConfig
+			? { ...staticCompat, ...dynamicModel.compatConfig }
+			: (dynamicModel.compatConfig ?? staticCompat);
 	// A live row that trusts only its own thinking (e.g. CoralBricks' advertised
 	// ladder) must not inherit the fallback's dial. Cached rows lose an
 	// explicit `thinking: undefined` to JSON, so the spread alone would.
@@ -880,15 +1051,12 @@ function mergeDynamicModel<TApi extends Api>(
 		// `buildModel` re-derives a provisional ladder from the merged evidence;
 		// carried over, it would erase that evidence (see `resolveModelPolicy`).
 		thinking: thinking?.unverified ? undefined : thinking,
-		input: supportsImage ? ["text", "image"] : ["text"],
-		cost: {
-			input: preferDiscoveryCost(dynamicModel.cost.input, existingModel.cost.input, authority.cost),
-			output: preferDiscoveryCost(dynamicModel.cost.output, existingModel.cost.output, authority.cost),
-			cacheRead: preferDiscoveryCost(dynamicModel.cost.cacheRead, existingModel.cost.cacheRead, authority.cost),
-			cacheWrite: preferDiscoveryCost(dynamicModel.cost.cacheWrite, existingModel.cost.cacheWrite, authority.cost),
-			...(longContextCost ? { longContext: longContextCost } : {}),
-			...(timeBasedCost ? { timeBased: timeBasedCost } : {}),
-		},
+		input: mergedInput,
+		// Explicitly free rows must not inherit any part of a paid fallback card.
+		cost:
+			dynamicModel.pricingStatus === "free"
+				? dynamicModel.cost
+				: mergeDiscoveryCost(dynamicModel.cost, existingModel.cost, authority.cost),
 		contextWindow: preferDiscoveryLimit(dynamicModel.contextWindow, existingModel.contextWindow),
 		maxTokens: preferDiscoveryLimit(dynamicModel.maxTokens, existingModel.maxTokens),
 		headers: resolveHeaders
@@ -900,6 +1068,19 @@ function mergeDynamicModel<TApi extends Api>(
 		compat,
 		contextPromotionTarget: dynamicModel.contextPromotionTarget ?? existingModel.contextPromotionTarget,
 	} as ModelSpec<TApi>);
+}
+
+function mergeDiscoveryCost(live: ModelCost, fallback: ModelCost, zeroIsPrice: boolean): ModelCost {
+	const longContext = live.longContext ?? fallback.longContext;
+	const timeBased = live.timeBased ?? fallback.timeBased;
+	return {
+		input: preferDiscoveryCost(live.input, fallback.input, zeroIsPrice),
+		output: preferDiscoveryCost(live.output, fallback.output, zeroIsPrice),
+		cacheRead: preferDiscoveryCost(live.cacheRead, fallback.cacheRead, zeroIsPrice),
+		cacheWrite: preferDiscoveryCost(live.cacheWrite, fallback.cacheWrite, zeroIsPrice),
+		...(longContext && { longContext }),
+		...(timeBased && { timeBased }),
+	};
 }
 
 /**
@@ -987,7 +1168,7 @@ const ModelSpecShape = type({
 	// Providers such as Azure resolve the deployment endpoint at request time.
 	baseUrl: "string",
 	"reasoning?": "boolean | undefined",
-	input: "('text' | 'image')[] > 0",
+	input: "('text' | 'image' | 'audio' | 'video')[] > 0",
 	cost: FiniteTokenCost.and({
 		"timeBased?": TimeBasedCostShape.or("undefined"),
 		"longContext?": FiniteTokenCost.and({ inputThreshold: "number > 0" }).or("undefined"),

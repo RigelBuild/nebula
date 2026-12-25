@@ -1,10 +1,9 @@
-import { logger } from "@oh-my-pi/pi-utils";
-import { classifyGatewayError } from "../../error/gateway";
 import { ValidationError } from "../../error/validation";
 import * as speechWire from "../../providers/speech-server";
 import { isSpeechApi, synthesizeSpeech } from "../../speech";
-import { deterministicUuid } from "../../utils/deterministic-id";
+import { type AuthGatewayRouteOptions, buildGatewayApiKeyResolver, recordGatewayUsage } from "../dispatch";
 import {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	type AuthGatewayRouteOptions,
 	buildGatewayApiKeyResolver,
 	gatewayAttemptOutcomes,
@@ -19,6 +18,15 @@ import { readBoundedRequestBody, RequestBodyTooLargeError } from "../bounded-bod
 import { gatewayResponseHeaders, resolveClientIdentity, codedErrorResponse } from "../http";
 import { gatewayLogContext, logGatewayRequestFailure } from "../logging";
 import type { CallerIdentity } from "../types";
+=======
+	codedErrorResponse,
+	gatewayResponseHeaders,
+	mirrorRequestAbort,
+	readGatewayJsonBody,
+	resolveClientIdentity,
+} from "../http";
+import { gatewayFailureResponse, logGatewayRequest, resolveRouteCredential } from "./gateway-request";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 const SPEECH_JSON_MAX_BYTES = 25 * 1024 * 1024;
 
@@ -31,6 +39,7 @@ export async function handleSpeech(
 	const startedAt = performance.now();
 	const requestId = crypto.randomUUID();
 	const controller = mirrorRequestAbort(req);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const aborted = (): Response => codedErrorResponse(499, "request_aborted", "client closed request");
 	if (controller.signal.aborted) return aborted();
 
@@ -46,10 +55,14 @@ export async function handleSpeech(
 		return codedErrorResponse(400, "invalid_request_error", `Invalid JSON body: ${String(error)}`);
 	}
 	if (controller.signal.aborted) return aborted();
+=======
+	const read = await readGatewayJsonBody(req, controller.signal, codedErrorResponse);
+	if (read instanceof Response) return read;
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 	let parsed: speechWire.SpeechParsedRequest;
 	try {
-		parsed = speechWire.parseRequest(body, req.headers);
+		parsed = speechWire.parseRequest(read.body, req.headers);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return codedErrorResponse(400, "invalid_request_error", message);
@@ -74,6 +87,7 @@ export async function handleSpeech(
 	}
 
 	const client = resolveClientIdentity(req.headers);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const sessionId = deterministicUuid(`speech\u0000${model.provider}/${model.id}`);
 	const apiKey = await resolveGatewayApiKey(
 		bootOpts,
@@ -94,9 +108,19 @@ export async function handleSpeech(
 		model: model.id,
 		resolvedProvider: model.provider,
 		resolvedModel: model.id,
+=======
+	const credential = await resolveRouteCredential(bootOpts, model, "speech", controller.signal, peer);
+	if (credential instanceof Response) return credential;
+	const { sessionId, apiKey } = credential;
+	logGatewayRequest(bootOpts, {
+		requestId,
+		format: "speech",
+		modelId: parsed.modelId,
+		model,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		stream: false,
 		peer,
-		...gatewayRequestLogFields(bootOpts, apiKey),
+		apiKey,
 	});
 
 	const outcomes = gatewayAttemptOutcomes(bootOpts, model, client, requestId);
@@ -131,13 +155,17 @@ export async function handleSpeech(
 		for (const name in responseHeaders) response.headers.set(name, responseHeaders[name]);
 		return response;
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		outcomes.recordFinal(credentialId, error, controller.signal.aborted ? "aborted" : "error");
 		if (controller.signal.aborted) return aborted();
+=======
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		// Adapter validation is a client error: the wire schema admits values the
 		// adapter cannot serve, and the classifier would bill them as a 502.
-		if (error instanceof ValidationError) {
+		if (!controller.signal.aborted && error instanceof ValidationError) {
 			return codedErrorResponse(400, "invalid_request_error", error.message);
 		}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		const classified = classifyGatewayError(error);
 		logGatewayRequestFailure(
 			gatewayLogContext(requestId, caller, "speech", model.provider, model.id),
@@ -145,5 +173,8 @@ export async function handleSpeech(
 			credentialId,
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
+=======
+		return gatewayFailureResponse(error, controller.signal, "speech", "speech", peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 }

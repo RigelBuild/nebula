@@ -38,6 +38,7 @@ export const cfgAutolearnAutoContinue = register({
 
 // Config-file-only knob (numbers without `options` are hidden from the UI).
 export const cfgAutolearnMinToolCalls = register({ id: "autolearn.minToolCalls", type: "number", default: 5 });
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 
 // Capture routing and journal-only mode (config-file-only; empty = default behaviour).
 /** Model role the capture turn runs on. Unknown or unavailable role skips capture; never the seat's model. */
@@ -88,3 +89,7 @@ export const cfgAutolearnSecretPatterns = register({
 	type: "array",
 	default: DEFAULT_AUTOLEARN_SECRET_PATTERNS,
 });
+=======
+// Config-file-only bound on one detached capture run: model requests before it is stopped.
+export const cfgAutolearnMaxTurns = register({ id: "autolearn.maxTurns", type: "number", default: 10 });
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a

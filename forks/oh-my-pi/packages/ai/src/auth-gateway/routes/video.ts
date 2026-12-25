@@ -1,10 +1,9 @@
 import type { Api, Model } from "@oh-my-pi/pi-catalog/types";
-import { logger } from "@oh-my-pi/pi-utils";
 import type { ResolvedApiKey } from "../../auth-retry";
-import { classifyGatewayError } from "../../error/gateway";
 import * as videoServer from "../../providers/video-server";
 import { downloadVideo, pollVideo, submitVideo } from "../../video";
 import type { VideoJob } from "../../video/types";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { deterministicUuid } from "../../utils/deterministic-id";
 import {
 	type AuthGatewayRouteOptions,
@@ -22,6 +21,11 @@ import { gatewayLogContext, logGatewayRequestFailure, type GatewayLogContext } f
 import type { CallerIdentity } from "../types";
 
 const VIDEO_JSON_MAX_BYTES = 25 * 1024 * 1024;
+=======
+import { type AuthGatewayRouteOptions, buildGatewayApiKeyResolver } from "../dispatch";
+import { codedErrorResponse, gatewayResponseHeaders, json, mirrorRequestAbort, resolveClientIdentity } from "../http";
+import { abortedResponse, gatewayFailureResponse, logGatewayRequest, resolveRouteCredential } from "./gateway-request";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 interface ResolvedVideoRequest {
 	model: Model<Api>;
@@ -30,10 +34,6 @@ interface ResolvedVideoRequest {
 	apiKey: ResolvedApiKey;
 	credentialId?: number;
 	controller: AbortController;
-}
-
-function aborted(): Response {
-	return codedErrorResponse(499, "request_aborted", "client closed request");
 }
 
 async function resolveVideoJob(
@@ -46,7 +46,7 @@ async function resolveVideoJob(
 	format: "video-poll" | "video-content",
 ): Promise<ResolvedVideoRequest | Response> {
 	const controller = mirrorRequestAbort(req);
-	if (controller.signal.aborted) return aborted();
+	if (controller.signal.aborted) return abortedResponse();
 	let identity: videoServer.GatewayJobIdentity;
 	try {
 		identity = videoServer.decodeGatewayJobId(gatewayId);
@@ -66,6 +66,7 @@ async function resolveVideoJob(
 	if (model.api !== "openrouter-video") {
 		return codedErrorResponse(400, "invalid_request_error", `Model ${model.id} does not support video generation`);
 	}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const sessionId = deterministicUuid(`video\u0000${model.provider}/${model.id}`);
 	const apiKey = await resolveGatewayApiKey(
 		bootOpts,
@@ -78,6 +79,11 @@ async function resolveVideoJob(
 	if (controller.signal.aborted) return aborted();
 	if ("status" in apiKey) return codedErrorResponse(apiKey.status, apiKey.type, apiKey.message);
 	return { model, upstreamId: identity.upstreamId, sessionId, apiKey, controller };
+=======
+	const credential = await resolveRouteCredential(bootOpts, model, "video", controller.signal, peer);
+	if (credential instanceof Response) return credential;
+	return { model, upstreamId: identity.upstreamId, ...credential, controller };
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }
 function videoCredentialTracking(
 	bootOpts: AuthGatewayRouteOptions,
@@ -148,16 +154,19 @@ function logVideoRequest(
 	resolved: ResolvedVideoRequest,
 	peer: string,
 ): void {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const { model } = resolved;
 	logger.debug("auth-gateway request", {
+=======
+	logGatewayRequest(bootOpts, {
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		requestId,
 		format: `video-${operation}`,
-		model: model.id,
-		resolvedProvider: model.provider,
-		resolvedModel: model.id,
+		modelId: resolved.model.id,
+		model: resolved.model,
 		stream: operation === "content",
 		peer,
-		...gatewayRequestLogFields(bootOpts, resolved.apiKey),
+		apiKey: resolved.apiKey,
 	});
 }
 
@@ -201,14 +210,18 @@ export async function handleVideoSubmit(
 	const startedAt = performance.now();
 	const requestId = crypto.randomUUID();
 	const controller = mirrorRequestAbort(req);
-	if (controller.signal.aborted) return aborted();
+	if (controller.signal.aborted) return abortedResponse();
 	let parsed: videoServer.VideoParsedRequest;
 	try {
 		const bytes = await readBoundedRequestBody(req, VIDEO_JSON_MAX_BYTES, controller.signal);
 		parsed = videoServer.parseRequest(JSON.parse(new TextDecoder().decode(bytes)) as unknown);
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		if (controller.signal.aborted) return aborted();
 		const tooLarge = error instanceof RequestBodyTooLargeError;
+=======
+		if (controller.signal.aborted) return abortedResponse();
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		const message = error instanceof Error ? error.message : String(error);
 		return codedErrorResponse(
 			tooLarge ? 413 : 400,
@@ -227,6 +240,7 @@ export async function handleVideoSubmit(
 			`Model ${parsed.modelId} does not support video generation`,
 		);
 	}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const sessionId = deterministicUuid(`video\u0000${model.provider}/${model.id}`);
 	const apiKey = await resolveGatewayApiKey(
 		bootOpts,
@@ -245,9 +259,19 @@ export async function handleVideoSubmit(
 		model: model.id,
 		resolvedProvider: model.provider,
 		resolvedModel: model.id,
+=======
+	const credential = await resolveRouteCredential(bootOpts, model, "video", controller.signal, peer);
+	if (credential instanceof Response) return credential;
+	const { sessionId, apiKey } = credential;
+	logGatewayRequest(bootOpts, {
+		requestId,
+		format: "video-submit",
+		modelId: parsed.modelId,
+		model,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		stream: false,
 		peer,
-		...gatewayRequestLogFields(bootOpts, apiKey),
+		apiKey,
 	});
 	try {
 		const job = await submitVideo(
@@ -277,6 +301,7 @@ export async function handleVideoSubmit(
 			gatewayResponseHeaders(model, { requestId, startedAt }),
 		);
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		if (controller.signal.aborted) return aborted();
 		const classified = classifyGatewayError(error);
 		logGatewayRequestFailure(
@@ -285,6 +310,9 @@ export async function handleVideoSubmit(
 			credentialId,
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
+=======
+		return gatewayFailureResponse(error, controller.signal, "video submit", "video-submit", peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 }
 
@@ -323,6 +351,7 @@ export async function handleVideoPoll(
 			}),
 		);
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		if (resolved.controller.signal.aborted) return aborted();
 		const classified = classifyGatewayError(error);
 		logGatewayRequestFailure(
@@ -331,6 +360,9 @@ export async function handleVideoPoll(
 			resolved.credentialId,
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
+=======
+		return gatewayFailureResponse(error, resolved.controller.signal, "video poll", "video-poll", peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 }
 
@@ -364,6 +396,7 @@ export async function handleVideoContent(
 		if (content.contentLength !== undefined) headers.set("Content-Length", String(content.contentLength));
 		return new Response(content.body, { status: 200, headers });
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		if (resolved.controller.signal.aborted) return aborted();
 		const classified = classifyGatewayError(error);
 		logGatewayRequestFailure(
@@ -372,5 +405,8 @@ export async function handleVideoContent(
 			resolved.credentialId,
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
+=======
+		return gatewayFailureResponse(error, resolved.controller.signal, "video content", "video-content", peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 }

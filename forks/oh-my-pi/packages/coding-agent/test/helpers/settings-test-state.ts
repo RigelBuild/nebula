@@ -1,12 +1,15 @@
 import { vi } from "bun:test";
 import { resetSettingsForTest } from "@oh-my-pi/pi-coding-agent/config/settings";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { isTuiTight, setTuiTight } from "@oh-my-pi/pi-tui";
 import { __resetDirsFromEnvForTests, getProjectDir, setProjectDir } from "@oh-my-pi/pi-utils";
+=======
+import { getAgentDir, getProjectDir, setAgentDir, setProjectDir } from "@oh-my-pi/pi-utils";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 export interface SettingsTestState {
 	env: Record<string, string | undefined>;
 	projectDir: string;
-	tuiTight: boolean;
 }
 
 export function beginSettingsTest(): SettingsTestState {
@@ -20,7 +23,6 @@ export function beginSettingsTest(): SettingsTestState {
 	const state: SettingsTestState = {
 		env,
 		projectDir: getProjectDir(),
-		tuiTight: isTuiTight(),
 	};
 	resetSettingsForTest();
 	return state;
@@ -33,6 +35,7 @@ export function restoreSettingsTestState(state: SettingsTestState | undefined): 
 
 	restoreEnv(state.env);
 	setProjectDir(state.projectDir);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	// The agent dir is rebuilt from the restored environment rather than
 	// re-installed by value. `setAgentDir()` is not a restore: it forces default
 	// (unprofiled) mode, DELETING `OMP_PROFILE`/`PI_PROFILE` and clearing the
@@ -44,6 +47,10 @@ export function restoreSettingsTestState(state: SettingsTestState | undefined): 
 	// the resolver's own profile state to match.
 	__resetDirsFromEnvForTests();
 	setTuiTight(state.tuiTight);
+=======
+	setAgentDir(state.agentDir);
+	restoreEnvValue("PI_CODING_AGENT_DIR", state.env.PI_CODING_AGENT_DIR);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }
 
 function restoreEnv(snapshot: Record<string, string | undefined>): void {

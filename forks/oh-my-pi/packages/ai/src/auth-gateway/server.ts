@@ -13,6 +13,7 @@
  *   GET  /v1/usage                         → aggregated provider usage (5-min per-credential cache via AuthStorage)
  *   GET  /v1/credentials/check             → per-credential auth probe (diagnose 401s in a multi-account pool)
  *   GET  /v1/models                        → list known models from the registry
+ *   GET  /v1/pi/models                     → the same catalog as pi-native model specs (pi-native clients' rosters)
  *   POST /v1/chat/completions              → OpenAI chat-completions in/out
  *   POST /v1/messages                      → Anthropic messages in/out
  *   POST /v1/responses                     → OpenAI Responses in/out
@@ -30,26 +31,39 @@
 
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { clampThinkingLevelForModel, getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
+import { type PiNativeModelsResponse, toPiNativeModelSpec } from "@oh-my-pi/pi-catalog/discovery/pi-native";
 import { type ModelKind, modelKind } from "@oh-my-pi/pi-catalog/types";
 import { logger } from "@oh-my-pi/pi-utils";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import {
 	classifyGatewayError,
 	classifyUpstreamFailure,
 	type GatewayErrorClassification,
 	type UpstreamFailure,
 } from "../error/gateway";
+=======
+import { STENCIL_SPEED_HEADER } from "@oh-my-pi/pi-wire";
+import * as AIError from "../error";
+import { classifyGatewayError } from "../error/gateway";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import * as anthropicMessages from "../providers/anthropic-messages-server";
 import * as openaiChat from "../providers/openai-chat-server";
 import * as openaiResponses from "../providers/openai-responses-server";
 import * as piNative from "../providers/pi-native-server";
 import { completeSimple, streamSimple } from "../stream";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { AssistantMessageEventStream } from "../utils/event-stream";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "../types";
 import type { ResolvedApiKey } from "../auth-retry";
+=======
+import type { ResolvedApiKey } from "../auth-retry";
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from "../types";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import type { ClientUsageIdentity } from "../usage";
 import { deterministicUuid } from "../utils/deterministic-id";
 import { isLoopbackHost, parseBind } from "../utils/parse-bind";
 import { resolvePeer } from "../utils/resolve-peer";
+import { TUNNEL_SUBPROTOCOL } from "../providers/delta-tunnel-frame";
 import { applyCallerTrust } from "./caller-options";
 import { type AuthGatewayClientScope, AuthGatewayClientTable } from "./clients";
 import {
@@ -68,14 +82,18 @@ import {
 	gatewayUsageLimitAnswer,
 	resolveGatewayModel,
 	gatewayRequestLogFields,
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	resolveGatewayAccount,
 	resolveGatewayApiKey,
 	mirrorRequestAbort,
+=======
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	normalizeClientSessionKey,
 	recordGatewayUsage,
 } from "./dispatch";
 import { gatewayLogContext, logGatewayProviderResponse, logGatewayRequestFailure } from "./logging";
 import {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	armBudget,
 	candidateKey,
 	completeAttempt,
@@ -85,6 +103,9 @@ import {
 } from "./failover";
 import {
 	callerSessionId,
+=======
+	beginGatewayJsonRequest,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	corsHeaders,
 	gatewayResponseHeaders,
 	hasMisplacedBearer,
@@ -103,10 +124,16 @@ import { ENROLL_PATH_PREFIX, handleEnroll } from "./routes/enroll";
 import { handleImageEdits, handleImageGenerations } from "./routes/images";
 import { handleRerank } from "./routes/rerank";
 import { handleSpeech } from "./routes/speech";
+import { handleSpotlight } from "./routes/spotlight";
 import { handleSystemOne } from "./routes/systemone";
 import { handleTranscriptions } from "./routes/transcriptions";
+import { AuthGatewayTunnel, AuthGatewayTunnelSocket } from "./tunnel";
 import { handleVideoContent, handleVideoPoll, handleVideoSubmit } from "./routes/video";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { AuthGatewaySessionStateStore, type AuthGatewaySessionStateLease } from "./session-state";
+=======
+import { type AuthGatewaySessionStateLease, AuthGatewaySessionStateStore } from "./session-state";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import type {
 	AuthGatewayServerHandle,
 	AgentCaller,
@@ -223,6 +250,28 @@ function normalizeGatewayThinking(model: Model<Api>, options: SimpleStreamOption
 	}
 }
 
+/**
+ * The client's `response_format` when it asks for structured output
+ * (`json_object` / `json_schema`), or `undefined` when absent or `{type:"text"}`
+ * (the default every API already serves).
+ */
+function structuredResponseFormat(responseFormat: unknown): unknown {
+	if (responseFormat === undefined) return undefined;
+	if (typeof responseFormat === "object" && responseFormat !== null && "type" in responseFormat) {
+		if (responseFormat.type === "text") return undefined;
+	}
+	return responseFormat;
+}
+
+/**
+ * Structured output is forwarded only to Chat Completions upstreams, which take
+ * `response_format` verbatim. Any other wire would return unconstrained text as
+ * a 200, so the request is rejected and the caller can fall back on purpose.
+ */
+function responseFormatUnsupported(model: Model<Api>): string {
+	return `response_format (structured output) is not supported by ${model.provider}/${model.id} (${model.api}); put the schema in the prompt or force a tool call instead`;
+}
+
 function buildStreamOptions(parsed: ParsedFormatRequest, model: Model<Api>, signal: AbortSignal): SimpleStreamOptions {
 	const opts: SimpleStreamOptions = { signal, cursorExternalToolExecutor: true };
 	const { options } = parsed;
@@ -261,6 +310,7 @@ function buildStreamOptions(parsed: ParsedFormatRequest, model: Model<Api>, sign
 		opts.forceReasoningOff = options.forceReasoningOff;
 	}
 	if (options.hideThinkingSummary !== undefined) opts.hideThinkingSummary = options.hideThinkingSummary;
+	if (options.reasoningSummary !== undefined) opts.reasoningSummary = options.reasoningSummary;
 	if (options.taskBudget !== undefined) opts.taskBudget = options.taskBudget;
 	if (options.anthropicPrefixMismatchBehavior !== undefined) {
 		opts.anthropicPrefixMismatchBehavior = options.anthropicPrefixMismatchBehavior;
@@ -279,7 +329,7 @@ function buildStreamOptions(parsed: ParsedFormatRequest, model: Model<Api>, sign
 		opts.thinkingBudgets = { ...opts.thinkingBudgets, ...options.thinkingBudgets };
 	}
 	normalizeGatewayThinking(model, opts);
-	if (options.explicitThinkingBudgetTokens !== undefined) {
+	if (options.explicitThinkingBudgetTokens !== undefined && opts.reasoning !== Effort.Persistent) {
 		// Mirror Rust's `resolve_thinking_budget`: explicit budget pins onto
 		// whichever effort the client requested (or High when unspecified) and
 		// ALSO sets the effort so providers that gate on `reasoning` actually
@@ -291,6 +341,18 @@ function buildStreamOptions(parsed: ParsedFormatRequest, model: Model<Api>, sign
 		};
 		opts.reasoning ??= effort;
 	}
+	const responseFormat = structuredResponseFormat(options.responseFormat);
+	if (responseFormat !== undefined) {
+		// The route already rejected non-Chat-Completions models; a provider
+		// shim can still re-route the wire (Kimi / Cloudflare to Anthropic), so
+		// check the model the payload is actually built for.
+		opts.onPayload = (payload, payloadModel = model) => {
+			if (payloadModel.api !== "openai-completions") {
+				throw new AIError.ValidationError(responseFormatUnsupported(payloadModel));
+			}
+			return { ...(payload as Record<string, unknown>), response_format: responseFormat };
+		};
+	}
 	// Fields that don't yet have a matching pi-ai `SimpleStreamOptions` slot.
 	// Surfaced once in debug logs so they show up when wiring a new provider,
 	// but NEVER widened into `options.extra` — every consumer would have to
@@ -301,13 +363,16 @@ function buildStreamOptions(parsed: ParsedFormatRequest, model: Model<Api>, sign
 		options.previousResponseId !== undefined ||
 		options.seed !== undefined ||
 		options.logitBias !== undefined ||
-		options.user !== undefined ||
-		options.responseFormat !== undefined
+		options.user !== undefined
 	) {
 		logger.debug("auth-gateway dropped unsupported typed options", {
 			api: model.api,
 			hasLogitBias: options.logitBias !== undefined,
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 			hasResponseFormat: options.responseFormat !== undefined,
+=======
+			user: options.user,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		});
 	}
 	return opts;
@@ -1050,6 +1115,146 @@ async function runFailoverLoop(
 
 // (handlePassthrough removed — see note above.)
 
+/** How a chat route speaks its wire: log label, error envelope, and the non-streaming and SSE encoders. */
+interface GatewayTurnWire {
+	label: string;
+	errorResponse: (status: number, type: string, message: string) => Response;
+	encodeResponse: (message: AssistantMessage) => unknown;
+	encodeStream: (events: AssistantMessageEventStream, control: AuthGatewayStreamControl) => ReadableStream<Uint8Array>;
+}
+
+/** A resolved chat turn: credential, provider-state lease and stream options already in place. */
+interface GatewayTurn {
+	bootOpts: AuthGatewayRouteOptions;
+	model: Model<Api>;
+	client: ClientUsageIdentity;
+	context: Context;
+	streamOpts: SimpleStreamOptions;
+	stream: boolean;
+	modelId: string;
+	apiKey: ResolvedApiKey;
+	lease: AuthGatewaySessionStateLease;
+	controller: AbortController;
+	requestId: string;
+	startedAt: number;
+	peer: string;
+	wire: GatewayTurnWire;
+}
+
+/**
+ * Runs a chat turn for a gateway route and answers in its wire: one completion for a non-streaming
+ * request, otherwise an SSE stream that takes over the provider-state lease (and a scoped client's
+ * hold) until the turn settles. Records observed usage either way.
+ */
+async function runGatewayTurn(turn: GatewayTurn): Promise<Response> {
+	const { bootOpts, model, client, context, streamOpts, lease, controller, requestId, startedAt, peer, wire } = turn;
+	const aborted = (): Response => wire.errorResponse(499, "request_aborted", "client closed request");
+
+	logger.info("auth-gateway request", {
+		requestId,
+		format: wire.label,
+		model: turn.modelId,
+		resolvedProvider: model.provider,
+		resolvedModel: model.id,
+		stream: turn.stream,
+		peer,
+		...gatewayRequestLogFields(bootOpts, turn.apiKey),
+	});
+
+	if (!turn.stream) {
+		try {
+			if (controller.signal.aborted) return aborted();
+			const message = await completeSimple(model, context, streamOpts);
+			recordGatewayUsage(bootOpts.storage, model, client, message.usage, message.timestamp || undefined);
+			if (message.stopReason === "aborted" || message.stopReason === "error") {
+				const errorMessage =
+					message.errorMessage ??
+					(message.stopReason === "aborted" ? "Request was aborted" : "Upstream request failed");
+				logger.warn("auth-gateway non-streaming failed", {
+					format: wire.label,
+					reason: message.stopReason,
+					error: errorMessage,
+					peer,
+				});
+				if (message.stopReason === "aborted") {
+					return wire.errorResponse(499, "request_aborted", errorMessage);
+				}
+				const classified = classifyGatewayError(message.errorClassificationMessage ?? errorMessage);
+				return wire.errorResponse(classified.status, classified.type, errorMessage);
+			}
+			return json(
+				200,
+				wire.encodeResponse(message),
+				gatewayResponseHeaders(model, { requestId, costUsd: message.usage.cost.total, startedAt }),
+			);
+		} catch (error) {
+			if (controller.signal.aborted) return aborted();
+			const classified = classifyGatewayError(error);
+			logger.warn("auth-gateway non-streaming aborted", { format: wire.label, error: classified.message, peer });
+			return wire.errorResponse(classified.status, classified.type, classified.message);
+		} finally {
+			// Every non-streaming outcome — answered, upstream error, thrown,
+			// client gone — is done with the provider state here.
+			lease.release();
+		}
+	}
+
+	// A streamed turn outlives this function, so the lease, and a scoped
+	// client's hold on its account restriction, travel with the event stream and
+	// are released when the turn settles. Until that handoff happens, the
+	// `finally` below owns them.
+	const clientHold = bootOpts.client?.retain();
+	const settle = (): void => {
+		lease.release();
+		clientHold?.();
+	};
+	let streamOwnsLease = false;
+	try {
+		let events: AssistantMessageEventStream;
+		try {
+			if (controller.signal.aborted) return aborted();
+			events = streamSimple(model, context, streamOpts);
+		} catch (error) {
+			const classified = classifyGatewayError(error);
+			logger.warn("auth-gateway streamSimple threw", { format: wire.label, error: classified.message, peer });
+			return wire.errorResponse(classified.status, classified.type, classified.message);
+		}
+		if (controller.signal.aborted) return aborted();
+		void events
+			.result()
+			.then(message =>
+				recordGatewayUsage(bootOpts.storage, model, client, message.usage, message.timestamp || undefined),
+			)
+			.catch(() => {})
+			.finally(settle);
+		streamOwnsLease = true;
+
+		const sseStream = wire.encodeStream(events, {
+			signal: controller.signal,
+			onCancel: reason => {
+				if (!controller.signal.aborted) {
+					controller.abort(reason instanceof Error ? reason : new Error("client closed request"));
+				}
+			},
+		});
+		return new Response(sseStream, {
+			status: 200,
+			headers: {
+				...gatewayResponseHeaders(model, { requestId }),
+				"Content-Type": "text/event-stream; charset=utf-8",
+				"Cache-Control": "no-cache",
+				Connection: "keep-alive",
+				// Disable proxy buffering (nginx and ingress controllers honor this).
+				// Without it the SSE stream gets held until the buffer flushes, which
+				// stalls the long-thinking-budget calls we exist to support.
+				"X-Accel-Buffering": "no",
+			},
+		});
+	} finally {
+		if (!streamOwnsLease) settle();
+	}
+}
+
 async function handleFormatEndpoint(
 	route: FormatRoute,
 	bootOpts: AuthGatewayRouteOptions,
@@ -1058,19 +1263,9 @@ async function handleFormatEndpoint(
 	sessionStates: AuthGatewaySessionStateStore,
 	caller: AgentCaller,
 ): Promise<Response> {
-	const startedAt = performance.now();
-	const requestId = crypto.randomUUID();
-	const controller = mirrorRequestAbort(req);
-	if (controller.signal.aborted) return clientClosedResponse(route);
-
-	let body: unknown;
-	try {
-		body = await req.json();
-	} catch (error) {
-		if (controller.signal.aborted) return clientClosedResponse(route);
-		return route.module.formatError(400, "invalid_request_error", `Invalid JSON body: ${String(error)}`);
-	}
-	if (controller.signal.aborted) return clientClosedResponse(route);
+	const begun = await beginGatewayJsonRequest(req, route.module.formatError);
+	if (begun instanceof Response) return begun;
+	const { startedAt, requestId, controller, body } = begun;
 
 	// All three supported wire formats put the model id on a top-level `model`
 	// field. Read it without running the full strict schema so the route can
@@ -1103,17 +1298,58 @@ async function handleFormatEndpoint(
 	let parsed: ParsedFormatRequest;
 	try {
 		parsed = route.module.parseRequest(body, req.headers);
-		if (route.module === openaiChat) openaiChat.adoptReplayedGeminiSignatures(parsed.context, model);
+		if (route.module === openaiChat) openaiChat.adoptReplayedOpaqueReasoning(parsed.context, model);
 	} catch (error) {
 		if (controller.signal.aborted) return clientClosedResponse(route);
 		const message = error instanceof Error ? error.message : String(error);
 		return route.module.formatError(400, "invalid_request_error", message);
 	}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	for (const message of parsed.context.messages) {
 		if (message.role === "assistant" && message.model === modelId) {
 			message.model = model.id;
 			message.provider = model.provider;
 		}
+=======
+	if (controller.signal.aborted) return clientClosedResponse(route);
+	if (model.provider === "stencil") {
+		// Native body fields never opt a caller into a paid Cloud route. Like a pi-native
+		// serviceTier option, only an unscoped gateway credential can select it.
+		const speed = req.headers.get(STENCIL_SPEED_HEADER);
+		const tier = speed === "fast" ? "priority" : speed === "ultrafast" ? "ultrafast" : undefined;
+		if (speed !== null && bootOpts.client !== undefined) {
+			return route.module.formatError(403, "permission_error", "This client cannot select a Stencil speed");
+		}
+		if (speed !== null && (!tier || !model.serviceTiers?.includes(tier))) {
+			return route.module.formatError(400, "invalid_request_error", "Unsupported Stencil speed for this model");
+		}
+		parsed.options.serviceTier = tier;
+	}
+	if (model.api !== "openai-completions" && structuredResponseFormat(parsed.options.responseFormat) !== undefined) {
+		return route.module.formatError(400, "invalid_request_error", responseFormatUnsupported(model));
+	}
+
+	const supportsOpenAIImageFileReferences =
+		model.api === "openai-responses" ||
+		model.api === "azure-openai-responses" ||
+		model.api === "openai-codex-responses";
+	if (
+		route.label === "openai-responses" &&
+		!supportsOpenAIImageFileReferences &&
+		parsed.context.messages.some(
+			message =>
+				message.role === "toolResult" &&
+				message.content.some(
+					block => block.type === "image" && block.providerFile?.provider === "openai" && block.providerFile.id,
+				),
+		)
+	) {
+		return route.module.formatError(
+			400,
+			"invalid_request_error",
+			"OpenAI image file IDs in tool outputs require a Responses-compatible upstream model",
+		);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 	if (controller.signal.aborted) return clientClosedResponse(route);
 
@@ -1168,6 +1404,7 @@ async function handleFormatEndpoint(
 		);
 	}
 
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	let start: AttemptStart;
 	try {
 		start = await prepareFormatAttempt(
@@ -1192,6 +1429,44 @@ async function handleFormatEndpoint(
 	if (!start.ok) return route.module.formatError(start.failure.status, start.failure.type, start.failure.message);
 	const { streamOpts, lease, account, resolvedKey: apiKey } = start;
 	streamOpts.onDroppedAttempt = gatewayDroppedAttemptRecorder(
+=======
+	// pi-ai's stream() does NOT consult AuthStorage — the caller (us) is
+	// expected to resolve the credential and pass it as `options.apiKey`.
+	// For OAuth providers this returns the access token (refreshed via the
+	// broker override on AuthStorage when needed).
+	const apiKey = await resolveGatewayApiKey(
+		bootOpts,
+		model,
+		sessionId,
+		controller.signal,
+		peer,
+		parsed.options.serviceTier,
+	);
+	if (controller.signal.aborted) return clientClosedResponse(route);
+	if ("status" in apiKey) return route.module.formatError(apiKey.status, apiKey.type, apiKey.message);
+
+	const streamOpts = buildStreamOptions(parsed, model, controller.signal);
+	// Only the upstream-bound options: `encodeStream` reads the caller's parsed
+	// request, and the Anthropic encoder answers its `anthropic-beta`.
+	applyCallerTrust(streamOpts, req, bootOpts.client !== undefined);
+	if (bootOpts.fetch) streamOpts.fetch = bootOpts.fetch;
+	// Per-session provider learning (sticky strict-tools / fast-mode / thinking
+	// fallbacks, Codex transport sessions). Owned by this gateway instance: the
+	// map is non-serializable, so no client can supply it and every turn would
+	// otherwise re-learn each lesson from a fresh upstream rejection. The lease
+	// keeps the entry out of reach of eviction until this request is done with
+	// it, so it MUST be released on every exit path.
+	const lease = sessionStates.acquire({
+		clientKey,
+		model,
+		context: parsed.context,
+		toolsJson,
+		account: resolveGatewayAccount(apiKey),
+		client: bootOpts.client?.name,
+	});
+	streamOpts.providerSessionState = lease.states;
+	streamOpts.apiKey = buildGatewayApiKeyResolver(
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		bootOpts,
 		model,
 		client,
@@ -1199,16 +1474,37 @@ async function handleFormatEndpoint(
 		gatewayLogContext(requestId, caller, route.label, model.provider, model.id),
 	);
 
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	logger.debug("auth-gateway request", {
 		requestId,
 		format: route.label,
 		model: model.id,
 		resolvedProvider: model.provider,
 		resolvedModel: model.id,
+=======
+	return runGatewayTurn({
+		bootOpts,
+		model,
+		client,
+		context: parsed.context,
+		streamOpts,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		stream: parsed.stream,
+		modelId: parsed.modelId,
+		apiKey,
+		lease,
+		controller,
+		requestId,
+		startedAt,
 		peer,
-		...gatewayRequestLogFields(bootOpts, apiKey),
+		wire: {
+			label: route.label,
+			errorResponse: route.module.formatError,
+			encodeResponse: message => route.module.encodeResponse(message, parsed.modelId),
+			encodeStream: (events, control) => route.module.encodeStream(events, parsed.modelId, parsed.options, control),
+		},
 	});
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 
 	if (!parsed.stream) {
 		try {
@@ -1348,6 +1644,8 @@ async function handleFormatEndpoint(
 	} finally {
 		if (!streamOwnsLease) settle();
 	}
+=======
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }
 
 /**
@@ -1371,24 +1669,13 @@ async function handlePiNative(
 	sessionStates: AuthGatewaySessionStateStore,
 	caller: AgentCaller,
 ): Promise<Response> {
-	const startedAt = performance.now();
-	const requestId = crypto.randomUUID();
-	const controller = mirrorRequestAbort(req);
-	const aborted = (): Response => noStoreErrorResponse(499, "request_aborted", "client closed request");
-	if (controller.signal.aborted) return aborted();
-
-	let body: unknown;
-	try {
-		body = await req.json();
-	} catch (error) {
-		if (controller.signal.aborted) return aborted();
-		return noStoreErrorResponse(400, "invalid_request_error", `Invalid JSON body: ${String(error)}`);
-	}
-	if (controller.signal.aborted) return aborted();
+	const begun = await beginGatewayJsonRequest(req, noStoreErrorResponse);
+	if (begun instanceof Response) return begun;
+	const { startedAt, requestId, controller, aborted } = begun;
 
 	let parsed: piNative.PiNativeParsedRequest;
 	try {
-		parsed = piNative.parseRequest(body, req.headers);
+		parsed = piNative.parseRequest(begun.body, req.headers);
 	} catch (error) {
 		if (controller.signal.aborted) return aborted();
 		const message = error instanceof Error ? error.message : String(error);
@@ -1455,6 +1742,7 @@ async function handlePiNative(
 		);
 	}
 
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	let start: AttemptStart;
 	try {
 		start = await preparePiNativeAttempt(
@@ -1478,6 +1766,44 @@ async function handlePiNative(
 	if (!start.ok) return piNative.formatError(start.failure.status, start.failure.type, start.failure.message);
 	const { streamOpts, lease, account, resolvedKey: apiKey } = start;
 	streamOpts.onDroppedAttempt = gatewayDroppedAttemptRecorder(
+=======
+	const apiKey = await resolveGatewayApiKey(
+		bootOpts,
+		model,
+		sessionId,
+		controller.signal,
+		peer,
+		parsed.options.serviceTier,
+	);
+	if (controller.signal.aborted) return aborted();
+	if ("status" in apiKey) return noStoreErrorResponse(apiKey.status, apiKey.type, apiKey.message);
+
+	// Per-session provider learning, owned by this gateway instance. The map is
+	// non-serializable, so `parseRequest` cannot accept one from the wire and
+	// every turn would otherwise re-learn each lesson from a fresh upstream
+	// rejection. The lease keeps the entry out of reach of eviction until this
+	// request is done with it, so it MUST be released on every exit path.
+	const lease = sessionStates.acquire({
+		clientKey,
+		model,
+		context: parsed.context,
+		toolsJson,
+		account: resolveGatewayAccount(apiKey),
+		client: bootOpts.client?.name,
+	});
+	// Build the SimpleStreamOptions actually handed to `streamSimple`, then
+	// normalize thinking against the resolved model. The sampling strip mirrors
+	// `buildStreamOptions` — backends with `supportsSamplingParams: false` 400 on them (#3117).
+	const streamOpts: SimpleStreamOptions = {
+		...parsed.options,
+		signal: controller.signal,
+		cursorExternalToolExecutor: true,
+		providerSessionState: lease.states,
+	};
+	normalizeGatewayThinking(model, streamOpts);
+	if (bootOpts.fetch) streamOpts.fetch = bootOpts.fetch;
+	streamOpts.apiKey = buildGatewayApiKeyResolver(
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		bootOpts,
 		model,
 		client,
@@ -1485,16 +1811,37 @@ async function handlePiNative(
 		gatewayLogContext(requestId, caller, "pi-native", model.provider, model.id),
 	);
 
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	logger.debug("auth-gateway request", {
 		requestId,
 		format: "pi-native",
 		model: model.id,
 		resolvedProvider: model.provider,
 		resolvedModel: model.id,
+=======
+	return runGatewayTurn({
+		bootOpts,
+		model,
+		client,
+		context: parsed.context,
+		streamOpts,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		stream: parsed.stream,
+		modelId: parsed.modelId,
+		apiKey,
+		lease,
+		controller,
+		requestId,
+		startedAt,
 		peer,
-		...gatewayRequestLogFields(bootOpts, apiKey),
+		wire: {
+			label: "pi-native",
+			errorResponse: noStoreErrorResponse,
+			encodeResponse: message => ({ message }),
+			encodeStream: (events, control) => piNative.encodeStream(events, parsed.modelId, parsed.options, control),
+		},
 	});
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 
 	if (!parsed.stream) {
 		try {
@@ -1631,6 +1978,8 @@ async function handlePiNative(
 	} finally {
 		if (!streamOwnsLease) settle();
 	}
+=======
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }
 
 /**
@@ -1685,23 +2034,38 @@ interface ModelListRow {
 	display_name: string;
 	context_length?: number;
 	max_output_tokens?: number;
-	input_modalities: ("text" | "image")[];
+	input_modalities: ("text" | "image" | "audio")[];
 	supports_tools?: boolean;
 }
 
-function handleModelsList(opts: AuthGatewayRouteOptions): Response {
+/** Every served model once, keyed by `provider/id`; the first listing of a key wins. */
+function* uniqueListedModels(opts: AuthGatewayRouteOptions): Generator<Model<Api>> {
 	const seen = new Set<string>();
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const data: ModelListRow[] = [];
 	const append = (id: string, model: Model<Api>) => {
 		if (seen.has(id)) return;
+=======
+	for (const model of opts.listModels?.() ?? []) {
+		const id = `${model.provider}/${model.id}`;
+		if (seen.has(id)) continue;
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		seen.add(id);
+		yield model;
+	}
+}
+
+function handleModelsList(opts: AuthGatewayRouteOptions): Response {
+	const data: ModelListRow[] = [];
+	for (const model of uniqueListedModels(opts)) {
 		const row: ModelListRow = {
-			id,
+			id: `${model.provider}/${model.id}`,
 			object: "model",
 			owned_by: model.provider,
 			api: model.api,
 			display_name: model.name,
-			input_modalities: model.input,
+			// The gateway's chat parsers take no video.
+			input_modalities: model.input.filter(modality => modality !== "video"),
 		};
 		if (modelKind(model) !== "chat") row.kind = modelKind(model);
 		if (model.contextWindow != null) row.context_length = model.contextWindow;
@@ -1719,12 +2083,19 @@ function handleModelsList(opts: AuthGatewayRouteOptions): Response {
 	return json(200, { object: "list", data });
 }
 
+/** `GET /v1/pi/models`: the `/v1/models` catalog as specs, from which pi-native clients build their rosters. */
+function handlePiNativeModelsList(opts: AuthGatewayRouteOptions): Response {
+	const body: PiNativeModelsResponse = { models: [...uniqueListedModels(opts)].map(toPiNativeModelSpec) };
+	return json(200, body);
+}
+
 /** `GET /v1/videos/:id` (poll) and `GET /v1/videos/:id/content` (download); group 1 = id, group 2 = `/content`. */
 const VIDEO_JOB_PATH = /^\/v1\/videos\/([^/]+)(\/content)?$/;
 
 // Only exact static routes are safe to include in unauthorized request logs.
 // Dynamic video IDs and unknown paths may carry credentials.
 const LOGGABLE_PATHS: Record<string, true> = {
+	"/v1/tunnel": true,
 	"/v1/usage": true,
 	"/v1/credentials/check": true,
 	"/v1/pi/stream": true,
@@ -1737,12 +2108,31 @@ const LOGGABLE_PATHS: Record<string, true> = {
 	"/v1/audio/transcriptions": true,
 	"/v1/embeddings": true,
 	"/v1/rerank": true,
+	"/v1/spotlight": true,
 	"/v1/videos": true,
 	"/v1/models": true,
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	"/internal/enroll/providers": true,
 	"/internal/enroll/authorize-url": true,
 	"/internal/enroll/exchange": true,
+=======
+	"/v1/pi/models": true,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 };
+
+/**
+ * Upgrade headers a tunnel socket's virtual requests carry, as the caller's HTTP requests would;
+ * `x-omp-*` keeps a pi-native client's usage attribution (`resolveClientIdentity` in `http.ts`).
+ */
+const TUNNEL_CALLER_HEADERS = [
+	"authorization",
+	"x-api-key",
+	"user-agent",
+	"x-stencil-client",
+	"x-omp-install-id",
+	"x-omp-hostname",
+	"x-omp-app",
+];
 
 /** Only static routes reach logs verbatim; dynamic or unknown paths may carry caller-supplied secrets. */
 function loggablePath(pathname: string): string {
@@ -1847,6 +2237,18 @@ export function createAuthGatewayRouter(hostOpts: AuthGatewayRouteOptions): Auth
 			if (req.method === "POST" && pathname === "/v1/rerank") {
 				return handleRerank(scoped, req, peer, caller);
 			}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
+=======
+
+			// Spotlight ranking and access checks use the gateway's Stencil Cloud credential.
+			if (pathname === "/v1/spotlight" && (req.method === "POST" || req.method === "GET")) {
+				return await handleSpotlight(opts, req, peer);
+			}
+
+			// Video generation, OpenRouter's asynchronous wire: submit, then poll
+			// and download by the gateway-issued job id (stateless — the id
+			// encodes provider, model, and upstream job).
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			if (req.method === "POST" && pathname === "/v1/videos") {
 				return handleVideoSubmit(scoped, req, peer, caller);
 			}
@@ -1856,6 +2258,20 @@ export function createAuthGatewayRouter(hostOpts: AuthGatewayRouteOptions): Auth
 				const handler = videoJob[2] ? handleVideoContent : handleVideoPoll;
 				return handler(scoped, req, peer, gatewayId, caller);
 			}
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
+=======
+
+			// Model catalog.
+			if (req.method === "GET" && pathname === "/v1/models") {
+				return handleModelsList(opts);
+			}
+			if (req.method === "GET" && pathname === "/v1/pi/models") {
+				return handlePiNativeModelsList(opts);
+			}
+
+			// Route-table miss: no format module to defer to, so we emit a
+			// plain JSON 404 rather than guessing at a protocol-specific envelope.
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			return json(404, { error: `No route: ${req.method} ${pathname}` });
 		};
 		try {
@@ -1910,12 +2326,17 @@ export function startAuthGateway(opts: AuthGatewayBootOptions): AuthGatewayServe
 	if (opts.clients) clients.set(opts.clients);
 	const version = opts.version;
 	const router = createAuthGatewayRouter(opts);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	let requireBearer = opts.clients !== undefined;
+=======
+	const tunnel = new AuthGatewayTunnel(router.route, [...Object.keys(FORMAT_ROUTES), "/v1/pi/stream"], opts.tunnel);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
-	const server = Bun.serve({
+	const server = Bun.serve<AuthGatewayTunnelSocket>({
 		hostname: bind.hostname,
 		port: bind.port,
-		fetch: async (req, server): Promise<Response> => {
+		websocket: tunnel.websocket,
+		fetch: async (req, server): Promise<Response | undefined> => {
 			const url = new URL(req.url);
 			const pathname = url.pathname;
 			const socketPeer = server.requestIP(req)?.address ?? "unknown";
@@ -1967,6 +2388,7 @@ export function startAuthGateway(opts: AuthGatewayBootOptions): AuthGatewayServe
 			if (req.signal.aborted) return new Response(null, { status: 499 });
 			if (admitted.kind === "enroll") return enrollRoute(req, pathname, opts.fetch);
 			const peer = resolvePeer(req, socketPeer, opts.trustProxyHeaders);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 			if (client) {
 				const release = client.retain();
 				try {
@@ -1974,6 +2396,44 @@ export function startAuthGateway(opts: AuthGatewayBootOptions): AuthGatewayServe
 				} finally {
 					release();
 				}
+=======
+			// The delta tunnel: every REQ on the socket is routed below as if it had been POSTed.
+			if (req.method === "GET" && pathname === "/v1/tunnel") {
+				if (!AuthGatewayTunnel.accepts(req)) {
+					return withCors(json(426, { error: `WebSocket upgrade to ${TUNNEL_SUBPROTOCOL} required` }), req);
+				}
+				const bearer = readBearerToken(req);
+				const gatewayToken = tokens.size > 0 && isAuthorized(req, tokens);
+				const headers: Record<string, string> = {};
+				for (const name of TUNNEL_CALLER_HEADERS) {
+					const value = req.headers.get(name);
+					if (value !== null) headers[name] = value;
+				}
+				const socket = new AuthGatewayTunnelSocket({
+					peer,
+					origin: url.origin,
+					headers,
+					// Checked again each turn, as each HTTP request is: a client removed mid-socket is refused next turn.
+					admit: () => {
+						if (!requireBearer || gatewayToken) return { release: () => {} };
+						const current = bearer === undefined ? undefined : clients.authenticate(bearer);
+						return current && { client: current, release: current.retain() };
+					},
+				});
+				const upgraded = server.upgrade(req, {
+					data: socket,
+					headers: { "Sec-WebSocket-Protocol": TUNNEL_SUBPROTOCOL },
+				});
+				return upgraded ? undefined : withCors(json(400, { error: "WebSocket upgrade failed" }), req);
+			}
+			if (!client) return withCors(await router.route(req, peer), req);
+			// Taken in the tick `authenticate` ran, so a reload cannot lift the restriction first.
+			const release = client.retain();
+			try {
+				return withCors(await router.route(req, peer, client), req);
+			} finally {
+				release();
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			}
 			return withCors(await router.route(req, peer, admitted), req);
 		},
@@ -1986,6 +2446,7 @@ export function startAuthGateway(opts: AuthGatewayBootOptions): AuthGatewayServe
 		url: `http://${boundHost}:${boundPort}`,
 		port: boundPort,
 		hostname: boundHost,
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		close: async (drainMs?: number) => {
 			if (drainMs === undefined) {
 				await server.stop(true);
@@ -2004,6 +2465,14 @@ export function startAuthGateway(opts: AuthGatewayBootOptions): AuthGatewayServe
 					clearTimeout(deadline);
 				}
 			}
+=======
+		close: async () => {
+			tunnel.close();
+			server.stop(true);
+			// Drain after the listener is down: the retained provider states own
+			// sockets and timers (Codex WebSockets, GitLab Duo workflows), so the
+			// process can't settle until each one is closed.
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			router.close();
 			clients.close();
 		},

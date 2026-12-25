@@ -1,6 +1,6 @@
 /**
- * Gallery fixtures for the status line, rendered through the real
- * `StatusLineComponent` against fake sessions.
+ * Gallery fixtures for the status line, rendered through the real status
+ * line over the gallery session's status facts.
  *
  * `context_gauge`: the box top border that bridges the segment groups, at four
  * usage levels mapped from the gallery lifecycle states; `error` shows the
@@ -11,13 +11,20 @@
  * `prompt_cache`: the bar's `cache` marker (the cache glyph, struck through when not cached) beside the cost, followed by
  * the details rows as `/session` lists them, for each cache lifecycle.
  */
-import type { PromptCacheStatus } from "@oh-my-pi/pi-tui/status-line/host";
-import { promptCacheDetails, StatusLineComponent } from "@oh-my-pi/pi-tui/status-line";
-import { statusLineHost } from "../../modes/status-line-host";
-import { theme } from "@oh-my-pi/pi-tui/theme";
-import type { AgentSession } from "../../session/agent-session";
-import { createGallerySession, GALLERY_PROMPT_CACHE } from "./preview-session";
+import type { PromptCacheStatus } from "../../modes/view-model/status-line/host";
+import { promptCacheDetails } from "../../modes/view-model/status-line/prompt-cache";
+import { printRows } from "../../ui/print-rows";
+import { StatusLine } from "../../ui/status/status-line";
+import { renderComposerPreview } from "./composer";
+import {
+	GALLERY_BAR_PLACEMENT,
+	GALLERY_NOW,
+	GALLERY_PROMPT_CACHE,
+	galleryStatusFacts,
+	galleryStatusSettings,
+} from "./status-facts";
 import type { GalleryFixture, GalleryFixtureState } from "./types";
+import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 
 const GAUGE_WINDOW = 200_000;
 
@@ -29,6 +36,7 @@ const GAUGE_CASES: Record<GalleryFixtureState, { tokens: number; note: string }>
 	error: { tokens: 240_000, note: "120% used — overflow: percent breaks past the window label in red" },
 };
 
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 /** Minimal session double satisfying every query `getTopBorder` makes. */
 function fakeGaugeSession(tokens: number): AgentSession {
 	const model = { id: "test-model", contextWindow: GAUGE_WINDOW };
@@ -66,27 +74,29 @@ function fakeGaugeSession(tokens: number): AgentSession {
 }
 
 /** Render one contextLine variant of the top border for the given usage. */
+=======
+/** The box composer's top border for one contextLine mode at `tokens` of usage. */
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 function renderGaugeVariant(tokens: number, contextLine: "annotated" | "embedded", width: number): string {
-	const component = new StatusLineComponent(fakeGaugeSession(tokens), statusLineHost);
-	component.updateSettings({
-		preset: "custom",
-		leftSegments: contextLine === "embedded" ? ["model", "context_pct"] : ["model"],
-		rightSegments: contextLine === "embedded" ? ["session_name"] : ["context_pct"],
-		separator: "powerline-thin",
-		sessionAccent: false,
-		contextLine,
+	const settings = galleryStatusSettings(
+		contextLine === "embedded" ? ["model", "context_pct"] : ["model"],
+		contextLine === "embedded" ? ["session_name"] : ["context_pct"],
+		{ contextLine },
+	);
+	const facts = galleryStatusFacts({
+		model: { id: "test-model", thinking: false, contextWindow: GAUGE_WINDOW },
+		thinkingLevel: undefined,
+		context: { tokens, window: GAUGE_WINDOW, percent: (tokens / GAUGE_WINDOW) * 100 },
 	});
-	try {
-		return component.getTopBorder(width).content;
-	} finally {
-		component.dispose();
-	}
+	// The composer's top border is the row under the preview's label.
+	const rows = renderComposerPreview("box", width, settings, facts);
+	return rows[rows.findIndex(row => Bun.stripANSI(row).startsWith("Preview:")) + 1] ?? "";
 }
 
 function renderContextGaugeState(state: GalleryFixtureState, width: number): readonly string[] {
 	const { tokens, note } = GAUGE_CASES[state];
 	return [
-		theme.fg("dim", `  ${note}`),
+		currentTheme().fg("dim", `  ${note}`),
 		renderGaugeVariant(tokens, "annotated", width),
 		renderGaugeVariant(tokens, "embedded", width),
 	];
@@ -106,30 +116,24 @@ const PROMPT_CACHE_CASES: Record<GalleryFixtureState, readonly { status: PromptC
 /** The `/session` snapshot time of the details: two minutes after the samples' last touch. */
 const PROMPT_CACHE_NOW = GALLERY_PROMPT_CACHE.warm.touchedAt + 2 * 60_000;
 
-/** The classic bar with the `cache` marker beside the cost, through the real status-line pipeline. */
-function renderPromptCacheBar(status: PromptCacheStatus, width: number): string {
-	const component = new StatusLineComponent(createGallerySession({ promptCache: status }), statusLineHost);
-	component.updateSettings({
-		preset: "custom",
-		leftSegments: ["model"],
-		rightSegments: ["cache", "cost"],
-		separator: "powerline-thin",
-		sessionAccent: false,
-	});
-	try {
-		return component.renderBottomBar(width, "full");
-	} finally {
-		component.dispose();
-	}
+/** The classic bar with the `cache` marker beside the cost. */
+function renderPromptCacheBar(status: PromptCacheStatus, width: number): readonly string[] {
+	const settings = galleryStatusSettings(["model"], ["cache", "cost"]);
+	const facts = galleryStatusFacts({ promptCache: status });
+	return printRows(
+		() => StatusLine({ settings: () => settings, facts: () => facts, placement: () => GALLERY_BAR_PLACEMENT }),
+		width,
+		{ now: GALLERY_NOW },
+	);
 }
 
 function renderPromptCacheState(state: GalleryFixtureState, width: number): readonly string[] {
 	const lines: string[] = [];
 	for (const { status, note } of PROMPT_CACHE_CASES[state]) {
-		lines.push(theme.fg("dim", `  ${note}`), renderPromptCacheBar(status, width));
+		lines.push(currentTheme().fg("dim", `  ${note}`), ...renderPromptCacheBar(status, width));
 		for (const row of promptCacheDetails(status, PROMPT_CACHE_NOW)) {
-			const value = row.tone ? theme.fg(row.tone, row.value) : row.value;
-			lines.push(`  ${theme.fg("muted", `${row.label}:`)} ${value}`);
+			const value = row.tone ? currentTheme().fg(row.tone, row.value) : row.value;
+			lines.push(`  ${currentTheme().fg("muted", `${row.label}:`)} ${value}`);
 		}
 	}
 	return lines;

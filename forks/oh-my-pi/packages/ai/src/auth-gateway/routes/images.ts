@@ -1,9 +1,8 @@
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
-import { logger } from "@oh-my-pi/pi-utils";
-import { classifyGatewayError } from "../../error/gateway";
 import { generateImage } from "../../images";
 import { validateImageInput } from "../../images/shared";
 import * as imagesServer from "../../providers/images-server";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { deterministicUuid } from "../../utils/deterministic-id";
 import {
 	type AuthGatewayRouteOptions,
@@ -59,15 +58,14 @@ function multipartBoundary(contentType: string): string | null {
 	}
 	return boundary !== null && BOUNDARY_RE.test(boundary) ? boundary : null;
 }
+=======
+import { type AuthGatewayRouteOptions, buildGatewayApiKeyResolver, recordGatewayUsage } from "../dispatch";
+import { codedErrorResponse, gatewayResponseHeaders, json, mirrorRequestAbort, resolveClientIdentity } from "../http";
+import { abortedResponse, gatewayFailureResponse, logGatewayRequest, resolveRouteCredential } from "./gateway-request";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 function isGatewayImageApi(api: string): boolean {
-	return (
-		api === "openai-images" ||
-		api === "openrouter-images" ||
-		api === "google-generative-ai" ||
-		api === "google-gemini-cli" ||
-		api === "factory-droid-agent"
-	);
+	return api === "openai-images" || api === "openrouter-images" || api === "google-generative-ai";
 }
 
 async function handleImages(
@@ -80,8 +78,7 @@ async function handleImages(
 	const startedAt = performance.now();
 	const requestId = crypto.randomUUID();
 	const controller = mirrorRequestAbort(req);
-	const aborted = (): Response => codedErrorResponse(499, "request_aborted", "client closed request");
-	if (controller.signal.aborted) return aborted();
+	if (controller.signal.aborted) return abortedResponse();
 
 	let body: unknown | FormData;
 	const contentType = req.headers.get("content-type") ?? "";
@@ -122,13 +119,17 @@ async function handleImages(
 			body = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 		}
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		if (controller.signal.aborted) return aborted();
 		if (error instanceof RequestBodyTooLargeError) {
 			return codedErrorResponse(413, "payload_too_large", error.message);
 		}
+=======
+		if (controller.signal.aborted) return abortedResponse();
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		return codedErrorResponse(400, "invalid_request_error", `Invalid request body: ${String(error)}`);
 	}
-	if (controller.signal.aborted) return aborted();
+	if (controller.signal.aborted) return abortedResponse();
 
 	let parsed: imagesServer.ImagesParsedRequest;
 	try {
@@ -160,6 +161,7 @@ async function handleImages(
 	}
 
 	const client = resolveClientIdentity(req.headers);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const sessionId = deterministicUuid(`images\u0000${model.provider}/${model.id}`);
 	const apiKey = await resolveGatewayApiKey(
 		bootOpts,
@@ -180,9 +182,19 @@ async function handleImages(
 		model: model.id,
 		resolvedProvider: model.provider,
 		resolvedModel: model.id,
+=======
+	const credential = await resolveRouteCredential(bootOpts, model, "images", controller.signal, peer);
+	if (credential instanceof Response) return credential;
+	const { sessionId, apiKey } = credential;
+	logGatewayRequest(bootOpts, {
+		requestId,
+		format: "images",
+		modelId: parsed.modelId,
+		model,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		stream: false,
 		peer,
-		...gatewayRequestLogFields(bootOpts, apiKey),
+		apiKey,
 	});
 
 	const outcomes = gatewayAttemptOutcomes(bootOpts, model, client, requestId);
@@ -215,6 +227,7 @@ async function handleImages(
 			gatewayResponseHeaders(model, { requestId, costUsd: result.usage.cost.total, startedAt }),
 		);
 	} catch (error) {
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		outcomes.recordFinal(credentialId, error, controller.signal.aborted ? "aborted" : "error");
 		if (controller.signal.aborted) return aborted();
 		const classified = classifyGatewayError(error);
@@ -224,6 +237,9 @@ async function handleImages(
 			credentialId,
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
+=======
+		return gatewayFailureResponse(error, controller.signal, "image generation", "images", peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	}
 }
 

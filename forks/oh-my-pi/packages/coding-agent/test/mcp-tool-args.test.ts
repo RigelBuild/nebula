@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { CustomToolContext } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools";
-import { DeferredMCPTool, MCPTool, type MCPToolDefinition } from "@oh-my-pi/pi-coding-agent/mcp";
+import { MCPTool, type MCPToolDefinition } from "@oh-my-pi/pi-coding-agent/mcp";
 import type { MCPServerConnection } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
@@ -16,25 +16,19 @@ type CapturedRequest = {
 
 const unusedContext = {} as CustomToolContext;
 
-function createSearchToolDefinition(): MCPToolDefinition {
-	return {
-		name: "search",
-		description: "Search symbols or file locations",
-		inputSchema: {
-			type: "object",
-			properties: {
-				symbol: { type: "string" },
-				language: { type: "string" },
-				file: { type: "string" },
-				line: { type: "number" },
-				column: { type: "number" },
-				filters: { type: "object" },
-				exact: { type: "boolean" },
-			},
-			required: ["symbol", "language"],
-		},
-	};
-}
+const searchSchema: MCPToolDefinition["inputSchema"] = {
+	type: "object",
+	properties: {
+		symbol: { type: "string" },
+		language: { type: "string" },
+		file: { type: "string" },
+		line: { type: "number" },
+		column: { type: "number" },
+		filters: { type: "object" },
+		exact: { type: "boolean" },
+	},
+	required: ["symbol", "language"],
+};
 
 function createCapturedConnection(calls: CapturedRequest[]): MCPServerConnection {
 	const transport = createMockTransport(
@@ -74,118 +68,72 @@ async function createLocalImageContext(
 	};
 }
 
+async function expectForwarded(
+	inputSchema: MCPToolDefinition["inputSchema"],
+	args: Record<string, unknown>,
+	expected: Record<string, unknown>,
+	context = unusedContext,
+) {
+	const calls: CapturedRequest[] = [];
+	await new MCPTool(createCapturedConnection(calls), { name: "search", inputSchema }).execute(
+		"call",
+		args,
+		undefined,
+		context,
+	);
+	expect(calls).toEqual([{ method: "tools/call", params: { name: "search", arguments: expected } }]);
+}
+
 describe("MCP tool arguments", () => {
-	it("forwards nested nullable arguments unchanged to tools/call", async () => {
-		const calls: CapturedRequest[] = [];
-		const tool = new MCPTool(createCapturedConnection(calls), {
-			name: "nullable_payload",
-			inputSchema: {
+	it("preserves nested required null values", async () => {
+		const payload = { keep: null };
+		await expectForwarded(
+			{
 				type: "object",
-				properties: {
-					payload: {
-						type: "object",
-						properties: { keep: { type: "null" } },
-						required: ["keep"],
-					},
-				},
+				properties: { payload: { type: "object", properties: { keep: { type: "null" } }, required: ["keep"] } },
 				required: ["payload"],
 			},
-		});
-
-		await tool.execute("nullable-boundary", { payload: { keep: null } }, undefined, unusedContext);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: { name: "nullable_payload", arguments: { payload: { keep: null } } },
-			},
-		]);
+			{ payload },
+			{ payload },
+		);
 	});
 
-	it("omits optional empty placeholders before tools/call", async () => {
-		const calls: CapturedRequest[] = [];
-		const tool = new MCPTool(createCapturedConnection(calls), createSearchToolDefinition());
-
-		await tool.execute(
-			"call-1",
-			{ symbol: "Foo", language: "", file: "", line: 0, filters: {}, exact: false },
-			undefined,
-			unusedContext,
-			undefined,
-		);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: {
-					name: "search",
-					arguments: { symbol: "Foo", language: "", line: 0, exact: false },
-				},
-			},
-		]);
+	it("omits optional object placeholders without dropping required or falsy values", async () => {
+		const kept = { symbol: "Foo", language: "", line: 0, exact: false };
+		// `file` is unconstrained, so `""` is a placeholder and stays omitted (#3302).
+		await expectForwarded(searchSchema, { ...kept, file: "", filters: {} }, kept);
 	});
 
-	it("omits optional empty placeholders for deferred MCP tools", async () => {
-		const calls: CapturedRequest[] = [];
-		const connection = createCapturedConnection(calls);
-		const tool = new DeferredMCPTool("intellij-index", createSearchToolDefinition(), async () => connection);
-
-		await tool.execute(
-			"call-1",
-			{ symbol: "Foo", language: "TypeScript", file: "", column: "", filters: {} },
-			undefined,
-			unusedContext,
-			undefined,
-		);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: {
-					name: "search",
-					arguments: { symbol: "Foo", language: "TypeScript" },
-				},
-			},
-		]);
+	it("forwards an explicit clear only when the schema pins the empty string (#23182)", async () => {
+		// A clear/reset fixture: the server pins "" as the reset value.
+		const clearSchema: MCPToolDefinition["inputSchema"] = {
+			type: "object",
+			properties: { mode: { type: "string", enum: ["", "all", "none"] } },
+			required: ["symbol"],
+		};
+		await expectForwarded(clearSchema, { symbol: "Foo", mode: "" }, { symbol: "Foo", mode: "" });
 	});
 
-	it("strips the harness intent field before tools/call", async () => {
-		// Regression: the harness injects `i` into every tool's wire schema and
-		// the eval `tool.*` bridge forwards it verbatim. Strict-schema MCP
-		// servers (e.g. Linear) reject every such call with
-		// `unrecognized_keys: ["i"]`. The MCP boundary owns the contract; `i`
-		// must never reach `tools/call`.
-		const calls: CapturedRequest[] = [];
-		const tool = new MCPTool(createCapturedConnection(calls), createSearchToolDefinition());
-
-		await tool.execute(
-			"call-1",
-			{ [INTENT_FIELD]: "looking up Foo", symbol: "Foo", language: "TypeScript", file: "" },
-			undefined,
-			unusedContext,
-			undefined,
+	it("strips optional empty strings unless the schema explicitly accepts them", async () => {
+		// minLength > 0: "" is not a valid value, so it is treated as a placeholder.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", minLength: 1 } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo" },
 		);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: { name: "search", arguments: { symbol: "Foo", language: "TypeScript" } },
-			},
-		]);
-	});
-
-	it("strips the harness intent field for deferred MCP tools", async () => {
-		const calls: CapturedRequest[] = [];
-		const connection = createCapturedConnection(calls);
-		const tool = new DeferredMCPTool("intellij-index", createSearchToolDefinition(), async () => connection);
-
-		await tool.execute(
-			"call-1",
-			{ [INTENT_FIELD]: "deferred lookup", symbol: "Bar", language: "TypeScript" },
-			undefined,
-			unusedContext,
-			undefined,
+		// pattern rejecting "": "" is not a valid value, so it is stripped.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", pattern: "^[a-z]+$" } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo" },
 		);
+		// enum without "": "" is not a valid value, so it is stripped.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", enum: ["a", "b"] } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo" },
+		);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 
 		expect(calls).toEqual([
 			{
@@ -362,110 +310,112 @@ describe("MCP tool arguments", () => {
 			undefined,
 			unusedContext,
 			undefined,
+=======
+		// enum including "": "" is a valid, meaningful value, so it is forwarded.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", enum: ["", "a", "b"] } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo", file: "" },
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: { name: "excluded-property-name-input", arguments: { value: "ordinary" } },
-			},
-		]);
-	});
-
-	it("forwards schema-owned intent through a referenced MCP schema", async () => {
-		const calls: CapturedRequest[] = [];
-		const definition: MCPToolDefinition = {
-			name: "referenced-input",
-			inputSchema: {
-				type: "object",
-				$ref: "#/$defs/input",
-				$defs: { input: { type: "object", properties: { i: { type: "string" } }, required: ["i"] } },
-			},
-		};
-		const tool = new MCPTool(createCapturedConnection(calls), definition);
-		await tool.execute("call-ref", { i: "server data" }, undefined, unusedContext, undefined);
-		expect(calls).toEqual([
-			{ method: "tools/call", params: { name: "referenced-input", arguments: { i: "server data" } } },
-		]);
-	});
-
-	it("preserves intent declared by legacy dependencies", async () => {
-		const calls: CapturedRequest[] = [];
-		const definition: MCPToolDefinition = {
-			name: "legacy-dependent-input",
-			description: "Echo legacy dependent input",
-			inputSchema: {
-				type: "object",
-				properties: { mode: { type: "string" } },
-				dependencies: { mode: [INTENT_FIELD] },
-			},
-		};
-		const tool = new MCPTool(createCapturedConnection(calls), definition);
-
-		await tool.execute(
-			"call-legacy",
-			{ mode: "active", [INTENT_FIELD]: "server data" },
-			undefined,
-			unusedContext,
-			undefined,
+		// const "": an explicit reset/clear value, so it is forwarded.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", const: "" } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo", file: "" },
 		);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: { name: "legacy-dependent-input", arguments: { mode: "active", [INTENT_FIELD]: "server data" } },
-			},
-		]);
-	});
-
-	it("does not claim intent from an unused MCP schema definition", async () => {
-		const calls: CapturedRequest[] = [];
-		const definition = createSearchToolDefinition();
-		definition.inputSchema.$defs = {
-			unused: { type: "object", properties: { i: { type: "string" } }, required: ["i"] },
-		};
-		const tool = new MCPTool(createCapturedConnection(calls), definition);
-		await tool.execute(
-			"call-unused",
-			{ i: "harness intent", symbol: "Foo", language: "TypeScript" },
-			undefined,
-			unusedContext,
-			undefined,
+		// pattern matching "" accepts the empty string, so it is forwarded.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", pattern: "^[a-z]+$|$" } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo", file: "" },
 		);
-		expect(calls).toEqual([
-			{ method: "tools/call", params: { name: "search", arguments: { symbol: "Foo", language: "TypeScript" } } },
-		]);
+		// unconstrained string: "" cannot be distinguished from a placeholder, so it is dropped (#3302).
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string" } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo" },
+		);
 	});
 
-	it("resolves local image arguments before forwarding tools/call", async () => {
-		using tempDir = TempDir.createSync("@pi-mcp-local-image-");
-		const calls: CapturedRequest[] = [];
+	it("does not throw or forward on schemas that reject or break on the empty string", async () => {
+		// A non-string property: "" is invalid against the schema, so it is omitted (#23182 regression).
+		await expectForwarded(
+			{ type: "object", properties: { column: { type: "number" } }, required: ["symbol"] },
+			{ symbol: "Foo", column: "" },
+			{ symbol: "Foo" },
+		);
+		// A pattern the JS engine cannot compile must not abort argument preparation; the
+		// schema cannot prove "" acceptable, so the placeholder is omitted.
+		await expectForwarded(
+			{ type: "object", properties: { file: { type: "string", pattern: "[" } }, required: ["symbol"] },
+			{ symbol: "Foo", file: "" },
+			{ symbol: "Foo" },
+		);
+	});
+
+	const intent = { [INTENT_FIELD]: "token" };
+	const intentProperty = { properties: { i: { type: "string" } }, required: ["i"] };
+	type SchemaCase = [string, Omit<MCPToolDefinition["inputSchema"], "type">, boolean, Record<string, unknown>?];
+	const schemas: SchemaCase[] = [
+		["ordinary search", searchSchema, false, { symbol: "Foo", language: "TypeScript" }],
+		["declared property", intentProperty, true],
+		[
+			"closed property names",
+			{ properties: { value: {} }, propertyNames: { type: "string" }, additionalProperties: false },
+			false,
+			{ value: "x" },
+		],
+		["object const", { const: intent }, true],
+		["object enum", { enum: [intent] }, true],
+		["false property", { properties: { i: false } }, false],
+		["false pattern", { patternProperties: { "^i$": false } }, false],
+		["unevaluated properties", { unevaluatedProperties: { type: "string" }, minProperties: 1 }, true],
+		["forbidden required property", { not: { required: ["i"] } }, false],
+		["admitted property name", { propertyNames: { const: INTENT_FIELD }, minProperties: 1 }, true],
+		[
+			"excluded property name",
+			{ properties: { value: { type: "string" } }, propertyNames: { not: { const: INTENT_FIELD } } },
+			false,
+			{ value: "x" },
+		],
+		[
+			"referenced definition",
+			{ $ref: "#/$defs/input", $defs: { input: { type: "object", ...intentProperty } } },
+			true,
+		],
+		[
+			"legacy dependencies",
+			{ properties: { mode: { type: "string" } }, dependencies: { mode: [INTENT_FIELD] } },
+			true,
+			{ mode: "active" },
+		],
+		[
+			"unreferenced definition",
+			{ ...searchSchema, $defs: { unused: { type: "object", ...intentProperty } } },
+			false,
+			{ symbol: "Foo", language: "TypeScript" },
+		],
+	];
+	it.each(schemas.map(([name, schema, ownsIntent, args = {}]) => [name, schema, ownsIntent, args] as const))(
+		"forwards intent only when the MCP schema owns it: %s",
+		async (_name, schema, ownsIntent, args = {}) => {
+			await expectForwarded(
+				{ type: "object", ...schema },
+				{ ...args, ...intent },
+				ownsIntent ? { ...args, ...intent } : args,
+			);
+		},
+	);
+
+	it("resolves only standalone local image paths before tools/call", async () => {
+		using tempDir = TempDir.createSync("pi-mcp-local-image-");
 		const { context, expectedPath } = await createLocalImageContext(tempDir);
-		const tool = new MCPTool(createCapturedConnection(calls), imageToolDefinition);
-
-		await tool.execute("call-1", { image_path: "local://image-issue.png" }, undefined, context, undefined);
-
-		expect(calls).toEqual([
-			{
-				method: "tools/call",
-				params: { name: "read_image_with_model", arguments: { image_path: expectedPath } },
-			},
-		]);
-	});
-
-	it("forwards free text that mentions a path-prefixed local:// URL unchanged", async () => {
-		using tempDir = TempDir.createSync("@pi-mcp-local-text-");
-		const calls: CapturedRequest[] = [];
-		const { context } = await createLocalImageContext(tempDir);
-		const tool = new MCPTool(createCapturedConnection(calls), imageToolDefinition);
-		// The router repairs `<cwd>/local://x` for path arguments; an MCP string
-		// that only mentions one must not be replaced by the backing file path.
-		const text = "Attached notes/local://image-issue.png";
-
-		await tool.execute("call-1", { image_path: text }, undefined, context, undefined);
-
-		expect(calls).toEqual([
-			{ method: "tools/call", params: { name: "read_image_with_model", arguments: { image_path: text } } },
-		]);
+		for (const [input, output] of [
+			["local://image-issue.png", expectedPath],
+			["Attached notes/local://image-issue.png", "Attached notes/local://image-issue.png"],
+		]) {
+			await expectForwarded(imageToolDefinition.inputSchema, { image_path: input }, { image_path: output }, context);
+		}
 	});
 });

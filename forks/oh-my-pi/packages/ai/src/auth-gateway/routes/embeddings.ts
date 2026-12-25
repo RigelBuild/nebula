@@ -1,7 +1,7 @@
-import { logger } from "@oh-my-pi/pi-utils";
 import { embed } from "../../embeddings";
-import { classifyGatewayError } from "../../error/gateway";
+import type { EmbeddingResult } from "../../embeddings/types";
 import * as embeddings from "../../providers/embeddings-server";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { deterministicUuid } from "../../utils/deterministic-id";
 import {
 	type AuthGatewayRouteOptions,
@@ -117,4 +117,23 @@ export async function handleEmbeddings(
 		);
 		return codedErrorResponse(classified.status, classified.type, classified.message);
 	}
+=======
+import type { AuthGatewayRouteOptions } from "../dispatch";
+import { handleUnaryGatewayRoute, type UnaryGatewayRoute } from "./unary";
+
+const ROUTE: UnaryGatewayRoute<embeddings.EmbeddingsParsedRequest, EmbeddingResult> = {
+	format: "embeddings",
+	failure: "embeddings",
+	parse: embeddings.parseRequest,
+	parseErrorStatus: error => (error instanceof embeddings.EmbeddingsWireError ? error.status : 400),
+	unsupported: (model, modelId) =>
+		model.api === "openai-embeddings" ? undefined : `Model ${modelId} does not support embeddings`,
+	call: (model, parsed, options) => embed(model, parsed.request, options),
+	encode: (result, parsed) => embeddings.encodeResponse(result, parsed.modelId),
+};
+
+/** OpenAI-compatible `POST /v1/embeddings` gateway handler. */
+export function handleEmbeddings(bootOpts: AuthGatewayRouteOptions, req: Request, peer: string): Promise<Response> {
+	return handleUnaryGatewayRoute(ROUTE, bootOpts, req, peer);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 }

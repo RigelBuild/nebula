@@ -5,7 +5,7 @@
 import { Args, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { configHelp as commandHelp } from "../cli/command-help";
 import { type ConfigAction, type ConfigCommandArgs, type ConfigScope, runConfigCommand } from "../cli/config-cli";
-import { initTheme } from "@oh-my-pi/pi-tui/theme";
+import { initTheme } from "../ui/theme/service";
 
 const ACTIONS: ConfigAction[] = ["list", "get", "set", "reset", "path", "init-xdg"];
 
@@ -36,7 +36,11 @@ export default class Config extends Command {
 			options: ["global", "project"],
 		}),
 		config: Flags.string({
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 			description: "Load an extra config.yml-style overlay for this run (repeatable)",
+=======
+			description: "Load an extra config.yml-style overlay for get/list (repeatable)",
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			multiple: true,
 		}),
 	};
@@ -57,7 +61,7 @@ export default class Config extends Command {
 			},
 		};
 
-		await initTheme();
+		initTheme();
 		await runConfigCommand(cmd);
 	}
 }

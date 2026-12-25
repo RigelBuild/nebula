@@ -1,6 +1,4 @@
-import type { KnownProvider } from "@oh-my-pi/pi-catalog";
 import { authProviders } from "@oh-my-pi/pi-catalog/compat/auth";
-import type { AuthProviderId, LoginProviderId } from "@oh-my-pi/pi-catalog/compat/auth-ids";
 import { amazonBedrockTransport } from "./amazon-bedrock";
 import { bedrockMantleTransport } from "./bedrock-mantle";
 import { buildProviderDefinition, type ProviderTransport } from "./build";
@@ -33,9 +31,8 @@ const SUBSCRIPTION_TOS_TIERS: Readonly<Record<string, "restricted">> = {
  * The single per-provider list, derived from the compiled auth stratum
  * (`@oh-my-pi/pi-catalog` `rules/auth/*.kdl`) in `/login` display order.
  * Adding a provider = one new `auth/<id>.kdl` (plus a `TRANSPORTS` entry when
- * it shapes requests in code). Every legacy structure (`OAuthProvider` union,
- * env map, login list, refresh/login dispatch, CLI callback maps) derives
- * from this registry.
+ * it shapes requests in code). Every legacy structure (env map, login list,
+ * refresh/login dispatch, CLI callback maps) derives from this registry.
  */
 export const PROVIDER_REGISTRY: readonly ProviderDefinition[] = authProviders().map(policy =>
 	buildProviderDefinition(policy, TRANSPORTS[policy.id], SUBSCRIPTION_TOS_TIERS[policy.id]),
@@ -46,13 +43,3 @@ const BY_ID: Record<string, ProviderDefinition> = Object.fromEntries(PROVIDER_RE
 export function getProviderDefinition(id: string): ProviderDefinition | undefined {
 	return BY_ID[id];
 }
-
-/** Compile-time completeness: every catalog chat-model provider must have an auth policy. */
-type _MissingCatalogProviders = Exclude<KnownProvider, AuthProviderId>;
-type _CheckRegistryComplete = _MissingCatalogProviders extends never
-	? true
-	: ["auth rules are missing catalog providers", _MissingCatalogProviders];
-true satisfies _CheckRegistryComplete;
-
-/** Loginable providers (those whose auth policy declares a `login` flow). */
-export type OAuthProviderUnion = LoginProviderId;

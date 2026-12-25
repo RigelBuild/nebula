@@ -1,32 +1,23 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
-import { executeAcpBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
-import { executeBuiltinSlashCommand } from "@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry";
-import type { SlashCommandRuntime } from "@oh-my-pi/pi-coding-agent/slash-commands/types";
 import {
 	CHANGELOG_COMMAND_USAGE,
 	getChangelogPath,
 	parseChangelog,
 	RECENT_CHANGELOG_ENTRY_LIMIT,
 } from "@oh-my-pi/pi-coding-agent/utils/changelog";
+import { acpSlash, tuiSlash } from "../helpers/codingagen-29";
 
-function versionHeadings(markdown: string): string[] {
-	return markdown.match(/^## \[[^\]]+\]/gm) ?? [];
-}
-
-function acpRuntime() {
-	const chunks: string[] = [];
-	const output = vi.fn((text: string) => {
-		chunks.push(text);
-	});
-	const runtime = { output } as unknown as SlashCommandRuntime;
-	return { chunks, output, runtime };
+async function printedHeadings(input: string): Promise<string[]> {
+	const h = acpSlash({});
+	await h.run(input);
+	return h.printed().match(/^## \[[^\]]+\]/gm) ?? [];
 }
 
 describe("/changelog", () => {
-	it("shows the recent default, one release for bare last, and N releases for last N", async () => {
+	it("shows the recent default, one release for bare last, N releases for last N, and all for full", async () => {
 		const all = await parseChangelog(getChangelogPath());
 		expect(all.length).toBeGreaterThan(RECENT_CHANGELOG_ENTRY_LIMIT);
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 
 		const recent = acpRuntime();
 		await executeAcpBuiltinSlashCommand("/changelog", recent.runtime);
@@ -62,28 +53,28 @@ describe("/changelog", () => {
 			entry => `## [${entry.major}.${entry.minor}.${entry.patch}${entry.prerelease ? `-${entry.prerelease}` : ""}]`,
 		);
 		expect(versionHeadings(full.chunks.join("\n"))).toEqual(headings);
+=======
+		const headings = all.map(entry => `## [${entry.major}.${entry.minor}.${entry.patch}]`);
+		expect(await printedHeadings("/changelog")).toEqual(headings.slice(0, RECENT_CHANGELOG_ENTRY_LIMIT));
+		expect(await printedHeadings("/changelog last")).toEqual(headings.slice(0, 1));
+		expect(await printedHeadings("/changelog last 2")).toEqual(headings.slice(0, 2));
+		expect(await printedHeadings("/changelog full")).toEqual(headings);
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	});
 
-	it("rejects a zero count and unknown subcommands", async () => {
-		for (const text of ["/changelog last 0", "/changelog yesterday"]) {
-			const h = acpRuntime();
-			await executeAcpBuiltinSlashCommand(text, h.runtime);
-			expect(h.chunks.join("\n")).toContain(text.endsWith("0") ? "positive integer" : CHANGELOG_COMMAND_USAGE);
-		}
+	it.each([
+		["/changelog last 0", "positive integer"],
+		["/changelog yesterday", CHANGELOG_COMMAND_USAGE],
+	])("rejects %j", async (input, message) => {
+		const h = acpSlash({});
+		await h.run(input);
+		expect(h.printed()).toContain(message);
 	});
 
 	it("forwards TUI args and clears the editor", async () => {
-		const handleChangelogCommand = vi.fn(async () => {});
-		const setText = vi.fn();
-		const runtime = {
-			ctx: {
-				editor: { setText } as unknown as InteractiveModeContext["editor"],
-				handleChangelogCommand,
-			} as unknown as InteractiveModeContext,
-		};
-
-		expect(await executeBuiltinSlashCommand("/changelog last 3", runtime)).toBe(true);
-		expect(handleChangelogCommand).toHaveBeenCalledWith("last 3");
-		expect(setText).toHaveBeenCalledWith("");
+		const h = tuiSlash({ handleChangelogCommand: vi.fn(async () => {}) });
+		expect(await h.run("/changelog last 3")).toBe(true);
+		expect(h.handleChangelogCommand).toHaveBeenCalledWith("last 3");
+		expect(h.composer.clearDraft).toHaveBeenCalledWith({ recall: false });
 	});
 });

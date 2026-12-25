@@ -143,6 +143,17 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 			return fmt.Errorf("fetch main branch: %w", err)
 		}
 	}
+	mainRecordPath := filepath.ToSlash(filepath.Join("forks", config.Name, "upstream.json"))
+	mainRecordBytes, recordErr := git(ctx, config.Root, nil, "show", "refs/remotes/fork-sync/main:"+mainRecordPath)
+	if recordErr == nil {
+		var mainRecord upstreamRecord
+		if err := json.Unmarshal(mainRecordBytes, &mainRecord); err == nil &&
+			mainRecord.Repo == record.Repo && mainRecord.Branch == record.Branch && mainRecord.Commit == tip {
+			fmt.Fprintf(syncOutput(config), "%s: main already contains upstream tip %s\n", config.Name, short(tip))
+			return nil
+		}
+	}
+ [impl-rig21999-sync-noop/tools/fork-sync/sync_test.go#651F]
 	leaseSHA := ""
 	// A run without an open PR rewrites the branch, so the tracking ref must accept a non-fast-forward update.
 	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "+refs/heads/"+branch+":refs/remotes/fork-sync/"+branch); err == nil {
@@ -447,6 +458,46 @@ func updatePullRequest(ctx context.Context, config forkConfig, branch string, re
 		}
 	}
 	if result.Conflict {
+
+// TestSyncMainAlreadyContainsTipIsNoop starts from a stale local main while the fetched remote main
+// already contains the upstream change and record. The sync must not create or push a sync branch.
+func TestSyncMainAlreadyContainsTipIsNoop(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	synced := outboxBranch(t, fixture.outbox, "sync/widget")
+	gitTest(t, fixture.root, "push", "origin", "sync/widget:main")
+	gitTest(t, fixture.root, "push", "origin", "--delete", "sync/widget")
+	gitTest(t, fixture.root, "switch", "main")
+
+	var mainRecord upstreamRecord
+	if err := json.Unmarshal(gitOutput(t, fixture.outbox, "show", "main:forks/widget/upstream.json"), &mainRecord); err != nil {
+		t.Fatal(err)
+	}
+	if mainRecord.Commit != fixture.newCommit {
+		t.Fatalf("remote main upstream record = %s, want %s", mainRecord.Commit, fixture.newCommit)
+	}
+	if got := fixture.recordedCommit(t); got != fixture.oldCommit {
+		t.Fatalf("local main upstream record = %s, want stale commit %s", got, fixture.oldCommit)
+	}
+
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("sync with remote main already up to date: %v", err)
+	}
+	if got := outboxBranch(t, fixture.outbox, "main"); got != synced {
+		t.Fatalf("remote main moved from %s to %s", short(synced), short(got))
+	}
+	if _, err := git(t.Context(), fixture.outbox, nil, "show-ref", "--verify", "--quiet", "refs/heads/sync/widget"); err == nil {
+		t.Fatal("sync/widget was pushed although remote main already contains the upstream tip")
+	}
+	if got := fixture.createdPRs; got != 1 || fixture.updatedPRs != 0 {
+		t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", got, fixture.updatedPRs)
+	}
+}
 		if _, _, err := config.Client.Issues.AddLabelsToIssue(ctx, owner, repository, result.PullRequest, []string{"conflict"}); err != nil {
 			return fmt.Errorf("label sync pull request conflict: %w", err)
 		}

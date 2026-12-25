@@ -3,15 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-github/v93/github"
@@ -506,57 +503,28 @@ func TestSyncOutboxIsNotReadAsOption(t *testing.T) {
 	}
 }
 
-// TestSyncAcceptsSupportedRecordRepos: supported record schemes reach the fetch.
-// Each local listener accepts then closes connections for deterministic transport failure.
+// TestSyncAcceptsSupportedRecordRepos: both supported schemes fetch from a local upstream.
 func TestSyncAcceptsSupportedRecordRepos(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	baseConfigCount, err := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	if err != nil {
+		t.Fatalf("parse fixture git config count: %v", err)
+	}
 	for _, test := range []struct {
-		name, scheme string
+		name, repo string
 	}{
-		{name: "https", scheme: "https"},
-		{name: "ssh", scheme: "ssh"},
+		{name: "https", repo: "https://example.invalid/widget.git"},
+		{name: "ssh", repo: "ssh://git@example.invalid/widget.git"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatalf("listen: %v", err)
-			}
-			var accepted atomic.Int32
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				for {
-					connection, err := listener.Accept()
-					if err != nil {
-						if !errors.Is(err, net.ErrClosed) {
-							t.Errorf("accept connection: %v", err)
-						}
-						return
-					}
-					accepted.Add(1)
-					if err := connection.Close(); err != nil {
-						t.Errorf("close connection: %v", err)
-						return
-					}
-				}
-			}()
-			t.Cleanup(func() {
-				if err := listener.Close(); err != nil {
-					t.Errorf("close listener: %v", err)
-				}
-				<-done
-			})
+			fixture.commitRecordRepo(t, test.repo, fixture.oldCommit)
+			configIndex := strconv.Itoa(baseConfigCount)
+			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(baseConfigCount+1))
+			t.Setenv("GIT_CONFIG_KEY_"+configIndex, "url."+fixture.upstream+".insteadOf")
+			t.Setenv("GIT_CONFIG_VALUE_"+configIndex, test.repo)
 
-			fixture := newSyncFixture(t, false)
-			fixture.commitRecordRepo(t, test.scheme+"://"+listener.Addr().String()+"/widget.git", fixture.oldCommit)
-			err = syncFork(context.Background(), fixture.config, true)
-			if err == nil {
-				t.Fatal("sync unexpectedly succeeded")
-			}
-			if strings.Contains(err.Error(), "refused upstream repo") {
-				t.Fatalf("supported record repo refused: %v", err)
-			}
-			if got := accepted.Load(); got == 0 {
-				t.Fatalf("sync did not reach fetch: %v", err)
+			if err := syncFork(context.Background(), fixture.config, true); err != nil {
+				t.Fatalf("sync with supported record repo %q: %v", test.repo, err)
 			}
 		})
 	}

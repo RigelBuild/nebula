@@ -487,6 +487,7 @@ func TestSyncMainAlreadyContainsTipIsNoop(t *testing.T) {
 		t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", got, fixture.updatedPRs)
 	}
 }
+
 // TestSyncRefusesOptionRecordRepo: a record repo that git would read as an option is refused before any fetch.
 func TestSyncRefusesOptionRecordRepo(t *testing.T) {
 	fixture := newSyncFixture(t, false)

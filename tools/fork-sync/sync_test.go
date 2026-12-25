@@ -56,14 +56,6 @@ func TestSyncSkipsNonASCIIPathGitlink(t *testing.T) {
 	assertSyncSkipsGitlinkPath(t, fixture, "café")
 }
 
-func TestDiffHeaderMatchesQuotedPaths(t *testing.T) {
-	entry := rawDiffEntry{sourcePath: "café\tfile", destinationPath: "café\tfile"}
-	section := []byte("diff --git \"a/caf\\303\\251\\tfile\" \"b/caf\\303\\251\\tfile\"\n")
-	if !diffHeaderMatches(section, entry) {
-		t.Fatal("quoted Git paths did not match raw paths")
-	}
-}
-
 func prepareSyncGitlinkReplacement(t *testing.T, fixture *syncFixture, path, content string) {
 	t.Helper()
 	gitTest(t, fixture.upstream, "read-tree", fixture.oldCommit)

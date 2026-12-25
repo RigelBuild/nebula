@@ -45,6 +45,22 @@ func TestMergeKeepsForkDeletions(t *testing.T) {
 	}
 }
 
+// TestMergeKeepsForkEditOfUpstreamDeletion: a file the fork edited survives when upstream deletes it.
+func TestMergeKeepsForkEditOfUpstreamDeletion(t *testing.T) {
+	want := mergeLines("fork", "last")
+	fixture := newMergeFixture(t, map[string]string{"code.txt": mergeLines("first", "last")},
+		func(t *testing.T, dir string) { removeTestFile(t, dir, "code.txt") },
+		func(t *testing.T, dir string) { writeTestFile(t, dir, "code.txt", want) })
+	commit := fixture.syncMerge(t)
+	if got := string(gitOutput(t, fixture.outbox, "show", commit+":forks/widget/code.txt")); got != want {
+		t.Errorf("code.txt = %q, want the fork version %q", got, want)
+	}
+	if fixture.label != "conflict" || strings.Contains(fixture.body, "code.txt") {
+		t.Errorf("label = %q, body = %q; want the conflict label and no kept-deleted path", fixture.label, fixture.body)
+	}
+	requireOnlyForkChanged(t, fixture.outbox, commit)
+}
+
 func TestMergeCommitsContentConflictMarkers(t *testing.T) {
 	fixture := newMergeFixture(t, map[string]string{"code.txt": mergeLines("first", "last")},
 		func(t *testing.T, dir string) { writeTestFile(t, dir, "code.txt", mergeLines("upstream", "last")) },
@@ -140,7 +156,7 @@ func TestMergeFailureDoesNotPush(t *testing.T) {
 	}
 }
 
-// TestUpstreamFetchSkipsMaintenance: background maintenance rewrites the shallow file while the next deepen reads it.
+// TestUpstreamFetchSkipsMaintenance: background maintenance can rewrite the shallow file while the next deepen reads it.
 func TestUpstreamFetchSkipsMaintenance(t *testing.T) {
 	fixture := newSyncFixture(t, false)
 	// Keep only the URL rewrite, since mapRemotes also turns maintenance off for the whole test process.

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/google/go-github/v93/github"
@@ -30,6 +29,7 @@ type forkConfig struct {
 type syncResult struct {
 	Old, New, Commit string
 	Conflict         bool
+	KeptDeleted      []string
 	PullRequest      int
 }
 
@@ -67,14 +67,14 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 	if dryRun {
 		return reportDryRun(ctx, config, temporary, record, tip)
 	}
-	diff, entries, err := prepareSyncDiff(ctx, config, temporary, record, tip)
+	trees, err := prepareUpstreamTrees(ctx, config, temporary, record, tip)
 	if err != nil {
 		return err
 	}
-	return executeSync(ctx, config, recordPath, record, tip, diff, entries)
+	return executeSync(ctx, config, recordPath, record, tip, trees)
 }
 
-func executeSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, diff []byte, entries []rawDiffEntry) error {
+func executeSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, trees upstreamTrees) error {
 	branch := "sync/" + config.Name
 	remote := "origin"
 	if config.Outbox != "" {
@@ -91,14 +91,14 @@ func executeSync(ctx context.Context, config forkConfig, recordPath string, reco
 	if err != nil || done {
 		return err
 	}
-	if len(diff) == 0 && len(entries) == 0 {
+	if !trees.changed {
 		return errors.New("upstream commit advanced but its tree diff is empty")
 	}
-	conflict, err := applySyncDiff(ctx, config, diff)
+	merged, err := mergeUpstream(ctx, config, trees)
 	if err != nil {
 		return err
 	}
-	result, err := commitSync(ctx, config, recordPath, record, tip, conflict)
+	result, err := commitSync(ctx, config, recordPath, record, tip, merged)
 	if err != nil {
 		return err
 	}
@@ -112,6 +112,10 @@ func executeSync(ctx context.Context, config forkConfig, recordPath string, reco
 func fetchUpstreamTip(ctx context.Context, temporary string, record upstreamRecord, override string) (string, error) {
 	if _, err := git(ctx, temporary, nil, "init", "--bare", "-q"); err != nil {
 		return "", fmt.Errorf("initialize upstream repository: %w", err)
+	}
+	// Background maintenance can rewrite the shallow file, which can make the next deepen fail.
+	if _, err := git(ctx, temporary, nil, "config", "maintenance.auto", "false"); err != nil {
+		return "", fmt.Errorf("disable upstream repository maintenance: %w", err)
 	}
 	if _, err := git(ctx, temporary, nil, "fetch", "--quiet", "--depth=1", "--", record.Repo, "refs/heads/"+record.Branch); err != nil {
 		return "", fmt.Errorf("fetch upstream branch %s: %w", record.Branch, err)
@@ -161,32 +165,6 @@ func reportDryRun(ctx context.Context, config forkConfig, temporary string, reco
 	}
 	fmt.Fprintf(syncOutput(config), "%s: would open sync/%s (%s commits, %s..%s)\n", config.Name, config.Name, strings.TrimSpace(string(count)), short(record.Commit), short(tip))
 	return nil
-}
-
-func prepareSyncDiff(ctx context.Context, config forkConfig, temporary string, record upstreamRecord, tip string) ([]byte, []rawDiffEntry, error) {
-	rawDiff, err := git(ctx, temporary, nil, "diff", "--raw", "-z", "--find-renames", "--full-index", record.Commit, tip)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create upstream raw diff: %w", err)
-	}
-	entries, err := parseRawDiff(rawDiff)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse upstream raw diff: %w", err)
-	}
-	diff, err := git(ctx, temporary, nil, "diff", "--binary", "--find-renames", "--full-index", record.Commit, tip)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create upstream diff: %w", err)
-	}
-	diff, skipped, err := filterGitlinkDiff(diff, entries)
-	if err != nil {
-		return nil, nil, fmt.Errorf("filter upstream diff: %w", err)
-	}
-	for _, path := range skipped {
-		warnGitlink(path)
-	}
-	if err := transferPatchBlobs(ctx, temporary, config.Root, diff); err != nil {
-		return nil, nil, fmt.Errorf("prepare three-way patch blobs: %w", err)
-	}
-	return diff, entries, nil
 }
 
 func fetchSyncMain(ctx context.Context, config forkConfig, remote string) error {
@@ -249,25 +227,7 @@ func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch, ti
 	return leaseSHA, false, nil
 }
 
-func applySyncDiff(ctx context.Context, config forkConfig, diff []byte) (bool, error) {
-	var applyErr error
-	if len(diff) > 0 {
-		_, applyErr = git(ctx, config.Root, diff, "apply", "--3way", "--directory=forks/"+config.Name, "-")
-	}
-	if applyErr == nil {
-		return false, nil
-	}
-	unmerged, err := git(ctx, config.Root, nil, "diff", "--name-only", "--diff-filter=U")
-	if err != nil {
-		return false, fmt.Errorf("check merge conflicts: %w (apply failed: %v)", err, applyErr)
-	}
-	if len(unmerged) == 0 {
-		return false, fmt.Errorf("apply upstream diff: %w", applyErr)
-	}
-	return true, nil
-}
-
-func commitSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, conflict bool) (syncResult, error) {
+func commitSync(ctx context.Context, config forkConfig, recordPath string, record upstreamRecord, tip string, merged mergeResult) (syncResult, error) {
 	old := record.Commit
 	record.Commit = tip
 	encoded, err := json.MarshalIndent(record, "", "  ")
@@ -277,8 +237,9 @@ func commitSync(ctx context.Context, config forkConfig, recordPath string, recor
 	if err := os.WriteFile(recordPath, append(encoded, '\n'), 0o644); err != nil {
 		return syncResult{}, fmt.Errorf("update upstream record: %w", err)
 	}
-	if _, err := git(ctx, config.Root, nil, "add", "-A", "forks/"+config.Name); err != nil {
-		return syncResult{}, fmt.Errorf("stage upstream changes: %w", err)
+	// The merge staged exact blobs; adding the whole fork again could rewrite them through its filters.
+	if _, err := git(ctx, config.Root, nil, "add", "--", "forks/"+config.Name+"/upstream.json"); err != nil {
+		return syncResult{}, fmt.Errorf("stage upstream record: %w", err)
 	}
 	commitMessage := fmt.Sprintf("sync(%s): %s..%s", config.Name, short(old), short(tip))
 	commit := exec.CommandContext(ctx, "git", "commit", "-m", commitMessage) //nolint:gosec // Fixed subcommand and generated message.
@@ -291,13 +252,12 @@ func commitSync(ctx context.Context, config forkConfig, recordPath string, recor
 	if err != nil {
 		return syncResult{}, fmt.Errorf("resolve sync commit: %w", err)
 	}
-	return syncResult{Old: old, New: tip, Commit: strings.TrimSpace(string(headBytes)), Conflict: conflict}, nil
+	return syncResult{Old: old, New: tip, Commit: strings.TrimSpace(string(headBytes)), Conflict: merged.conflict, KeptDeleted: merged.keptDeleted}, nil
 }
 
 type rawDiffEntry struct {
 	sourcePath, destinationPath string
 	sourceMode, destinationMode string
-	status                      byte
 }
 
 func parseRawDiff(raw []byte) ([]rawDiffEntry, error) {
@@ -311,7 +271,6 @@ func parseRawDiff(raw []byte) ([]rawDiffEntry, error) {
 		entry := rawDiffEntry{
 			sourceMode:      metadata[0][1:],
 			destinationMode: metadata[1],
-			status:          metadata[4][0],
 		}
 		i++
 		if i >= len(fields) {
@@ -320,124 +279,16 @@ func parseRawDiff(raw []byte) ([]rawDiffEntry, error) {
 		entry.sourcePath = string(fields[i])
 		i++
 		entry.destinationPath = entry.sourcePath
-		if entry.status == 'R' || entry.status == 'C' {
+		if metadata[4][0] == 'R' {
 			if i >= len(fields) {
 				return nil, errors.New("raw rename diff is missing destination path")
 			}
 			entry.destinationPath = string(fields[i])
 			i++
 		}
-		if entry.status == 'T' {
-			deleted := entry
-			deleted.destinationMode = "000000"
-			added := entry
-			added.sourceMode = "000000"
-			entries = append(entries, deleted, added)
-			continue
-		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
-}
-
-func filterGitlinkDiff(patch []byte, entries []rawDiffEntry) ([]byte, []string, error) {
-	var filtered bytes.Buffer
-	skipped := make([]string, 0)
-	skippedSet := make(map[string]struct{})
-	offset := 0
-	for len(entries) > 0 {
-		start := bytes.Index(patch[offset:], []byte("diff --git "))
-		if start < 0 {
-			return nil, nil, fmt.Errorf("raw diff entry for %q has no patch section", entries[0].sourcePath)
-		}
-		start += offset
-		filtered.Write(patch[offset:start])
-		remainder := patch[start+len("diff --git "):]
-		next := bytes.Index(remainder, []byte("\ndiff --git "))
-		end := len(patch)
-		if next >= 0 {
-			end = start + len("diff --git ") + next + 1
-		}
-		section := patch[start:end]
-		match := -1
-		for i, candidate := range entries {
-			if !diffHeaderMatches(section, candidate) {
-				continue
-			}
-			if bytes.Contains(section, []byte("\ndeleted file mode ")) && candidate.destinationMode != "000000" {
-				continue
-			}
-			if bytes.Contains(section, []byte("\nnew file mode ")) && candidate.sourceMode != "000000" {
-				continue
-			}
-			match = i
-			break
-		}
-		if match < 0 {
-			return nil, nil, fmt.Errorf("patch section has no matching raw diff entry: %q", bytes.SplitN(section, []byte{'\n'}, 2)[0])
-		}
-		entry := entries[match]
-		entries = append(entries[:match], entries[match+1:]...)
-		if entry.sourceMode == "160000" || entry.destinationMode == "160000" {
-			path := entry.sourcePath
-			if entry.destinationMode == "160000" {
-				path = entry.destinationPath
-			}
-			if _, exists := skippedSet[path]; !exists {
-				skippedSet[path] = struct{}{}
-				skipped = append(skipped, path)
-			}
-			offset = end
-			continue
-		}
-		filtered.Write(section)
-		offset = end
-	}
-	if bytes.Index(patch[offset:], []byte("diff --git ")) >= 0 {
-		return nil, nil, errors.New("patch has more sections than raw diff")
-	}
-	filtered.Write(patch[offset:])
-	return filtered.Bytes(), skipped, nil
-}
-
-func diffHeaderMatches(section []byte, entry rawDiffEntry) bool {
-	lineEnd := bytes.IndexByte(section, '\n')
-	if lineEnd < 0 || !bytes.HasPrefix(section, []byte("diff --git ")) {
-		return false
-	}
-	header := section[len("diff --git "):lineEnd]
-	oldPath, rest, ok := parseDiffPathToken(header, "a/"+entry.sourcePath)
-	if !ok || oldPath != "a/"+entry.sourcePath || len(rest) == 0 || rest[0] != ' ' {
-		return false
-	}
-	newPath, rest, ok := parseDiffPathToken(rest[1:], "b/"+entry.destinationPath)
-	return ok && newPath == "b/"+entry.destinationPath && len(rest) == 0
-}
-
-func parseDiffPathToken(input []byte, expected string) (string, []byte, bool) {
-	if len(input) == 0 {
-		return "", nil, false
-	}
-	if input[0] != '"' {
-		if !bytes.HasPrefix(input, []byte(expected)) {
-			return "", nil, false
-		}
-		return expected, input[len(expected):], true
-	}
-	for i := 1; i < len(input); i++ {
-		if input[i] == '\\' {
-			i++
-			continue
-		}
-		if input[i] == '"' {
-			path, err := strconv.Unquote(string(input[:i+1]))
-			if err != nil {
-				return "", nil, false
-			}
-			return path, input[i+1:], true
-		}
-	}
-	return "", nil, false
 }
 
 // unshallowUpstream fetches the rest of the upstream history when the temporary repository is shallow. A shallow
@@ -492,7 +343,7 @@ func updatePullRequest(ctx context.Context, config forkConfig, branch string, re
 		return err
 	}
 	title := fmt.Sprintf("sync(%s): %s..%s", config.Name, short(result.Old), short(result.New))
-	body := fmt.Sprintf("Sync upstream %s from %s to %s.\n", config.Name, result.Old, result.New)
+	body := fmt.Sprintf("Sync upstream %s from %s to %s.\n", config.Name, result.Old, result.New) + keptDeletedSummary(result.KeptDeleted)
 	pulls, err := listOpenPullRequests(ctx, config, branch)
 	if err != nil {
 		return err

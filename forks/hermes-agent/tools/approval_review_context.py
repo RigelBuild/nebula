@@ -376,6 +376,21 @@ _SCRIPT_RUNNERS = frozenset({"python", "python3", "bash", "sh", "uv"})
 _SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
 # Prefix on a relative script path when the session cwd is unknown; such a path is never read.
 _NO_CWD = "\0relative path, cwd unknown: "
+_STDIN_SHELLS = frozenset({"bash", "sh"})
+_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
+# Any redirect, with its fd when one is written. Digits that end a word (``a1<``) are not an fd.
+_REDIRECT = re.compile(
+    r"(?:(?<![^\s<>&])(?P<fd>\d+))?(?P<op><<<?|<>|<&|<\(|<|>>|>&|>\(|>)\s*(?P<file>[^\s<>&]*)")
+_WORD = r"""(?:'[^']*'|"[^"]*"|[^\s'"])+"""
+# ``ssh`` options. A cluster ending in a value letter (``-o``, ``-p``, ``-Tp``) takes the next word too.
+_SSH_VALUE = r"-[^\s'\"BbcDEeFIiJLlmOoPpQRSWw]*[BbcDEeFIiJLlmOoPpQRSWw]\s+"
+_SSH_OPTIONS = rf"(?:{_SSH_VALUE}{_WORD}\s+|(?!{_SSH_VALUE})-{_WORD}\s+)*"
+# A ``bash``/``sh`` that reads its script from stdin (no ``-c``, no script argument), local or run by ``ssh``.
+_STDIN_SHELL = re.compile(
+    r"(?:(?:\S*/)?(?:sudo|env)\s+(?:-\S+\s+)*)*"
+    rf"(?:(?:\S*/)?ssh\s+{_SSH_OPTIONS}(?!-){_WORD}\s+{_SSH_OPTIONS}['\"]?(?:timeout\s+\S+\s+)?)?"
+    r"(?:[^\s'\"]*/)?(?:bash|sh)(?:\s+-(?!\w*[cs])\w*o\s+\w+|\s+-(?!\w*[cs])[\w-]*)*"
+    r"(?:\s+-(?!\w*c)\w*s(?:\s[^<&]*)?)?['\"]?")
 
 
 def _strip_quotes(word: str) -> str:
@@ -429,11 +444,32 @@ def _command_word_index(words: list[str]) -> int:
     return -1
 
 
+def _stdin_script(segment: str) -> str:
+    """The file a segment feeds to a ``bash``/``sh`` on stdin, as written, or ``""``. Only a lone ``< path`` counts:
+    with a second stdin redirect the shell may run something else. Quoted text is masked first, so a redirect
+    inside an ``ssh`` remote command is not taken for a local one."""
+    masked = _QUOTED.sub(lambda match: "_" * len(match.group()), segment)
+    masked = re.split(r"(?<![<>])&(?!>)", masked)[0]  # A lone ``&`` ends the command; ``2>&1`` and ``&>`` do not.
+    # An open quote, line continuation, substitution or ``>|``: the command may go on past this segment.
+    if re.search(r"""[\\'"`(]|>\s*$""", masked):
+        return ""
+    stdin = [match for match in _REDIRECT.finditer(masked)
+             if (int(match["fd"]) == 0 if match["fd"] else match["op"].startswith("<"))]
+    if len(stdin) != 1 or stdin[0]["op"] != "<":
+        return ""
+    first_redirect = re.search(r"(?:\s\d+|&)?[<>]", masked)
+    if not first_redirect or not _STDIN_SHELL.fullmatch(segment[:first_redirect.start()].strip()):
+        return ""
+    start, end = stdin[0].span("file")
+    return segment[start:end]
+
+
 def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
     """The script paths a command runs by path, in order. A relative path resolves against the ``cd`` stack
     starting at ``cwd``; with no ``cwd`` it is marked unresolved. Recognises ``python[3] <path>``,
-    ``uv run ... python <path>``, ``bash|sh <path>``, ``./<path>``, and an absolute or ``~/`` command word that
-    names an executable regular file under the home. A runner word counts only in command position."""
+    ``uv run ... python <path>``, ``bash|sh <path>``, ``./<path>``, an absolute or ``~/`` command word that
+    names an executable regular file under the home, and a script fed to a shell on stdin (``bash -s < <path>``,
+    ``ssh <host> 'bash -s' < <path>``). A runner word counts only in command position."""
     base = cwd if os.path.isabs(cwd) else ""
     found: list[str] = []
     # Separators are kept so a ``cd`` next to a ``|`` is known to run in a pipeline subshell.
@@ -455,9 +491,14 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
             else:
                 base = os.path.normpath(os.path.join(base, target)) if base else ""
             continue
+        stdin_script = _stdin_script(segment)
+        if stdin_script:
+            found.append(_join(base, _expand(stdin_script, home)))
         runner = os.path.basename(words[head])
         if runner in _SCRIPT_RUNNERS:
             script = next((arg for arg in words[head + 1:] if not arg.startswith("-")), "")
+            if runner in _STDIN_SHELLS and re.match(r"\d*<", script):
+                continue  # An attached input redirect (``<path``), handled above; not a script argument.
             if script.endswith(_SCRIPT_SUFFIXES) or script.startswith(("./", "/", "~")):
                 found.append(_join(base, _expand(script, home)))
         elif words[head].startswith("./"):

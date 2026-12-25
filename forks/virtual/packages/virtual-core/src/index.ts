@@ -68,10 +68,10 @@ export interface Range {
   lanes?: number
 }
 
-type Key = number | string | bigint
+export type Key = number | string | bigint
 
-export interface VirtualItem {
-  key: Key
+export interface VirtualItem<TKey extends Key = Key> {
+  key: TKey
   index: number
   start: number
   end: number
@@ -130,7 +130,7 @@ export const defaultRangeExtractor = (range: Range) => {
 }
 
 export const observeElementRect = <T extends Element>(
-  instance: Virtualizer<T, any>,
+  instance: Virtualizer<T, any, any>,
   cb: (rect: Rect) => void,
 ) => {
   const element = instance.scrollElement
@@ -177,7 +177,7 @@ const addEventListenerOptions = {
 }
 
 export const observeWindowRect = (
-  instance: Virtualizer<Window, any>,
+  instance: Virtualizer<Window, any, any>,
   cb: (rect: Rect) => void,
 ) => {
   const element = instance.scrollElement
@@ -206,7 +206,7 @@ type ObserveOffsetCallBack = (offset: number, isScrolling: boolean) => void
 // listeners with the same lifecycle; they only differ in how to read the
 // current offset from the scroll target.
 const observeOffset = <T extends Element | Window>(
-  instance: Virtualizer<T, any>,
+  instance: Virtualizer<T, any, any>,
   cb: ObserveOffsetCallBack,
   readOffset: (target: T) => number,
 ) => {
@@ -256,7 +256,7 @@ const observeOffset = <T extends Element | Window>(
 }
 
 export const observeElementOffset = <T extends Element>(
-  instance: Virtualizer<T, any>,
+  instance: Virtualizer<T, any, any>,
   cb: ObserveOffsetCallBack,
 ) =>
   observeOffset(instance, cb, (el) => {
@@ -265,7 +265,7 @@ export const observeElementOffset = <T extends Element>(
   })
 
 export const observeWindowOffset = (
-  instance: Virtualizer<Window, any>,
+  instance: Virtualizer<Window, any, any>,
   cb: ObserveOffsetCallBack,
 ) =>
   observeOffset(instance, cb, (win) => {
@@ -276,7 +276,7 @@ export const observeWindowOffset = (
 export const measureElement = <TItemElement extends Element>(
   element: TItemElement,
   entry: ResizeObserverEntry | undefined,
-  instance: Virtualizer<any, TItemElement>,
+  instance: Virtualizer<any, TItemElement, any>,
 ) => {
   // When useCachedMeasurements is enabled, return the cached size
   // (or estimateSize as fallback) instead of measuring the DOM.
@@ -344,13 +344,13 @@ const scrollWithAdjustments = <
 export const windowScroll: <T extends Window>(
   offset: number,
   options: { adjustments?: number; behavior?: ScrollBehavior },
-  instance: Virtualizer<T, any>,
+  instance: Virtualizer<T, any, any>,
 ) => void = scrollWithAdjustments
 
 export const elementScroll: <T extends Element>(
   offset: number,
   options: { adjustments?: number; behavior?: ScrollBehavior },
-  instance: Virtualizer<T, any>,
+  instance: Virtualizer<T, any, any>,
 ) => void = scrollWithAdjustments
 
 type LaneAssignmentMode = 'estimate' | 'measured'
@@ -358,6 +358,7 @@ type LaneAssignmentMode = 'estimate' | 'measured'
 export interface VirtualizerOptions<
   TScrollElement extends Element | Window,
   TItemElement extends Element,
+  TKey extends Key = Key,
 > {
   // Required from the user
   count: number
@@ -368,27 +369,27 @@ export interface VirtualizerOptions<
   scrollToFn: (
     offset: number,
     options: { adjustments?: number; behavior?: ScrollBehavior },
-    instance: Virtualizer<TScrollElement, TItemElement>,
+    instance: Virtualizer<TScrollElement, TItemElement, TKey>,
   ) => void
   observeElementRect: (
-    instance: Virtualizer<TScrollElement, TItemElement>,
+    instance: Virtualizer<TScrollElement, TItemElement, TKey>,
     cb: (rect: Rect) => void,
   ) => void | (() => void)
   observeElementOffset: (
-    instance: Virtualizer<TScrollElement, TItemElement>,
+    instance: Virtualizer<TScrollElement, TItemElement, TKey>,
     cb: ObserveOffsetCallBack,
   ) => void | (() => void)
   // Optional
   debug?: boolean
   initialRect?: Rect
   onChange?: (
-    instance: Virtualizer<TScrollElement, TItemElement>,
+    instance: Virtualizer<TScrollElement, TItemElement, TKey>,
     sync: boolean,
   ) => void
   measureElement?: (
     element: TItemElement,
     entry: ResizeObserverEntry | undefined,
-    instance: Virtualizer<TScrollElement, TItemElement>,
+    instance: Virtualizer<TScrollElement, TItemElement, TKey>,
   ) => number
   overscan?: number
   horizontal?: boolean
@@ -398,13 +399,17 @@ export interface VirtualizerOptions<
   scrollPaddingEnd?: number
   initialOffset?:
     | number
-    | ((instance: Virtualizer<TScrollElement, TItemElement>) => number)
-  getItemKey?: (index: number) => Key
+    | ((instance: Virtualizer<TScrollElement, TItemElement, TKey>) => number)
+  // Not inferred from getItemKey or initialMeasurementsCache: TKey narrows
+  // only when passed explicitly, so existing code keeps the default `Key` type.
+  getItemKey?: (index: number) => [TKey][TKey extends any ? 0 : never]
   rangeExtractor?: (range: Range) => Array<number>
   scrollMargin?: number
   gap?: number
   indexAttribute?: string
-  initialMeasurementsCache?: Array<VirtualItem>
+  initialMeasurementsCache?: Array<
+    VirtualItem<[TKey][TKey extends any ? 0 : never]>
+  >
   lanes?: number
   anchorTo?: ScrollAnchor
   followOnAppend?: FollowOnAppend
@@ -421,7 +426,12 @@ export interface VirtualizerOptions<
 type ScrollState = {
   // what we want
   index: number | null
+  // The alignment as asked for.
   align: ScrollAlignment
+  // For `auto`: the edge of the viewport the item was past when the command
+  // was written, so the edge it is brought to. Unset while the item is in
+  // view. The alignment is worked out from it and the item's size each frame.
+  autoEdge?: 'start' | 'end'
   // scrollToEnd. With a last item (`index`), track the DOM max scroll offset
   // instead of the item's offset.
   toEnd?: boolean
@@ -455,8 +465,9 @@ const initialScrollPhase = (
 ): ScrollPhase =>
   behavior === 'smooth' ? (atTarget ? 'smoothLanded' : 'smooth') : 'instant'
 
-// A smooth scroll owns the position: size compensation, the prepend anchor
-// sync and far measurements hold off until it switches to instant writes.
+// A smooth scroll owns the position: size compensation and the prepend
+// anchor sync hold off until it switches to instant writes. Far measurements
+// hold off only while it travels (`shouldMeasureDuringScroll`).
 const isSmoothScroll = (state: ScrollState | null): state is ScrollState =>
   state?.phase === 'smooth' || state?.phase === 'smoothLanded'
 
@@ -502,9 +513,17 @@ function isAppendWithTrim(
 export class Virtualizer<
   TScrollElement extends Element | Window,
   TItemElement extends Element,
+  TKey extends Key = Key,
 > {
   private unsubs: Array<void | (() => void)> = []
-  options!: Required<VirtualizerOptions<TScrollElement, TItemElement>>
+  options!: Required<VirtualizerOptions<TScrollElement, TItemElement, TKey>>
+  private _ownInitialOffset = false
+  // The element `cleanup` let go of, to tell a reattach to it from a new one.
+  private _detachedFrom: TScrollElement | null = null
+  // Where the element was the last time the virtualizer saw it: read right
+  // after each write and at each scroll event. A reattach compares the
+  // element with it.
+  private _lastSeenOffset: number | null = null
   scrollElement: TScrollElement | null = null
   targetWindow: (Window & typeof globalThis) | null = null
   isScrolling = false
@@ -519,25 +538,37 @@ export class Virtualizer<
   private set scrollState(next: ScrollState | null) {
     const prev = this._scrollState
     this._scrollState = next
+    if (prev?.phase === 'smooth' && next?.phase !== 'smooth') {
+      this.remeasureMountedRows()
+    }
     if (prev !== null && prev !== next && prev.onSettled) {
       const { onSettled, reached = false } = prev
       queueMicrotask(() => onSettled(reached))
     }
   }
-  measurementsCache: Array<VirtualItem> = []
+  measurementsCache: Array<VirtualItem<TKey>> = []
   // Keys belong to the layout build, even when VirtualItems are read later.
   // The flat [start, size, ...] buffer is reused across builds.
   private _singleLaneMeasurements: {
     flat: Float64Array
-    items: Array<Key | VirtualItem>
+    items: Array<TKey | VirtualItem<TKey>>
+    // Indices of `items` holding a VirtualItem instead of a key.
+    built: Array<number>
   } | null = null
-  itemSizeCache = new Map<Key, number>()
-  private elementKeys = new WeakMap<TItemElement, Key>()
+  itemSizeCache = new Map<TKey, number>()
+  private elementKeys = new WeakMap<TItemElement, TKey>()
   private itemSizeCacheVersion = 0
   private builtMeasurementOptions: object | null = null
   private builtItemSizeCacheVersion = -1
-  private pendingResizes: Array<{ index: number; delta: number }> = []
-  private laneAssignments = new Map<number, number>() // index → lane cache
+  private pendingResizes: Array<{
+    index: number
+    delta: number
+    lane: number
+  }> = []
+  private laneAssignments = new Map<TKey | number, number>() // see laneKey
+  // Index of each lane's last item in the lanes > 1 build, so a lane with no
+  // more items doesn't send the range or total size through the whole list.
+  private laneLastIndex: Array<number | undefined> = []
   // Earliest index dirtied since last getMeasurements() rebuild, or null.
   private pendingMin: number | null = null
   private prevLanes: number | undefined = undefined
@@ -702,18 +733,18 @@ export class Virtualizer<
   shouldAdjustScrollPositionOnItemSizeChange:
     | undefined
     | ((
-        item: VirtualItem,
+        item: VirtualItem<TKey>,
         delta: number,
-        instance: Virtualizer<TScrollElement, TItemElement>,
+        instance: Virtualizer<TScrollElement, TItemElement, TKey>,
       ) => boolean)
-  elementsCache = new Map<Key, TItemElement>()
+  elementsCache = new Map<TKey, TItemElement>()
   // Set while a ResizeObserver callback measures its entries; `resizeItem`
   // records the pending notify here instead of firing it per entry.
   private _resizeBatch: { sync: boolean; notify?: boolean } | null = null
   // Set while a microtask waits to run `dropDisconnected` again.
   private _dropQueued = false
   // Nodes mounted for a key that already has a cached size but no node, until
-  // their first ResizeObserver entry. The cached size can be from before the
+  // their first measured ResizeObserver entry. The cached size can be from before the
   // row left the range, and the mount-time measurement answers from it
   // (#1183), so that entry is measured as a first one. A node that replaces
   // another for the same key, or a node that moves to another key, is a row
@@ -784,29 +815,29 @@ export class Virtualizer<
 
       if (!node.isConnected) {
         this.observer.unobserve(node)
-        // Find the cache entry pointing to this exact node and remove
-        // it. We can't call getItemKey(index) here because items may
-        // have been removed since this node was rendered — the index
-        // could be stale and out-of-bounds in the user's data array
-        // (regression test in e2e/.../stale-index.spec.ts, fix #1148).
-        // The === comparison naturally handles the React-replaced-
-        // a-node-for-the-same-key case: that entry now points to a
-        // different node, so this loop won't match.
-        for (const [cacheKey, cachedNode] of this.elementsCache) {
-          if (cachedNode === node) {
-            this.elementsCache.delete(cacheKey)
-            break
-          }
+        // Remove the cache entry pointing to this exact node, found by the
+        // key it was cached under. We can't call getItemKey(index) here
+        // because items may have been removed since this node was rendered
+        // — the index could be stale and out-of-bounds in the user's data
+        // array (regression test in e2e/.../stale-index.spec.ts, fix #1148).
+        // The === comparison handles the React-replaced-a-node-for-the-
+        // same-key case: that entry now points to a different node.
+        const cacheKey = this.elementKeys.get(node)
+        if (
+          cacheKey !== undefined &&
+          this.elementsCache.get(cacheKey) === node
+        ) {
+          this.elementsCache.delete(cacheKey)
         }
         return
       }
 
       if (!this.isIndexInRange(index)) return
 
-      // Only the first entry counts, also when it is skipped.
-      const remounted = this._remountedNodes.delete(node)
+      // Only the first measured entry counts. A skipped one leaves the mark
+      // for the entry a smooth scroll replays when it stops travelling.
       if (this.shouldMeasureDuringScroll(index)) {
-        this._measuringRemount = remounted
+        this._measuringRemount = this._remountedNodes.delete(node)
         try {
           this.resizeItem(index, this.options.measureElement(node, entry, this))
         } finally {
@@ -864,11 +895,13 @@ export class Virtualizer<
   })()
   range: { startIndex: number; endIndex: number } | null = null
 
-  constructor(opts: VirtualizerOptions<TScrollElement, TItemElement>) {
+  constructor(opts: VirtualizerOptions<TScrollElement, TItemElement, TKey>) {
     this.setOptions(opts)
   }
 
-  setOptions = (opts: VirtualizerOptions<TScrollElement, TItemElement>) => {
+  setOptions = (
+    opts: VirtualizerOptions<TScrollElement, TItemElement, TKey>,
+  ) => {
     // Skip `{...defaults, ...opts}` because explicit `undefined` values in
     // opts would override defaults with `undefined`.
     const merged = {
@@ -880,7 +913,7 @@ export class Virtualizer<
       scrollPaddingStart: 0,
       scrollPaddingEnd: 0,
       horizontal: false,
-      getItemKey: defaultKeyExtractor,
+      getItemKey: defaultKeyExtractor as (index: number) => TKey,
       rangeExtractor: defaultRangeExtractor,
       onChange: () => {},
       measureElement,
@@ -900,17 +933,22 @@ export class Virtualizer<
       useAnimationFrameWithResizeObserver: false,
       laneAssignmentMode: 'estimate',
       useCachedMeasurements: false,
-    } as unknown as Required<VirtualizerOptions<TScrollElement, TItemElement>>
+    } as unknown as Required<
+      VirtualizerOptions<TScrollElement, TItemElement, TKey>
+    >
 
     for (const key in opts) {
       const v = (opts as any)[key]
       if (v !== undefined) (merged as any)[key] = v
     }
+    this._ownInitialOffset = opts.initialOffset !== undefined
 
     const prevOptions = this.options as
-      | Required<VirtualizerOptions<TScrollElement, TItemElement>>
+      | Required<VirtualizerOptions<TScrollElement, TItemElement, TKey>>
       | undefined
-    let anchor: [Key, number] | null = null
+    let anchor:
+      | [key: TKey, offsetInRow: number, start: number, index: number]
+      | null = null
     let followOnAppend: ScrollBehavior | null = null
     let edgeKeysChanged = false
 
@@ -923,7 +961,14 @@ export class Virtualizer<
     ) {
       const prevCount = prevOptions.count
       const nextCount = merged.count
-      const measurements = this.getMeasurements()
+      // getItemKey may already return the new keys. With only resizes since
+      // the last build, read the previous layout from that build and the
+      // pending resizes: a rebuild now would give the old count the new keys.
+      const fromPending =
+        prevOptions.lanes === 1 && this.canShiftFromPendingResizes()
+      const measurements = fromPending
+        ? this.measurementsCache
+        : this.getMeasurements()
       const previousItems = this._singleLaneMeasurements?.items ?? measurements
       const getPreviousKey = (index: number) =>
         getMeasurementKey(previousItems[index]!)
@@ -946,16 +991,50 @@ export class Virtualizer<
       const didPaddingStartChange =
         merged.paddingStart !== prevOptions.paddingStart
 
-      if (didEdgeKeysChange || didPaddingStartChange) {
+      // A new `getItemKey` rebuilds the layout from the first row: sizes are
+      // looked up under the new keys, and every row without a measured size
+      // reads `estimateSize` again, so rows above the reader can come back a
+      // different size with the count and the edge keys unchanged. Only
+      // where nothing else owns the position: a scrollMargin change is the
+      // browser's to anchor (see above), and a scroll command, an anchor or
+      // a follow waiting for its commit, or a clamped compensation waiting
+      // for its retry (#1258) each leave this render as it was.
+      const didGetItemKeyChange =
+        merged.getItemKey !== prevOptions.getItemKey &&
+        merged.scrollMargin === prevOptions.scrollMargin &&
+        this.scrollState === null &&
+        this.pendingScrollAnchor === null &&
+        this._clampedAdjustment === null
+
+      if (didEdgeKeysChange || didPaddingStartChange || didGetItemKeyChange) {
         edgeKeysChanged = didEdgeKeysChange
-        const item =
+        let item =
           prevCount > 0
-            ? (this.getVirtualItemForOffset(this.getScrollOffset()) ??
-              measurements[0])
+            ? fromPending
+              ? this.pendingItemForOffset(this.getScrollOffset())
+              : (this.getVirtualItemForOffset(this.getScrollOffset()) ??
+                measurements[0])
             : null
+        // A row with no height is not what the reader sees: when rows folded
+        // to 0 share the offset's start, anchor the row with a height after
+        // them, so they unfold above the reader. `pendingItemForOffset` does
+        // the same.
+        while (
+          item &&
+          !fromPending &&
+          measurements[item.index]!.size === 0 &&
+          measurements[item.index + 1]?.start === item.start
+        ) {
+          item = measurements[item.index + 1]!
+        }
 
         if (item) {
-          anchor = [item.key, this.getScrollOffset() - item.start]
+          anchor = [
+            item.key,
+            this.getScrollOffset() - item.start,
+            item.start,
+            item.index,
+          ]
         }
 
         const behavior =
@@ -966,8 +1045,11 @@ export class Virtualizer<
         if (
           behavior &&
           nextCount > 0 &&
-          this.isAtEnd(prevOptions.scrollEndThreshold) &&
-          (prevCount === 0 || merged.getItemKey(nextCount - 1) !== prevLastKey)
+          // The key check first: `isAtEnd` reads the element's layout, and
+          // a new `getItemKey` brings every render here.
+          (prevCount === 0 ||
+            merged.getItemKey(nextCount - 1) !== prevLastKey) &&
+          this.isAtEnd(prevOptions.scrollEndThreshold)
         ) {
           if (
             nextCount > prevCount ||
@@ -1014,16 +1096,28 @@ export class Virtualizer<
       this.scrollOffset !== null &&
       !this._awaitingCommandReadBack()
     ) {
-      const [anchorKey, anchorOffset] = anchor
+      const [anchorKey, anchorOffset, anchorStart, anchorIndex] = anchor
       const newMeasurements = this.getMeasurements()
       const { count, getItemKey } = this.options
-      let idx = 0
+      // The row is at its old index unless rows before it came or went.
+      let idx =
+        anchorIndex < count && getItemKey(anchorIndex) === anchorKey
+          ? anchorIndex
+          : 0
       while (idx < count && getItemKey(idx) !== anchorKey) {
         idx++
       }
       if (idx < count) {
         const anchorItem = newMeasurements[idx]
-        if (anchorItem) {
+        // A rebuild that left the row where it was (an inline `getItemKey`
+        // on an unchanged render) changes nothing; resolving it anyway
+        // would clamp a rubber-band offset to 0 on every render. Not an exact
+        // compare: a start from pending resizes or shifted offsets can differ
+        // from the rebuilt one by float noise with fractional sizes.
+        if (
+          anchorItem &&
+          (edgeKeysChanged || Math.abs(anchorItem.start - anchorStart) > 0.01)
+        ) {
           // Clamp to the reachable range's lower bound — anchorOffset may
           // have been derived from a transiently negative scrollOffset
           // (rubber-band), and a negative tracked offset never self-heals
@@ -1155,12 +1249,13 @@ export class Virtualizer<
   private cleanup = () => {
     this.unsubs.filter(Boolean).forEach((d) => d!())
     this.unsubs = []
+    // Ended before the disconnect: ending a smooth command observes the rows.
+    this.scrollState = null
     this.observer.disconnect()
     if (this.rafId != null && this.targetWindow) {
       this.targetWindow.cancelAnimationFrame(this.rafId)
       this.rafId = null
     }
-    this.scrollState = null
     // The element is let go of: give it back its overflow now. A stop the
     // next element needs starts afresh.
     this._momentumStop?.restore()
@@ -1199,6 +1294,8 @@ export class Virtualizer<
     // A write to the old element will never be read back.
     this.pendingWrite = null
     this._ownWriteAt = null
+    // An attach runs `cleanup` too, with nothing attached: keep the record.
+    if (this.scrollElement !== null) this._detachedFrom = this.scrollElement
     this.scrollElement = null
     this.targetWindow = null
   }
@@ -1230,6 +1327,32 @@ export class Virtualizer<
         this.targetWindow = this.scrollElement?.window ?? null
       }
 
+      // Start where the element already is (#1479). A render can read the
+      // default `initialOffset` before the element attaches, and the mount
+      // write below would send the element back to it.
+      if (!this._ownInitialOffset) {
+        const offset = this._readElementOffset()
+        if (offset !== null) this.scrollOffset = offset
+      } else if (
+        scrollElement === this._detachedFrom &&
+        this.scrollOffset !== null
+      ) {
+        // Back on the element it let go of, as React StrictMode does right
+        // after the mount. Something can scroll it in between (Next.js resets
+        // the window on navigation, #646): start there. An element still
+        // where it was last seen did not move, and the cached offset stays:
+        // a clamped mount write, or a correction held back for a touch.
+        const offset = this._readElementOffset()
+        if (
+          offset !== null &&
+          this._lastSeenOffset !== null &&
+          Math.abs(offset - this._lastSeenOffset) > 1
+        ) {
+          this.scrollOffset = offset
+        }
+      }
+      this._detachedFrom = null
+
       this.elementsCache.forEach((cached) => {
         this.observer.observe(cached)
       })
@@ -1237,6 +1360,10 @@ export class Virtualizer<
       let observing = false
       this.unsubs.push(
         this.options.observeElementRect(this, (rect) => {
+          // A list hidden with `display: none` reports 0x0. Under
+          // useCachedMeasurements keep the size it holds, or `initialRect`, so
+          // its rows stay (#823), as rows keep theirs, or `estimateSize`.
+          if (this.options.useCachedMeasurements) return
           this.scrollRect = rect
           this.maybeNotify()
           // A render inside a delivery can detach rows without a ref-null
@@ -1260,6 +1387,7 @@ export class Virtualizer<
             offset < 0 || (elementMax !== null && offset > elementMax + 1)
           const elementOffset = offset
           this._lastElementOffset = elementOffset
+          this._lastSeenOffset = elementOffset
           // Everything below works in layout coordinates.
           offset = this._toLayoutOffset(offset)
 
@@ -1290,6 +1418,8 @@ export class Virtualizer<
               offset,
               command: this.scrollState,
               target: () => this.getScrollStateTarget(this.scrollState!),
+              prevOffset: this.getScrollOffset(),
+              maxOffset: () => this.getMaxScrollOffset(),
             })
           ) {
             this.scrollState = null
@@ -1521,22 +1651,37 @@ export class Virtualizer<
   // kept for the next opportunity, the latest being the tail closing.
   private _retryClampedAdjustment = (committed = false) => {
     if (
-      this._clampedAdjustment === null ||
       !this.scrollElement ||
       !this.options.enabled ||
       !this._canWriteScroll()
     ) {
       return
     }
-    const { target, maxAtWrite } = this._clampedAdjustment
-    const max = this.getMaxScrollOffset()
-    if (max > maxAtWrite + 0.5) {
-      // Still short (the sizer grew only partially): stay pending against
-      // the new max so the next opportunity retries.
-      this._clampedAdjustment =
-        target > max + 0.5 ? { target, maxAtWrite: max } : null
-      this._scrollToOffset(target)
-    } else if (committed && this._isUnscrollable()) {
+    const clamped = this._clampedAdjustment
+    if (clamped !== null) {
+      const { target, maxAtWrite } = clamped
+      const max = this.getMaxScrollOffset()
+      if (max > maxAtWrite + 0.5) {
+        // Still short (the sizer grew only partially): stay pending against
+        // the new max so the next opportunity retries.
+        this._clampedAdjustment =
+          target > max + 0.5 ? { target, maxAtWrite: max } : null
+        this._scrollToOffset(target)
+        return
+      }
+    }
+    // A position past the end of a list that fits can also have no record:
+    // the attach write of an offset that rows measured before the attach
+    // moved (there was no element to record against), or a correction whose
+    // record a command dropped (a follow on append). Not while a correction
+    // is held: the layout position is then the element's 0 plus the hold.
+    const target = clamped?.target ?? this.scrollOffset
+    if (
+      committed &&
+      target !== null &&
+      (clamped !== null || (target > 0 && this._holdOffset === 0)) &&
+      this._isUnscrollable()
+    ) {
       // The sizer is committed and did not grow, nor will it: the layout
       // fits the viewport, so the element's one position is 0. The browser
       // clamped the write there and, from an element already at 0, reported
@@ -1576,12 +1721,10 @@ export class Virtualizer<
     if (state === null || state.phase !== 'queued') return
     const { behavior } = state
     this.getMeasurements()
-    // An `auto` index target left unresolved because the row covered the
-    // viewport at the call is resolved here, so a smooth scroll passing
-    // through the row does not stop there.
+    // The fling has left the position at the call behind: an `auto` index
+    // target takes its edge from the position the command is written at.
     if (state.index != null && state.align === 'auto') {
-      const offsetInfo = this.getOffsetForIndex(state.index, 'auto')
-      if (offsetInfo) state.align = offsetInfo[1]
+      state.autoEdge = this.getAutoEdge(state.index)
     }
     const offset = this.getScrollStateTarget(state)
     state.lastTargetOffset = offset
@@ -1738,7 +1881,7 @@ export class Virtualizer<
         ? undefined
         : state.toEnd
           ? ([Math.max(this.getMaxScrollOffset(), 0)] as const)
-          : this.getOffsetForIndex(state.index, state.align)
+          : this._getOffsetForIndex(state.index, state.align, state.autoEdge)
     return offsetInfo ? offsetInfo[0] : state.lastTargetOffset
   }
   private reconcileScroll() {
@@ -1746,6 +1889,17 @@ export class Virtualizer<
 
     const el = this.scrollElement
     if (!el) return
+
+    // An empty list still has an end, but no row to reach. The last
+    // target offset may now be unreachable or match 0 by coincidence.
+    if (
+      this.options.count === 0 &&
+      this.scrollState.index != null &&
+      !this.scrollState.toEnd
+    ) {
+      this.scrollState = null
+      return
+    }
 
     // Safety valve: bail out if reconciliation has been running too long
     const MAX_RECONCILE_MS = 5000
@@ -1797,6 +1951,7 @@ export class Virtualizer<
       // finishing one is now an instant scroll.
       if (this.scrollState.phase === 'smooth') {
         this.scrollState.phase = 'smoothLanded'
+        this.remeasureMountedRows()
       } else if (this.scrollState.phase === 'smoothFinishing') {
         this.scrollState.phase = 'instant'
       }
@@ -1842,15 +1997,30 @@ export class Virtualizer<
         } else if (this.scrollState.phase === 'smooth') {
           // The final approach is instant, but the animation can still report.
           this.scrollState.phase = 'smoothFinishing'
+          this.remeasureMountedRows()
         } else if (this.scrollState.phase === 'smoothLanded') {
           this.scrollState.phase = 'instant'
         }
         // 'smoothFinishing' stays as it is (its animation may still report)
         // until reconcile sees it at the target; 'instant' stays instant.
 
+        // A clamp retry recorded before this write would write its old
+        // target over it.
+        this._clampedAdjustment = null
         this._scrollToOffset(targetOffset, {
           behavior: keepSmooth ? 'smooth' : 'auto',
         })
+      } else if (
+        // A correction moved the element and not the target: a row in
+        // another lane, or deltas that cancel out at the target. Nothing
+        // else would bring the element back.
+        this.scrollState.index != null &&
+        this.scrollState.phase === 'instant' &&
+        this.pendingWrite === null &&
+        this._canWriteScroll()
+      ) {
+        this._clampedAdjustment = null
+        this._scrollToOffset(targetOffset, { behavior: 'auto' })
       }
     }
 
@@ -1934,6 +2104,12 @@ export class Virtualizer<
     },
   )
 
+  // A 'measured' lane is cached once its item is measured, so it follows the
+  // item's key like its size does and stays with it when indexes shift. An
+  // 'estimate' lane is picked from estimateSize(index) and stays with the index.
+  private laneKey = (index: number, key: TKey): TKey | number =>
+    this.options.laneAssignmentMode === 'measured' ? key : index
+
   private isIndexInRange = (index: number): boolean =>
     index >= 0 && index < this.options.count
 
@@ -1950,6 +2126,22 @@ export class Virtualizer<
         laneAssignmentMode,
         gap,
       } = measurementOptions
+      // Only resizeItem() ran since the last single-lane build: the built
+      // offsets plus the pending deltas are the new layout, so shift them
+      // instead of rebuilding every item after the first resize. resizeItem()
+      // caches the size under the current key, so a resized row whose key
+      // changed under the same options needs the rebuild.
+      const shiftResizes =
+        lanes === 1 &&
+        this.pendingResizes.length > 0 &&
+        this.canShiftFromPendingResizes() &&
+        this.pendingResizes.every(
+          ({ index }) =>
+            getMeasurementKey(this._singleLaneMeasurements!.items[index]!) ===
+            getItemKey(index),
+        )
+          ? this.pendingResizes
+          : null
       this.builtMeasurementOptions = measurementOptions
       this.builtItemSizeCacheVersion = itemSizeCacheVersion
       this.pendingResizes = []
@@ -1963,10 +2155,14 @@ export class Virtualizer<
         return []
       }
 
-      // Clean up stale lane cache entries when count decreases
-      if (this.laneAssignments.size > count) {
+      // Clean up stale lane cache entries when count decreases. 'measured'
+      // lanes are kept by key, like the sizes in itemSizeCache.
+      if (
+        laneAssignmentMode === 'estimate' &&
+        this.laneAssignments.size > count
+      ) {
         for (const index of this.laneAssignments.keys()) {
-          if (index >= count) {
+          if (typeof index === 'number' && index >= count) {
             this.laneAssignments.delete(index)
           }
         }
@@ -1996,18 +2192,22 @@ export class Virtualizer<
         this.measurementsCache.forEach((item) => {
           this.itemSizeCache.set(item.key, item.size)
           // Keep the item's lane too: in 'estimate' mode it was picked before
-          // this size was known. Skip the first row, which always fills lanes
-          // in order, and lanes that don't fit this list or lane count.
+          // this size was known. Skip the 'estimate' first row, which always
+          // fills lanes in order, and lanes that don't fit this list or lane
+          // count.
           if (
             lanes > 1 &&
-            item.index >= lanes &&
+            (laneAssignmentMode === 'measured' || item.index >= lanes) &&
             item.index < count &&
             Number.isInteger(item.lane) &&
             item.lane >= 0 &&
             item.lane < lanes &&
             getItemKey(item.index) === item.key
           ) {
-            this.laneAssignments.set(item.index, item.lane)
+            this.laneAssignments.set(
+              this.laneKey(item.index, item.key),
+              item.lane,
+            )
           }
         })
       }
@@ -2026,6 +2226,46 @@ export class Virtualizer<
       // per-item VirtualItem object allocation. We write start/size pairs
       // into a Float64Array and return a Proxy that builds VirtualItem
       // objects on demand (only the indices a consumer actually reads).
+      if (lanes === 1 && shiftResizes) {
+        const { flat, items, built } = this._singleLaneMeasurements!
+        // Read each resized size the way the rebuild below does, so a size
+        // the cache can't use falls back to the estimate there too.
+        const indices = Array.from(
+          new Set(shiftResizes.map((resize) => resize.index)),
+        ).sort((a, b) => a - b)
+        const deltas = indices.map((index) => {
+          const measured = itemSizeCache.get(getMeasurementKey(items[index]!))
+          const size =
+            typeof measured === 'number'
+              ? measured
+              : this.options.estimateSize(index)
+          const delta = size - flat[index * 2 + 1]!
+          flat[index * 2 + 1] = size
+          return delta
+        })
+        // A start moves by the deltas of the resized items before it.
+        let shift = 0
+        for (let k = 0; k < indices.length; k++) {
+          shift += deltas[k]!
+          if (shift === 0) continue
+          const end = k + 1 < indices.length ? indices[k + 1]! + 1 : count
+          for (let i = indices[k]! + 1; i < end; i++) flat[i * 2]! += shift
+        }
+        // VirtualItems built from the old offsets go back to their keys. Every
+        // view over `items`, the previous ones too, records into `built`.
+        let kept = 0
+        for (const index of built) {
+          if (index < indices[0]!) built[kept++] = index
+          else items[index] = getMeasurementKey(items[index]!)
+        }
+        built.length = kept
+
+        this._singleLaneMeasurements = { flat, items, built }
+        const view = createLazyMeasurementsView(items, flat, built)
+        this.measurementsCache = view
+        return view
+      }
+
       if (lanes === 1) {
         // Reuse flat backing if large enough; else grow (preserving data
         // before `min` to mirror the slice-and-rebuild contract).
@@ -2037,7 +2277,7 @@ export class Virtualizer<
           flat = next
         }
 
-        const items: Array<Key | VirtualItem> =
+        const items: Array<TKey | VirtualItem<TKey>> =
           min === 0
             ? new Array(count)
             : this._singleLaneMeasurements!.items.slice()
@@ -2064,8 +2304,12 @@ export class Virtualizer<
           runningStart += size + gap
         }
 
-        this._singleLaneMeasurements = { flat, items }
-        const view = createLazyMeasurementsView(items, flat)
+        const built =
+          min === 0
+            ? []
+            : this._singleLaneMeasurements!.built.filter((index) => index < min)
+        this._singleLaneMeasurements = { flat, items, built }
+        const view = createLazyMeasurementsView(items, flat, built)
         this.measurementsCache = view
         return view
       }
@@ -2098,7 +2342,8 @@ export class Virtualizer<
         const key = getItemKey(i)
 
         // Check for cached lane assignment
-        const cachedLane = this.laneAssignments.get(i)
+        const laneKey = this.laneKey(i, key)
+        const cachedLane = this.laneAssignments.get(laneKey)
         let lane: number
         let start: number
 
@@ -2134,16 +2379,16 @@ export class Virtualizer<
           start = bestEnd + gap
 
           if (shouldCacheLane) {
-            this.laneAssignments.set(i, lane)
+            this.laneAssignments.set(laneKey, lane)
           }
         } else {
-          // No cache and not every lane seeded yet — seed lanes in order,
-          // matching the previous `i % lanes` fallback for the first row.
-          lane = i % this.options.lanes
+          // No cache and not every lane seeded yet — seed the first empty
+          // lane. A 'measured' lane cached by key may have taken another one.
+          lane = laneLastIndex.indexOf(undefined)
           start = paddingStart + scrollMargin
 
           if (shouldCacheLane) {
-            this.laneAssignments.set(i, lane)
+            this.laneAssignments.set(laneKey, lane)
           }
         }
 
@@ -2171,6 +2416,7 @@ export class Virtualizer<
       }
 
       this.measurementsCache = measurements
+      this.laneLastIndex = laneLastIndex
 
       return measurements
     },
@@ -2212,6 +2458,7 @@ export class Virtualizer<
         lanes === 1 && this._singleLaneMeasurements !== null
           ? this._singleLaneMeasurements.flat
           : null,
+        this.laneLastIndex,
       )
       return this.range
     },
@@ -2273,12 +2520,12 @@ export class Virtualizer<
 
   /**
    * Determines if an item at the given index should be measured during smooth scroll.
-   * During smooth scroll, only items within a buffer range around the target are measured
-   * to prevent items far from the target from pushing it away.
+   * While a smooth scroll travels, only items within a buffer range around the target
+   * are measured to prevent items far from the target from pushing it away.
    */
   private shouldMeasureDuringScroll = (index: number): boolean => {
-    // No scroll state or not smooth scroll - always allow measurements
-    if (!isSmoothScroll(this.scrollState)) {
+    // No scroll state or not travelling smoothly - always allow measurements
+    if (this.scrollState?.phase !== 'smooth') {
       return true
     }
 
@@ -2301,6 +2548,16 @@ export class Virtualizer<
     }
 
     return true
+  }
+
+  // The rows `shouldMeasureDuringScroll` skipped while a smooth scroll
+  // travelled had their only ResizeObserver entry ignored. Observe the
+  // mounted rows again once it stops travelling, so each reports its size.
+  private remeasureMountedRows = () => {
+    this.elementsCache.forEach((node) => {
+      this.observer.unobserve(node)
+      this.observer.observe(node)
+    })
   }
 
   private dropDisconnected = () => {
@@ -2402,14 +2659,34 @@ export class Virtualizer<
     this.itemSizeCacheVersion ===
     this.builtItemSizeCacheVersion + this.pendingResizes.length
 
+  // 'estimate' mode caches every item's lane, so a resize moves only the
+  // later items of its own lane, and a rebuild keeps every lane as it is.
   private canShiftFromPendingResizes = (): boolean =>
-    this.options.lanes === 1 &&
-    this._singleLaneMeasurements !== null &&
-    this.shouldAdjustScrollPositionOnItemSizeChange === undefined &&
+    (this.options.lanes === 1
+      ? this._singleLaneMeasurements !== null
+      : this.options.laneAssignmentMode === 'estimate') &&
     !this.lanesChangedFlag &&
     !this.lanesSettling &&
     this.getMeasurementOptions() === this.builtMeasurementOptions &&
     this.onlyPendingResizesSinceBuild()
+
+  private callbackItem = (
+    index: number,
+    key: TKey,
+    start: number,
+    size: number,
+  ): VirtualItem<TKey> => {
+    const cached = this.measurementsCache[index]
+    if (cached && cached.start === start && cached.size === size) return cached
+    return {
+      index,
+      key,
+      start,
+      size,
+      end: start + size,
+      lane: cached?.lane ?? 0,
+    }
+  }
 
   resizeItem = (index: number, size: number) => {
     if (!this.isIndexInRange(index)) return
@@ -2432,10 +2709,25 @@ export class Virtualizer<
     // offset (#1218). Without a scroll move, the caches are exactly as stale
     // as they were before batching, so skip the rebuild.
     let startShift = 0
-    if (this._resizeBatch?.sync) {
+    const lane =
+      this.options.lanes === 1 ? 0 : (this.measurementsCache[index]?.lane ?? 0)
+    // With anchorTo 'end', the at-end check below reads the total size, which
+    // used to rebuild the layout for every resized row. A single lane's total
+    // moves by exactly the pending deltas, so read it, and this row's current
+    // start, from them instead.
+    const endFromPending =
+      this.options.anchorTo === 'end' &&
+      this.options.lanes === 1 &&
+      !isSmoothScroll(this.scrollState) &&
+      this.canShiftFromPendingResizes()
+    let pendingDelta = 0
+    if (this._resizeBatch?.sync || endFromPending) {
       if (this.canShiftFromPendingResizes()) {
         for (const resize of this.pendingResizes) {
-          if (resize.index < index) startShift += resize.delta
+          if (resize.index < index && resize.lane === lane) {
+            startShift += resize.delta
+          }
+          pendingDelta += resize.delta
         }
       } else {
         this.getMeasurements()
@@ -2447,7 +2739,7 @@ export class Virtualizer<
     // For lanes>1 we fall back to the cached VirtualItem array.
     let cachedSize: number
     let itemStart: number
-    let key: Key
+    let key: TKey
     const flat = this._singleLaneMeasurements?.flat
     if (this.options.lanes === 1 && flat != null) {
       key = this.options.getItemKey(index)
@@ -2457,7 +2749,7 @@ export class Virtualizer<
       const item = this.measurementsCache[index]
       if (!item) return
       key = item.key
-      itemStart = item.start
+      itemStart = item.start + startShift
       cachedSize = item.size
     }
 
@@ -2465,11 +2757,23 @@ export class Virtualizer<
     const delta = size - itemSize
 
     if (delta !== 0) {
+      const pendingTotalSize = endFromPending
+        ? this.singleLaneTotalSize(pendingDelta)
+        : undefined
       const wasAtEnd =
         this.options.anchorTo === 'end' &&
         !isSmoothScroll(this.scrollState) &&
-        this.getVirtualDistanceFromEnd() <= this.options.scrollEndThreshold
-      const prevTotalSize = wasAtEnd ? this._getLayoutTotalSize() : 0
+        this.getVirtualDistanceFromEnd(pendingTotalSize) <=
+          this.options.scrollEndThreshold
+      const prevTotalSize = wasAtEnd
+        ? (pendingTotalSize ?? this._getLayoutTotalSize())
+        : 0
+      // Read now: a custom predicate below may rebuild the layout and clear
+      // the pending resizes that `pendingDelta` sums.
+      const nextTotalSize =
+        wasAtEnd && endFromPending
+          ? this.singleLaneTotalSize(pendingDelta + delta)
+          : undefined
       // Default anchoring predicate (used unless the consumer supplies a
       // custom shouldAdjustScrollPositionOnItemSizeChange).
       const scrollOffset = this.getScrollOffset()
@@ -2496,15 +2800,10 @@ export class Virtualizer<
         (this.shouldAdjustScrollPositionOnItemSizeChange !== undefined
           ? this.shouldAdjustScrollPositionOnItemSizeChange(
               // The callback expects a VirtualItem; build one lazily only
-              // when the consumer actually supplied a custom predicate.
-              this.measurementsCache[index] ?? {
-                index,
-                key,
-                start: itemStart,
-                size: cachedSize,
-                end: itemStart + cachedSize,
-                lane: 0,
-              },
+              // when the consumer actually supplied a custom predicate. The
+              // cached one is stale once an earlier entry of this batch
+              // shifted it, or this row was resized since the last build.
+              this.callbackItem(index, key, itemStart, itemSize),
               delta,
               this,
             )
@@ -2515,7 +2814,7 @@ export class Virtualizer<
       }
       this.itemSizeCache.set(key, size)
       this.itemSizeCacheVersion++
-      this.pendingResizes.push({ index, delta })
+      this.pendingResizes.push({ index, delta, lane })
 
       // Before a command's read-back, an index or end target is retargeted
       // from fresh measurements by reconcileScroll next frame; an offset
@@ -2524,7 +2823,7 @@ export class Virtualizer<
       if (!this._awaitingCommandReadBack()) {
         if (wasAtEnd) {
           adjustedSync = this.applyScrollAdjustment(
-            this._getLayoutTotalSize() - prevTotalSize,
+            (nextTotalSize ?? this._getLayoutTotalSize()) - prevTotalSize,
           )
         } else if (shouldAdjustScroll) {
           adjustedSync = this.applyScrollAdjustment(delta)
@@ -2565,9 +2864,10 @@ export class Virtualizer<
       // No rebuild will cache its lane either. A single lane has none to
       // cache, and a lane already cached (as always in 'estimate' mode) must
       // not change.
-      if (this.options.lanes > 1 && !this.laneAssignments.has(index)) {
+      const laneKey = this.laneKey(index, key)
+      if (this.options.lanes > 1 && !this.laneAssignments.has(laneKey)) {
         const item = this.getMeasurements()[index]
-        if (item) this.laneAssignments.set(index, item.lane)
+        if (item) this.laneAssignments.set(laneKey, item.lane)
       }
     }
   }
@@ -2575,7 +2875,7 @@ export class Virtualizer<
   getVirtualItems = memo(
     () => [this.getVirtualIndexes(), this.getMeasurements(), this._holdOffset],
     (indexes, measurements, hold) => {
-      const virtualItems: Array<VirtualItem> = []
+      const virtualItems: Array<VirtualItem<TKey>> = []
 
       for (let k = 0, len = indexes.length; k < len; k++) {
         const i = indexes[k]!
@@ -2780,14 +3080,16 @@ export class Virtualizer<
     return target > maxAtWrite + 0.5 ? { target, maxAtWrite } : null
   }
 
-  private getVirtualDistanceFromEnd = () => {
+  private getVirtualDistanceFromEnd = (
+    totalSize = this._getLayoutTotalSize(),
+  ) => {
     // `_getLayoutTotalSize()` measures the sizer, which starts `scrollMargin`
     // into the scroll content, while `getScrollOffset()` is measured from the
     // top of that content. Lift the total into the element's space before
     // subtracting, or the viewport reads `scrollMargin` px closer to the end
     // than it is and `getDistanceFromEnd()` disagrees by that much.
     return Math.max(
-      this._getLayoutTotalSize() +
+      totalSize +
         this.options.scrollMargin -
         this.getSize() -
         this.getScrollOffset(),
@@ -2830,7 +3132,37 @@ export class Virtualizer<
     return Math.max(Math.min(maxOffset, toOffset), 0)
   }
 
-  getOffsetForIndex = (index: number, align: ScrollAlignment = 'auto') => {
+  // The edge of the viewport an item is past, which is the edge `auto`
+  // brings it to. None for an item in view, or one that fills the viewport.
+  private getAutoEdge(index: number) {
+    const item =
+      this.getMeasurements()[
+        Math.max(0, Math.min(index, this.options.count - 1))
+      ]
+    if (!item) return
+    const size = this.getSize()
+    const scrollOffset = this.getScrollOffset()
+    const viewStart = scrollOffset + this.options.scrollPaddingStart
+    const viewEnd = scrollOffset + size - this.options.scrollPaddingEnd
+    // Like `scrollIntoView({ block: 'nearest' })`, an item larger than the
+    // viewport stays where it is when it fills it.
+    const isLarger = size > 0 && item.size > viewEnd - viewStart
+    if (isLarger && item.start <= viewStart && item.end >= viewEnd) return
+    if (item.end >= viewEnd) return 'end'
+    if (item.start <= viewStart) return 'start'
+    return
+  }
+
+  getOffsetForIndex = (index: number, align: ScrollAlignment = 'auto') =>
+    this._getOffsetForIndex(index, align)
+
+  // `autoEdge`: the edge an in-flight `auto` command brings the item to (see
+  // `ScrollState`), in place of the one the current position gives.
+  private _getOffsetForIndex(
+    index: number,
+    align: ScrollAlignment,
+    autoEdge = align === 'auto' ? this.getAutoEdge(index) : undefined,
+  ) {
     index = Math.max(0, Math.min(index, this.options.count - 1))
 
     const size = this.getSize()
@@ -2842,20 +3174,13 @@ export class Virtualizer<
     if (!item) return
 
     if (align === 'auto') {
-      const viewStart = scrollOffset + this.options.scrollPaddingStart
-      const viewEnd = scrollOffset + size - this.options.scrollPaddingEnd
-      // Like `scrollIntoView({ block: 'nearest' })`, an item larger than the
-      // viewport shows its start, and stays where it is when it fills it.
-      const isLarger = size > 0 && item.size > viewEnd - viewStart
-      if (isLarger && item.start <= viewStart && item.end >= viewEnd) {
-        return [scrollOffset, align] as const
-      } else if (item.end >= viewEnd) {
-        align = isLarger ? 'start' : 'end'
-      } else if (item.start <= viewStart) {
-        align = 'start'
-      } else {
-        return [scrollOffset, align] as const
-      }
+      if (autoEdge === undefined) return [scrollOffset, align] as const
+      // An item larger than the viewport shows its start.
+      const fits =
+        size <= 0 ||
+        item.size <=
+          size - this.options.scrollPaddingStart - this.options.scrollPaddingEnd
+      align = autoEdge === 'end' && fits ? 'end' : 'start'
     }
 
     // For the last item with 'end' alignment, use browser's actual max scroll
@@ -2864,15 +3189,46 @@ export class Virtualizer<
     // any other end-aligned item would instead of overshooting past it (#1257).
     if (align === 'end' && index === this.options.count - 1) {
       const maxOffset = this.getMaxScrollOffset()
-      const toOffset =
-        maxOffset - this.options.paddingEnd + this.options.scrollPaddingEnd
+      const {
+        lanes,
+        paddingEnd,
+        scrollMargin,
+        scrollPaddingStart,
+        scrollPaddingEnd,
+      } = this.options
+      const ownEnd = item.end + scrollPaddingEnd - size
+      let toOffset = maxOffset - paddingEnd + scrollPaddingEnd
+      // If the tallest lane would push the last item above the viewport,
+      // subtract only the difference between lane ends, keeping DOM padding.
+      if (
+        lanes > 1 &&
+        Math.min(toOffset, maxOffset) + scrollPaddingStart > item.start
+      ) {
+        const tallestEnd =
+          this._getLayoutTotalSize() + scrollMargin - paddingEnd
+        // Never past the item's own end alignment, even before the DOM
+        // height catches up with a resize.
+        toOffset = Math.max(toOffset - (tallestEnd - item.end), ownEnd)
+      }
+      toOffset = Math.min(toOffset, maxOffset)
+      // The DOM max also counts content after the list, like a footer. If
+      // it would leave the item wholly above the viewport, the extra is not
+      // unmeasured borders or padding: align to the item's own end (#1459).
+      if (toOffset + scrollPaddingStart >= item.end) toOffset = ownEnd
       return [Math.max(Math.min(toOffset, maxOffset), 0), align] as const
     }
 
+    const { scrollPaddingStart, scrollPaddingEnd } = this.options
+    // Center in the area the scroll paddings leave free, like CSS
+    // `scroll-padding`, so a sticky header or footer does not push the item
+    // off center. When they leave none, the center goes to the start padding.
+    const freeSize = Math.max(size - scrollPaddingStart - scrollPaddingEnd, 0)
     const toOffset =
       align === 'end'
-        ? item.end + this.options.scrollPaddingEnd
-        : item.start - this.options.scrollPaddingStart
+        ? item.end + scrollPaddingEnd
+        : align === 'center'
+          ? item.start - scrollPaddingStart + (size - freeSize) / 2
+          : item.start - scrollPaddingStart
 
     return [
       this.getOffsetForAlignment(toOffset, align, item.size),
@@ -2913,9 +3269,17 @@ export class Virtualizer<
       if (onSettled) queueMicrotask(() => onSettled(false))
       return
     }
-    const [offset, align] = offsetInfo
+    const [offset] = offsetInfo
+    const autoEdge =
+      initialAlign === 'auto' ? this.getAutoEdge(index) : undefined
 
-    this._startScroll({ index, align }, offset, behavior, 'absolute', onSettled)
+    this._startScroll(
+      { index, align: initialAlign, autoEdge },
+      offset,
+      behavior,
+      'absolute',
+      onSettled,
+    )
   }
 
   scrollBy = (
@@ -2982,7 +3346,7 @@ export class Virtualizer<
   // scroll as landed; an offset target never does, so its first scroll
   // event is read as the user's (see the scroll handler in `_willUpdate`).
   private _startScroll(
-    target: Pick<ScrollState, 'index' | 'align' | 'toEnd'>,
+    target: Pick<ScrollState, 'index' | 'align' | 'toEnd' | 'autoEdge'>,
     offset: number,
     behavior: ScrollBehavior,
     kind: 'absolute' | 'relative',
@@ -3111,6 +3475,52 @@ export class Virtualizer<
     return total
   }
 
+  // The built single-lane item at `offset` once the pending resizes apply,
+  // with its built key, read without rebuilding the layout.
+  private pendingItemForOffset = (offset: number) => {
+    const { flat, items } = this._singleLaneMeasurements!
+    const start = (index: number) => {
+      let shifted = flat[index * 2]!
+      for (const resize of this.pendingResizes) {
+        if (resize.index < index) shifted += resize.delta
+      }
+      return shifted
+    }
+    let index = findNearestBinarySearch(
+      0,
+      this.options.count - 1,
+      start,
+      offset,
+    )
+    // Past rows with no height at the offset (see the anchor in setOptions).
+    while (
+      index + 1 < this.options.count &&
+      start(index + 1) === start(index)
+    ) {
+      index++
+    }
+    return {
+      key: getMeasurementKey(items[index]!),
+      start: start(index),
+      index,
+    }
+  }
+
+  // `_getLayoutTotalSize()` of the built single-lane layout once resizes
+  // adding up to `pendingDelta` apply, without rebuilding it.
+  private singleLaneTotalSize = (pendingDelta: number) => {
+    const flat = this._singleLaneMeasurements!.flat
+    const last = this.options.count - 1
+    return Math.max(
+      flat[last * 2]! +
+        flat[last * 2 + 1]! +
+        pendingDelta -
+        this.options.scrollMargin +
+        this.options.paddingEnd,
+      0,
+    )
+  }
+
   private _getLayoutTotalSize = () => {
     const measurements = this.getMeasurements()
 
@@ -3132,18 +3542,11 @@ export class Virtualizer<
         end = measurements[lastIdx]?.end ?? 0
       }
     } else {
-      const endByLane = Array<number | null>(this.options.lanes).fill(null)
-      let endIndex = measurements.length - 1
-      while (endIndex >= 0 && endByLane.some((val) => val === null)) {
-        const item = measurements[endIndex]!
-        if (endByLane[item.lane] === null) {
-          endByLane[item.lane] = item.end
-        }
-
-        endIndex--
+      // Each lane's last item ends lowest in that lane.
+      end = -Infinity
+      for (const index of this.laneLastIndex) {
+        if (index !== undefined) end = Math.max(end, measurements[index]!.end)
       }
-
-      end = Math.max(...endByLane.filter((val): val is number => val !== null))
     }
 
     return Math.max(
@@ -3162,16 +3565,21 @@ export class Virtualizer<
    * in the snapshot; unmeasured items will fall back to `estimateSize` on
    * restore. Returns an empty array if no items have been measured.
    */
-  takeSnapshot = (): Array<VirtualItem> => {
-    const snapshot: Array<VirtualItem> = []
+  takeSnapshot = (): Array<VirtualItem<TKey>> => {
+    const snapshot: Array<VirtualItem<TKey>> = []
     if (this.itemSizeCache.size === 0) return snapshot
     // Iterate measurementsCache only for indices whose key is in itemSizeCache
     // (i.e., have been measured). We build VirtualItem objects with the
     // current start/size/end so they can be persisted as plain data.
     const m = this.getMeasurements()
-    for (const item of m) {
-      if (item && this.itemSizeCache.has(item.key)) {
-        // Force materialization (lazy path) and copy plain fields.
+    // Check keys on the lazy path without reading the view: each read
+    // builds and keeps a VirtualItem, so walking it would build all of them.
+    const lazyItems =
+      this.options.lanes === 1 ? this._singleLaneMeasurements?.items : null
+    for (let i = 0; i < m.length; i++) {
+      const key = lazyItems ? getMeasurementKey(lazyItems[i]!) : m[i]!.key
+      if (this.itemSizeCache.has(key)) {
+        const item = m[i]!
         snapshot.push({
           index: item.index,
           key: item.key,
@@ -3204,6 +3612,9 @@ export class Virtualizer<
       { behavior, adjustments },
       this,
     )
+    // Where the write left the element: clamped, ignored, or not landed yet.
+    const seen = this._readElementOffset()
+    if (seen !== null) this._lastSeenOffset = seen
     return write
   }
 
@@ -3275,13 +3686,17 @@ export class Virtualizer<
     }
   }
 
-  measure = () => {
+  measure = ({ keepMeasured = false }: { keepMeasured?: boolean } = {}) => {
     // Reset pendingMin so the next getMeasurements rebuilds from index 0.
     // Without this, a prior resizeItem() that left pendingMin > 0 would
     // cause the rebuild to preserve stale items before that index.
     this.pendingMin = null
-    this.itemSizeCache.clear()
-    this.laneAssignments.clear() // Clear lane cache for full re-layout
+    // keepMeasured: only the estimate changed, so measured sizes and lanes
+    // stay; unmeasured items read the current estimateSize on the rebuild.
+    if (!keepMeasured) {
+      this.itemSizeCache.clear()
+      this.laneAssignments.clear() // Clear lane cache for full re-layout
+    }
     this.itemSizeCacheVersion++
     this.notify(false)
   }
@@ -3343,6 +3758,7 @@ function calculateRangeImpl(
   scrollOffset: number,
   lanes: number,
   flat: Float64Array | null,
+  laneLastIndex: Array<number | undefined>,
 ) {
   const lastIndex = measurements.length - 1
 
@@ -3383,11 +3799,16 @@ function calculateRangeImpl(
     }
   } else if (lanes > 1) {
     // Expand forward until we include the visible items from all lanes
-    // which are closer to the end of the virtualizer window
+    // which are closer to the end of the virtualizer window. A lane whose
+    // last item is behind endIndex has nothing more to add.
     const endPerLane = Array(lanes).fill(0)
     while (
       endIndex < lastIndex &&
-      endPerLane.some((pos) => pos < scrollOffset + outerSize)
+      endPerLane.some(
+        (pos, lane) =>
+          pos < scrollOffset + outerSize &&
+          (laneLastIndex[lane] ?? -1) >= endIndex,
+      )
     ) {
       const item = measurements[endIndex]!
       endPerLane[item.lane] = item.end

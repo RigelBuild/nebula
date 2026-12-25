@@ -30,7 +30,9 @@ import * as yaml from 'js-yaml';
 import _ from 'lodash';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import type { RecursivePartial } from '../../../../lib/k8s/api/v1/factories';
 import Namespace from '../../../../lib/k8s/namespace';
+import type { KubeServicePort } from '../../../../lib/k8s/service';
 import { useId } from '../../../../lib/util';
 import { ContainerTextField } from './workloadFields';
 
@@ -51,9 +53,15 @@ export interface FormField {
   /** Display label for the field. */
   label: string;
   /** Input type – defaults to 'text'. */
-  type?: 'text' | 'number' | 'boolean' | 'labels' | 'select' | 'containers' | 'namespace';
+  type?: 'text' | 'number' | 'boolean' | 'labels' | 'select' | 'containers' | 'namespace' | 'ports';
   /** Whether the field is required. */
   required?: boolean;
+  /** Optional custom validity check. On a required field it fully replaces the
+   *  built-in type-based check in {@link isFieldValid}. On an optional field it
+   *  is the only check, so it must also accept an empty/unset value. Receives
+   *  the current value at `path` and the full resource object. Use for
+   *  nested/structured values that the generic checks can't express. */
+  validate?: (value: any, resource: Record<string, any>) => boolean;
   /** For 'number' fields: minimum allowed value. */
   min?: number;
   /** For 'number' fields: render the label inline to the left of a compact input. */
@@ -131,8 +139,12 @@ export function metadataSection(t: (key: string) => string): FormSection {
   };
 }
 
-/** Check whether a required field's current value is valid for its type. */
-function isFieldValid(field: FormField, value: any): boolean {
+/** Check whether a required (or self-validating) field's current value is valid. */
+function isFieldValid(field: FormField, value: any, resource: Record<string, any>): boolean {
+  // A field-supplied validator fully overrides the generic type-based checks.
+  if (field.validate) {
+    return field.validate(value, resource);
+  }
   switch (field.type) {
     case 'containers':
       return (
@@ -145,8 +157,34 @@ function isFieldValid(field: FormField, value: any): boolean {
             c.name.trim().length > 0 &&
             c?.image &&
             typeof c.image === 'string' &&
-            c.image.trim().length > 0
+            c.image.trim().length > 0 &&
+            (c.ports === undefined ||
+              c.ports === null ||
+              (Array.isArray(c.ports) &&
+                c.ports.every(
+                  (p: any) =>
+                    p &&
+                    typeof p === 'object' &&
+                    Number.isInteger(p.containerPort) &&
+                    p.containerPort >= 1 &&
+                    p.containerPort <= 65535
+                )))
         )
+      );
+    case 'ports':
+      return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.every(
+          (p: any) =>
+            p &&
+            typeof p === 'object' &&
+            Number.isInteger(p.port) &&
+            p.port >= 1 &&
+            p.port <= 65535 &&
+            isValidTargetPort(p.targetPort)
+        ) &&
+        value.every((_p: unknown, index: number) => !servicePortNameProblem(value, index))
       );
     case 'boolean':
       return true;
@@ -170,12 +208,12 @@ export default function CreateResourceForm(props: CreateResourceFormProps) {
   const { sections, resource = {}, onChange, onValidChange } = props;
   const { t } = useTranslation(['translation', 'glossary']);
 
-  // Compute validity from current resource.
+  // Compute validity from current resource. Optional fields only count when they supply `validate`.
   const isValid = React.useMemo(() => {
     return sections
       .flatMap(s => s.fields)
-      .filter(f => f.required)
-      .every(f => isFieldValid(f, _.get(resource, f.path)));
+      .filter(f => f.required || f.validate)
+      .every(f => isFieldValid(f, _.get(resource, f.path), resource));
   }, [sections, resource]);
 
   // Report validity to parent whenever it changes.
@@ -247,6 +285,15 @@ export default function CreateResourceForm(props: CreateResourceFormProps) {
             />
           </FieldWrapper>
         );
+      case 'ports':
+        return (
+          <FieldWrapper field={field}>
+            <ServicePortsTextField
+              value={value}
+              onChange={ports => handleFieldChange(field.path, ports)}
+            />
+          </FieldWrapper>
+        );
       case 'namespace':
         return (
           <FieldWrapper field={field}>
@@ -254,6 +301,7 @@ export default function CreateResourceForm(props: CreateResourceFormProps) {
               value={value ?? ''}
               onChange={ns => handleFieldChange(field.path, ns)}
               required={field.required}
+              label={field.label}
             />
           </FieldWrapper>
         );
@@ -534,7 +582,7 @@ export interface NamespaceTextFieldProps {
 
 /** Autocomplete namespace selector that fetches existing namespaces from the cluster. */
 export function NamespaceTextField(props: NamespaceTextFieldProps) {
-  const { value, onChange, required } = props;
+  const { value, onChange, required, label } = props;
   const [namespaces] = Namespace.useList();
   const options = React.useMemo(
     () => (namespaces ?? []).map(ns => ns.metadata.name).sort(),
@@ -565,9 +613,207 @@ export function NamespaceTextField(props: NamespaceTextFieldProps) {
             ...params.InputProps,
             sx: theme => ({ background: theme.palette.background.default }),
           }}
+          inputProps={{
+            ...params.inputProps,
+            ...(label ? { 'aria-label': label } : {}),
+          }}
         />
       )}
     />
+  );
+}
+
+/** Draft representation of a `spec.ports[i]` entry. Partial to tolerate
+ *  incomplete YAML shapes coming from the editor tab. */
+export type ServicePortDraft = RecursivePartial<KubeServicePort>;
+
+export interface ServicePortsTextFieldProps {
+  /** Current ports array. Non-array/undefined values are treated as empty. */
+  value: ServicePortDraft[] | undefined;
+  /** Called with the updated ports array. */
+  onChange: (ports: ServicePortDraft[]) => void;
+  /** Whether the Node Port column is shown and persisted. Defaults to true.
+   *  Set false for Service types that reject `nodePort` (ClusterIP, ExternalName). */
+  showNodePort?: boolean;
+}
+
+/** A Service targetPort is optional and can be a port name, but a number has to be 1-65535. */
+function isValidTargetPort(targetPort: unknown): boolean {
+  return (
+    typeof targetPort !== 'number' ||
+    (Number.isInteger(targetPort) && targetPort >= 1 && targetPort <= 65535)
+  );
+}
+
+/** Kubernetes lets a Service with one port leave its name out, but once there is more than one
+ *  port, every port needs a name and the names have to be different. Returns what is wrong with
+ *  the name of the port at `index`, or undefined when it is fine. */
+function servicePortNameProblem(
+  ports: readonly unknown[],
+  index: number
+): 'missing' | 'duplicate' | undefined {
+  if (ports.length < 2) {
+    return undefined;
+  }
+  const nameOf = (port: unknown) => {
+    const name = port && typeof port === 'object' ? (port as { name?: unknown }).name : undefined;
+    return typeof name === 'string' ? name : '';
+  };
+  const name = nameOf(ports[index]);
+  if (name.trim() === '') {
+    return 'missing';
+  }
+  return ports.some((port, i) => i !== index && nameOf(port) === name) ? 'duplicate' : undefined;
+}
+
+/** Editor for a Service's `spec.ports` array. Renders one row per port with
+ *  name / port / targetPort / nodePort / protocol inputs plus add/remove
+ *  controls. `targetPort` accepts either an integer or a string (named
+ *  target port) to match the Kubernetes schema. */
+export function ServicePortsTextField(props: ServicePortsTextFieldProps) {
+  const { value, onChange, showNodePort = true } = props;
+  const { t } = useTranslation(['translation', 'glossary']);
+  const ports: ServicePortDraft[] = Array.isArray(value) ? value : [];
+
+  // Kubernetes rejects nodePort on Service types that don't allocate one, so
+  // strip stale nodePort values whenever the parent switches to such a type.
+  React.useEffect(() => {
+    if (showNodePort) return;
+    const hasNodePort = ports.some(
+      p => p && typeof p === 'object' && !Array.isArray(p) && 'nodePort' in p
+    );
+    if (!hasNodePort) return;
+    onChange(
+      ports.map(p => {
+        if (p && typeof p === 'object' && !Array.isArray(p) && 'nodePort' in p) {
+          const next = { ...p };
+          delete (next as Record<string, unknown>).nodePort;
+          return next;
+        }
+        return p;
+      })
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNodePort, value]);
+
+  function updatePort(index: number, field: keyof ServicePortDraft, rawValue: string) {
+    const nextPorts = ports.map(port =>
+      port && typeof port === 'object' && !Array.isArray(port) ? { ...port } : {}
+    );
+    const nextPort = nextPorts[index];
+
+    if (rawValue === '') {
+      delete nextPort[field];
+    } else if (field === 'name' || field === 'protocol') {
+      nextPort[field] = rawValue;
+    } else if (field === 'targetPort' && !/^\d+$/.test(rawValue)) {
+      // Named target ports are valid in the K8s schema.
+      nextPort[field] = rawValue;
+    } else {
+      const numberValue = Number(rawValue);
+      if (!Number.isInteger(numberValue) || numberValue < 0) return;
+      nextPort[field] = numberValue as never;
+    }
+
+    onChange(nextPorts);
+  }
+
+  function addPort() {
+    // nodePort is left out so Kubernetes picks a free one. A fixed default would clash with
+    // any other Service already using it, including another port on this one.
+    const nextPort: ServicePortDraft = { name: '', port: 80, protocol: 'TCP', targetPort: 80 };
+    onChange([...ports, nextPort]);
+  }
+
+  function removePort(index: number) {
+    onChange(ports.filter((_port, portIndex) => portIndex !== index));
+  }
+
+  function portNameHelperText(index: number) {
+    switch (servicePortNameProblem(ports, index)) {
+      case 'missing':
+        return t('translation|Name is required when there is more than one port');
+      case 'duplicate':
+        return t('translation|Port names must be unique');
+      default:
+        return undefined;
+    }
+  }
+
+  return (
+    <Box>
+      {ports.map((port, index) => (
+        <Box
+          key={index}
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: {
+              xs: '1fr 1fr',
+              md: showNodePort ? '1.2fr 1fr 1fr 1fr 1fr auto' : '1.2fr 1fr 1fr 1fr auto',
+            },
+            gap: 1,
+            alignItems: 'center',
+            mb: 2,
+          }}
+        >
+          <FormTextField
+            label={t('translation|Name')}
+            value={port?.name ?? ''}
+            onChange={event => updatePort(index, 'name', event.target.value)}
+            error={servicePortNameProblem(ports, index) !== undefined}
+            helperText={portNameHelperText(index)}
+          />
+          <FormTextField
+            label={t('translation|Port')}
+            type="number"
+            value={port?.port ?? ''}
+            onChange={event => updatePort(index, 'port', event.target.value)}
+            inputProps={{ min: 1, max: 65535 }}
+          />
+          <FormTextField
+            label={t('translation|Target Port')}
+            value={port?.targetPort ?? ''}
+            onChange={event => updatePort(index, 'targetPort', event.target.value)}
+            error={!isValidTargetPort(port?.targetPort)}
+            helperText={
+              isValidTargetPort(port?.targetPort)
+                ? undefined
+                : t('translation|Please enter a valid port number (1-65535).')
+            }
+          />
+          {showNodePort && (
+            <FormTextField
+              label={t('translation|Node Port')}
+              type="number"
+              value={port?.nodePort ?? ''}
+              onChange={event => updatePort(index, 'nodePort', event.target.value)}
+              inputProps={{ min: 1, max: 65535 }}
+            />
+          )}
+          <FormTextField
+            label={t('translation|Protocol')}
+            select
+            value={port?.protocol ?? 'TCP'}
+            onChange={event => updatePort(index, 'protocol', event.target.value)}
+          >
+            {['TCP', 'UDP', 'SCTP'].map(protocol => (
+              <MenuItem key={protocol} value={protocol}>
+                {protocol}
+              </MenuItem>
+            ))}
+          </FormTextField>
+          <IconButton aria-label={t('translation|Remove port')} onClick={() => removePort(index)}>
+            <Icon icon="mdi:close-circle" width={24} height={24} />
+          </IconButton>
+        </Box>
+      ))}
+      <Button size="small" onClick={addPort} aria-label={t('translation|Add port')}>
+        <Icon icon="mdi:plus-circle" width={24} height={24} />
+        <Typography variant="body2" sx={{ ml: 0.5 }}>
+          {t('translation|New Port')}
+        </Typography>
+      </Button>
+    </Box>
   );
 }
 
@@ -582,10 +828,28 @@ export interface LabelTextFieldProps {
   required?: boolean;
   /** Optional helper text shown via an info-icon tooltip next to the label. */
   helperText?: string;
+  /**
+   * Called with the editor rows whenever they change. Unlike `onChange`, rows with an
+   * empty or duplicate key are included, so callers can validate them.
+   */
+  onRowsChange?: (rows: LabelRow[]) => void;
+  /** Use Headlamp tag terminology instead of Kubernetes label terminology. */
+  terminology?: 'label' | 'tag';
+  /** Disable all editing controls. */
+  disabled?: boolean;
 }
 
 export function LabelTextField(props: LabelTextFieldProps) {
-  const { value, onChange, label, required, helperText } = props;
+  const {
+    value,
+    onChange,
+    label,
+    required,
+    helperText,
+    onRowsChange,
+    terminology = 'label',
+    disabled = false,
+  } = props;
   const { t } = useTranslation(['translation']);
   const groupLabelId = useId('label-group-');
 
@@ -603,7 +867,14 @@ export function LabelTextField(props: LabelTextFieldProps) {
     }
   }, [value]);
 
+  React.useEffect(() => {
+    onRowsChange?.(rows);
+  }, [rows, onRowsChange]);
+
   function commit(next: LabelRow[]) {
+    if (disabled) {
+      return;
+    }
     setRows(next);
     const map = labelRowsToMap(next);
     lastEmittedRef.current = map;
@@ -612,11 +883,12 @@ export function LabelTextField(props: LabelTextFieldProps) {
 
   function addLabel() {
     const used = new Set(rows.map(r => r.key));
-    let nextKey = 'new-label';
+    const keyPrefix = terminology === 'tag' ? 'new-tag' : 'new-label';
+    let nextKey = keyPrefix;
     let idx = 1;
     while (used.has(nextKey)) {
       idx += 1;
-      nextKey = `new-label-${idx}`;
+      nextKey = `${keyPrefix}-${idx}`;
     }
     commit([...rows, { id: nextLabelRowId(), key: nextKey, value: '' }]);
   }
@@ -646,24 +918,35 @@ export function LabelTextField(props: LabelTextFieldProps) {
       {rows.map(r => (
         <Box key={r.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 2, mb: 2 }}>
           <FormTextField
+            disabled={disabled}
             label={t('translation|Key')}
             value={r.key}
             onChange={e => handleKeyEdit(r.id, e.target.value)}
-            inputProps={{ 'aria-label': t('translation|Label key') }}
+            inputProps={{
+              'aria-label':
+                terminology === 'tag' ? t('translation|Tag key') : t('translation|Label key'),
+            }}
           />
           <FormTextField
+            disabled={disabled}
             label={t('translation|Value')}
             value={r.value}
             onChange={e => handleValueEdit(r.id, e.target.value)}
-            inputProps={{ 'aria-label': t('translation|Label value') }}
+            inputProps={{
+              'aria-label':
+                terminology === 'tag' ? t('translation|Tag value') : t('translation|Label value'),
+            }}
           />
           <IconButton
+            disabled={disabled}
             onClick={() => handleDelete(r.id)}
             color="default"
             size="small"
-            aria-label={t('translation|Remove label {{ label }}', {
-              label: `${r.key}=${r.value}`,
-            })}
+            aria-label={
+              terminology === 'tag'
+                ? t('translation|Remove tag {{ tag }}', { tag: `${r.key}=${r.value}` })
+                : t('translation|Remove label {{ label }}', { label: `${r.key}=${r.value}` })
+            }
           >
             <Icon icon="mdi:close-circle" width={24} height={24} />
           </IconButton>
@@ -671,14 +954,15 @@ export function LabelTextField(props: LabelTextFieldProps) {
       ))}
       <Box sx={{ mt: 2 }}>
         <Button
+          disabled={disabled}
           onClick={addLabel}
           color="primary"
           size="small"
-          aria-label={t('translation|Add label')}
+          aria-label={terminology === 'tag' ? t('translation|Add tag') : t('translation|Add label')}
         >
           <Icon icon="mdi:plus-circle" width={24} height={24} />
           <Typography variant="body2" sx={{ ml: 0.5 }}>
-            {t('translation|New Label')}
+            {terminology === 'tag' ? t('translation|New Tag') : t('translation|New Label')}
           </Typography>
         </Button>
       </Box>

@@ -37,7 +37,9 @@ import { KubeContainerStatus } from '../../../lib/k8s/cluster';
 import DaemonSet from '../../../lib/k8s/daemonSet';
 import Deployment from '../../../lib/k8s/deployment';
 import Job from '../../../lib/k8s/job';
+import JobSet from '../../../lib/k8s/jobSet';
 import { KubeObject } from '../../../lib/k8s/KubeObject';
+import LeaderWorkerSet, { LEADER_WORKER_SET_NAME_LABEL } from '../../../lib/k8s/leaderWorkerSet';
 import Pod from '../../../lib/k8s/pod';
 import ReplicaSet from '../../../lib/k8s/replicaSet';
 import StatefulSet from '../../../lib/k8s/statefulSet';
@@ -71,20 +73,36 @@ export const LOGGABLE_WORKLOAD_KINDS: ReadonlySet<string> = new Set([
   'DaemonSet',
   'StatefulSet',
   'Job',
+  'JobSet',
+  'LeaderWorkerSet',
 ]);
 
 // Kind + apiGroup check via KubeObject.isClassOf — cross-bundle safe, unlike
 // instanceof, which breaks when plugins ship their own class definitions.
 function isLoggableWorkload(
   item: KubeObject | null
-): item is Deployment | ReplicaSet | DaemonSet | StatefulSet | Job {
+): item is Deployment | ReplicaSet | DaemonSet | StatefulSet | Job | JobSet | LeaderWorkerSet {
   return (
     !!item &&
     (Deployment.isClassOf(item) ||
       ReplicaSet.isClassOf(item) ||
       DaemonSet.isClassOf(item) ||
       StatefulSet.isClassOf(item) ||
-      Job.isClassOf(item))
+      Job.isClassOf(item) ||
+      JobSet.isClassOf(item) ||
+      LeaderWorkerSet.isClassOf(item))
+  );
+}
+
+/** Returns the names of the containers that the pod runs. */
+function podContainerNames(pod: Pod | undefined): string[] {
+  return pod?.spec?.containers?.map(container => container.name) ?? [];
+}
+
+/** Returns whether the pod's container has been restarted, so it has previous logs. */
+function hasRestarted(pod: Pod | undefined, containerName: string): boolean {
+  return !!pod?.status?.containerStatuses?.some(
+    (status: KubeContainerStatus) => status.name === containerName && status.restartCount > 0
   );
 }
 
@@ -115,8 +133,11 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
   );
   const [follow, setFollow] = useLocalStorageState<boolean>('headlamp.logs.follow', true);
   const [lines, setLines] = useState<number>(100);
+  // Time window in seconds. 0 means all time (no limit).
+  const [sinceSeconds, setSinceSeconds] = useState<number>(0);
   const [showPrevious, setShowPrevious] = React.useState<boolean>(false);
   const [showReconnectButton, setShowReconnectButton] = useState(false);
+  const [reconnectCount, setReconnectCount] = useState(0);
   const [storedSeverities, setStoredSeverities] = useLocalStorageState<LogSeverity[]>(
     'headlamp.logs.severityFilter',
     [...ALL_SEVERITIES]
@@ -143,9 +164,14 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
 
   // Re-render xterm when selectedSeverities changes without restarting the stream
   useEffect(() => {
-    if (xtermRef.current && logs.logs.length > 0) {
+    // Only the entries up to lastLineShown have reached the terminal: a drain can still
+    // have frames queued for the rest. Rewriting the whole batch here would leave those
+    // frames appending their entries a second time, duplicating the tail.
+    const shown = logs.logs.slice(0, logs.lastLineShown + 1);
+
+    if (xtermRef.current && shown.length > 0) {
       xtermRef.current.clear();
-      const filtered = filterLogsBySeverity(logs.logs, selectedSeverities);
+      const filtered = filterLogsBySeverity(shown, selectedSeverities);
       xtermRef.current.write(filtered.join('').replaceAll('\n', '\r\n'));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -165,10 +191,18 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
   async function getRelatedPods(): Promise<Pod[]> {
     if (isLoggableWorkload(item)) {
       try {
-        const labelSelector =
-          Job.isClassOf(item) && !item.spec.selector
-            ? `batch.kubernetes.io/job-name=${item.metadata.name}`
-            : labelSelectorToQuery(item.spec.selector);
+        let labelSelector: string;
+        // Job sets and leader worker sets have no pod selector, but their controllers
+        // label every pod with the set's name.
+        if (JobSet.isClassOf(item)) {
+          labelSelector = `jobset.sigs.k8s.io/jobset-name=${item.metadata.name}`;
+        } else if (LeaderWorkerSet.isClassOf(item)) {
+          labelSelector = `${LEADER_WORKER_SET_NAME_LABEL}=${item.metadata.name}`;
+        } else if (Job.isClassOf(item) && !item.spec.selector) {
+          labelSelector = `batch.kubernetes.io/job-name=${item.metadata.name}`;
+        } else {
+          labelSelector = labelSelectorToQuery(item.spec.selector);
+        }
 
         if (!labelSelector) {
           throw new Error(
@@ -189,7 +223,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
           throw new Error(t('translation|Invalid response from server'));
         }
 
-        return response.items.map((podData: any) => new Pod(podData));
+        return response.items.map((podData: any) => new Pod(podData, item.cluster));
       } catch (error) {
         console.error('Error in getRelatedPods:', error);
         throw new Error(
@@ -203,6 +237,11 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
   // Event handlers for log viewing options
   function handleLinesChange(event: any) {
     setLines(event.target.value);
+  }
+
+  function handleSinceChange(event: any) {
+    setSinceSeconds(event.target.value);
+    clearLogs();
   }
 
   function handleTimestampsChange() {
@@ -252,27 +291,19 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Get containers for the selected pod
+  // Get containers for the selected pod, or for any of the pods: a job set's replicated
+  // jobs, or a leader worker set's leader and workers, can run different containers.
   const containers = React.useMemo(() => {
-    if (!pods.length) return [];
-    if (selectedPodIndex === 'all')
-      return pods[0]?.spec?.containers?.map(container => container.name) || [];
-    const selectedPod = pods[selectedPodIndex as number];
-    return selectedPod?.spec?.containers?.map(container => container.name) || [];
+    if (selectedPodIndex === 'all') {
+      return [...new Set(pods.flatMap(podContainerNames))];
+    }
+    return podContainerNames(pods[selectedPodIndex]);
   }, [pods, selectedPodIndex]);
 
-  // Check if a container has been restarted
-  function hasContainerRestarted(podName: string | undefined, containerName: string) {
-    if (!podName) return false;
-    const pod = pods.find(p => p.getName() === podName);
-    const cont = pod?.status?.containerStatuses?.find(
-      (c: KubeContainerStatus) => c.name === containerName
-    );
-    if (!cont) {
-      return false;
-    }
-
-    return cont.restartCount > 0;
+  // Check if a container has been restarted in the selected pod, or in any pod with All Pods
+  function hasContainerRestarted(containerName: string) {
+    const selectedPods = selectedPodIndex === 'all' ? pods : [pods[selectedPodIndex]];
+    return selectedPods.some(pod => hasRestarted(pod, containerName));
   }
 
   // Handler for reconnecting to logs stream
@@ -280,6 +311,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
     if (pods.length && selectedContainer) {
       setShowReconnectButton(false);
       setLogs({ logs: [], lastLineShown: -1 });
+      setReconnectCount(count => count + 1);
     }
   }
 
@@ -295,8 +327,8 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
 
       // Sort logs by timestamp
       allLogs.sort((a, b) => {
-        const timestampA = a.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] || '';
-        const timestampB = b.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] || '';
+        const timestampA = a.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?/)?.[0] || '';
+        const timestampB = b.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?/)?.[0] || '';
         return timestampA.localeCompare(timestampB);
       });
 
@@ -325,7 +357,9 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
 
       const cleanups: Array<() => void> = [];
 
-      pods.forEach(pod => {
+      // A pod without the container would only fail to stream it.
+      const podsWithContainer = pods.filter(pod => podContainerNames(pod).includes(container));
+      podsWithContainer.forEach(pod => {
         const cleanup = pod.getLogs(
           container,
           ({ logs: newLogs }: { logs: string[]; hasJsonLogs?: boolean }) => {
@@ -337,6 +371,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
           },
           {
             tailLines: lines,
+            sinceSeconds: sinceSeconds || undefined,
             showPrevious,
             showTimestamps,
             follow,
@@ -350,7 +385,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
 
       return () => cleanups.forEach(cleanup => cleanup());
     },
-    [clearLogs, lines, showPrevious, showTimestamps, follow]
+    [clearLogs, lines, sinceSeconds, showPrevious, showTimestamps, follow]
   );
 
   // Effect for fetching and updating logs
@@ -360,6 +395,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
     }
 
     let cleanup: (() => void) | null = null;
+    let cancelDrain: (() => void) | null = null;
     let isSubscribed = true;
 
     // Handle paused logs state - avoid fetching new logs
@@ -375,50 +411,62 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
       const pod = pods[selectedPodIndex as number];
       if (pod) {
         let lastLogLength = 0;
+        let latestLogs: string[] = [];
+        let drainHandle: number | null = null;
+
+        // Write the entries that have not been displayed yet in bounded chunks, yielding
+        // to the browser between them. A single callback can carry more entries than one
+        // chunk holds, so keep scheduling frames until everything has been drained,
+        // otherwise the tail of a large batch would stay undisplayed once the stream ends.
+        const drain = () => {
+          drainHandle = null;
+
+          const terminalRef = xtermRef.current;
+          if (!isSubscribed || !terminalRef || lastLogLength >= latestLogs.length) return;
+
+          const CHUNK_SIZE = 1000; // Process 1000 lines at a time
+          const startIdx = lastLogLength;
+          const endIdx = Math.min(startIdx + CHUNK_SIZE, latestLogs.length);
+
+          // Apply severity filter to the new chunk using the ref to avoid effect restart
+          const chunk = latestLogs.slice(startIdx, endIdx);
+          const filteredChunk = filterLogsBySeverity(chunk, selectedSeveritiesRef.current);
+          terminalRef.write(filteredChunk.join('').replaceAll('\n', '\r\n'));
+          lastLogLength = endIdx;
+
+          setLogs({
+            logs: latestLogs, // Keep raw logs for downloads
+            lastLineShown: endIdx - 1,
+          });
+
+          // If there are more logs to process, schedule them for the next frame
+          if (lastLogLength < latestLogs.length) {
+            drainHandle = requestAnimationFrame(drain);
+          }
+        };
+
+        cancelDrain = () => {
+          if (drainHandle !== null) {
+            cancelAnimationFrame(drainHandle);
+            drainHandle = null;
+          }
+        };
+
         cleanup = pod.getLogs(
           selectedContainer,
           ({ logs: newLogs }: { logs: string[]; hasJsonLogs?: boolean }) => {
             if (!isSubscribed) return;
 
-            setLogs(current => {
-              const terminalRef = xtermRef.current;
-              if (!terminalRef) return current;
+            latestLogs = newLogs;
 
-              // Only process new logs in chunks for better performance
-              if (newLogs.length > lastLogLength) {
-                const CHUNK_SIZE = 1000; // Process 1000 lines at a time
-                const startIdx = lastLogLength;
-                const endIdx = Math.min(startIdx + CHUNK_SIZE, newLogs.length);
-
-                // Apply severity filter to the new chunk using the ref to avoid effect restart
-                const chunk = newLogs.slice(startIdx, endIdx);
-                const filteredChunk = filterLogsBySeverity(chunk, selectedSeveritiesRef.current);
-                const filteredContent = filteredChunk.join('').replaceAll('\n', '\r\n');
-
-                terminalRef.write(filteredContent);
-                lastLogLength = endIdx;
-
-                // If there are more logs to process, schedule them for the next frame
-                if (endIdx < newLogs.length) {
-                  requestAnimationFrame(() => {
-                    setLogs(current => ({
-                      ...current,
-                      logs: newLogs, // Keep raw logs for downloads
-                      lastLineShown: endIdx - 1,
-                    }));
-                  });
-                  return current;
-                }
-              }
-
-              return {
-                logs: newLogs, // Keep raw logs
-                lastLineShown: newLogs.length - 1,
-              };
-            });
+            // A drain is already in flight; it picks the new entries up on its next frame.
+            if (drainHandle === null) {
+              drain();
+            }
           },
           {
             tailLines: lines,
+            sinceSeconds: sinceSeconds || undefined,
             showPrevious,
             showTimestamps,
             follow,
@@ -434,6 +482,9 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
 
     return () => {
       isSubscribed = false;
+      if (cancelDrain) {
+        cancelDrain();
+      }
       if (cleanup) {
         cleanup();
       }
@@ -442,7 +493,9 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
   }, [
     selectedPodIndex,
     selectedContainer,
+    reconnectCount,
     lines,
+    sinceSeconds,
     showPrevious,
     showTimestamps,
     follow,
@@ -501,7 +554,14 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
           id={`${selectLabelId}-pod`}
           value={selectedPodIndex}
           onChange={event => {
-            setSelectedPodIndex(event.target.value as number | 'all');
+            const podIndex = event.target.value as number | 'all';
+            setSelectedPodIndex(podIndex);
+            if (podIndex !== 'all') {
+              const podContainers = podContainerNames(pods[podIndex]);
+              if (podContainers.length > 0 && !podContainers.includes(selectedContainer)) {
+                setSelectedContainer(podContainers[0]);
+              }
+            }
             clearLogs();
           }}
           label={t('translation|Select Pod')}
@@ -533,10 +593,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
           {containers.map(container => (
             <MenuItem key={container} value={container}>
               {container}
-              {hasContainerRestarted(
-                pods[selectedPodIndex === 'all' ? 0 : selectedPodIndex]?.getName(),
-                container
-              ) && ` (${t('translation|Restarted')})`}
+              {hasContainerRestarted(container) && ` (${t('translation|Restarted')})`}
             </MenuItem>
           ))}
         </Select>
@@ -558,6 +615,25 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
             </MenuItem>
           ))}
           <MenuItem value={-1}>{t('translation|All')}</MenuItem>
+        </Select>
+      </FormControl>
+
+      {/* Since (time window) selector */}
+      <FormControl sx={{ minWidth: 140 }}>
+        <InputLabel id={`${selectLabelId}-since-label`}>{t('translation|Since')}</InputLabel>
+        <Select
+          labelId={`${selectLabelId}-since-label`}
+          id={`${selectLabelId}-since`}
+          label={t('translation|Since')}
+          value={sinceSeconds}
+          onChange={handleSinceChange}
+        >
+          <MenuItem value={0}>{t('translation|All time')}</MenuItem>
+          <MenuItem value={300}>{t('translation|Last 5 minutes')}</MenuItem>
+          <MenuItem value={900}>{t('translation|Last 15 minutes')}</MenuItem>
+          <MenuItem value={3600}>{t('translation|Last hour')}</MenuItem>
+          <MenuItem value={21600}>{t('translation|Last 6 hours')}</MenuItem>
+          <MenuItem value={86400}>{t('translation|Last 24 hours')}</MenuItem>
         </Select>
       </FormControl>
 
@@ -594,12 +670,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
       {/* Show previous logs switch */}
       <LightTooltip
         title={
-          hasContainerRestarted(
-            selectedPodIndex === 'all'
-              ? pods[0]?.getName()
-              : pods[selectedPodIndex as number]?.getName(),
-            selectedContainer
-          )
+          hasContainerRestarted(selectedContainer)
             ? t('translation|Show logs for previous instances of this container.')
             : t(
                 'translation|You can only select this option for containers that have been restarted.'
@@ -608,14 +679,7 @@ export function WorkloadLogs({ item }: WorkloadLogsProps) {
       >
         <PaddedFormControlLabel
           label={t('translation|Show previous')}
-          disabled={
-            !hasContainerRestarted(
-              selectedPodIndex === 'all'
-                ? pods[0]?.getName()
-                : pods[selectedPodIndex as number]?.getName(),
-              selectedContainer
-            )
-          }
+          disabled={!hasContainerRestarted(selectedContainer)}
           control={
             <Switch
               size="small"

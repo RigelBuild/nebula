@@ -19,8 +19,8 @@ import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { setBackendToken } from '../../../../helpers/getHeadlampAPIHeaders';
 import { findKubeconfigByClusterName } from '../../../../stateless/findKubeconfigByClusterName';
 import { getUserIdFromLocalStorage } from '../../../../stateless/getUserIdFromLocalStorage';
-import { getClusterAuthType } from '../v1/clusterRequests';
-import { BASE_HTTP_URL, clusterFetch } from './fetch';
+import { getClusterAuthType } from '../../clusterAuthType';
+import { backendFetch, BASE_HTTP_URL, clusterFetch } from './fetch';
 
 vi.mock('../../../auth', () => ({
   getToken: vi.fn(),
@@ -35,7 +35,7 @@ vi.mock('../../../../stateless/getUserIdFromLocalStorage', () => ({
   getUserIdFromLocalStorage: vi.fn(),
 }));
 
-vi.mock('../v1/clusterRequests', () => ({
+vi.mock('../../clusterAuthType', () => ({
   getClusterAuthType: vi.fn(),
 }));
 
@@ -70,6 +70,59 @@ describe('clusterFetch', () => {
     const responseBody = await response.json();
 
     expect(responseBody).toEqual(mockResponse);
+  });
+
+  it('signals a successful OIDC refresh before returning the response', async () => {
+    const credentialChange = vi.fn();
+    window.addEventListener('headlamp-credentials-changed', credentialChange);
+    nock(BASE_HTTP_URL)
+      .get(`/clusters/${clusterName}${testUrl}`)
+      .reply(200, mockResponse, { 'X-Headlamp-Auth-Changed': '1' });
+
+    await clusterFetch(testUrl, { cluster: clusterName });
+
+    expect(credentialChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({ cluster: clusterName }),
+      })
+    );
+    window.removeEventListener('headlamp-credentials-changed', credentialChange);
+  });
+
+  it('signals a successful OIDC refresh even when the upstream request fails', async () => {
+    const credentialChange = vi.fn();
+    window.addEventListener('headlamp-credentials-changed', credentialChange);
+    nock(BASE_HTTP_URL)
+      .get(`/clusters/${clusterName}${testUrl}`)
+      .reply(401, { message: 'expired upstream token' }, { 'X-Headlamp-Auth-Changed': '1' });
+
+    await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow(
+      'expired upstream token'
+    );
+    expect(credentialChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({ cluster: clusterName }),
+      })
+    );
+    window.removeEventListener('headlamp-credentials-changed', credentialChange);
+  });
+
+  it('scopes an inferred credential refresh to the request cluster', async () => {
+    const credentialChange = vi.fn();
+    const path = `/clusters/${encodeURIComponent(clusterName)}${testUrl}`;
+    window.addEventListener('headlamp-credentials-changed', credentialChange);
+    nock(BASE_HTTP_URL).get(path).reply(200, mockResponse, {
+      'X-Headlamp-Auth-Changed': '1',
+    });
+
+    await backendFetch(path);
+
+    expect(credentialChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detail: expect.objectContaining({ cluster: clusterName }),
+      })
+    );
+    window.removeEventListener('headlamp-credentials-changed', credentialChange);
   });
 
   it('does not add backend credentials to non-cluster requests', async () => {
@@ -114,5 +167,33 @@ describe('clusterFetch', () => {
     nock(BASE_HTTP_URL).get(`/clusters/${clusterName}${testUrl}`).reply(500);
 
     await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow('Unreachable');
+  });
+
+  it('extracts plain text error message from non-JSON response', async () => {
+    nock(BASE_HTTP_URL)
+      .get(`/clusters/${clusterName}${testUrl}`)
+      .reply(400, 'Invalid cluster name\n');
+
+    await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow(
+      'Invalid cluster name'
+    );
+  });
+
+  it('extracts error field from JSON error response when message is absent', async () => {
+    nock(BASE_HTTP_URL)
+      .get(`/clusters/${clusterName}${testUrl}`)
+      .reply(400, { error: 'invalid_grant' });
+
+    await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow('invalid_grant');
+  });
+
+  it('extracts error_description from OAuth-style error response', async () => {
+    nock(BASE_HTTP_URL)
+      .get(`/clusters/${clusterName}${testUrl}`)
+      .reply(400, { error: 'invalid_request', error_description: 'Code parameter is missing' });
+
+    await expect(clusterFetch(testUrl, { cluster: clusterName })).rejects.toThrow(
+      'Code parameter is missing'
+    );
   });
 });

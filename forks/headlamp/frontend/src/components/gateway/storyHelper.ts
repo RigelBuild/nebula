@@ -118,6 +118,25 @@ export const DEFAULT_HTTP_ROUTE: KubeHTTPRoute = {
               type: 'PathPrefix',
               value: '/',
             },
+            headers: [
+              {
+                type: 'Exact',
+                name: 'x-env',
+                value: 'canary',
+              },
+              {
+                type: 'RegularExpression',
+                name: 'x-user',
+                value: '^admin-.*',
+              },
+            ],
+            queryParams: [
+              {
+                type: 'Exact',
+                name: 'debug',
+                value: 'true',
+              },
+            ],
           },
         ],
         filters: [
@@ -423,6 +442,21 @@ export const DEFAULT_BACKEND_TRAFFIC_POLICY: KubeBackendTrafficPolicy = {
     sessionPersistence: {
       type: 'Cookie',
       cookieName: 'session-id',
+    },
+  },
+};
+
+export const COOKIE_BACKEND_TRAFFIC_POLICY: KubeBackendTrafficPolicy = {
+  ...DEFAULT_BACKEND_TRAFFIC_POLICY,
+  spec: {
+    ...DEFAULT_BACKEND_TRAFFIC_POLICY.spec,
+    sessionPersistence: {
+      sessionName: 'session-id',
+      type: 'Cookie',
+      absoluteTimeout: '1h',
+      cookieConfig: {
+        lifetimeType: 'Permanent',
+      },
     },
   },
 };

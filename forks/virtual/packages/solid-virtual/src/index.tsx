@@ -16,20 +16,40 @@ import {
   onSettled,
   reconcile,
 } from 'solid-js'
+<<<<<<< f2e9b4c5409b1c6b47d76863b3aa8a31b29f3616
 import type { PartialKeys, VirtualizerOptions } from '@tanstack/virtual-core'
+=======
+import { createStore, reconcile } from 'solid-js/store'
+import type {
+  Key,
+  PartialKeys,
+  VirtualizerOptions,
+} from '@tanstack/virtual-core'
+>>>>>>> 580601b06fd6c18310d447c99fe8cf04aaa52ba6
 
 export * from '@tanstack/virtual-core'
 
 function createVirtualizerBase<
   TScrollElement extends Element | Window,
   TItemElement extends Element,
+  TKey extends Key = Key,
 >(
+<<<<<<< f2e9b4c5409b1c6b47d76863b3aa8a31b29f3616
   options: VirtualizerOptions<TScrollElement, TItemElement>,
 ): Virtualizer<TScrollElement, TItemElement> {
   const resolvedOptions: VirtualizerOptions<TScrollElement, TItemElement> =
     merge(options)
+=======
+  options: VirtualizerOptions<TScrollElement, TItemElement, TKey>,
+): Virtualizer<TScrollElement, TItemElement, TKey> {
+  const resolvedOptions: VirtualizerOptions<
+    TScrollElement,
+    TItemElement,
+    TKey
+  > = mergeProps(options)
+>>>>>>> 580601b06fd6c18310d447c99fe8cf04aaa52ba6
 
-  const instance = new Virtualizer<TScrollElement, TItemElement>(
+  const instance = new Virtualizer<TScrollElement, TItemElement, TKey>(
     resolvedOptions,
   )
 
@@ -46,8 +66,8 @@ function createVirtualizerBase<
 
   const handler = {
     get(
-      target: Virtualizer<TScrollElement, TItemElement>,
-      prop: keyof Virtualizer<TScrollElement, TItemElement>,
+      target: Virtualizer<TScrollElement, TItemElement, TKey>,
+      prop: keyof Virtualizer<TScrollElement, TItemElement, TKey>,
     ) {
       switch (prop) {
         case 'getVirtualItems':
@@ -69,6 +89,7 @@ function createVirtualizerBase<
     return cleanup
   })
 
+<<<<<<< f2e9b4c5409b1c6b47d76863b3aa8a31b29f3616
   createEffect(
     () => {
       // Compute phase: (re)apply options, tracking every reactive getter
@@ -98,6 +119,30 @@ function createVirtualizerBase<
       setTotalSize(instance.getTotalSize())
     },
   )
+=======
+  createComputed(() => {
+    virtualizer.setOptions(
+      mergeProps(resolvedOptions, options, {
+        onChange: (
+          instance: Virtualizer<TScrollElement, TItemElement, TKey>,
+          sync: boolean,
+        ) => {
+          instance._willUpdate()
+          setVirtualItems(
+            reconcile(instance.getVirtualItems(), {
+              key: 'index',
+            }),
+          )
+          setTotalSize(instance.getTotalSize())
+          options.onChange?.(instance, sync)
+        },
+      }),
+    )
+    virtualizer._willUpdate()
+    setVirtualItems(reconcile(instance.getVirtualItems(), { key: 'index' }))
+    setTotalSize(instance.getTotalSize())
+  })
+>>>>>>> 580601b06fd6c18310d447c99fe8cf04aaa52ba6
 
   return virtualizer
 }
@@ -105,14 +150,21 @@ function createVirtualizerBase<
 export function createVirtualizer<
   TScrollElement extends Element,
   TItemElement extends Element,
+  TKey extends Key = Key,
 >(
   options: PartialKeys<
-    VirtualizerOptions<TScrollElement, TItemElement>,
+    VirtualizerOptions<TScrollElement, TItemElement, TKey>,
     'observeElementRect' | 'observeElementOffset' | 'scrollToFn'
   >,
+<<<<<<< f2e9b4c5409b1c6b47d76863b3aa8a31b29f3616
 ): Virtualizer<TScrollElement, TItemElement> {
   return createVirtualizerBase<TScrollElement, TItemElement>(
     merge(
+=======
+): Virtualizer<TScrollElement, TItemElement, TKey> {
+  return createVirtualizerBase<TScrollElement, TItemElement, TKey>(
+    mergeProps(
+>>>>>>> 580601b06fd6c18310d447c99fe8cf04aaa52ba6
       {
         observeElementRect: observeElementRect,
         observeElementOffset: observeElementOffset,
@@ -123,17 +175,26 @@ export function createVirtualizer<
   )
 }
 
-export function createWindowVirtualizer<TItemElement extends Element>(
+export function createWindowVirtualizer<
+  TItemElement extends Element,
+  TKey extends Key = Key,
+>(
   options: PartialKeys<
-    VirtualizerOptions<Window, TItemElement>,
+    VirtualizerOptions<Window, TItemElement, TKey>,
     | 'getScrollElement'
     | 'observeElementRect'
     | 'observeElementOffset'
     | 'scrollToFn'
   >,
+<<<<<<< f2e9b4c5409b1c6b47d76863b3aa8a31b29f3616
 ): Virtualizer<Window, TItemElement> {
   return createVirtualizerBase<Window, TItemElement>(
     merge(
+=======
+): Virtualizer<Window, TItemElement, TKey> {
+  return createVirtualizerBase<Window, TItemElement, TKey>(
+    mergeProps(
+>>>>>>> 580601b06fd6c18310d447c99fe8cf04aaa52ba6
       {
         getScrollElement: () =>
           typeof document !== 'undefined' ? window : null,

@@ -448,6 +448,46 @@ func TestSyncRepeatAtSameTipIsNoop(t *testing.T) {
 	}
 }
 
+// TestSyncMainAlreadyContainsTipIsNoop starts from a stale local main while the fetched remote main
+// already contains the upstream change and record. The sync must not create or push a sync branch.
+func TestSyncMainAlreadyContainsTipIsNoop(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	synced := outboxBranch(t, fixture.outbox, "sync/widget")
+	gitTest(t, fixture.root, "push", "origin", "sync/widget:main")
+	gitTest(t, fixture.root, "push", "origin", "--delete", "sync/widget")
+	gitTest(t, fixture.root, "switch", "main")
+
+	var mainRecord upstreamRecord
+	if err := json.Unmarshal(gitOutput(t, fixture.outbox, "show", "main:forks/widget/upstream.json"), &mainRecord); err != nil {
+		t.Fatal(err)
+	}
+	if mainRecord.Commit != fixture.newCommit {
+		t.Fatalf("remote main upstream record = %s, want %s", mainRecord.Commit, fixture.newCommit)
+	}
+	if got := fixture.recordedCommit(t); got != fixture.oldCommit {
+		t.Fatalf("local main upstream record = %s, want stale commit %s", got, fixture.oldCommit)
+	}
+
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("sync with remote main already up to date: %v", err)
+	}
+	if got := outboxBranch(t, fixture.outbox, "main"); got != synced {
+		t.Fatalf("remote main moved from %s to %s", short(synced), short(got))
+	}
+	if _, err := git(t.Context(), fixture.outbox, nil, "show-ref", "--verify", "--quiet", "refs/heads/sync/widget"); gitExitCode(err) != 1 {
+		t.Fatalf("sync/widget ref lookup error = %v, want absent ref", err)
+	}
+	if got := fixture.createdPRs; got != 1 || fixture.updatedPRs != 0 {
+		t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", got, fixture.updatedPRs)
+	}
+}
+
 // TestSyncRefusesOptionRecordRepo: a record repo that git would read as an option is refused before any fetch.
 func TestSyncRefusesOptionRecordRepo(t *testing.T) {
 	fixture := newSyncFixture(t, false)

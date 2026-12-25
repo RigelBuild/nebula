@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -71,4 +72,26 @@ test("model listing exposes provider-qualified models and bare stable-name alias
 		storage.close();
 		await fs.rm(dir, { recursive: true, force: true });
 	}
+=======
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { startGateway } from "./helpers/tai7";
+
+test("model listing exposes one provider-qualified route per upstream model", async () => {
+	const anthropic = createMockModel({ provider: "anthropic", id: "shared-model" });
+	const devin = createMockModel({ provider: "devin", id: "shared-model" });
+	await using gw = await startGateway({ bearerTokens: [], listModels: () => [anthropic, anthropic, devin, devin] });
+	const response = await fetch(`${gw.url}/v1/models`);
+	expect(response.status).toBe(200);
+	const row = (provider: string) => ({
+		id: `${provider}/shared-model`,
+		object: "model",
+		owned_by: provider,
+		api: "mock",
+		display_name: "shared-model",
+		context_length: 200_000,
+		max_output_tokens: 32_768,
+		input_modalities: ["text"],
+	});
+	expect(await response.json()).toEqual({ object: "list", data: [row("anthropic"), row("devin")] });
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 });

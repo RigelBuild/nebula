@@ -4,7 +4,11 @@
     extract_pkg.py <pkg> <member> <dest> [--exclude <subpath>]...
 
 Copies the payload entries under <member> (a path inside the package payload,
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 e.g. Library/Developer/CommandLineTools/SDKs/MacOSX27.3.sdk) into <dest>,
+=======
+e.g. Library/Developer/CommandLineTools/SDKs/MacOSX27.2.sdk) into <dest>,
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 dropping the <member> prefix and every entry under an excluded <subpath>
 (relative to <member>). Regular files, directories and symlinks are supported;
 anything else fails the extraction. Symlinks to one of their own ancestors

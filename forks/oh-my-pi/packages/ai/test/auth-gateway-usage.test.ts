@@ -1,12 +1,12 @@
-import { afterEach, expect, test, vi } from "bun:test";
+import { expect, test, vi } from "bun:test";
 import { AuthStorage, REMOTE_REFRESH_SENTINEL } from "@oh-my-pi/pi-ai";
 import { AuthBrokerClient, RemoteAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-broker";
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { bearerTokenAuthorizer, startAuthGateway } from "@oh-my-pi/pi-ai/auth-gateway";
+=======
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import type { UsageReport } from "@oh-my-pi/pi-ai/usage";
-
-afterEach(() => {
-	vi.restoreAllMocks();
-});
+import { startGateway } from "./helpers/tai7";
 
 test("excluded providers stay out of usage and credential health", async () => {
 	const brokerClient = new AuthBrokerClient({ url: "http://127.0.0.1:9", token: "unused" });
@@ -22,7 +22,12 @@ test("excluded providers stay out of usage and credential health", async () => {
 		{ provider: "anthropic", fetchedAt: now, limits: [], metadata: { email: "friend@example.com" } },
 		{ provider: "devin", fetchedAt: now, limits: [], metadata: { email: "owner@example.com" } },
 	];
-	vi.spyOn(brokerClient, "fetchUsage").mockResolvedValue({ generatedAt: now, reports });
+	const fetchUsage = vi.spyOn(brokerClient, "fetchUsage").mockResolvedValue({ generatedAt: now, reports });
+	const credentials = [
+		["anthropic", oauth("friend@example.com"), "email:friend@example.com"],
+		["devin", oauth("owner@example.com"), "email:owner@example.com"],
+		["openrouter", { type: "api_key" as const, key: "owner-key" }, null],
+	] as const;
 	const store = new RemoteAuthCredentialStore({
 		client: brokerClient,
 		streamSnapshots: false,
@@ -31,52 +36,36 @@ test("excluded providers stay out of usage and credential health", async () => {
 			generatedAt: now,
 			serverNowMs: now,
 			refresher: { enabled: false, intervalMs: 0, skewMs: 0, nextSweepInMs: Number.MAX_SAFE_INTEGER },
-			credentials: [
-				{
-					id: 1,
-					provider: "anthropic",
-					credential: oauth("friend@example.com"),
-					identityKey: "email:friend@example.com",
-					rotatesInMs: null,
-				},
-				{
-					id: 2,
-					provider: "devin",
-					credential: oauth("owner@example.com"),
-					identityKey: "email:owner@example.com",
-					rotatesInMs: null,
-				},
-				{
-					id: 3,
-					provider: "openrouter",
-					credential: { type: "api_key", key: "owner-key" },
-					identityKey: null,
-					rotatesInMs: null,
-				},
-			],
+			credentials: credentials.map(([provider, credential, identityKey], i) => ({
+				id: i + 1,
+				provider,
+				credential,
+				identityKey,
+				rotatesInMs: null,
+			})),
 		},
 	});
 	const storage = new AuthStorage(store, { usageProviderResolver: () => undefined });
 	await storage.credentials.reload();
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const handle = startAuthGateway({
 		bind: "127.0.0.1:0",
 		authorize: bearerTokenAuthorizer([]),
+=======
+	await using gw = await startGateway({
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		storage,
-		resolveModel: () => undefined,
+		bearerTokens: [],
 		excludeProviders: new Set(["devin", "openrouter"]),
-		version: "test",
 	});
-
 	try {
-		const usage = (await (await fetch(`${handle.url}/v1/usage`)).json()) as { reports: UsageReport[] };
+		const usage = (await (await fetch(`${gw.url}/v1/usage`)).json()) as { reports: UsageReport[] };
 		expect(usage.reports.map(report => report.metadata?.email)).toEqual(["friend@example.com"]);
-
-		const check = (await (await fetch(`${handle.url}/v1/credentials/check`)).json()) as {
+		const check = (await (await fetch(`${gw.url}/v1/credentials/check`)).json()) as {
 			credentials: { id: number; provider: string }[];
 		};
 		expect(check.credentials.map(row => [row.id, row.provider])).toEqual([[1, "anthropic"]]);
 	} finally {
-		await handle.close();
-		storage.close();
+		fetchUsage.mockRestore();
 	}
 });

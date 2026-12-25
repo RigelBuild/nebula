@@ -1,9 +1,13 @@
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { isUsageLimit, status as getErrorStatus } from "./flags";
 import { isBillingCapAnswer, isConcurrencyCapExclusion, isUsageLimitOutcome, parseRateLimitReason } from "./rate-limit";
 import { isProviderRetryableError } from "./retryable";
 import type { Api, Model } from "../types";
 import { extractProviderRetryHint, getHeadersFromError, getRetryAfterMsFromHeaders } from "../utils/retry-after";
+=======
+import { isPromptPolicyRefusal, isUsageLimit } from "./flags";
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 
 /** A gateway-facing classification of an arbitrary upstream/internal error. */
 export interface GatewayErrorClassification {
@@ -16,6 +20,7 @@ export interface GatewayErrorClassification {
  * Classify an upstream / gateway-internal error into a status code and a
  * format-neutral type. The order is intentional:
  *
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
  *  1. Honour a numeric HTTP status the error carries as a structured field:
  *     `status`, `statusCode` or `response.status`, or the same on its `cause`.
  *     The message text is never read in this step.
@@ -24,6 +29,12 @@ export interface GatewayErrorClassification {
  *     ({@link isBillingCapAnswer}), keeps that status: topping up clears it,
  *     so a 429 would only invite a retry.
  *  3. Parse a status code embedded in the message string. Provider errors
+=======
+ *  0. A usage-policy refusal of the prompt is the 400 the provider answers,
+ *     whatever status carried it: as a 5xx, clients would replay it.
+ *  1. Honour an explicit numeric `status` property on the thrown error.
+ *  2. Parse a status code embedded in the message string. Provider errors
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
  *     virtually always carry one (`Google API error (400): …`, `HTTP 429`,
  *     `status=503`) and the embedded value is authoritative.
  *  4. Fall through to **word-boundaried** substring heuristics. The old
@@ -33,6 +44,7 @@ export interface GatewayErrorClassification {
  */
 export function classifyGatewayError(err: unknown, upstreamStatus?: number): GatewayErrorClassification {
 	const message = err instanceof Error ? err.message : String(err);
+	if (isPromptPolicyRefusal(message)) return { status: 400, type: "invalid_request_error", message };
 
 	// 1. A numeric HTTP status the error carries as a structured field, never one parsed from its message.
 	const httpStatus = ownHttpStatus(err) ?? (isRecord(err) ? ownHttpStatus(err.cause) : undefined);

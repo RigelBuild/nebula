@@ -1,7 +1,11 @@
 {
   "type": "module",
   "name": "@oh-my-pi/omptype",
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
   "version": "18.22.2-rigel.2",
+=======
+  "version": "19.8.14",
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
   "description": "ArkType-compatible runtime schema validation with lazy JIT compilation",
   "homepage": "https://omp.sh",
   "author": { "name": "Stencil Labs, Inc.", "url": "https://stencil.so" },
@@ -33,9 +37,7 @@
   },
   "devDependencies": {
     "@sinclair/typebox": "^0.34.0",
-    "@types/bun": "catalog:",
-    "arkregex": "0.0.8",
-    "arktype": "2.2.3"
+    "@types/bun": "catalog:"
   },
   "engines": {
     "node": ">=20",

@@ -180,8 +180,14 @@ switch (scenario) {
 		break;
 	case "console-levels":
 		logger.setTransports({ console: true, file: false });
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		logger.debug("console-debug", { ordinal: 1 });
 		logger.info("console-info", { ordinal: 2 });
+=======
+		logger.warn("console-warn");
+		logger.info("console-info");
+		logger.debug("console-debug");
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		disableTransports();
 		break;
 	case "both":

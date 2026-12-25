@@ -16,7 +16,8 @@ import type {
 	TextContent,
 	TSchema,
 } from "@oh-my-pi/pi-ai";
-import { isBuiltinComposerStyle, type KeyId } from "@oh-my-pi/pi-tui";
+import { type KeyId } from "../../config/keybindings/key-id";
+import { isRuleDirective } from "@oh-my-pi/pi-catalog/compat/axes";
 import { hasFsCode, isEacces, isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { type ExtensionModule, extensionModuleCapability } from "../../capability/extension-module";
 import { type Hook, hookCapability } from "../../capability/hook";
@@ -30,6 +31,7 @@ import type { SendUserMessageOptions } from "../../session/agent-session";
 import type { CustomMessagePayload } from "../../session/messages";
 import type { FileDeleteFallbackHandler, FileWriteFallbackHandler } from "../../tools/file-write-fallback";
 import { isFilesystemSourcePath } from "../../tools/path-utils";
+import { NATIVE_TODO_BACKEND } from "../../tools/settings";
 import { InternalUrlRouter } from "../../internal-urls/router";
 import { EventBus } from "../../utils/event-bus";
 import * as TypeBox from "../legacy-typebox";
@@ -38,8 +40,9 @@ import { installLegacyPiSpecifierShim, loadLegacyPiModule } from "../plugins/leg
 import { getEnabledPlugins, resolvePluginExtensionPaths } from "../plugins/loader";
 
 import { resolvePath, withHostGuard } from "../utils";
-import type { ComposerShapeDefinition } from "@oh-my-pi/pi-tui/overlays/composer-shape-registry";
-import { notifyTranscriptPresentersChanged } from "@oh-my-pi/pi-tui/chat/transcript-presentation";
+import { type ComposerShape, isBuiltinComposerShape } from "../../ui/styles/composer/shapes";
+import { sanitizeDisplayLine } from "../inventory/display-text";
+import { notifyTranscriptPresentersChanged } from "../../session/transcript/transcript-presentation";
 import type {
 	AssistantTextRenderer,
 	AssistantThinkingRenderer,
@@ -55,6 +58,7 @@ import type {
 	RegisteredCommand,
 	ShortcutConflict,
 	SourceInfo,
+	TodoBackendDefinition,
 	ToolDefinition,
 	ToolInfo,
 	TranscriptPresenter,
@@ -67,6 +71,8 @@ type LoadedExtensionModule = ExtensionFactory | { default?: ExtensionFactory };
 
 /** RFC 3986 scheme syntax, lowercased, two characters at least so `c` cannot capture `C:/` paths. */
 const LINK_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]+$/;
+/** `todo.backend` ids: safe to print and to type in a config file. */
+const TODO_BACKEND_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /** Standard schemes an extension may not claim: web, file and mail links. omp's internal URLs are refused too. */
 const STANDARD_LINK_SCHEMES: Readonly<Record<string, true>> = {
@@ -269,7 +275,7 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 			handler: RegisteredCommand["handler"];
 		},
 	): void {
-		this.extension.commands.set(name, { name, ...options });
+		this.extension.commands.set(name, { name, ...options, extensionPath: this.extension.path });
 	}
 
 	setLabel(label: string): void {
@@ -350,18 +356,51 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 		if (!this.extension.linkSchemes.includes(normalized)) this.extension.linkSchemes.push(normalized);
 	}
 
-	registerComposerShape(definition: ComposerShapeDefinition): void {
-		const id = definition.style.id;
-		if (id.length === 0 || id !== id.trim()) {
+	registerComposerShape(shape: ComposerShape & { readonly label: string }): void {
+		const id = shape.id;
+		if (typeof id !== "string" || id.length === 0 || id !== id.trim()) {
 			throw new TypeError("Composer shape id must be a non-empty trimmed string");
 		}
-		if (definition.label.trim().length === 0) {
+		if (typeof shape.label !== "string" || shape.label.trim().length === 0) {
 			throw new TypeError(`Composer shape "${id}" must have a label`);
 		}
-		if (isBuiltinComposerStyle(id)) {
+		if (typeof shape.row !== "function" || typeof shape.sideWidth !== "function") {
+			throw new TypeError(
+				`Composer shape "${id}" must implement row() and sideWidth() (see the ComposerShape contract in docs/extensions.md)`,
+			);
+		}
+		if (isBuiltinComposerShape(id)) {
 			throw new Error(`Cannot replace built-in composer shape "${id}"`);
 		}
-		this.extension.composerShapes.set(id, definition);
+		this.extension.composerShapes.set(id, shape);
+	}
+
+	registerTodoBackend(definition: TodoBackendDefinition): void {
+		const id = definition.id;
+		if (typeof id !== "string" || !TODO_BACKEND_ID_PATTERN.test(id)) {
+			throw new TypeError(
+				'Todo backend id must be letters, digits, ".", "_" or "-", starting with a letter or digit',
+			);
+		}
+		if (id === NATIVE_TODO_BACKEND) {
+			throw new Error(`Todo backend id "${id}" is reserved for omp's own todo list`);
+		}
+		for (const field of ["label", "description"] as const) {
+			const text = definition[field];
+			// Blank once sanitized: a label of escape codes alone would draw as an empty row.
+			if (text !== undefined && (typeof text !== "string" || sanitizeDisplayLine(text).length === 0)) {
+				throw new TypeError(
+					`Todo backend "${id}" ${field} must be text that is not blank once control sequences are removed`,
+				);
+			}
+		}
+		if (typeof definition.replace !== "function") {
+			throw new TypeError(`Todo backend "${id}" must have a replace function`);
+		}
+		if (definition.apply !== undefined && typeof definition.apply !== "function") {
+			throw new TypeError(`Todo backend "${id}" apply must be a function`);
+		}
+		(this.extension.todoBackends ??= new Map()).set(id, definition);
 	}
 
 	getFlag(name: string): boolean | string | undefined {
@@ -442,6 +481,10 @@ class ConcreteExtensionAPI implements ExtensionAPI, IExtensionRuntime {
 
 	unregisterProvider(name: string): void {
 		this.runtime.unregisterProvider(name, this.extension.path);
+	}
+
+	supportsCatalogRule(name: string): boolean {
+		return isRuleDirective(name);
 	}
 }
 
@@ -666,17 +709,27 @@ export interface PackageExtensionModule {
  * path entries, in load order. Configured directories expand through their
  * manifest, index, or one-level scan.
  *
- * @throws When a configured path exists but cannot be stat'ed (anything but ENOENT).
+ * @throws When a configured path exists but cannot be stat'ed (anything but ENOENT) or its directory cannot be
+ * resolved, or an installed plugin's manifest is malformed, unless `skipInvalid` is set: then the path or the
+ * plugin is skipped with a warning.
  */
 export async function listPackageExtensionModules(
 	configuredPaths: readonly string[],
 	cwd: string,
-	options: { plugins: boolean; configuredLevel?: "user" | "project" },
+	options: { plugins: boolean; configuredLevel?: "user" | "project"; skipInvalid?: boolean },
 ): Promise<PackageExtensionModule[]> {
 	const modules: PackageExtensionModule[] = [];
 	if (options.plugins) {
-		for (const plugin of await getEnabledPlugins(cwd)) {
-			for (const entry of resolvePluginExtensionPaths(plugin)) {
+		for (const plugin of await getEnabledPlugins(cwd, { skipInvalid: options.skipInvalid })) {
+			let entries: string[];
+			try {
+				entries = resolvePluginExtensionPaths(plugin);
+			} catch (err) {
+				if (!options.skipInvalid) throw err;
+				logger.warn("Skipping plugin with an invalid manifest", { path: plugin.path, error: String(err) });
+				continue;
+			}
+			for (const entry of entries) {
 				modules.push({ path: entry, level: plugin.scope, toggleable: true });
 			}
 		}
@@ -686,15 +739,17 @@ export async function listPackageExtensionModules(
 	for (const configuredPath of configuredPaths) {
 		const resolved = resolvePath(configuredPath, cwd);
 
-		let stat: fs1.Stats | null = null;
+		let directoryFiles: string[] | null;
 		try {
-			stat = await fs.stat(resolved);
+			directoryFiles = await listConfiguredDirectory(resolved);
 		} catch (err) {
-			if (!isEnoent(err)) throw err;
+			if (!options.skipInvalid) throw err;
+			logger.warn("Skipping unreadable extension path", { path: resolved, error: String(err) });
+			continue;
 		}
 
-		if (stat?.isDirectory()) {
-			for (const entry of resolveExtensionDirectory(resolved, CONFIGURED_EXTENSION_DIRECTORY_OPTIONS).files) {
+		if (directoryFiles) {
+			for (const entry of directoryFiles) {
 				modules.push({ path: entry, level, toggleable: true });
 			}
 			continue;
@@ -703,6 +758,18 @@ export async function listPackageExtensionModules(
 		modules.push({ path: resolved, level, toggleable: false });
 	}
 	return modules;
+}
+
+/** Entry files of a configured directory; null for a file or a missing path, which load as given. */
+async function listConfiguredDirectory(resolved: string): Promise<string[] | null> {
+	let stat: fs1.Stats;
+	try {
+		stat = await fs.stat(resolved);
+	} catch (err) {
+		if (isEnoent(err)) return null;
+		throw err;
+	}
+	return stat.isDirectory() ? resolveExtensionDirectory(resolved, CONFIGURED_EXTENSION_DIRECTORY_OPTIONS).files : null;
 }
 
 /**
@@ -720,6 +787,8 @@ export interface DiscoverExtensionPathOptions {
 	ambient?: boolean;
 	/** Include ambient hook factories. Disable for read-only catalog commands. */
 	includeAmbientHooks?: boolean;
+	/** Warn and skip an unreadable configured path or a malformed plugin manifest instead of throwing. */
+	skipInvalid?: boolean;
 }
 
 export async function discoverExtensionPaths(
@@ -758,9 +827,9 @@ export async function discoverExtensionPaths(
 	if (ambient) {
 		// 1. Discover extension modules via capability API (native .omp/.pi only).
 		// Scope the load to the native provider — the extension-module capability
-		// also has claude/codex/gemini/opencode providers, and their items were
+		// also has claude/codex/opencode providers, and their items were
 		// discarded here anyway (see #4198). The provider filter skips the walk
-		// entirely instead of running four foreign directory scans and dropping
+		// entirely instead of running three foreign directory scans and dropping
 		// the results.
 		const discovered = await loadCapability<ExtensionModule>(extensionModuleCapability.id, {
 			...loadOptions,
@@ -786,13 +855,25 @@ export async function discoverExtensionPaths(
 		}
 	} else {
 		for (const configuredPath of configuredPaths) {
-			await addPaths(await discoverHooksInPackageRoot(resolvePath(configuredPath, cwd)));
+			const root = resolvePath(configuredPath, cwd);
+			let hooks: string[];
+			try {
+				hooks = await discoverHooksInPackageRoot(root);
+			} catch (err) {
+				if (!options.skipInvalid) throw err;
+				logger.warn("Skipping unreadable extension hooks", { path: root, error: String(err) });
+				continue;
+			}
+			await addPaths(hooks);
 		}
 	}
 
 	// 3–4. Installed-plugin entries (ambient only), then explicitly configured
 	// paths. Configured file paths bypass the disabled-name filter.
-	for (const module of await listPackageExtensionModules(configuredPaths, cwd, { plugins: ambient })) {
+	for (const module of await listPackageExtensionModules(configuredPaths, cwd, {
+		plugins: ambient,
+		skipInvalid: options.skipInvalid,
+	})) {
 		if (module.toggleable && isDisabledName(getExtensionNameFromPath(module.path))) continue;
 		await addPath(module.path);
 	}

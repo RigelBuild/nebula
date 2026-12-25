@@ -12,9 +12,11 @@
 import type { AgentMessage, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { ImageContent, Model } from "@oh-my-pi/pi-ai";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { IrcMessage } from "@oh-my-pi/pi-tui/tools/irc";
+import type { IrcMessage } from "../irc/irc-types";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type {
+	AgentModelChange,
+	AgentModelSelectionState,
 	AgentSessionAdvisorOverview,
 	AgentSessionHandle,
 	AgentSessionLoopHandle,
@@ -29,10 +31,12 @@ import type {
 } from "../session/agent-session-types";
 import type { CustomMessage } from "../session/messages";
 import type { ServingModel } from "../session/retry-fallback-chains";
+import type { TranscriptViewOptions } from "../session/transcript-view";
 import type { AgentDefinition } from "../task/types";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
 import type { ThreadId } from "./identity";
 import { emptyMirrorState } from "./remote-agent-session";
+import { RpcClosedError } from "./rpc";
 import { findRemoteSession, rememberRemoteSession } from "./session-directory";
 import type {
 	PeerStateField,
@@ -105,6 +109,7 @@ export class PeerAgentSession implements AgentSessionHandle {
 			getSessionFile: () => this.#field("sessionFile"),
 			getArtifactsDir: () => this.#field("artifactsDir"),
 			getUsageStatistics: () => this.#field("usageStatistics"),
+			getForkBaseline: () => this.#field("forkBaseline"),
 		};
 	}
 
@@ -118,6 +123,10 @@ export class PeerAgentSession implements AgentSessionHandle {
 
 	get ircWakesPending(): boolean {
 		return this.#field("ircWakesPending");
+	}
+
+	get hasPendingWake(): boolean {
+		return this.#field("hasPendingWake");
 	}
 
 	get messages(): AgentMessage[] {
@@ -221,8 +230,25 @@ export class PeerAgentSession implements AgentSessionHandle {
 		return mainBridge().remote.call("abort", this, options);
 	}
 
+	applyAgentModelChange(change: AgentModelChange): Promise<AgentModelSelectionState> {
+		return mainBridge().remote.call("applyAgentModelChange", this, change);
+	}
+
 	setWorkPoolYieldItems(items: readonly WorkPoolYieldItem[]): Promise<void> {
 		return mainBridge().remote.call("setWorkPoolYieldItems", this, items);
+	}
+
+	reloadContext(keepCache?: boolean): Promise<boolean> {
+		return mainBridge().remote.call("reloadContext", this, keepCache);
+	}
+
+	async renderTranscript(options: TranscriptViewOptions): Promise<string | null> {
+		try {
+			return await mainBridge().remote.call("renderTranscript", this, options);
+		} catch (error) {
+			if (error instanceof RpcClosedError) return null;
+			throw error;
+		}
 	}
 
 	dispose(options?: AgentSessionDisposeOptions): Promise<void> {
@@ -235,6 +261,7 @@ export class PeerAgentSession implements AgentSessionHandle {
 	}
 
 	#dispatch(event: AgentSessionEvent): void {
+		// oxlint-disable-next-line unicorn/no-useless-spread -- snapshot: the loop body may add or remove listeners
 		for (const listener of [...this.#listeners]) {
 			try {
 				listener(event);
@@ -248,6 +275,7 @@ export class PeerAgentSession implements AgentSessionHandle {
 	}
 
 	#dispatchRunState(state: SessionRunState): void {
+		// oxlint-disable-next-line unicorn/no-useless-spread -- snapshot: the loop body may add or remove listeners
 		for (const listener of [...this.#runStateListeners]) {
 			try {
 				listener(state);

@@ -1,6 +1,10 @@
 {
 	"name": "@oh-my-pi/pi-catalog",
+<<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	"version": "18.22.2-rigel.2",
+=======
+	"version": "19.8.14",
+>>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	"description": "Model catalog for omp: bundled model database, provider discovery descriptors, model identity, classification, and equivalence",
 	"keywords": [
 		"ai",
@@ -87,7 +91,7 @@
 		"@oh-my-pi/pi-utils": "catalog:"
 	},
 	"devDependencies": {
-		"@bgotink/kdl": "0.4.0",
+		"@bgotink/kdl": "0.4.2",
 		"@oh-my-pi/pi-ai": "catalog:",
 		"@types/bun": "catalog:"
 	},

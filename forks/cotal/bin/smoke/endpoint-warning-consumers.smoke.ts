@@ -86,6 +86,7 @@ const sites: Site[] = [
   },
   {
     cell: "web surfaces endpoint warnings through its operator stderr",
+    consumer: "web dashboard",
     disposition: "surface",
     source: "implementations/web/src/web.ts",
     dist: "implementations/web/dist/web.js",

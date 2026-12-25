@@ -13,11 +13,15 @@
  *
  * Run: `pnpm smoke:send-channel-receipt`
  */
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { EpEnvelopeError, MAX_CHANNEL_LENGTH } from "@cotal-ai/core";
 import { closeChannelNames, MeshAgent, type MeshAgent as MeshAgentType } from "../src/agent.js";
 =======
 import { MAX_CHANNEL_LENGTH } from "@cotal-ai/core";
+=======
+import { declaredChannelAccess, MAX_CHANNEL_LENGTH, type ChannelAccess } from "@cotal-ai/core";
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
 import { MeshAgent, type MeshAgent as MeshAgentType } from "../src/agent.js";
 import { AgentMessaging, closeChannelNames, type AgentMessagingDeps } from "../src/agent-messaging.js";
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
@@ -43,6 +47,7 @@ check("the known name itself is not listed as a suggestion", closeChannelNames("
 function stubAgent(opts: {
   joined: string[];
   listed: { channel: string }[];
+  access?: ChannelAccess;
   listThrows?: boolean;
   registered?: string[];
 }): MeshAgentType {
@@ -69,6 +74,7 @@ function stubAgent(opts: {
     ep,
     messaging: new AgentMessaging({ port: () => port } as unknown as AgentMessagingDeps),
     joinedChannels: () => opts.joined,
+    settledChannelAccess: async () => opts.access ?? declaredChannelAccess(opts.joined, [], "open"),
     readChannels: async () => {},
     connected: true,
     channelInfo: (channel: string) => ({ replay: true, registered: registered.has(channel) }),
@@ -245,7 +251,10 @@ const proto = MeshAgent.prototype as unknown as {
     const a = new MeshAgent({ ...cfg1229 });
     a.on("error", () => {});
     (a as unknown as { _connected: boolean })._connected = true;
-    (a as unknown as { ep: Record<string, unknown> }).ep = ep;
+    (a as unknown as { ep: Record<string, unknown> }).ep = {
+      channelAccess: () => declaredChannelAccess(cfg1229.allowSubscribe, cfg1229.allowPublish, "open"),
+      ...ep,
+    };
     return a;
   }
 
@@ -641,7 +650,8 @@ const proto = MeshAgent.prototype as unknown as {
   const base = { space: "demo", name: "alice", servers: "nats://127.0.0.1:4222", kind: "agent", tls: false } as const;
   const run = async (cfg: AgentConfig, joined: string[], channel?: string) => {
     const sent: (string | undefined)[] = [];
-    const agent = stubAgent({ joined, listed: joined.map((channel) => ({ channel })) });
+    const access = declaredChannelAccess(cfg.allowSubscribe, cfg.allowPublish, cfg.userAuth ? "last-known" : "open");
+    const agent = stubAgent({ joined, listed: joined.map((channel) => ({ channel })), access });
     (agent as unknown as { send: MeshAgentType["send"] }).send = async (_t, channel) => {
       sent.push(channel);
       return { id: "m", ts: 1, space: "demo", from: { id: "a", name: "alice", kind: "agent" }, channel: channel ?? joined[0], parts: [] } as never;
@@ -656,12 +666,13 @@ const proto = MeshAgent.prototype as unknown as {
   const authed = { ...base, subscribe: ["announce", "team.rocket"], allowSubscribe: ["announce", "team.rocket"], allowPublish: ["team.rocket", "team.rocket.>"], userAuth } as AgentConfig;
   const skip = await run(authed, ["announce", "team.rocket"]);
   check("an omitted channel goes to the first channel the agent may post to", !skip.result.isError && skip.sent[0] === "team.rocket", skip);
-  check("the advertised default is the first channel the agent may post to", skip.described.includes("default: team.rocket"), skip.described);
+  check("the schema explains how the default is chosen without baking in a channel",
+    skip.described.includes("first concrete channel you follow and may post to") && !skip.described.includes("team.rocket"), skip.described);
 
   const readOnly = { ...base, subscribe: ["announce"], allowSubscribe: ["announce"], allowPublish: [], userAuth } as AgentConfig;
   const none = await run(readOnly, ["announce"]);
   check("with no channel it may post to, an omitted channel is refused before sending", none.result.isError === true && none.sent.length === 0 && none.result.text.includes("post to none"), none);
-  check("the advertised text says there is no default to post to", none.described.includes("post to none"), none.described);
+  check("the advertised schema does not freeze whether the agent has a default", none.described === skip.described, none.described);
   check(
     "with nowhere to post, the refusal says an operator widens the grant and names cotal_dm meanwhile",
     none.result.text.includes("ask an operator to widen it") && none.result.text.includes("cotal_dm"),
@@ -678,7 +689,7 @@ const proto = MeshAgent.prototype as unknown as {
       && fresh.result.text.includes('cotal_send with channel: "team.rocket"') && fresh.result.text.includes("cotal_join team.rocket"),
     fresh.result.text,
   );
-  check("the advertised text carries the same next call", fresh.described.includes('cotal_send with channel: "team.rocket"'), fresh.described);
+  check("the remedy names a concrete next call only at runtime", fresh.described === skip.described, fresh.described);
 
   const elsewhere = { ...base, subscribe: ["announce"], allowSubscribe: ["announce", "team.rocket"], allowPublish: ["team.rocket"], userAuth } as AgentConfig;
   const other = await run(elsewhere, ["announce"]);
@@ -700,14 +711,16 @@ const proto = MeshAgent.prototype as unknown as {
   check(
     "a named channel outside the post ACL is refused before sending, naming the channel and the ACL",
     readOnlyNamed.result.isError === true && readOnlyNamed.sent.length === 0
-      && readOnlyNamed.result.text === "Can't post to #announce: it's outside your post ACL (allowPublish: none). Nothing was sent.",
+      && readOnlyNamed.result.text.startsWith("Can't post to #announce: it's outside your post ACL (allowPublish: none). Nothing was sent.")
+      && readOnlyNamed.result.text.includes("Using last-known channel rights"),
     readOnlyNamed.result.text,
   );
   const outside = await run(authed, ["announce", "team.rocket"], "ops");
   check(
     "the refusal lists the post ACL when it names channels",
     outside.result.isError === true && outside.sent.length === 0
-      && outside.result.text === "Can't post to #ops: it's outside your post ACL (allowPublish: #team.rocket, #team.rocket.>). Nothing was sent.",
+      && outside.result.text.startsWith("Can't post to #ops: it's outside your post ACL (allowPublish: #team.rocket, #team.rocket.>). Nothing was sent.")
+      && outside.result.text.includes("Using last-known channel rights"),
     outside.result.text,
   );
   const inside = await run(authed, ["announce", "team.rocket"], "team.rocket.ci");

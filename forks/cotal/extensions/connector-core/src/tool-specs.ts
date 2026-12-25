@@ -8,18 +8,23 @@
  * truth, so the cotal_* surface can't drift across adapters.
  */
 import { z } from "zod";
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { readsDirectMessages, isConcreteChannel, isChannelFamily, assertValidChannel, MAX_CHANNEL_LENGTH, channelInAllow, patternInAllow, AmbiguousPeerError, peerLabel, sharedNameIds, assertLifecycleToken, isPermissionDenied, renderLifecycleBlocked, EpEnvelopeError, EP_UNANSWERED, REGISTRY_PAGE_LIMIT, LANG_PROBLEM_DETAIL_KIND, formatAge, parseDuration, presenceAges, presenceText, type ControlReply, type InlinePersona, type PresenceStatus } from "@cotal-ai/core";
 import { afterRecallMark, type MeshAgent, type InboxItem } from "./agent.js";
 =======
 import { isConcreteChannel, isChannelFamily, assertValidChannel, MAX_CHANNEL_LENGTH, channelInAllow, patternInAllow, AmbiguousPeerError, peerLabel, sharedNameIds, assertLifecycleToken, isPermissionDenied, EpEnvelopeError, EP_UNANSWERED, REGISTRY_PAGE_LIMIT, formatAge, presenceAges, presenceText, sleepingDmNotice, isAnycastSeq, isBaselineSelfLifecycleCommand, type AnycastStatus, type PresenceStatus } from "@cotal-ai/core";
+=======
+import { isConcreteChannel, isChannelFamily, assertValidChannel, MAX_CHANNEL_LENGTH, AmbiguousPeerError, peerLabel, sharedNameIds, assertLifecycleToken, isPermissionDenied, EpEnvelopeError, EP_UNANSWERED, REGISTRY_PAGE_LIMIT, formatAge, presenceAges, presenceText, sleepingDmNotice, isBaselineSelfLifecycleCommand, type ChannelAccess, type PresenceStatus } from "@cotal-ai/core";
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
 import type { MeshAgent, InboxItem } from "./agent.js";
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 // The neutralization and the per-item rendering live in `framing.ts`, one convention shared with
 // the auto-injected block, and are used here rather than restated. See that file for the rule.
-import { attributionSafe, fmtFrom } from "./framing.js";
+import { attributionSafe, fmtFrom, shownParticipant } from "./framing.js";
 import { isAuthed, type AgentConfig } from "./config.js";
 import { logicPortOf } from "./agent-port-held.js";
+import { channelAccessNotice, defaultPostChannel, outsideChannelAccess, partialChannelAccessNotice } from "./channel-access.js";
 import { hasPluginRoot, ROUTING_UNKNOWN } from "./agent-channels.js";
 import { buildOrientation, presenceLiveness, renderOrientation, type OrientationTool } from "./orientation.js";
 import { runDocs } from "./docs.js";
@@ -27,21 +32,13 @@ import { connectorVersion } from "./connector-version.js";
 import { ok, err, type CotalToolInput, type CotalToolSpec, type CotalToolSpecDecl, type ToolResult } from "./tool-specs-shared.js";
 import { inboxToolSpecs } from "./tool-specs-inbox.js";
 import { overviewToolSpec } from "./tool-overview.js";
-import { managerToolSpecs } from "./tool-specs-manager.js";
+import { managerToolSpecs, runReadToolSpecs } from "./tool-specs-manager.js";
+import { gatewayReadParent, inboxPeekToolSpec } from "./tool-specs-gateway-reads.js";
+import { anycastStatusToolSpec, anycastToolSpec, getStatusToolSpec, statusToolSpec } from "./tool-specs-status.js";
 import { artifactFetchSpec, artifactSendSpec, artifactsOffered, type AttachmentFolders } from "./tool-specs-artifacts.js";
 import { turnImagesSpec } from "./tool-specs-turn-images.js";
 import { TURN_IMAGES_TOOL } from "./turn-image-store.js";
 export type { CotalToolInput, CotalToolSpec, ToolCall, ToolResult } from "./tool-specs-shared.js";
-
-/** How many holders a `cotal_anycast` result names before it counts the rest. */
-const NAMED_HOLDERS = 8;
-
-/** A participant name safe for one line. A missing or whitespace-only name is the id. */
-function shownParticipant(name: string, id: string): string {
-  if (name.trim()) return attributionSafe(name);
-  const ident = attributionSafe(id);
-  return ident.trim() ? ident : "(unnamed)";
-}
 
 function rosterDescription(value: unknown): string {
   const description = typeof value === "string" ? value.trim() : "";
@@ -54,67 +51,6 @@ function payloadRefused(error: unknown): boolean {
     if (e.name === "InvalidArgumentError" && e.message.includes("max_payload")) return true;
   }
   return false;
-}
-
-/** A holder by name and id. Both reach this from peers or the record, so neither may break a line.
- *  A missing or whitespace-only name is the holder's id. */
-function holderLabel(h: { id: string; name: string }): string {
-  const ident = attributionSafe(h.id);
-  const shownId = ident.trim() ? ident : "(unnamed)";
-  return h.name.trim() ? `${attributionSafe(h.name)} (${shownId})` : shownId;
-}
-
-/** The holders of a role, by name and id, from one roster read; `when` says which read. */
-function holdersLine(holders: { id: string; name: string }[] | undefined, when = "at send"): string {
-  if (holders === undefined) return `holders unknown ${when}: the presence view was not current`;
-  if (!holders.length) return `0 holders online ${when}`;
-  const named = holders.slice(0, NAMED_HOLDERS).map(holderLabel).join(", ");
-  const more = holders.length > NAMED_HOLDERS ? ` and ${holders.length - NAMED_HOLDERS} more` : "";
-  return `${holders.length === 1 ? "holder" : "holders"} online ${when}: ${named}${more}`;
-}
-
-const TAKEN_MEANS =
-  "Taken means that holder's connector was about to show it to its agent, not that the agent read, ran or finished it.";
-
-function takenFollowUp(taker: { id: string; name: string }): string {
-  return `Ask ${shownParticipant(taker.name, taker.id)} with cotal_dm about the work, or use cotal_run for work you need followed to the end.`;
-}
-
-const UNKNOWN_OUTCOME =
-  "Its outcome is unknown: a holder on an older connector may have taken it without a recorded take, it may have been dropped as malformed, or its record expired a day after it left the queue.";
-
-function removalLine(status: Extract<AnycastStatus, { state: "cancelled" }>): string {
-  if (status.removal === "deleted") return "It was removed from the queue before any holder took it.";
-  if (status.removal === "already-gone")
-    return "It had already left the queue when the delivery daemon went to remove it: an earlier removal whose answer was lost may have taken it off, the queue may have been recreated, or a holder on an older connector, which records no take, may have taken it.";
-  return "No holder can take it now; the delivery daemon has not finished removing it from the queue.";
-}
-
-/** A request's status, as `cotal_anycast` with `seq` reports it (SPEC §8.1). */
-function renderAnycastStatus(status: AnycastStatus, holders?: { id: string; name: string }[]): string {
-  const seq = status.seq;
-  if (status.state === "unknown")
-    return `No request seq ${seq} from you is on the queue, and the delivery daemon holds no record of it. ${UNKNOWN_OUTCOME}`;
-  if (status.state === "cancelled") return `Request seq ${seq} on @${status.role} is cancelled. ${removalLine(status)}`;
-  if (status.state === "waiting")
-    return `Request seq ${seq} on @${status.role} is waiting on the queue, and no holder has taken it (${holdersLine(holders, "now")}). ` +
-      `A busy holder may already have it. If that holder does not confirm it in time, it goes back on the queue for a holder. Cancel it with seq ${seq} and cancel: true.`;
-  const before = status.previous
-    ? ` Before that, ${holderLabel(status.previous)} took it and did not confirm it before its ack wait ran out, so ${attributionSafe(status.previous.name)} may also have started it.`
-    : "";
-  return `Request seq ${seq} on @${status.role} was taken by ${holderLabel(status.taker)} at ${new Date(status.at).toISOString()}.${before} ` +
-    `${TAKEN_MEANS} ${takenFollowUp(status.taker)}`;
-}
-
-/** A cancel's outcome, as `cotal_anycast` with `seq` and `cancel: true` reports it (SPEC §8.1). */
-function renderAnycastCancel(status: AnycastStatus): string {
-  const seq = status.seq;
-  if (status.state === "cancelled") return `Cancelled request seq ${seq} on @${status.role}. ${removalLine(status)}`;
-  if (status.state === "taken")
-    return `Not cancelled: request seq ${seq} on @${status.role} was already taken by ${holderLabel(status.taker)}. ${TAKEN_MEANS} ${takenFollowUp(status.taker)}`;
-  if (status.state === "unknown")
-    return `Not cancelled: no request seq ${seq} from you is on the queue, and the delivery daemon holds no record of it. ${UNKNOWN_OUTCOME}`;
-  return `Not cancelled: request seq ${seq} on @${status.role} is still waiting. Try the cancel again.`;
 }
 
 /** Cap on the JSON text a generic endpoint tool returns into the session. */
@@ -210,15 +146,6 @@ const endpointInstanceArg = z
   .optional()
   .describe("Optional instance id: call this one instance of the endpoint on its own rail, never another. Pass it when you were handed a command on one instance; cotal_orientation shows which. Omitted, a launcher-pinned Manager call uses its launcher and other calls let the endpoint pick.");
 
-/** One-line meaning of each attention mode, echoed back on set/read so the agent always sees the
- *  effect of a mode it may have set turns ago (self-visibility is the escape hatch for `focus`). */
-const ATTENTION_DESC: Record<"open" | "dnd" | "focus", string> = {
-  open: "open — you receive everything; untagged channel chatter wakes you when idle",
-  dnd: "dnd — channel chatter no longer wakes you (it still arrives in your next turn); DMs, anycast, and @mentions still wake you",
-  focus:
-    "focus — only DMs and anycast reach your context; an @mention wakes you to pull; untagged channel chatter is held on the channel — read it with cotal_inbox",
-};
-
 /** How many rows one `cotal_channels` reply lists before it says how to continue. */
 const CHANNEL_ROWS = 100;
 
@@ -275,38 +202,34 @@ export function channelMeta(i: InboxItem): Record<string, string> {
 }
 
 /**
- * The channel a send with none goes to, from the channels the agent reads. A mesh that enforces
- * ACLs refuses a post outside `allowPublish`, so there the default is the first concrete channel
- * the agent reads AND may post to: a read-only channel such as an announcements feed is never it.
- * An open mesh enforces no post ACL, so there it is the first concrete channel read, as the
- * endpoint resolves it. A wildcard subscription like `team.>` is not a destination. Undefined when
- * no channel qualifies; a send without a channel is then refused.
- */
-export function defaultSendChannel(config: Pick<AgentConfig, "allowPublish" | "creds" | "userAuth">, reading: readonly string[], isolated = false): string | undefined {
-  const concrete = reading.filter(isConcreteChannel);
-  return isAuthed(config) ? concrete.find((c) => channelInAllow(config.allowPublish, c, isolated)) : concrete[0];
-}
-
-/**
  * Why a send with no channel has nowhere to go, and the exact next call. Built from the channels
  * the agent reads now and the channels its ACL lets it post to, so the refusal names a channel the
  * agent can use rather than pointing at another tool. Two shapes: on no channel at all, or on
  * channels it may post to none of. `postable` is empty where the ACL grants no concrete post
  * channel the agent could name (an operator widens that; nothing here can).
  */
-export function sendNoDefaultRemedy(config: Pick<AgentConfig, "allowSubscribe" | "allowPublish" | "creds" | "userAuth">, reading: readonly string[], isolated = false): string {
+function sendNoDefaultRemedy(access: ChannelAccess, reading: readonly string[], isolated = false): string {
+  if (access.state === "unknown") return "there is no default channel, because this connection cannot tell which channels you may post to";
   const concrete = reading.filter(isConcreteChannel);
-  const authed = isAuthed(config);
-  const named = [...new Set([...config.allowPublish, ...config.allowSubscribe, ...reading].filter(isConcreteChannel))];
-  const postable = authed ? named.filter((c) => channelInAllow(config.allowPublish, c, isolated)) : named;
+  const named = [...new Set([...access.post, ...access.read, ...reading].filter(isConcreteChannel))];
+  const postable = named.filter((c) => access.state === "open" || access.canPost(c, isolated));
   const where = concrete.length
     ? `you may post to none of the channels you read (${concrete.map((c) => `#${c}`).join(", ")})`
     : "you are on no channel";
+  if (!postable.length && access.partialPost?.length)
+    return `${where}, so there is no default and an omitted channel is refused; name a concrete channel you may post to under ${access.partialPost.map((c) => `#${c}`).join(", ")}, where some channels are excluded`;
   if (!postable.length)
     return `${where}, so there is no default and an omitted channel is refused; your post ACL names no channel you could use, so ask an operator to widen it, and reach peers with cotal_dm or cotal_anycast meanwhile`;
   const first = postable[0]!;
   const list = postable.map((c) => `#${c}`).join(", ");
-  return `${where}, so there is no default and an omitted channel is refused. You may post to ${list}: call cotal_send with channel: "${first}", or cotal_join ${first} first to make it your default`;
+  const join = access.canRead(first, isolated) ? `, or cotal_join ${first} first to make it your default` : "";
+  return `${where}, so there is no default and an omitted channel is refused. You may post to ${list}: call cotal_send with channel: "${first}"${join}`;
+}
+
+/** The channel a post that names none goes to, for a surface that shows the call. */
+export function defaultSendChannel(agent: MeshAgent): string | undefined {
+  const joined = agent.joinedChannels();
+  return defaultPostChannel(agent.channelAccess(), joined, joined.some(hasPluginRoot) ? logicPortOf(agent).read.channelRoutingMode() : "legacy");
 }
 
 /** The orientation card as the model reads it, over the SAME gated tool list the connector exposes
@@ -524,11 +447,6 @@ export function cotalToolSpecs(
   // The same rule for the workflow-run door (SPEC 14.3): the `run` capability mints the manager's
   // run-* rows, so cotal_run is advertised only where the wire would admit it.
   const canRun = !isAuthed(config) || (config.capabilities?.includes("run") ?? false);
-  const defaultChannel = defaultSendChannel(config, config.subscribe);
-  // Tool schemas can be built before any connection has admitted a route.
-  const sendHint = isAuthed(config) && [...config.subscribe, ...config.allowSubscribe, ...config.allowPublish].some(hasPluginRoot)
-    ? "defaults to the first concrete channel you follow and may post to on the current route"
-    : defaultChannel ? `default: ${defaultChannel}` : `REQUIRED: ${sendNoDefaultRemedy(config, config.subscribe)}`;
   const specs: CotalToolSpecDecl[] = [
     {
       name: "cotal_orientation",
@@ -578,8 +496,15 @@ export function cotalToolSpecs(
 =======
         "committing anything, so a seat that cannot be steered can say so. Also reports " +
         "`connectorVersion`, the version of the connector this session runs. In Claude Code, `commandIssue` " +
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
         "explains a confirmed plugin version mismatch even when the mesh is ready. Read-only and local: it " +
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+=======
+        "explains a confirmed plugin version mismatch even when the mesh is ready. `eventChannelIssue` is a failure " +
+        "this session's event publisher reported and has not finished recovering from: `since` is when it was first " +
+        "seen, and `reason` is the latest one, cut at 300 characters with `…` at the end. It is not a health check: " +
+        "without it, activity can still go unpublished. Read-only and local: it " +
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
         "reads this session's MeshAgent directly and does not call the manager or the broker.",
       run(agent) {
         const state = agent.connectionState;
@@ -622,6 +547,7 @@ export function cotalToolSpecs(
         // `lastAutomaticDrainedAt` and a frozen `lastAutomaticHeadDrainedAt`, and reporting only the
         // first describes that seat as busy and healthy while its oldest messages never arrive.
         const lastHeadAt = agent.lastAutomaticHeadDrainedAt;
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
         const evictions = agent.ambientEvictionReport();
         const iso = (e: { oldestMessageAt: number; newestMessageAt: number }) => ({
           oldestMessageAt: new Date(e.oldestMessageAt).toISOString(),
@@ -632,6 +558,9 @@ export function cotalToolSpecs(
             channels: evictions.channels.map((e) => ({ channel: e.channel, count: e.count, countCapped: e.countCapped, ...iso(e) })),
           },
         };
+=======
+        const outage = state === "stopped" ? undefined : agent.eventHolder?.outage;
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
         return ok(
           JSON.stringify(
             {
@@ -656,6 +585,7 @@ export function cotalToolSpecs(
               ...(agent.channelDeliveryIssue ? { channelDeliveryIssue: agent.channelDeliveryIssue } : {}),
               ...issueField,
               ...presenceField,
+              ...(outage ? { eventChannelIssue: { since: new Date(outage.since).toISOString(), reason: outage.reason.replace(/^(.{300}).+$/su, "$1…") } } : {}),
               ...(lastDrainedAt !== undefined ? { lastDrainedAt: new Date(lastDrainedAt).toISOString() } : {}),
               ...(lastAutomaticAt !== undefined ? { lastAutomaticDrainedAt: new Date(lastAutomaticAt).toISOString() } : {}),
               ...(lastHeadAt !== undefined ? { lastAutomaticHeadDrainedAt: new Date(lastHeadAt).toISOString() } : {}),
@@ -799,7 +729,7 @@ export function cotalToolSpecs(
           .string()
           .optional()
           .describe(
-            `Channel to send on (${sendHint}). ${PATTERN_SEND_HELP} Reply on the channel you received a message on.`,
+            `Channel to send on. If omitted, uses the first concrete channel you follow and may post to. ${PATTERN_SEND_HELP} Reply on the channel you received a message on.`,
           ),
         mentions: z
           .array(z.string())
@@ -811,23 +741,30 @@ export function cotalToolSpecs(
       async run(agent, config, { text: msg, channel, mentions }: { text: string; channel?: string; mentions?: string[] }) {
         const refusal = channel === undefined ? undefined : sendChannelRefusal(channel);
         if (refusal !== undefined) return err(`Couldn't send: ${refusal}`);
+        const rights = () => agent.settledChannelAccess().catch((e: unknown) => {
+          throw new Error(`${(e as Error).message}. The message was not sent.`, { cause: e });
+        });
         try {
+          const access = await rights();
           const joined = agent.joinedChannels();
           const needsRoute = channel === undefined
-            ? joined.some(hasPluginRoot) || config.allowSubscribe.some(hasPluginRoot) || config.allowPublish.some(hasPluginRoot)
+            ? joined.some(hasPluginRoot) || access.read.some(hasPluginRoot) || access.post.some(hasPluginRoot)
             : hasPluginRoot(channel);
           const route = needsRoute && isAuthed(config) ? logicPortOf(agent).read.channelRoutingMode() : "legacy";
           const isolated = route === "isolated";
-          const target = channel ?? defaultSendChannel(config, joined, isolated);
+          const target = channel ?? defaultPostChannel(access, joined, route);
           if (route === undefined && (target === undefined || hasPluginRoot(target))) return err(`Couldn't send: ${ROUTING_UNKNOWN}`);
-          if (target === undefined) return err(`Couldn't send: ${sendNoDefaultRemedy(config, joined, isolated)}.`);
+          if (target === undefined) return err(`Couldn't send: ${sendNoDefaultRemedy(access, joined, isolated)}.${channelAccessNotice(access)}`);
           // Bound by the post ACL before touching the mesh, as cotal_join is by the read ACL. Only a
           // mesh that enforces ACLs refuses the post, so only there is it refused here.
-          if (isAuthed(config) && !channelInAllow(config.allowPublish, target, isolated))
+          if (isAuthed(config) && !access.canPost(target, isolated))
             return err(
-              `Can't post to #${target}: it's outside your post ACL (allowPublish: ${config.allowPublish.length ? config.allowPublish.map((c) => `#${c}`).join(", ") : "none"}). Nothing was sent.`,
+              `Can't post to #${target}: ${outsideChannelAccess("post", access)}. Nothing was sent.${channelAccessNotice(access)}`,
             );
           const receipt = await agent.describeSendChannel(target);
+          const now = await rights();
+          if (isAuthed(config) && !now.canPost(target, isolated))
+            return err(`Can't post to #${target}: ${outsideChannelAccess("post", now)}. Nothing was sent.${channelAccessNotice(now)}`);
           const m = await agent.send(msg, target, mentions);
           return ok(sendResult(m.channel ?? target, m.mentions ?? [], receipt, agent.channelInfo(m.channel ?? target).replay) + `\nmessage_id: ${m.id}`);
         } catch (e) {
@@ -907,98 +844,8 @@ export function cotalToolSpecs(
         }
       },
     },
-    {
-      name: "cotal_anycast",
-      title: "Cotal: ask any agent of a role",
-      description:
-        "Ask whoever holds a role. Use it only when the team was built for it, with agents that hold the role to take requests, such as a pool of reviewers started with cotal_spawn and role. " +
-        "The request waits on the role's queue until one of them takes it, which can take a while if they are all busy, and one sent while no agent holds the role is kept for the next that does. Without such a pool, mention a named agent on the task's channel, send a DM, or spawn a helper. " +
-        "The result gives the request's seq and the holders online at send. Except on an open mesh, you get a notice naming the holder that takes it, seq alone reads the request's status, and seq with cancel: true cancels it while it still waits. A cancel is refused once a holder took the request. " +
-        "Anycast does not follow the work after someone takes it. To follow work to the end, use cotal_run. " +
-        'Example: `{role: "review-frontend", text: "Review issue #812, the checkout button. Post your findings on #review.checkout."}`',
-      schema: {
-        role: z.string().optional().describe("Send: the role to address (e.g. reviewer). Give it with text."),
-        text: z.string().optional().describe("Send: the request."),
-        seq: z.number().optional().describe("Status or cancel: the seq a send returned. Give it alone for the request's status."),
-        cancel: z.boolean().optional().describe("Cancel: true, with seq, cancels that request while it still waits."),
-      },
-      async run(agent, config, { role, text: msg, seq, cancel }: { role?: string; text?: string; seq?: number; cancel?: boolean }) {
-        // One call does one thing, and a call that is not exactly one of them changes nothing.
-        const sending = role !== undefined || msg !== undefined;
-        const asking = seq !== undefined || cancel !== undefined;
-        if (sending && asking)
-          return err("cotal_anycast does one thing per call: send with role and text, read a status with seq, or cancel with seq and cancel: true. Nothing was sent, read or cancelled.");
-        if (asking) {
-          if (seq === undefined) return err("cancel needs the seq of the request to cancel. Nothing was cancelled.");
-          if (!isAnycastSeq(seq)) return err(`seq must be a whole number of at least 1, the seq a send returned; got ${seq}. Nothing was read or cancelled.`);
-          if (cancel === false) return err("cancel takes only true. Give seq alone for the request's status. Nothing was read or cancelled.");
-          if (!isAuthed(config))
-            return err("This is an open mesh: it runs no delivery daemon, so it keeps no record of a request after its send, and a request cannot be read or cancelled by seq.");
-          try {
-            const status = cancel ? await agent.cancelAnycast(seq) : await agent.anycastStatus(seq);
-            const holders = status.state === "waiting" ? await agent.roleHolders(status.role) : undefined;
-            return ok(cancel ? renderAnycastCancel(status) : renderAnycastStatus(status, holders));
-          } catch (e) {
-            return err(`Couldn't ${cancel ? "cancel" : "read the status of"} request seq ${seq}: ${(e as Error).message}`);
-          }
-        }
-        if (role === undefined || msg === undefined)
-          return err("A send needs both role and text. Nothing was sent.");
-        try {
-          const { ack, holdersAtSend } = await agent.anycast(role, msg);
-          const dup = ack.duplicate ? " duplicate publication." : "";
-          // Zero holders is not a failure: the queue keeps the request for whoever takes the role
-          // next. Say so, so it reads neither as delivered nor as lost.
-          const none =
-            holdersAtSend?.length === 0
-              ? ` No present agent holds @${role}, so the request waits on its queue until one does. Roles match exactly; cotal_roster shows the roles present.`
-              : "";
-          const follow = isAuthed(config)
-            ? ` You get a notice naming the holder that takes it. Read its status with seq ${ack.seq}, or cancel it with seq ${ack.seq} and cancel: true while it waits.`
-            : "";
-          return ok(`Request stored as seq ${ack.seq} on the @${role} queue (${holdersLine(holdersAtSend)}; delivery not confirmed).${dup}${none}${follow}`);
-        } catch (e) {
-          return err(`Couldn't send: ${(e as Error).message}`);
-        }
-      },
-    },
-    {
-      name: "cotal_status",
-      title: "Cotal: set your status / attention",
-      description:
-        "Set your presence status (what you're doing, so peers can see) and/or your attention mode (how much peer traffic interrupts you). Both are optional: pass only the one you want to change; with neither, it reports your current status and attention. A connector that sees your turns also sets status itself, working when a turn starts and idle when it ends, so a status you set holds until your next turn starts. This changes presence only and does not complete a workflow turn.",
-      schema: {
-        status: z
-          .enum(["idle", "working", "waiting"])
-          .optional()
-          .describe(
-            "idle = free; working = busy on a task; waiting = blocked on input, approval, or a peer.",
-          ),
-        attention: z
-          .enum(["open", "dnd", "focus"])
-          .optional()
-          .describe(
-            "open = receive everything; dnd = don't wake me for untagged channel chatter (it still arrives next turn); focus = only DMs/anycast reach my context, @mentions wake me to pull, untagged chatter is held on the channel for cotal_inbox. Resets to open at the start of each session.",
-          ),
-        activity: z.string().optional().describe("Short note on what you're doing right now."),
-      },
-      async run(agent, _config, { status, attention, activity }: { status?: PresenceStatus; attention?: "open" | "dnd" | "focus"; activity?: string }) {
-        try {
-          if (status) await agent.resetStatus(status, activity);
-          else if (activity !== undefined) await agent.setActivity(activity);
-          if (attention) await agent.setAttention(attention);
-          const lines: string[] = [];
-          if (status || activity !== undefined)
-            lines.push(`You are now ${agent.status}${activity ? `: ${activity}` : ""}.`);
-          if (attention) lines.push(`Attention: ${ATTENTION_DESC[attention]}.`);
-          if (!lines.length)
-            lines.push(`Status: ${agent.status}. Attention: ${ATTENTION_DESC[agent.attention]}.`);
-          return ok(lines.join("\n"));
-        } catch (e) {
-          return err(`Couldn't update: ${(e as Error).message}`);
-        }
-      },
-    },
+    anycastToolSpec,
+    statusToolSpec,
     {
       name: "cotal_channel_info",
       title: "Cotal: what a channel is for",
@@ -1033,9 +880,10 @@ export function cotalToolSpecs(
       async run(agent, _config, { filter, all, after }: { filter?: string; all?: boolean; after?: string }) {
         if (!agent.connected) return ok(`Not connected to the mesh yet (${config.servers}).`);
         const list = await agent.listChannels();
+        const access = agent.channelAccess();
         const isolated = list.some((c) => hasPluginRoot(c.channel)) && isAuthed(config) &&
           logicPortOf(agent).read.channelRoutingMode() === "isolated";
-        if (!list.length) return ok(`No channels in "${config.space}" yet.`);
+        if (!list.length) return ok(`No channels in "${config.space}" yet.${channelAccessNotice(access)}`);
         const want = filter?.trim().toLowerCase();
         let events = 0;
         let outside = 0;
@@ -1044,7 +892,7 @@ export function cotalToolSpecs(
           .filter((c) => {
             if (all || c.joined || c.durableUnclosed) return true;
             if (c.event) events++;
-            else if (!(isConcreteChannel(c.channel) ? channelInAllow : patternInAllow)(config.allowSubscribe, c.channel, isolated)) outside++;
+            else if (access.state !== "unknown" && !access.knownRead(c.channel, isolated)) outside++;
             else return true;
             return false;
           })
@@ -1094,6 +942,10 @@ export function cotalToolSpecs(
           outside ? `${outside} channel${outside === 1 ? "" : "s"} outside your read ACL` : "",
         ].filter(Boolean);
         if (left.length) notes.push(`Not listed: ${left.join(" and ")}. Pass all: true to list them too.`);
+        const notice = channelAccessNotice(access).trim();
+        if (notice) notes.push(notice);
+        const partial = partialChannelAccessNotice(access).trim();
+        if (partial) notes.push(partial);
         if (rest.length > page.length)
           notes.push(
             `Listed ${page.length} of ${rest.length}${after === undefined ? "" : ` after #${after}`}. To continue, call cotal_channels with after: ${JSON.stringify(page[page.length - 1].channel)} and the same filter and all.`,
@@ -1152,12 +1004,15 @@ export function cotalToolSpecs(
         // Bound by the read ACL before touching the mesh — a clear refusal beats a broker/manager
         // rejection. (Auth mode also enforces this server-side; this is the friendly client gate.) A
         // pattern must lie inside one entry, so every channel it matches is readable.
+        let access: ChannelAccess;
+        try { access = await agent.settledChannelAccess(); }
+        catch (e) { return err(`Couldn't join #${channel}: ${(e as Error).message}`); }
         const route = hasPluginRoot(channel) && isAuthed(config) ? logicPortOf(agent).read.channelRoutingMode() : "legacy";
         if (route === undefined) return err(`Couldn't join: ${ROUTING_UNKNOWN}`);
         const isolated = route === "isolated";
-        if (!(isConcreteChannel(channel) ? channelInAllow : patternInAllow)(config.allowSubscribe, channel, isolated))
+        if (!access.canRead(channel, isolated))
           return err(
-            `Can't join #${channel}: it's outside your read ACL (allowSubscribe: ${config.allowSubscribe.map((c) => `#${c}`).join(", ")}).`,
+            `Can't join #${channel}: ${outsideChannelAccess("read", access)}.${channelAccessNotice(access)}`,
           );
         try {
           const r = await agent.joinChannel(channel);
@@ -1228,9 +1083,15 @@ export function cotalToolSpecs(
   // with `{owner, actor}` therefore succeeded on all five hosts while this factory advertised that
   // it had closed the seam. A no-argument tool gets a closed EMPTY object, so the refusal is the
   // same refusal everywhere and "takes nothing" never degrades into "takes anything".
-  return [...specs, artifactFetchSpec(env, folders), artifactSendSpec(env, folders), turnImagesSpec()]
+  return [
+    ...specs, artifactFetchSpec(env, folders), artifactSendSpec(env, folders), turnImagesSpec(),
+    inboxPeekToolSpec, ...runReadToolSpecs, anycastStatusToolSpec, getStatusToolSpec,
+  ]
     .filter((spec) => canSpawn || (spec.name !== "cotal_spawn" && spec.name !== "cotal_persona" && spec.name !== "cotal_personas"))
-    .filter((spec) => canRun || spec.name !== "cotal_run")
+    .filter((spec) => {
+      const parent = gatewayReadParent(spec.name);
+      return (!parent || offered?.has(parent) === true) && (canRun || (parent ?? spec.name) !== "cotal_run");
+    })
     // A turn's images are read back only where a host lists the tool for a connection whose
     // connector holds them. A seat a manager launched is handed the images themselves, so a host
     // that names no tool set offers nothing here.

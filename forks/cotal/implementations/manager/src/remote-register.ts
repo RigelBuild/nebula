@@ -14,8 +14,14 @@ import {
   EpEnvelopeError,
   fetchContractArtifact,
   foreignSlotHeldFrom,
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
   requestManagerRegistrationFamily,
   requestManagerRegistrationRead,
+=======
+  GovernanceSlotCasLost,
+  principalKey,
+  provisionEndpointGateOpen,
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
   publishContractArtifact,
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 =======
@@ -47,7 +53,7 @@ async function registerAfterContention<T>(register: () => Promise<T>, deadline: 
       return await register();
     } catch (error) {
       // A fresh attempt re-reads the governance head and validates the registration under its gate.
-      if (foreignSlotHeldFrom(error)?.condition !== "in-flight") throw error;
+      if (!(error instanceof GovernanceSlotCasLost) && foreignSlotHeldFrom(error)?.condition !== "in-flight") throw error;
       const wait = Math.random() * Math.min(15_000, 250 * 2 ** retries);
       if (Date.now() + wait >= deadline) throw error;
       await delay(wait);

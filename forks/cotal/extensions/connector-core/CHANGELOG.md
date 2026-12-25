@@ -1,5 +1,21 @@
 # @cotal-ai/connector-core
 
+## 0.232.0
+
+### Minor Changes
+
+- 3e6e932: `cotal_connection_status` reports `eventChannelIssue` when the session's event publisher has failed and has not finished recovering: when the failure was first seen, and the latest reason, cut at 300 characters. Before, the status said `ready` with no sign of it. The field is not a health check, so activity can still go unpublished without it. A structured Claude Code seat does not report it.
+
+### Patch Changes
+
+- 737ed99: A connection with a static credential now takes its channel rights from the credential the broker accepted, so a channel that an owner adds or removes takes effect after the credential renews, without a restart. Where a connection cannot confirm its rights, its tools say that they are last known or unknown. A credential whose channel permissions cannot be read no longer falls back to the launch lists: channel posts and joins are refused with that reason, and stored channel copies wait. A channel family with an excluded channel is shown as partly allowed.
+
+## 0.231.0
+
+### Patch Changes
+
+- cf91830: Hosted chats can preview unread messages and check workflow runs, role requests, and their own presence without changing them. Hosts choose which of these tools to offer, and each requires the same access as the existing tool.
+
 ## 0.230.0
 
 ### Patch Changes

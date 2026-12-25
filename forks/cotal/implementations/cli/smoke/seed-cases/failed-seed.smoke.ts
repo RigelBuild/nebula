@@ -33,6 +33,7 @@ try {
     const first = boot(cfg, noNpm);
     check("failed seed: the boot fails", first.status !== 0, first.stderr);
     check("failed seed: the reason follows the colon on the failure line",
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
       /failed to seed connector "claude" from \S+: @cotal-ai\/connector-claude-code npm install failed: npm is not on PATH/.test(first.stderr) && !first.stderr.includes("\\u000a") && !first.stderr.includes("spawn npm ENOENT"), first.stderr);
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     const next = boot(cfg, noNpm);
@@ -46,15 +47,18 @@ try {
     check("failed seed: the automatic retry installed the failed connector", listNames(cfg).includes("claude"));
     check("failed seed: the cursor is cleared after the verified install", !existsSync(cursor));
 =======
+=======
+      /failed to seed connectors claude, opencode, codex, hermes, jcode, pi, web: extension set npm install failed: npm is not on PATH/.test(first.stderr) && !first.stderr.includes("\\u000a") && !first.stderr.includes("spawn npm ENOENT"), first.stderr);
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
     const next = cotal(cfg, ["space", "create", "after-failure", "--root", track(mkdtempSync(join(tmpdir(), "cotal-failed-seed-")))], noNpm);
     check("failed seed: the next boot reports the failure and its reason, not an interruption",
-      next.status !== 0 && /a previous connector seed failed \(package "claude", phase add\): failed to seed connector "claude"/.test(next.stderr) && /cotal ext seed --repair/.test(next.stderr) && !/interrupted/.test(next.stderr), next.stderr);
+      next.status !== 0 && /a previous connector seed failed \(7 connectors, phase add\): failed to seed connectors claude/.test(next.stderr) && /cotal ext seed --repair/.test(next.stderr) && !/interrupted/.test(next.stderr), next.stderr);
     const cursor = join(seedDir(cfg), "reconcile.cursor.json");
     const failedCursor = readFileSync(cursor, "utf8");
     const create = ["space", "create", "audit-retry"];
     const json = cotal(cfg, [...create, "--json"], noNpm);
     const failure = JSON.parse(json.stdout);
-    const diagnosis = /a previous connector seed failed \(package "claude", phase add\).*npm is not on PATH/;
+    const diagnosis = /a previous connector seed failed \(7 connectors, phase add\).*npm is not on PATH/;
     check("failed seed: space create JSON reports the retained dependency refusal",
       json.status === 2 && json.stderr === "" && failure.outcome === "refused" &&
         failure.error?.code === "DEPENDENCY_UNAVAILABLE" && diagnosis.test(failure.error.message), json);
@@ -78,14 +82,21 @@ try {
     const before = readFileSync(attempts, "utf8");
     const manager = cotal(cfg, ["manager", "start", "--foreground"], noNpm);
     check("Manager start retries a same-generation seed once and reports that attempt's failure",
-      manager.status !== 0 && /failed to seed connector "claude"/.test(manager.stderr) && !manager.stderr.includes("a previous connector seed failed") &&
+      manager.status !== 0 && /failed to seed connectors claude/.test(manager.stderr) && !manager.stderr.includes("a previous connector seed failed") &&
         readFileSync(attempts, "utf8") === before + "attempt\n" && readFileSync(cursor, "utf8") !== failedCursor,
       { stderr: manager.stderr, before, after: readFileSync(attempts, "utf8") });
     const repair = cotal(cfg, ["ext", "seed", "--repair"]);
-    check("failed seed: --repair with npm back exits 0", repair.status === 0 && /recovering from a failed seed \(package "claude"\)/.test(repair.stderr), repair.stderr);
+    check("failed seed: --repair with npm back exits 0", repair.status === 0 && /recovering from a failed seed \(7 connectors\)/.test(repair.stderr), repair.stderr);
     check("failed seed: --repair installed the failed connector", listNames(cfg).includes("claude"));
     check("failed seed: the cursor is cleared after the verified install", !existsSync(join(seedDir(cfg), "reconcile.cursor.json")));
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+=======
+    const forced = cotal(cfg, ["ext", "seed", "--force"], noNpm), removed = cotal(cfg, ["ext", "remove", "@cotal-ai/connector-hermes"]);
+    const again = cotal(cfg, ["ext", "seed", "--repair"]), left = listNames(cfg);
+    check("failed seed: --repair keeps a connector removed after the failure removed",
+      forced.status === 1 && removed.status === 0 && again.status === 0 && left.includes("claude") && !left.includes("hermes"), { forced, removed, again, left });
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
   }
   {
     const cfg = track(freshCfg());

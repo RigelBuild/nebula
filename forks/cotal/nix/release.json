@@ -1,19 +1,19 @@
 {
-  "tag": "nebula-20261127-236",
+  "tag": "nebula-20261224-359",
   "version": "0.151.2",
   "repo": "RigelBuild/nebula",
   "assets": {
     "x86_64-linux": {
       "platform": "linux-x64",
-      "hash": "sha256-MkMDtB1nUHKM/ciW9obZPxPLsBG4yCWNpUkSeol+xRc="
+      "hash": "sha256-xVTPEm36lijnFYyoWxq857Rb95soGXt6rX1OqhVUA08="
     },
     "aarch64-linux": {
       "platform": "linux-arm64",
-      "hash": "sha256-ytig6eGiHHb5flLCG1Px3gQSH6ne+NBQTJnjxEM9wQ4="
+      "hash": "sha256-Hns2PmqLwmXgckfukaWm+wMcflH0mFXIQjp87WPAIp4="
     },
     "aarch64-darwin": {
       "platform": "darwin-arm64",
-      "hash": "sha256-am74G5GgwAP6RjVEhSMIxSb7aAZJ2dP5uINedOLrA/I="
+      "hash": "sha256-Sw27XiKfXhlY+hJnhTUJxwM92Y58uv8QS4DL8ILGIrg="
     }
   }
 }

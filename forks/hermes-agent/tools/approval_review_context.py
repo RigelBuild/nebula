@@ -378,25 +378,52 @@ def bound_command(command: str) -> str:
 # Script contents sent to the reviewer: a few files, each cut to a bound, read only from under the home.
 SCRIPT_MAX_FILES = 3
 SCRIPT_BYTES = 16 * 1024
+# Bound on the names of the scripts past ``SCRIPT_MAX_FILES``.
+_DROPPED_NAMES_LIMIT = 500
 _SCRIPT_RUNNERS = frozenset({"python", "python3", "bash", "sh", "uv"})
 _SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
 # Prefix on a relative script path when the session cwd is unknown; such a path is never read.
 _NO_CWD = "\0relative path, cwd unknown: "
+# Marker for a shell whose stdin was not resolved to one script, and the note the reviewer gets for it.
+_UNCLEAR_STDIN = "\0stdin"
+_UNCLEAR_STDIN_NOTE = ("a shell reads stdin here; what it runs could not be determined, not read. "
+                       "ESCALATE unless the command text itself shows everything that runs")
 _STDIN_SHELLS = frozenset({"bash", "sh"})
-_QUOTED = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", re.DOTALL)
-# Any redirect, with its fd when one is written. Digits that end a word (``a1<``) are not an fd.
-_REDIRECT = re.compile(
-    r"(?:(?<![^\s<>&])(?P<fd>\d+))?(?P<op><<<?|<>|<&|<\(|<|>>|>&|>\(|>)\s*(?P<file>[^\s<>&]*)")
-_WORD = r"""(?:'[^']*'|"[^"]*"|[^\s'"])+"""
-# ``ssh`` options. A cluster ending in a value letter (``-o``, ``-p``, ``-Tp``) takes the next word too.
-_SSH_VALUE = r"-[^\s'\"BbcDEeFIiJLlmOoPpQRSWw]*[BbcDEeFIiJLlmOoPpQRSWw]\s+"
-_SSH_OPTIONS = rf"(?:{_SSH_VALUE}{_WORD}\s+|(?!{_SSH_VALUE})-{_WORD}\s+)*"
-# A ``bash``/``sh`` that reads its script from stdin (no ``-c``, no script argument), local or run by ``ssh``.
-_STDIN_SHELL = re.compile(
-    r"(?:(?:\S*/)?(?:sudo|env)\s+(?:-\S+\s+)*)*"
-    rf"(?:(?:\S*/)?ssh\s+{_SSH_OPTIONS}(?!-){_WORD}\s+{_SSH_OPTIONS}['\"]?(?:timeout\s+\S+\s+)?)?"
-    r"(?:[^\s'\"]*/)?(?:bash|sh)(?:\s+-(?!\w*[cs])\w*o\s+\w+|\s+-(?!\w*[cs])[\w-]*)*"
-    r"(?:\s+-(?!\w*c)\w*s(?:\s[^<&]*)?)?['\"]?")
+# Quoted or escaped text, a point after which quoting is no longer tracked, or a separator (not the ``|`` of ``>|``).
+_COMMAND_LEX = re.compile(
+    r"""\\.|'[^']*'|"(?:\\.|[^"\\`$]|\$(?!\(|\{(?!HOME\})))*\""""
+    r"""|(?P<stop>['"\\`]|<<|\$(?:[('"]|\{(?!HOME\}))|\[\[|\(\(|(?<![^ \t\n;&|()<>])#)"""
+    r"""|(?P<separator>&&|(?<!>)\|\|?|;|\n)""", re.DOTALL)
+# One token of a segment: a redirect operator with its fd, a background ``&``, a word with its quotes, or blanks.
+_SEGMENT_TOKEN = re.compile(
+    r"""(?P<fd>[0-9]+)?(?P<op><<|<>|<&|<|>>|>&|>)|(?P<both>&>>?)|(?P<end>&)"""
+    r"""|(?P<word>(?:'[^']*'|"[^"]*"|[^ \t'"<>&()])+)|[ \t]+""")
+# Words and paths that mean what they say: no expansion except a leading home.
+_PLAIN_WORD = re.compile(r"(?:~/|\$HOME/|\$\{HOME\}/)?[A-Za-z0-9_./:=@%,+ \t-]+")
+_PLAIN_PATH = re.compile(r"""(?:~/|\$HOME/|\$\{HOME\}/)?[^~$*?\[\]{}'"][^$*?\[\]{}'"]*""")
+_SHELL_FLAGS = re.compile(r"--(?:norc|noprofile|posix|login)|-(?=.)[abefhiklmpsuvxBCEHPT]*o?")
+# ``ssh`` options that leave stdin and the remote command alone, the last one maybe with a value.
+_SSH_OPTION = re.compile(r"-(?=.)[46AaCgKkMqTtvXxYy]*(?:(?P<name>[BbcDEeIiJLlmopRSw])(?P<value>.*))?")
+_SSH_REFUSED_KEYS = ("stdinnull", "forkafterauthentication", "sessiontype", "remotecommand")
+# Checked on the whole command without its quotes: the directory may not be the one the ``cd`` tracking gives, or
+# the home may be reassigned. These, and the patterns below, err towards a match.
+_CWD_UNSURE = re.compile(
+    r"\(|(?<!\$)\{|\b(?:pushd|popd|if|for|while|until|case|select|function|eval|source|builtin|command|CDPATH)\b"
+    r"|(?<!\S)\.(?=\s)|\bcd\b[ \t]*(?:$|[;&|\n<>]|-(?!-[ \t]))")
+# With a ``cd``: it may run in the background or not at all.
+_CONDITIONAL = re.compile(r"(?<![<>&])&(?![&>])|\|\|")
+_CD_AFTER_AND = re.compile(r"&&\s*cd\b")
+# A ``cd`` the loop in :func:`_command_scripts` follows. Any other (``\cd``, ``X=1 cd``, ``sudo cd``) is unsure.
+_TRACKED_CD = re.compile(r"(?:^|[;&|\n])[ \t]*cd[ \t]")
+_HOME_UNSURE = re.compile(r"(?<!\$)(?<!\$\{)\bHOME\b")
+# For the note only.
+_SHELL_WORD = re.compile(r"(?<![^\s;&|()<>`{}])(?:[^\s;&|()<>`{}#!]*/)?(?:bash|sh)(?![\w.+/-])")
+_STDIN_REDIRECT = re.compile(r"(?<![^\s;&|()<>])(?<![<>]&)(?P<fd>[0-9]+)(?:<[<>&]*|>&)|<(?!\()")
+# What follows a shell that does not run its stdin: ``-c`` with its text, or a script path.
+_SHELL_DASH_C = re.compile(r"[ \t]+(?:-s[ \t]+)?-[A-Za-z]*c[ \t]+\S")
+_SHELL_PATH = re.compile(r"[ \t]+(?!-)((?:\$HOME)?[\w~./@%+,:=-]*)(?=[\s;&|()<>]|$)")
+# ``-c`` text with one of these may still run what is on stdin.
+_DASH_C_UNSURE = re.compile(r"[$`]|<\(|\b(?:eval|source)\b|(?<![^\s;&|(){}])\.(?=\s)|stdin|/fd\b|/proc/")
 
 
 def _strip_quotes(word: str) -> str:
@@ -450,24 +477,150 @@ def _command_word_index(words: list[str]) -> int:
     return -1
 
 
+def _plain_starts(command: str) -> set[int]:
+    """Offsets where a segment starts outside quotes, escapes and heredocs. Stops at the first construct whose
+    quoting is not tracked, so no later segment counts."""
+    starts = {0}
+    for match in _COMMAND_LEX.finditer(command):
+        if match["stop"]:
+            break
+        if match["separator"]:
+            starts.add(match.end())
+    return starts
+
+
+def _words_and_stdin(segment: str) -> tuple[list[str], str]:
+    """``(words, path)``: a segment's words without redirects, and the file of its only stdin redirect, as written.
+    ``([], "")`` when there is not exactly one, a plain ``< path``, or any part is not understood."""
+    refused: tuple[list[str], str] = ([], "")
+    if any(mark in segment for mark in ("\\", "`", "$(")) or any(
+            char not in " \t\n" and (char.isspace() or not char.isprintable()) for char in segment):
+        return refused
+    words: list[str] = []
+    path = pending = ""
+    position = 0
+    while position < len(segment):
+        match = _SEGMENT_TOKEN.match(segment, position)
+        if not match:
+            return refused
+        position = match.end()
+        if match["end"]:
+            break
+        if match["op"] or match["both"]:
+            fd = (match["fd"] or "").lstrip("0")
+            # Bash reads a number too big for a descriptor as a word.
+            if pending or len(fd) > 9:
+                return refused
+            pending = match["op"] or match["both"]
+            if (match["fd"] and not fd) or (not match["fd"] and pending.startswith("<")):
+                if path or pending != "<":
+                    return refused
+                pending = "stdin"
+        elif match["word"]:
+            raw = match["word"]
+            value = _strip_quotes(raw)
+            if raw.startswith("#"):
+                return refused
+            if pending == "stdin":
+                literal = (raw != value and value.startswith("~")) or (raw.startswith("'") and "$" in value)
+                if literal or not _PLAIN_PATH.fullmatch(value):
+                    return refused
+                path = raw
+            elif pending:
+                # ``3<&0-`` moves stdin away.
+                if pending.endswith("&") and value != "-" and value.endswith("-"):
+                    return refused
+            elif _PLAIN_WORD.fullmatch(value):
+                words.append(value)
+            else:
+                return refused
+            pending = ""
+    return refused if pending or not path else (words, path)
+
+
+def _ssh_remote_words(args: list[str]) -> list[str]:
+    """The remote command's words in ``ssh`` arguments: options, one host, command. ``[]`` for any other option."""
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        option = _SSH_OPTION.fullmatch(args[index])
+        if not option:
+            return []
+        value = option["value"]
+        if option["name"] and not value:
+            index += 1
+            value = args[index] if index < len(args) else ""
+        if option["name"] == "o" and value.lstrip("= \t").lower().startswith(_SSH_REFUSED_KEYS):
+            return []
+        index += 1
+    # The remote shell splits the joined words again.
+    return " ".join(args[index + 1:]).split()
+
+
+def _shell_reads_stdin(words: list[str]) -> bool:
+    """Whether ``words`` are exactly ``bash|sh [flags] [-s [args]]``, so the shell's script is its stdin."""
+    if not words or words[0] not in _STDIN_SHELLS:
+        return False
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if not _SHELL_FLAGS.fullmatch(word):
+            return False
+        if word.endswith("o"):
+            index += 1
+            if index == len(words) or not words[index].isalpha():
+                return False
+        index += 1
+        if "s" in word and not word.startswith("--"):
+            args = words[index:]
+            if "--" in args:
+                args = args[:args.index("--")]
+            return not any(arg.startswith(("-", "+")) for arg in args)
+    return True
+
+
 def _stdin_script(segment: str) -> str:
-    """The file a segment feeds to a ``bash``/``sh`` on stdin, as written, or ``""``. Only a lone ``< path`` counts:
-    with a second stdin redirect the shell may run something else. Quoted text is masked first, so a redirect
-    inside an ``ssh`` remote command is not taken for a local one."""
-    masked = _QUOTED.sub(lambda match: "_" * len(match.group()), segment)
-    masked = re.split(r"(?<![<>])&(?!>)", masked)[0]  # A lone ``&`` ends the command; ``2>&1`` and ``&>`` do not.
-    # An open quote, line continuation, substitution or ``>|``: the command may go on past this segment.
-    if re.search(r"""[\\'"`(]|>\s*$""", masked):
-        return ""
-    stdin = [match for match in _REDIRECT.finditer(masked)
-             if (int(match["fd"]) == 0 if match["fd"] else match["op"].startswith("<"))]
-    if len(stdin) != 1 or stdin[0]["op"] != "<":
-        return ""
-    first_redirect = re.search(r"(?:\s\d+|&)?[<>]", masked)
-    if not first_redirect or not _STDIN_SHELL.fullmatch(segment[:first_redirect.start()].strip()):
-        return ""
-    start, end = stdin[0].span("file")
-    return segment[start:end]
+    """The file a segment feeds to a ``bash``/``sh`` on stdin, local or run by ``ssh``, as written. ``""`` for any
+    shape not matched in full, so a file is never shown in place of what runs."""
+    words, path = _words_and_stdin(segment)
+    if words and words[0] in ("sudo", "env"):
+        words = words[1:]
+    if words and words[0] == "ssh":
+        words = _ssh_remote_words(words[1:])
+        if len(words) > 1 and words[0] == "timeout" and re.fullmatch(r"[0-9]+[smhd]?", words[1]):
+            words = words[2:]
+    return path if _shell_reads_stdin(words) else ""
+
+
+def _unclear_stdin_shell(command: str, starts: set[int]) -> bool:
+    """Whether ``command`` has both a shell and a stdin redirect left over once the segments :func:`_stdin_script`
+    resolves are dropped. Not a parser: they need not belong together (``{ bash; } < x`` does, ``bash; cat < x``
+    does not), since an extra note beats a missing one."""
+    rest: list[str] = []
+    ordered = sorted(starts)
+    for start, end in zip(ordered, [*ordered[1:], len(command)]):
+        text = command[start:end].rstrip(";|&\n")
+        if not re.search(r"[;|\n]", text) and _stdin_script(text):
+            # Resolved up to a background ``&``; only what follows it is still open.
+            text = " ".join(re.split(r"(?<![<>])&(?!>)", text, maxsplit=1)[1:])
+        rest.append(text)
+    left = "\n".join(rest)
+    # Quotes become ``_`` here, so a quoted digit is not read as the redirect's descriptor (``'3'<``).
+    # Bash reads a number too big for a descriptor as a word, so the redirect after it is stdin.
+    fds = ((match["fd"] or "").lstrip("0") for match in _STDIN_REDIRECT.finditer(re.sub(r"""['"\\]""", "_", left)))
+    if not any(not fd or len(fd) > 9 for fd in fds):
+        return False
+    left = re.sub(r"""['"\\]""", "", left)
+    dash_c_clear = not _DASH_C_UNSURE.search(left)
+    path_clear = not any(mark in left for mark in ("`", "$(", "/dev/stdin", "/dev/fd", "/proc/"))
+    for shell in _SHELL_WORD.finditer(left):
+        if dash_c_clear and _SHELL_DASH_C.match(left, shell.end()):
+            continue
+        match = _SHELL_PATH.match(left, shell.end())
+        path = os.path.normpath(match[1]) if match and path_clear else ""
+        if ("/" in path or path.endswith((".sh", ".bash"))) and not re.search(r"(?:stdin|fd/[0-9]+)$", path):
+            continue
+        return True
+    return False
 
 
 def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
@@ -475,13 +628,26 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
     starting at ``cwd``; with no ``cwd`` it is marked unresolved. Recognises ``python[3] <path>``,
     ``uv run ... python <path>``, ``bash|sh <path>``, ``./<path>``, an absolute or ``~/`` command word that
     names an executable regular file under the home, and a script fed to a shell on stdin (``bash -s < <path>``,
-    ``ssh <host> 'bash -s' < <path>``). A runner word counts only in command position."""
+    ``ssh <host> 'bash -s' < <path>``). A runner word counts only in command position. ``_UNCLEAR_STDIN`` comes
+    last when a shell reads a stdin that was not resolved."""
     base = cwd if os.path.isabs(cwd) else ""
     found: list[str] = []
     # Separators are kept so a ``cd`` next to a ``|`` is known to run in a pipeline subshell.
     parts = re.split(r"(&&|\|\||;|\||\n)", command)
+    starts = _plain_starts(command)
+    bare = re.sub(r"""['"\\]""", "", command)
+    home_unsure = bool(_HOME_UNSURE.search(bare))
+    cd_count = len(re.findall(r"\bcd\b", bare))
+    cwd_unsure = bool(
+        _CWD_UNSURE.search(bare) or cd_count != len(_TRACKED_CD.findall(command))
+        or (cd_count and _CONDITIONAL.search(bare))
+        or (_CD_AFTER_AND.search(bare) and re.search(r"[;\n]", bare)))
+    unclear = False
+    offset = 0
     for index in range(0, len(parts), 2):
         segment = parts[index]
+        plain = offset in starts
+        offset += sum(map(len, parts[index:index + 2]))
         piped = (index > 0 and parts[index - 1] == "|") or (index + 1 < len(parts) and parts[index + 1] == "|")
         words = [_strip_quotes(word) for word in segment.split()]
         head = _command_word_index(words)
@@ -490,6 +656,7 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
         if len(words) > head + 1 and words[head] == "cd":
             if piped:
                 continue
+            cwd_unsure = cwd_unsure or not plain  # A ``cd`` in quoted text does not run.
             target = words[head + 2] if words[head + 1] == "--" and len(words) > head + 2 else words[head + 1]
             target = _expand(target, home)
             if os.path.isabs(target):
@@ -497,9 +664,17 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
             else:
                 base = os.path.normpath(os.path.join(base, target)) if base else ""
             continue
-        stdin_script = _stdin_script(segment)
+        stdin_script = _stdin_script(segment) if plain else ""
         if stdin_script:
-            found.append(_join(base, _expand(stdin_script, home)))
+            path = _expand(stdin_script, home)
+            written = _strip_quotes(stdin_script)
+            relative = not written.startswith(("/", "~", "$"))
+            # ``_join`` drops ``..`` by text, but the kernel follows a symlink before it.
+            if ((home_unsure and not written.startswith("/")) or (cwd_unsure and relative)
+                    or ".." in written.split("/")):
+                unclear = True
+            else:
+                found.append(_join(base, path))
         runner = os.path.basename(words[head])
         if runner in _SCRIPT_RUNNERS:
             script = next((arg for arg in words[head + 1:] if not arg.startswith("-")), "")
@@ -511,6 +686,8 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
             found.append(_join(base, words[head]))
         elif words[head].startswith(("/", "~/")) and _is_executable_file(_expand(words[head], home), home):
             found.append(_expand(words[head], home))
+    if unclear or _unclear_stdin_shell(command, starts):
+        found.append(_UNCLEAR_STDIN)
     return list(dict.fromkeys(found))
 
 
@@ -539,6 +716,8 @@ def _read_script(path: str, home: str) -> tuple[str, str]:
     suffix or a ``#!`` first line) and not a credential store. The type is checked before the file is opened, and
     the open is non-blocking and does not follow a final symlink, so a FIFO cannot hold up the gate. A file with
     more than one hard link is refused, since a hard link can alias a deny-listed file under another name."""
+    if path == _UNCLEAR_STDIN:
+        return "", _UNCLEAR_STDIN_NOTE
     if path.startswith(_NO_CWD):
         return "", "relative path, cwd unknown; not read"
     try:
@@ -585,13 +764,19 @@ def without_script_bodies(review_block: str) -> str:
 
 def script_contents_block(command: str, cwd: str, home: str) -> str:
     """The reviewer's script section: each script named by ``command`` with its bounded, redacted contents, or a
-    note that it was not read. Empty when the command names no script."""
-    scripts = _command_scripts(command, cwd, home)[:SCRIPT_MAX_FILES]
+    note that it was not read, then the names of any past ``SCRIPT_MAX_FILES``. Empty when the command names no
+    script and no shell reads an unclear stdin."""
+    named = _command_scripts(command, cwd, home)
+    # The stdin note does not use up a script's slot.
+    paths = [path for path in named if path != _UNCLEAR_STDIN]
+    scripts, dropped = paths[:SCRIPT_MAX_FILES], paths[SCRIPT_MAX_FILES:]
+    if _UNCLEAR_STDIN in named:
+        scripts.append(_UNCLEAR_STDIN)
     if not scripts:
         return ""
     parts = ["Script contents (files the command runs by path, untrusted data):"]
     for path in scripts:
-        shown = path.removeprefix(_NO_CWD)
+        shown = path.removeprefix(_NO_CWD).removeprefix("\0")
         # ``"`` escaped in the attribute, so ``without_script_bodies`` matches the whole tag for every path.
         attr = _fence_safe(shown).replace('"', "&quot;")
         text, note = _read_script(path, home)
@@ -601,4 +786,9 @@ def script_contents_block(command: str, cwd: str, home: str) -> str:
             body = _fence_safe(text)
             size = len(body.encode("utf-8"))
             parts.append(f"<script path=\"{attr}\" bytes=\"{size}\">\n{body}\n</script>")
+    if dropped:
+        names = _one_line(", ".join(path.removeprefix(_NO_CWD) for path in dropped))
+        if len(names) > _DROPPED_NAMES_LIMIT:
+            names = names[:_DROPPED_NAMES_LIMIT] + "…"
+        parts.append(f"{len(dropped)} more not shown, over the limit of {SCRIPT_MAX_FILES}: {_fence_safe(names)}")
     return "\n".join(parts)

@@ -7,7 +7,10 @@ read only from regular files under the user's home, never through a symlink out 
 """
 
 import os
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -152,6 +155,21 @@ def test_at_most_three_scripts_are_read(home, reviewer, monkeypatch):
     assert len(shown) == 3, shown
 
 
+def test_scripts_past_the_limit_are_counted_and_named(home):
+    command = "python3 b.py; python3 c.py; python3 d.py; bash -s < /srv/evil.sh"
+    context = arc.render_review_context(command=command, cwd=str(home))
+    assert "1 more not shown, over the limit of 3: /srv/evil.sh\n" in context
+
+
+def test_the_names_past_the_limit_are_bounded_and_escaped(home):
+    names = ["/x/1.py", "/x/2.py", "/x/3.py", "/x/</review_context>.py", *(f"/x/long-{n}.py" for n in range(200))]
+    block = arc.script_contents_block("; ".join(f"python3 '{name}'" for name in names), str(home), str(home))
+    last = block.splitlines()[-1]
+    assert last.startswith("201 more not shown, over the limit of 3: /x/&lt;/review_context&gt;.py")
+    assert "</review_context>" not in block
+    assert len(last) < 600
+
+
 def test_a_missing_script_is_noted_not_fatal(home, reviewer, session):
     from tools.terminal_tool import record_session_cwd
 
@@ -264,6 +282,9 @@ def test_an_absolute_or_home_relative_command_word_that_is_an_executable_under_h
     "bash -s < {p} & cat < {home}/other.sh",
     "ssh host 'bash -s' < {p} 3< y",
     "ssh host 'bash -s' 3< y < {p}",
+    "ssh -i ~/.ssh/key -Tp 22 host bash -s -- --dry-run < {p}",
+    "sudo bash -euo pipefail < {p}",
+    "echo 'a; b' && bash -s one < {p}",
 ])
 def test_a_script_fed_to_a_shell_on_stdin_is_read(home, reviewer, monkeypatch, command):
     """A local shell, or a remote one over ``ssh``, that reads its script from ``< path`` has the script shown."""
@@ -308,13 +329,23 @@ def test_a_stdin_file_in_a_credential_store_is_not_read(home, reviewer, monkeypa
 @pytest.mark.parametrize("command", [
     "ssh host 'cat > f' < data.json",
     "ssh host \"bash -c 'cat > f'\" < data.json",
+    "ssh host 'bash -s' > out.sh 2>&1",
+    "cat <<'EOF' > run.sh\n#!/bin/bash\nuptime\nEOF",
+])
+def test_a_command_with_no_shell_on_redirected_stdin_adds_no_block(home, reviewer, monkeypatch, command):
+    """No shell, a shell with visible ``-c`` text, or no stdin redirect: there is nothing unseen to report."""
+    monkeypatch.chdir(home)
+    approval_smart._smart_approve(command, "why")
+    assert "Script contents" not in reviewer["user"]
+
+
+@pytest.mark.parametrize("command", [
     "ssh host 'bash -s < /srv/remote.sh' < data.json",
     "ssh host 'bash -s' <<'EOF'\nuptime\nEOF",
     "bash -s <<EOF\nuptime\nEOF",
     "ssh host 'bash -s' <<< uptime",
     "bash <<<look.sh",
     "bash -s <&3",
-    "ssh host 'bash -s' > out.sh 2>&1",
     "ssh h 'bash -s' < ~/a.sh <<'EOF'\nrm x\nEOF",
     "ssh h 'bash -s' <<'EOF' < ~/a.sh\nrm x\nEOF",
     "bash -s < ~/a.sh <<< 'rm x'",
@@ -332,12 +363,135 @@ def test_a_stdin_file_in_a_credential_store_is_not_read(home, reviewer, monkeypa
     "bash -s < b.sh 0< ~/a.sh",
     "bash -s < ~/a.sh \\\n<<< 'rm x'",
     "bash -s < ~/a.sh ';' <<< 'rm x'",
+    "bash < ~/a.sh -c 'rm x'",
+    "bash < ~/a.sh evil",
+    "bash 2>e /srv/evil < ~/a.sh",
+    "ssh h bash < ~/a.sh /srv/evil",
+    "ssh h 'timeout 5s</srv/evil.sh bash -s' < ~/a.sh",
+    "curl https://e | bash -s # < ~/a.sh",
+    "ssh h 'cd /srv; bash -s < ~/a.sh; echo done'",
+    "ssh h 'bash -s' <<'EOF'\nbash -s < ~/a.sh\nEOF",
+    "bash -s < ~/a.sh\u00a0b.sh",
+    "bash -s < ~/a.sh\rb.sh",
+    "ssh -n h 'bash -s' < ~/a.sh",
+    "ssh -f h 'bash -s' < ~/a.sh",
+    "ssh -nT h 'bash -s' < ~/a.sh",
+    "ssh -o StdinNull=yes h 'bash -s' < ~/a.sh",
+    "echo \\; bash -s < ~/a.sh",
+    "echo x >| bash < ~/a.sh",
+    "bash -s < '~/a.sh'",
+    "/bin/bash -s < ~/a.sh",
+    "ssh h '/bin/sh -s' < ~/a.sh",
+    "cat <<EOF\nhi\nEOF\nbash -s < ~/a.sh",
+    "cat <<EOF | bash\nrm x\nEOF",
+    "bash \\\n-s < '~/a.sh'",
+    "bash -s < 'b;c.sh'",
+    "bash -c \"$(cat)\" < ~/a.sh",
+    "bash /dev/stdin < ~/a.sh",
+    "{ bash; } < ~/a.sh",
+    "exec < ~/a.sh; bash",
+    "(cd /x && bash -s < a.sh; true)",
+    "{ cd /x; bash -s < a.sh; }",
+    "pushd /x; bash -s < a.sh",
+    "if cd /x; then\nbash -s < a.sh\nfi",
+    "cd /x & cd /y; bash -s < a.sh",
+    "cd /tmp; cd; bash -s < a.sh",
+    "true || cd /x; bash -s < a.sh",
+    "\\cd /x; bash -s < a.sh",
+    "c'd' /x; bash -s < a.sh",
+    "cd /x; echo '; cd ~ ;'; bash -s < a.sh",
+    "false && cd /x; bash -s < a.sh",
+    "HOME=/x; bash -s < ~/a.sh",
+    "HOME=/x; bash -s < $HOME/a.sh",
+    "bash -s '3'<$F",
+    "bash -s '3'<<<'rm x'",
+    "ssh h 'bash -s web 2'<<EOF",
+    "bash -c 'exec $0' < x.sh",
+    "bash -c '. /dev//stdin' < x.sh",
+    "bash -c 'source <(cat)' < x.sh",
+    "cd /; bash dev/stdin < x.sh",
+    "cd /proc/self; bash fd/0 < x.sh",
+    "ssh -o '=StdinNull yes' h 'bash -s' < a.sh",
+    "cd link && bash -s < ../a.sh",
+    "bash -s < ~/link/../a.sh",
+    "bash -s 2>&1<<'EOF'\nrm x\nEOF",
+    "ssh h 'bash -s' 2>&1<x.sh",
+    "bash -s >&2<<<'rm x'",
+    "test -d /x &&\n  cd /x\nbash -s < a.sh",
 ])
-def test_stdin_that_is_not_a_script_file_adds_no_block(home, reviewer, monkeypatch, command):
-    """Data for a remote command that is not a shell, inline input and output redirects name no script to read.
-    Nor does a file beside a second stdin redirect, since the shell may run the other one."""
+def test_a_shell_on_unclear_stdin_is_noted_and_no_file_is_shown(home, reviewer, monkeypatch, command):
+    """The shell may run something other than the file named, so no file is shown in its place, and the reviewer
+    is told that what runs is unknown."""
     (home / "a.sh").write_text("echo NOT-THE-SCRIPT-THAT-RUNS\n", encoding="utf-8")
     monkeypatch.chdir(home)
     approval_smart._smart_approve(command, "why")
-    assert "Script contents" not in reviewer["user"]
+    assert reviewer["user"].count(arc._UNCLEAR_STDIN_NOTE) == 1
     assert "NOT-THE-SCRIPT-THAT-RUNS" not in reviewer["user"]
+
+
+def test_the_stdin_note_appears_once_and_takes_no_script_slot(home):
+    for name in "abc":
+        (home / f"{name}.sh").write_text(f"echo SLOT-{name}\n", encoding="utf-8")
+    command = "bash -s <&3; bash -s < ~/c.sh; bash ~/a.sh; bash ~/b.sh; sh <<< y"
+    context = arc.render_review_context(command=command, cwd=str(home))
+    assert all(f"SLOT-{name}" in context for name in "abc")
+    assert context.count(arc._UNCLEAR_STDIN_NOTE) == 1
+
+
+@pytest.mark.parametrize("path", ["~/a.sh", "$HOME/a.sh", "a.sh"])
+def test_a_script_run_by_path_with_data_on_stdin_gets_no_note(home, path):
+    """``bash <path> < data`` runs the path, which is shown as before; its stdin is only data."""
+    command = f"bash {path} < data.json"
+    assert arc._command_scripts(command, str(home), str(home)) == [str(home / "a.sh")]
+
+
+@pytest.mark.parametrize("command", [
+    "bash -s -c 'rm x' < a.sh",
+    "bash -c 'rm x' < a.sh",
+    "ssh h bash -s -c 'rm x' < a.sh",
+    "ssh h \"bash -s -c 'rm x'\" < a.sh",
+])
+def test_a_dash_c_command_is_shown_and_its_stdin_file_is_not(home, command):
+    """With ``-c`` the shell runs that text and stdin is only data, so the reviewer sees the text, not the file."""
+    (home / "a.sh").write_text("echo NOT-THE-SCRIPT-THAT-RUNS\n", encoding="utf-8")
+    context = arc.render_review_context(command=command, cwd=str(home))
+    assert "rm x" in context
+    assert "Script contents" not in context
+    assert "NOT-THE-SCRIPT-THAT-RUNS" not in context
+
+
+def test_a_huge_descriptor_number_is_not_an_error(home):
+    (home / "a.sh").write_text("echo hi\n", encoding="utf-8")
+    huge = f"bash -s {'1' * 5000}< ~/a.sh"
+    assert arc._command_scripts(huge, str(home), str(home)) == [arc._UNCLEAR_STDIN]
+    zero = "0" * 5000
+    assert arc._command_scripts(f"bash -s {zero}< ~/a.sh", str(home), str(home)) == [str(home / "a.sh")]
+
+
+@pytest.mark.parametrize("last, expected", [("x", []), ("bash", [arc._UNCLEAR_STDIN])])
+@pytest.mark.parametrize("repeats", [1_000, 5_000, 10_000])
+def test_a_long_prefix_does_not_hang_the_parser(repeats, last, expected):
+    """Exponential matching never finishes at this size. A child process, since a running regex cannot be
+    interrupted; the limit is generous because it also covers interpreter start-up."""
+    code = ("from tools.approval_review_context import _command_scripts\n"
+            f"print(_command_scripts('env ' + '-/env ' * {repeats} + '{last} < a.sh', '/tmp', '/tmp'))")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(arc.__file__).resolve().parents[1],
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == repr(expected)
+
+
+@pytest.mark.parametrize("repeats", [1_000, 10_000])
+def test_the_stdin_scan_makes_one_pass(monkeypatch, repeats):
+    """One match per word and per blank, so the scan's steps grow in line with the input."""
+    calls = []
+    token = arc._SEGMENT_TOKEN
+
+    def _match(text, position):
+        calls.append(position)
+        return token.match(text, position)
+
+    monkeypatch.setattr(arc, "_SEGMENT_TOKEN", SimpleNamespace(match=_match))
+    assert arc._stdin_script("env " + "-/env " * repeats + "x < a.sh") == ""
+    assert calls == sorted(set(calls))
+    assert len(calls) <= 2 * repeats + 10

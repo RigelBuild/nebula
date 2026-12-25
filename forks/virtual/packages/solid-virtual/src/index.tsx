@@ -141,7 +141,11 @@ export function createWindowVirtualizer<TItemElement extends Element>(
         observeElementOffset: observeWindowOffset,
         scrollToFn: windowScroll,
         initialOffset: () =>
-          typeof document !== 'undefined' ? window.scrollY : 0,
+          typeof document !== 'undefined'
+            ? options.horizontal
+              ? window.scrollX * (options.isRtl ? -1 : 1)
+              : window.scrollY
+            : 0,
       },
       options,
     ),

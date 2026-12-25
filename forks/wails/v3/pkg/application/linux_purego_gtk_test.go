@@ -79,6 +79,7 @@ func bindTestNatives() {
 		purego.RegisterLibFunc(&tGtkWidgetGetSizeRequest, libGtk, "gtk_widget_get_size_request")
 		purego.RegisterLibFunc(&tGtkWidgetGetFirstChild, libGtk, "gtk_widget_get_first_child")
 		purego.RegisterLibFunc(&tGtkApplicationGetAccelsForAction, libGtk, "gtk_application_get_accels_for_action")
+		requireWebKit()
 		purego.RegisterLibFunc(&tWebkitGetBackgroundColor, libWebKit, "webkit_web_view_get_background_color")
 		purego.RegisterLibFunc(&tGtkPopoverMenuBarGetMenuModel, libGtk, "gtk_popover_menu_bar_get_menu_model")
 		purego.RegisterLibFunc(&tGtkWidgetGetNextSibling, libGtk, "gtk_widget_get_next_sibling")
@@ -273,17 +274,18 @@ func TestGTKWindowTitle(t *testing.T) {
 		t.Fatalf("title = %q", got)
 	}
 
-	// Frameless windows keep their title unset: setTitle is a no-op there.
+	// Frameless windows are titled too: the title names the window to
+	// taskbars and window switchers, and draws no titlebar.
 	w.parent.options.Frameless = true
-	w.setTitle("hidden")
-	if got := tGtkWindowGetTitle(uintptr(w.window)); got != "Wails coverage" {
-		t.Fatalf("frameless window title changed to %q", got)
+	w.setTitle("frameless")
+	if got := tGtkWindowGetTitle(uintptr(w.window)); got != "frameless" {
+		t.Fatalf("frameless window title = %q", got)
 	}
 
 	// A frameless FluidUI window still needs one, for task switchers and accessibility.
 	w.parent.options.NativeContent = &NativeContentOptions{}
-	w.setTitle("frameless")
-	if got := tGtkWindowGetTitle(uintptr(w.window)); got != "frameless" {
+	w.setTitle("frameless FluidUI")
+	if got := tGtkWindowGetTitle(uintptr(w.window)); got != "frameless FluidUI" {
 		t.Fatalf("frameless FluidUI window title = %q", got)
 	}
 }

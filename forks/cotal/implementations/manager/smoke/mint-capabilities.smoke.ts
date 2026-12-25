@@ -37,7 +37,8 @@ const broker = await bootBroker(auth);
 saveSpaceAuth(authDir(root), auth);
 recordMesh({ space, server: broker.servers, root, mode: "auth", ts: new Date().toISOString(), origin: "manual" });
 writeFileSync(join(root, ".cotal", "agents", "caller.md"), "---\nname: caller\ncapabilities: [spawn]\n---\n");
-writeFileSync(join(root, ".cotal", "agents", "w1.md"), "---\nname: w1\nrole: worker\n---\n");
+// No role: the suite's caller holds no issued evidence, so it hands on no role (SPEC 13.15).
+writeFileSync(join(root, ".cotal", "agents", "w1.md"), "---\nname: w1\n---\n");
 
 let passed = 0;
 const check = (name: string, condition: boolean, extra?: unknown) => {

@@ -15,6 +15,7 @@ overrides:
   tinypool: '^2.1.2'
   postcss-selector-parser: '^7.1.6'
   uuid: '^14.0.0'
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
   brace-expansion: '^5.0.0'
   # CVE floors: these parents pin older patch releases that their ranges allow
   # past. qs needs 6.16 (body-parser pins ~6.15, which has no fixed release).
@@ -30,3 +31,7 @@ overrides:
   # CVE-2025-71329 and CVE-2025-71330 with no fixed version available.
   # image-size-next is a drop-in community fork of 2.0.2 carrying those fixes.
   image-size: 'npm:image-size-next@^2.1.1'
+=======
+  # CVE-2026-104848, CVE-2026-104849
+  tinypool: '^2.1.2'
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d

@@ -55,6 +55,7 @@ type requestStructure struct {
 	Repo          *model.Repo     `json:"repo"`
 	Pipeline      *model.Pipeline `json:"pipeline"`
 	Netrc         *model.Netrc    `json:"netrc"`
+	Restart       bool            `json:"restart"`
 	Configuration []*configData   `json:"configuration,omitempty"`
 }
 
@@ -66,7 +67,11 @@ func NewHTTP(endpoint string, client *utils.Client, includeNetrc bool) Service {
 	return &httpService{endpoint, client, includeNetrc}
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 func (h *httpService) Fetch(ctx context.Context, forgeClient forge.Forge, user *model.User, repo *model.Repo, pipeline *model.Pipeline, oldConfigData []*types.FileMeta, _ bool) ([]*types.FileMeta, error) {
+=======
+func (h *httpService) Fetch(ctx context.Context, forge forge.Forge, user *model.User, repo *model.Repo, pipeline *model.Pipeline, oldConfigData []*types.FileMeta, restart bool) ([]*types.FileMeta, error) {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	configuration := make([]*configData, len(oldConfigData))
 	for i, oldConfig := range oldConfigData {
 		configuration[i] = &configData{Name: oldConfig.Name, Data: string(oldConfig.Data)}
@@ -76,6 +81,7 @@ func (h *httpService) Fetch(ctx context.Context, forgeClient forge.Forge, user *
 	body := requestStructure{
 		Repo:          repo,
 		Pipeline:      pipeline,
+		Restart:       restart,
 		Configuration: configuration,
 	}
 
@@ -120,6 +126,10 @@ func (h *httpService) Fetch(ctx context.Context, forgeClient forge.Forge, user *
 
 	fileMetaList := make([]*types.FileMeta, len(response.Configs))
 	for i, config := range response.Configs {
+		// the answer of an extension is foreign input and can contain anything
+		if config == nil {
+			return nil, errors.New("config extension returned an empty config")
+		}
 		fileMetaList[i] = &types.FileMeta{Name: config.Name, Data: []byte(config.Data)}
 	}
 

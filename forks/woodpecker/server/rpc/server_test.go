@@ -29,6 +29,7 @@ import (
 	"go.woodpecker-ci.org/woodpecker/v3/rpc/proto"
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
 	store_mocks "go.woodpecker-ci.org/woodpecker/v3/server/store/mocks"
+	"go.woodpecker-ci.org/woodpecker/v3/server/store/types"
 	"go.woodpecker-ci.org/woodpecker/v3/version"
 )
 
@@ -158,4 +159,34 @@ func TestServerUnregisterAgent(t *testing.T) {
 		_, err := srv.UnregisterAgent(ctxWithAgentID(9), new(proto.Empty))
 		assert.ErrorIs(t, err, delErr)
 	})
+
+	t.Run("deleted agent returns the lookup error", func(t *testing.T) {
+		t.Parallel()
+		store := store_mocks.NewMockStore(t)
+		store.On("AgentFind", int64(9)).Return(nil, types.ErrRecordNotExist)
+
+		srv := newTestServer(t, store)
+		_, err := srv.UnregisterAgent(ctxWithAgentID(9), new(proto.Empty))
+		assert.ErrorIs(t, err, types.ErrRecordNotExist)
+	})
+}
+
+// A request can carry log entries of several steps. An error while storing the
+// entries of an earlier step must be reported, not only the last one.
+func TestServerLogReportsEveryStepError(t *testing.T) {
+	t.Parallel()
+
+	errA := errors.New("step a failed")
+	errB := errors.New("step b failed")
+	store := store_mocks.NewMockStore(t)
+	store.On("StepByUUID", "a").Return(nil, errA)
+	store.On("StepByUUID", "b").Return(nil, errB)
+	srv := newTestServer(t, store)
+
+	_, err := srv.Log(ctxWithAgentID(1), &proto.LogRequest{LogEntries: []*proto.LogEntry{
+		{StepUuid: "a", Line: 0},
+		{StepUuid: "b", Line: 0},
+	}})
+	assert.ErrorIs(t, err, errA)
+	assert.ErrorIs(t, err, errB)
 }

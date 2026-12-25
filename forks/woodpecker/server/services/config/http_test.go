@@ -15,6 +15,7 @@
 package config_test
 
 import (
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -25,17 +26,30 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+=======
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	"go.woodpecker-ci.org/woodpecker/v3/server/forge"
 	forge_mocks "go.woodpecker-ci.org/woodpecker/v3/server/forge/mocks"
+=======
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
 	"go.woodpecker-ci.org/woodpecker/v3/server/services/config"
 	"go.woodpecker-ci.org/woodpecker/v3/server/services/utils"
 )
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 type readOnlyNetrcForge struct {
 	forge.Forge
 	netrc *model.Netrc
@@ -129,3 +143,50 @@ func TestFetchReadOnlyNetrc(t *testing.T) {
 		})
 	}
 }
+=======
+func TestHTTPFetchSendsRestart(t *testing.T) {
+	_, privEd25519Key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	var got struct {
+		Restart *bool `json:"restart"`
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Restart = nil
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	client, err := utils.NewHTTPClient(privEd25519Key, "loopback")
+	require.NoError(t, err)
+	fetcher := config.NewHTTP(ts.URL, client, false)
+
+	for _, restart := range []bool{false, true} {
+		_, err := fetcher.Fetch(t.Context(), nil, &model.User{}, &model.Repo{FullName: "owner/repo"}, &model.Pipeline{Number: 1}, nil, restart)
+		require.NoError(t, err)
+		require.NotNil(t, got.Restart, "request body has no restart field")
+		assert.Equal(t, restart, *got.Restart)
+	}
+}
+
+// An extension is a foreign service, whatever it answers must not be able to crash the server.
+func TestHTTPExtensionRejectsNullConfig(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"configs": [null]}`)
+	}))
+	defer ts.Close()
+
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	client, err := utils.NewHTTPClient(privateKey, "loopback")
+	require.NoError(t, err)
+
+	files, err := config.NewHTTP(ts.URL, client, false).Fetch(t.Context(), nil, nil, &model.Repo{}, &model.Pipeline{}, nil, false)
+	require.ErrorContains(t, err, "empty config")
+	assert.Nil(t, files)
+}
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d

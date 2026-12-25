@@ -18,7 +18,12 @@ package github
 import (
 	"fmt"
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	"github.com/google/go-github/v92/github"
+=======
+	"github.com/google/go-github/v93/github"
+	"github.com/rs/zerolog/log"
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
 )
@@ -49,8 +54,18 @@ const (
 // GitHub commit status.
 func convertStatus(status model.StatusValue) string {
 	switch status {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	case model.StatusFailure, model.StatusDeclined, model.StatusKilled, model.StatusError:
 		return statusFailure
+=======
+	case model.StatusPending, model.StatusRunning, model.StatusBlocked, model.StatusCreated:
+		return statusPending
+	case model.StatusFailure, model.StatusDeclined:
+		return statusFailure
+	case model.StatusKilled, model.StatusError, model.StatusSkipped, model.StatusCanceled:
+		// GitHub has no skipped or canceled state; they are neither success nor failure
+		return statusError
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	case model.StatusSuccess:
 		return statusSuccess
 	case model.StatusCanceled:
@@ -96,12 +111,17 @@ func convertDesc(status model.StatusValue) string {
 // convertRepo is a helper function used to convert a GitHub repository
 // structure to the common Woodpecker repository structure.
 func convertRepo(from *github.Repository) *model.Repo {
+	visibility := model.VisibilityPublic
+	if from.GetPrivate() {
+		visibility = model.VisibilityPrivate
+	}
 	repo := &model.Repo{
 		ForgeRemoteID: model.ForgeRemoteID(fmt.Sprint(from.GetID())),
 		Name:          from.GetName(),
 		FullName:      from.GetFullName(),
 		ForgeURL:      from.GetHTMLURL(),
 		IsSCMPrivate:  from.GetPrivate(),
+		Visibility:    visibility,
 		Clone:         from.GetCloneURL(),
 		CloneSSH:      from.GetSSHURL(),
 		Branch:        from.GetDefaultBranch(),
@@ -155,6 +175,10 @@ func convertTeam(from *github.Organization) *model.Team {
 // convertRepoHook is a helper function used to extract the Repository details
 // from a webhook and convert to the common Woodpecker repository structure.
 func convertRepoHook(eventRepo *github.PushEventRepository) *model.Repo {
+	visibility := model.VisibilityPublic
+	if eventRepo.GetPrivate() {
+		visibility = model.VisibilityPrivate
+	}
 	repo := &model.Repo{
 		ForgeRemoteID: model.ForgeRemoteID(fmt.Sprint(eventRepo.GetID())),
 		Owner:         eventRepo.GetOwner().GetLogin(),
@@ -162,6 +186,7 @@ func convertRepoHook(eventRepo *github.PushEventRepository) *model.Repo {
 		FullName:      eventRepo.GetFullName(),
 		ForgeURL:      eventRepo.GetHTMLURL(),
 		IsSCMPrivate:  eventRepo.GetPrivate(),
+		Visibility:    visibility,
 		Clone:         eventRepo.GetCloneURL(),
 		CloneSSH:      eventRepo.GetSSHURL(),
 		Branch:        eventRepo.GetDefaultBranch(),

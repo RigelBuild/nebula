@@ -15,10 +15,12 @@ steps:
       - event: pull_request
 
   - name: spellcheck
-    image: docker.io/node:24-alpine
+    image: docker.io/node:26-alpine
     depends_on: []
     commands:
-      - corepack enable
+      - npx get-pnpm
+      - export PNPM_HOME='/root/.local/share/pnpm'
+      - export PATH="$PNPM_HOME/bin:$PATH"
       - pnpx cspell lint --no-progress --gitignore '{**,.*}/{*,.*}'
       - apk add --no-cache -U tree # busybox tree don't understand "-I"
       # cspell:disable-next-line
@@ -32,10 +34,40 @@ steps:
       version: 3.6.2
 
   - name: check-feature-docs
-    image: docker.io/alpine:3.24
+    image: docker.io/alpine:3.25
     depends_on: []
     commands:
       - apk add --no-cache -q jq && ./.woodpecker/check-feature-docs.sh
     when:
       - event: pull_request
         evaluate: 'CI_COMMIT_PULL_REQUEST_LABELS contains "feature"'
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
+=======
+
+  - name: check-breaking-migrations
+    image: docker.io/alpine:3.25
+    depends_on: []
+    commands:
+      - apk add --no-cache -q jq && ./.woodpecker/check-breaking-migrations.sh
+    when:
+      - event: pull_request
+        evaluate: 'CI_COMMIT_PULL_REQUEST_LABELS contains "breaking"'
+
+  - name: agentscan
+    image: docker.io/woodpeckerci/plugin-agentscan:latest
+    pull: true
+    depends_on: []
+    settings:
+      github_token:
+        from_secret: GITHUB_TOKEN_SURGE
+      allowlist:
+        - woodpecker-bot
+        - 'renovate[bot]'
+        - 6543
+        - anbraten
+        - lafriks
+        - qwerty287
+        - xoxys
+    when:
+      - event: pull_request
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d

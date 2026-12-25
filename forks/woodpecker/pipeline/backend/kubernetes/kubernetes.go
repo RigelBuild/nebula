@@ -33,9 +33,11 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/rs/zerolog/log"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/sync/errgroup"
 	kube_core_v1 "k8s.io/api/core/v1"
 	kube_errors "k8s.io/apimachinery/pkg/api/errors"
 	kube_meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -458,8 +460,15 @@ func (e *kube) SetupWorkflow(ctx context.Context, conf *types.Config, taskUUID s
 
 // StartStep starts the pipeline step.
 func (e *kube) StartStep(ctx context.Context, step *types.Step, taskUUID string) error {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	options := e.stepBackendOptions(step, taskUUID)
 	var err error
+=======
+	options, err := parseBackendOptions(step)
+	if err != nil {
+		return fmt.Errorf("could not parse backend options: %w", err)
+	}
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 
 	if needsRegistrySecret(step) {
 		err = startRegistrySecret(ctx, e, step)
@@ -494,12 +503,24 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 	var deletedOnce sync.Once
 	finished := make(chan struct{})
 	var finishedOnce sync.Once
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
+=======
+	// Keep a termination observed by the informer if the API pod later disappears.
+	var observedPod atomic.Pointer[kube_core_v1.Pod]
+	rememberTermination := func(pod *kube_core_v1.Pod) {
+		if len(pod.Status.ContainerStatuses) > 0 && pod.Status.ContainerStatuses[0].State.Terminated != nil {
+			observedPod.CompareAndSwap(nil, pod.DeepCopy())
+		}
+	}
+
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	podChanged := func(obj any) {
 		pod, ok := obj.(*kube_core_v1.Pod)
 		if !ok {
 			log.Error().Msgf("could not parse pod: %v", obj)
 			return
 		}
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 		if pod.Name != podName {
 			return
 		}
@@ -517,6 +538,19 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		}
 		if _, lost := podLost(pod, false); lost {
 			finishedOnce.Do(func() { close(finished) })
+=======
+
+		if pod.Name == podName {
+			rememberTermination(pod)
+			if isImagePullBackOffState(pod) || isInvalidImageName(pod) {
+				finishedOnce.Do(func() { close(finished) })
+			}
+
+			switch pod.Status.Phase {
+			case kube_core_v1.PodSucceeded, kube_core_v1.PodFailed:
+				finishedOnce.Do(func() { close(finished) })
+			}
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		}
 	}
 	podDeleted := func(obj any) {
@@ -538,12 +572,17 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 			return
 		}
 		if pod.Name == podName {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 			deletedOnce.Do(func() { close(deleted) })
 			podChanged(pod)
+=======
+			rememberTermination(pod)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 			finishedOnce.Do(func() { close(finished) })
 		}
 	}
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	namespace := e.config.GetNamespace(step.OrgID)
 	si := informers.NewSharedInformerFactoryWithOptions(e.client, defaultResyncDuration, informers.WithNamespace(namespace))
 	podInformer := si.Core().V1().Pods().Informer()
@@ -552,11 +591,25 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		UpdateFunc: func(_, newPod any) { podChanged(newPod) },
 		DeleteFunc: podDeleted,
 	}); err != nil {
+=======
+	si := e.podInformerFactory(step.OrgID, podName)
+	podInformer := si.Core().V1().Pods().Informer()
+	handler, err := podInformer.AddEventHandler(
+		cache.ResourceEventHandlerFuncs{
+			// A pod already terminal at the initial List only produces an Add event.
+			AddFunc:    podChanged,
+			UpdateFunc: func(_, newPod any) { podChanged(newPod) },
+			DeleteFunc: podDeleted,
+		},
+	)
+	if err != nil {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		return nil, err
 	}
 	stop := make(chan struct{})
 	si.Start(stop)
 	defer close(stop)
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	if !cache.WaitForCacheSync(ctx.Done(), podInformer.HasSynced) {
 		return nil, ctx.Err()
 	}
@@ -578,6 +631,22 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 	} else {
 		last.Store(pod.DeepCopy())
 		e.recordNode(pod)
+=======
+
+	// Wait for initial Add handlers too, so an observed termination is retained
+	// before the guard Get can report that the pod has disappeared.
+	if !cache.WaitForCacheSync(ctx.Done(), handler.HasSynced) {
+		return nil, ctx.Err()
+	}
+
+	// If the pod was deleted before the informer synced, no events will
+	// ever arrive. Check explicitly so we don't hang forever.
+	pod, err := e.client.CoreV1().Pods(e.config.GetNamespace(step.OrgID)).Get(ctx, podName, kube_meta_v1.GetOptions{})
+	if err == nil {
+		rememberTermination(pod)
+	} else if kube_errors.IsNotFound(err) && observedPod.Load() == nil {
+		return nil, err
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	}
 
 	select {
@@ -585,12 +654,23 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	pod, err := backoff.Retry(
+=======
+
+	// After the informer signals completion, kubelet may not have finalized
+	// containerStatuses yet (phase=Succeeded before state.terminated is set).
+	// Retry with backoff to allow kubelet to catch up.
+	pod, err = backoff.Retry(
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		ctx,
 		func() (*kube_core_v1.Pod, error) {
 			p, err := e.client.CoreV1().Pods(namespace).Get(ctx, podName, kube_meta_v1.GetOptions{})
 			if err != nil {
 				if kube_errors.IsNotFound(err) {
+					if observed := observedPod.Load(); observed != nil {
+						return observed, nil
+					}
 					return nil, backoff.Permanent(err)
 				}
 				return nil, err
@@ -612,6 +692,7 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		}),
 	)
 	if err != nil {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 		lastErr := backoff.AsRetryError(err).LastErr
 		if kube_errors.IsNotFound(lastErr) {
 			if types.InTeardown(ctx) {
@@ -631,6 +712,8 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 				return nil, e.podLoss(ctx, podName, step.Name, reason, taskUUID, lossTime(newest))
 			}
 		}
+=======
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		return nil, err
 	}
 
@@ -642,6 +725,7 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 			return nil, e.podLoss(ctx, podName, step.Name, reason, taskUUID, lossTime(pod))
 		}
 	}
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	cs := pod.Status.ContainerStatuses[0]
 	state := &types.State{ExitCode: int(cs.State.Terminated.ExitCode), Exited: true, OOMKilled: false}
 	count := len(pod.Status.InitContainerStatuses) + len(pod.Status.ContainerStatuses) + len(pod.Status.EphemeralContainerStatuses)
@@ -661,6 +745,27 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		}
 	}
 	return state, nil
+=======
+
+	// https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource/#exceed-a-container-s-memory-limit
+	if cs.State.Terminated.Reason == "OOMKilled" {
+		bs.OOMKilled = true
+	}
+
+	return bs, nil
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
+}
+
+// podInformerFactory watches only podName, so each informer doesn't cache every pod in the namespace.
+func (e *kube) podInformerFactory(orgID int64, podName string) informers.SharedInformerFactory {
+	return informers.NewSharedInformerFactoryWithOptions(
+		e.client,
+		defaultResyncDuration,
+		informers.WithNamespace(e.config.GetNamespace(orgID)),
+		informers.WithTweakListOptions(func(options *kube_meta_v1.ListOptions) {
+			options.FieldSelector = fields.OneTermEqualSelector("metadata.name", podName).String()
+		}),
+	)
 }
 
 // TailStep tails the pipeline step logs.
@@ -670,8 +775,39 @@ func (e *kube) TailStep(ctx context.Context, step *types.Step, taskUUID string) 
 		return nil, err
 	}
 	log.Trace().Str("taskUUID", taskUUID).Msgf("tail logs of pod: %s", podName)
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	gone, err := e.waitPodUp(ctx, step, podName)
 	if err != nil {
+=======
+
+	up := make(chan struct{})
+	var upOnce sync.Once
+
+	podUpdated := func(_, newPod any) {
+		pod, ok := newPod.(*kube_core_v1.Pod)
+		if !ok {
+			log.Error().Msgf("could not parse pod: %v", newPod)
+			return
+		}
+
+		if pod.Name == podName {
+			if isImagePullBackOffState(pod) || isInvalidImageName(pod) {
+				upOnce.Do(func() { close(up) })
+			}
+			switch pod.Status.Phase {
+			case kube_core_v1.PodRunning, kube_core_v1.PodSucceeded, kube_core_v1.PodFailed:
+				upOnce.Do(func() { close(up) })
+			}
+		}
+	}
+
+	si := e.podInformerFactory(step.OrgID, podName)
+	if _, err := si.Core().V1().Pods().Informer().AddEventHandler(
+		cache.ResourceEventHandlerFuncs{
+			UpdateFunc: podUpdated,
+		},
+	); err != nil {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		return nil, err
 	}
 	if gone {
@@ -1150,8 +1286,11 @@ func (e *kube) DestroyWorkflow(ctx context.Context, conf *types.Config, taskUUID
 	e.deleteWorkflowResources(taskUUID)
 	log.Trace().Str("taskUUID", taskUUID).Msg("deleting Kubernetes primitives")
 
+	var g errgroup.Group
+
 	for _, stage := range conf.Stages {
 		for _, step := range stage.Steps {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 			if podName, err := stepToPodName(step); err == nil {
 				e.nodes.Delete(podName)
 				e.started.Delete(podName)
@@ -1167,21 +1306,28 @@ func (e *kube) DestroyWorkflow(ctx context.Context, conf *types.Config, taskUUID
 					return err
 				}
 			}
+=======
+			g.Go(func() error {
+				return e.DestroyStep(ctx, step, taskUUID)
+			})
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		}
+	}
+
+	if err := g.Wait(); err != nil {
+		log.Error().Err(err).Msg("could not destroy all pods")
 	}
 
 	namespace := e.config.GetNamespace(conf.Stages[0].Steps[0].OrgID)
 
 	log.Trace().Str("taskUUID", taskUUID).Msgf("deleting workflow headless service")
-	err := e.stopHeadlessService(ctx, e, namespace, taskUUID)
-	if err != nil {
-		return err
+	if err := e.stopHeadlessService(ctx, e, namespace, taskUUID); err != nil {
+		log.Error().Err(err).Msg("could not delete headless service")
 	}
 
 	log.Trace().Str("taskUUID", taskUUID).Msgf("deleting workflow volume")
-	err = stopVolume(ctx, e, conf.Volume, e.config.GetNamespace(conf.Stages[0].Steps[0].OrgID), e.config.newDefaultDeleteOptions())
-	if err != nil {
-		return err
+	if err := stopVolume(ctx, e, conf.Volume, e.config.GetNamespace(conf.Stages[0].Steps[0].OrgID), e.config.newDefaultDeleteOptions()); err != nil {
+		log.Error().Err(err).Msg("could not delete workflow volume")
 	}
 
 	return nil

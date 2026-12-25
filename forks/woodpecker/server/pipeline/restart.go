@@ -33,7 +33,7 @@ import (
 )
 
 // Restart a pipeline by creating a new one out of the old and start it.
-func Restart(ctx context.Context, store store.Store, lastPipeline *model.Pipeline, user *model.User, repo *model.Repo, envs map[string]string) (*model.Pipeline, error) {
+func Restart(ctx context.Context, store store.Store, lastPipeline *model.Pipeline, user *model.User, repo *model.Repo) (*model.Pipeline, error) {
 	forge, err := server.Config.Services.Manager.ForgeFromRepo(repo)
 	if err != nil {
 		msg := fmt.Sprintf("failure to load forge for repo '%s'", repo.FullName)
@@ -92,7 +92,11 @@ func Restart(ctx context.Context, store store.Store, lastPipeline *model.Pipelin
 		if uErr != nil {
 			log.Debug().Err(uErr).Msg("failure to update pipeline status")
 		} else {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 			updatePipelineStatus(ctx, forge, store, newPipeline, repo, user)
+=======
+			updatePipelineStatusOnForge(ctx, forge, newPipeline, repo, user)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		}
 		return newPipeline, nil
 	}
@@ -109,6 +113,7 @@ func Restart(ctx context.Context, store store.Store, lastPipeline *model.Pipelin
 		return nil, failRestartedPipeline(ctx, forge, store, newPipeline, repo, user, fmt.Errorf("%s: %w", msg, err))
 	}
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	saved := newPipeline
 	newPipeline, pipelineItems, parseErr, err := createPipelineItems(ctx, forge, store, newPipeline, user, repo, pipelineFiles, envs, false, nil)
 	if err != nil {
@@ -124,11 +129,18 @@ func Restart(ctx context.Context, store store.Store, lastPipeline *model.Pipelin
 		}
 		return newPipeline, nil
 	}
+=======
+	newPipeline, pipelineItems, parseErr, err := createPipelineItems(ctx, forge, store, newPipeline, user, repo, pipelineFiles, false)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	if handleParseErrors(newPipeline, parseErr) {
 		if newPipeline, uErr := UpdateToStatusError(store, *newPipeline, parseErr); uErr != nil {
 			log.Error().Err(uErr).Msgf("error setting error status of pipeline for %s#%d", repo.FullName, newPipeline.Number)
 		} else {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 			updatePipelineStatus(ctx, forge, store, newPipeline, repo, user)
+=======
+			updatePipelineStatusOnForge(ctx, forge, newPipeline, repo, user)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		}
 		msg := fmt.Sprintf("failure to parse pipeline config for %s", repo.FullName)
 		log.Error().Err(parseErr).Msg(msg)
@@ -185,10 +197,15 @@ func createNewOutOfOld(old *model.Pipeline) *model.Pipeline {
 	newPipeline.Started = 0
 	newPipeline.Finished = 0
 	newPipeline.Errors = nil
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	// The old approval must not carry over: a restart has to be approved again.
 	newPipeline.Reviewer = ""
 	newPipeline.Reviewed = 0
 	// The parent's cancel record describes the parent run, not this one.
 	newPipeline.CancelInfo = nil
+=======
+	newPipeline.Reviewer = ""
+	newPipeline.Reviewed = 0
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	return &newPipeline
 }

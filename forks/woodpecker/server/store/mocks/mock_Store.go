@@ -404,6 +404,68 @@ func (_c *MockStore_AgentListForOrg_Call) RunAndReturn(run func(orgID int64, opt
 	return _c
 }
 
+// AgentSnapshotFind provides a mock function for the type MockStore
+func (_mock *MockStore) AgentSnapshotFind(n int64) (*model.AgentSnapshot, error) {
+	ret := _mock.Called(n)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AgentSnapshotFind")
+	}
+
+	var r0 *model.AgentSnapshot
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64) (*model.AgentSnapshot, error)); ok {
+		return returnFunc(n)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64) *model.AgentSnapshot); ok {
+		r0 = returnFunc(n)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentSnapshot)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = returnFunc(n)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockStore_AgentSnapshotFind_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AgentSnapshotFind'
+type MockStore_AgentSnapshotFind_Call struct {
+	*mock.Call
+}
+
+// AgentSnapshotFind is a helper method to define mock.On call
+//   - n int64
+func (_e *MockStore_Expecter) AgentSnapshotFind(n any) *MockStore_AgentSnapshotFind_Call {
+	return &MockStore_AgentSnapshotFind_Call{Call: _e.mock.On("AgentSnapshotFind", n)}
+}
+
+func (_c *MockStore_AgentSnapshotFind_Call) Run(run func(n int64)) *MockStore_AgentSnapshotFind_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_AgentSnapshotFind_Call) Return(agentSnapshot *model.AgentSnapshot, err error) *MockStore_AgentSnapshotFind_Call {
+	_c.Call.Return(agentSnapshot, err)
+	return _c
+}
+
+func (_c *MockStore_AgentSnapshotFind_Call) RunAndReturn(run func(n int64) (*model.AgentSnapshot, error)) *MockStore_AgentSnapshotFind_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // AgentUpdate provides a mock function for the type MockStore
 func (_mock *MockStore) AgentUpdate(agent *model.Agent) error {
 	ret := _mock.Called(agent)
@@ -3672,16 +3734,16 @@ func (_c *MockStore_HasRedirectionForRepo_Call) RunAndReturn(run func(n int64, s
 }
 
 // LogAppend provides a mock function for the type MockStore
-func (_mock *MockStore) LogAppend(step *model.Step, logEntrys []*model.LogEntry) error {
-	ret := _mock.Called(step, logEntrys)
+func (_mock *MockStore) LogAppend(context1 context.Context, step *model.Step, logEntrys []*model.LogEntry) error {
+	ret := _mock.Called(context1, step, logEntrys)
 
 	if len(ret) == 0 {
 		panic("no return value specified for LogAppend")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(*model.Step, []*model.LogEntry) error); ok {
-		r0 = returnFunc(step, logEntrys)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *model.Step, []*model.LogEntry) error); ok {
+		r0 = returnFunc(context1, step, logEntrys)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -3694,25 +3756,31 @@ type MockStore_LogAppend_Call struct {
 }
 
 // LogAppend is a helper method to define mock.On call
+//   - context1 context.Context
 //   - step *model.Step
 //   - logEntrys []*model.LogEntry
-func (_e *MockStore_Expecter) LogAppend(step any, logEntrys any) *MockStore_LogAppend_Call {
-	return &MockStore_LogAppend_Call{Call: _e.mock.On("LogAppend", step, logEntrys)}
+func (_e *MockStore_Expecter) LogAppend(context1 any, step any, logEntrys any) *MockStore_LogAppend_Call {
+	return &MockStore_LogAppend_Call{Call: _e.mock.On("LogAppend", context1, step, logEntrys)}
 }
 
-func (_c *MockStore_LogAppend_Call) Run(run func(step *model.Step, logEntrys []*model.LogEntry)) *MockStore_LogAppend_Call {
+func (_c *MockStore_LogAppend_Call) Run(run func(context1 context.Context, step *model.Step, logEntrys []*model.LogEntry)) *MockStore_LogAppend_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *model.Step
+		var arg0 context.Context
 		if args[0] != nil {
-			arg0 = args[0].(*model.Step)
+			arg0 = args[0].(context.Context)
 		}
-		var arg1 []*model.LogEntry
+		var arg1 *model.Step
 		if args[1] != nil {
-			arg1 = args[1].([]*model.LogEntry)
+			arg1 = args[1].(*model.Step)
+		}
+		var arg2 []*model.LogEntry
+		if args[2] != nil {
+			arg2 = args[2].([]*model.LogEntry)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -3723,22 +3791,22 @@ func (_c *MockStore_LogAppend_Call) Return(err error) *MockStore_LogAppend_Call 
 	return _c
 }
 
-func (_c *MockStore_LogAppend_Call) RunAndReturn(run func(step *model.Step, logEntrys []*model.LogEntry) error) *MockStore_LogAppend_Call {
+func (_c *MockStore_LogAppend_Call) RunAndReturn(run func(context1 context.Context, step *model.Step, logEntrys []*model.LogEntry) error) *MockStore_LogAppend_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // LogDelete provides a mock function for the type MockStore
-func (_mock *MockStore) LogDelete(step *model.Step) error {
-	ret := _mock.Called(step)
+func (_mock *MockStore) LogDelete(context1 context.Context, step *model.Step) error {
+	ret := _mock.Called(context1, step)
 
 	if len(ret) == 0 {
 		panic("no return value specified for LogDelete")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(*model.Step) error); ok {
-		r0 = returnFunc(step)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *model.Step) error); ok {
+		r0 = returnFunc(context1, step)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -3751,19 +3819,25 @@ type MockStore_LogDelete_Call struct {
 }
 
 // LogDelete is a helper method to define mock.On call
+//   - context1 context.Context
 //   - step *model.Step
-func (_e *MockStore_Expecter) LogDelete(step any) *MockStore_LogDelete_Call {
-	return &MockStore_LogDelete_Call{Call: _e.mock.On("LogDelete", step)}
+func (_e *MockStore_Expecter) LogDelete(context1 any, step any) *MockStore_LogDelete_Call {
+	return &MockStore_LogDelete_Call{Call: _e.mock.On("LogDelete", context1, step)}
 }
 
-func (_c *MockStore_LogDelete_Call) Run(run func(step *model.Step)) *MockStore_LogDelete_Call {
+func (_c *MockStore_LogDelete_Call) Run(run func(context1 context.Context, step *model.Step)) *MockStore_LogDelete_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *model.Step
+		var arg0 context.Context
 		if args[0] != nil {
-			arg0 = args[0].(*model.Step)
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *model.Step
+		if args[1] != nil {
+			arg1 = args[1].(*model.Step)
 		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -3774,14 +3848,14 @@ func (_c *MockStore_LogDelete_Call) Return(err error) *MockStore_LogDelete_Call 
 	return _c
 }
 
-func (_c *MockStore_LogDelete_Call) RunAndReturn(run func(step *model.Step) error) *MockStore_LogDelete_Call {
+func (_c *MockStore_LogDelete_Call) RunAndReturn(run func(context1 context.Context, step *model.Step) error) *MockStore_LogDelete_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
 // LogFind provides a mock function for the type MockStore
-func (_mock *MockStore) LogFind(step *model.Step) ([]*model.LogEntry, error) {
-	ret := _mock.Called(step)
+func (_mock *MockStore) LogFind(context1 context.Context, step *model.Step) ([]*model.LogEntry, error) {
+	ret := _mock.Called(context1, step)
 
 	if len(ret) == 0 {
 		panic("no return value specified for LogFind")
@@ -3789,18 +3863,18 @@ func (_mock *MockStore) LogFind(step *model.Step) ([]*model.LogEntry, error) {
 
 	var r0 []*model.LogEntry
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(*model.Step) ([]*model.LogEntry, error)); ok {
-		return returnFunc(step)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *model.Step) ([]*model.LogEntry, error)); ok {
+		return returnFunc(context1, step)
 	}
-	if returnFunc, ok := ret.Get(0).(func(*model.Step) []*model.LogEntry); ok {
-		r0 = returnFunc(step)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *model.Step) []*model.LogEntry); ok {
+		r0 = returnFunc(context1, step)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*model.LogEntry)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(*model.Step) error); ok {
-		r1 = returnFunc(step)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *model.Step) error); ok {
+		r1 = returnFunc(context1, step)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -3813,19 +3887,25 @@ type MockStore_LogFind_Call struct {
 }
 
 // LogFind is a helper method to define mock.On call
+//   - context1 context.Context
 //   - step *model.Step
-func (_e *MockStore_Expecter) LogFind(step any) *MockStore_LogFind_Call {
-	return &MockStore_LogFind_Call{Call: _e.mock.On("LogFind", step)}
+func (_e *MockStore_Expecter) LogFind(context1 any, step any) *MockStore_LogFind_Call {
+	return &MockStore_LogFind_Call{Call: _e.mock.On("LogFind", context1, step)}
 }
 
-func (_c *MockStore_LogFind_Call) Run(run func(step *model.Step)) *MockStore_LogFind_Call {
+func (_c *MockStore_LogFind_Call) Run(run func(context1 context.Context, step *model.Step)) *MockStore_LogFind_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *model.Step
+		var arg0 context.Context
 		if args[0] != nil {
-			arg0 = args[0].(*model.Step)
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *model.Step
+		if args[1] != nil {
+			arg1 = args[1].(*model.Step)
 		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -3836,7 +3916,7 @@ func (_c *MockStore_LogFind_Call) Return(logEntrys []*model.LogEntry, err error)
 	return _c
 }
 
-func (_c *MockStore_LogFind_Call) RunAndReturn(run func(step *model.Step) ([]*model.LogEntry, error)) *MockStore_LogFind_Call {
+func (_c *MockStore_LogFind_Call) RunAndReturn(run func(context1 context.Context, step *model.Step) ([]*model.LogEntry, error)) *MockStore_LogFind_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -6370,9 +6450,20 @@ func (_c *MockStore_StepByUUID_Call) RunAndReturn(run func(uuid string) (*model.
 }
 
 // StepFinished provides a mock function for the type MockStore
-func (_mock *MockStore) StepFinished(step *model.Step) {
-	_mock.Called(step)
-	return
+func (_mock *MockStore) StepFinished(context1 context.Context, step *model.Step) error {
+	ret := _mock.Called(context1, step)
+
+	if len(ret) == 0 {
+		panic("no return value specified for StepFinished")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *model.Step) error); ok {
+		r0 = returnFunc(context1, step)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
 }
 
 // MockStore_StepFinished_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'StepFinished'
@@ -6381,31 +6472,37 @@ type MockStore_StepFinished_Call struct {
 }
 
 // StepFinished is a helper method to define mock.On call
+//   - context1 context.Context
 //   - step *model.Step
-func (_e *MockStore_Expecter) StepFinished(step any) *MockStore_StepFinished_Call {
-	return &MockStore_StepFinished_Call{Call: _e.mock.On("StepFinished", step)}
+func (_e *MockStore_Expecter) StepFinished(context1 any, step any) *MockStore_StepFinished_Call {
+	return &MockStore_StepFinished_Call{Call: _e.mock.On("StepFinished", context1, step)}
 }
 
-func (_c *MockStore_StepFinished_Call) Run(run func(step *model.Step)) *MockStore_StepFinished_Call {
+func (_c *MockStore_StepFinished_Call) Run(run func(context1 context.Context, step *model.Step)) *MockStore_StepFinished_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 *model.Step
+		var arg0 context.Context
 		if args[0] != nil {
-			arg0 = args[0].(*model.Step)
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *model.Step
+		if args[1] != nil {
+			arg1 = args[1].(*model.Step)
 		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
 }
 
-func (_c *MockStore_StepFinished_Call) Return() *MockStore_StepFinished_Call {
-	_c.Call.Return()
+func (_c *MockStore_StepFinished_Call) Return(err error) *MockStore_StepFinished_Call {
+	_c.Call.Return(err)
 	return _c
 }
 
-func (_c *MockStore_StepFinished_Call) RunAndReturn(run func(step *model.Step)) *MockStore_StepFinished_Call {
-	_c.Run(run)
+func (_c *MockStore_StepFinished_Call) RunAndReturn(run func(context1 context.Context, step *model.Step) error) *MockStore_StepFinished_Call {
+	_c.Call.Return(run)
 	return _c
 }
 
@@ -6856,6 +6953,63 @@ func (_c *MockStore_TaskList_Call) Return(tasks []*model.Task, err error) *MockS
 }
 
 func (_c *MockStore_TaskList_Call) RunAndReturn(run func() ([]*model.Task, error)) *MockStore_TaskList_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// TaskSetAgent provides a mock function for the type MockStore
+func (_mock *MockStore) TaskSetAgent(id string, agentID int64) error {
+	ret := _mock.Called(id, agentID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for TaskSetAgent")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(string, int64) error); ok {
+		r0 = returnFunc(id, agentID)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockStore_TaskSetAgent_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'TaskSetAgent'
+type MockStore_TaskSetAgent_Call struct {
+	*mock.Call
+}
+
+// TaskSetAgent is a helper method to define mock.On call
+//   - id string
+//   - agentID int64
+func (_e *MockStore_Expecter) TaskSetAgent(id any, agentID any) *MockStore_TaskSetAgent_Call {
+	return &MockStore_TaskSetAgent_Call{Call: _e.mock.On("TaskSetAgent", id, agentID)}
+}
+
+func (_c *MockStore_TaskSetAgent_Call) Run(run func(id string, agentID int64)) *MockStore_TaskSetAgent_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockStore_TaskSetAgent_Call) Return(err error) *MockStore_TaskSetAgent_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockStore_TaskSetAgent_Call) RunAndReturn(run func(id string, agentID int64) error) *MockStore_TaskSetAgent_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -7504,6 +7658,7 @@ func (_c *MockStore_WorkflowUpdate_Call) RunAndReturn(run func(workflow *model.W
 	return _c
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 // WorkflowUpdateIfState provides a mock function for the type MockStore
 func (_mock *MockStore) WorkflowUpdateIfState(workflow *model.Workflow, statusValue model.StatusValue, stepStateUpdates []store.StepStateUpdate) error {
 	ret := _mock.Called(workflow, statusValue, stepStateUpdates)
@@ -7515,12 +7670,26 @@ func (_mock *MockStore) WorkflowUpdateIfState(workflow *model.Workflow, statusVa
 	var r0 error
 	if returnFunc, ok := ret.Get(0).(func(*model.Workflow, model.StatusValue, []store.StepStateUpdate) error); ok {
 		r0 = returnFunc(workflow, statusValue, stepStateUpdates)
+=======
+// WorkflowUpdateWithSnapshot provides a mock function for the type MockStore
+func (_mock *MockStore) WorkflowUpdateWithSnapshot(workflow *model.Workflow, agentSnapshot *model.AgentSnapshot) error {
+	ret := _mock.Called(workflow, agentSnapshot)
+
+	if len(ret) == 0 {
+		panic("no return value specified for WorkflowUpdateWithSnapshot")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*model.Workflow, *model.AgentSnapshot) error); ok {
+		r0 = returnFunc(workflow, agentSnapshot)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	} else {
 		r0 = ret.Error(0)
 	}
 	return r0
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 // MockStore_WorkflowUpdateIfState_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WorkflowUpdateIfState'
 type MockStore_WorkflowUpdateIfState_Call struct {
 	*mock.Call
@@ -7535,11 +7704,27 @@ func (_e *MockStore_Expecter) WorkflowUpdateIfState(workflow any, statusValue an
 }
 
 func (_c *MockStore_WorkflowUpdateIfState_Call) Run(run func(workflow *model.Workflow, statusValue model.StatusValue, stepStateUpdates []store.StepStateUpdate)) *MockStore_WorkflowUpdateIfState_Call {
+=======
+// MockStore_WorkflowUpdateWithSnapshot_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WorkflowUpdateWithSnapshot'
+type MockStore_WorkflowUpdateWithSnapshot_Call struct {
+	*mock.Call
+}
+
+// WorkflowUpdateWithSnapshot is a helper method to define mock.On call
+//   - workflow *model.Workflow
+//   - agentSnapshot *model.AgentSnapshot
+func (_e *MockStore_Expecter) WorkflowUpdateWithSnapshot(workflow any, agentSnapshot any) *MockStore_WorkflowUpdateWithSnapshot_Call {
+	return &MockStore_WorkflowUpdateWithSnapshot_Call{Call: _e.mock.On("WorkflowUpdateWithSnapshot", workflow, agentSnapshot)}
+}
+
+func (_c *MockStore_WorkflowUpdateWithSnapshot_Call) Run(run func(workflow *model.Workflow, agentSnapshot *model.AgentSnapshot)) *MockStore_WorkflowUpdateWithSnapshot_Call {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 *model.Workflow
 		if args[0] != nil {
 			arg0 = args[0].(*model.Workflow)
 		}
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 		var arg1 model.StatusValue
 		if args[1] != nil {
 			arg1 = args[1].(model.StatusValue)
@@ -7547,22 +7732,38 @@ func (_c *MockStore_WorkflowUpdateIfState_Call) Run(run func(workflow *model.Wor
 		var arg2 []store.StepStateUpdate
 		if args[2] != nil {
 			arg2 = args[2].([]store.StepStateUpdate)
+=======
+		var arg1 *model.AgentSnapshot
+		if args[1] != nil {
+			arg1 = args[1].(*model.AgentSnapshot)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		}
 		run(
 			arg0,
 			arg1,
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 			arg2,
+=======
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		)
 	})
 	return _c
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 func (_c *MockStore_WorkflowUpdateIfState_Call) Return(err error) *MockStore_WorkflowUpdateIfState_Call {
+=======
+func (_c *MockStore_WorkflowUpdateWithSnapshot_Call) Return(err error) *MockStore_WorkflowUpdateWithSnapshot_Call {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	_c.Call.Return(err)
 	return _c
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 func (_c *MockStore_WorkflowUpdateIfState_Call) RunAndReturn(run func(workflow *model.Workflow, statusValue model.StatusValue, stepStateUpdates []store.StepStateUpdate) error) *MockStore_WorkflowUpdateIfState_Call {
+=======
+func (_c *MockStore_WorkflowUpdateWithSnapshot_Call) RunAndReturn(run func(workflow *model.Workflow, agentSnapshot *model.AgentSnapshot) error) *MockStore_WorkflowUpdateWithSnapshot_Call {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	_c.Call.Return(run)
 	return _c
 }

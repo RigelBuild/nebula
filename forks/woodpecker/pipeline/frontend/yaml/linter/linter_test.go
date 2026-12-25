@@ -91,13 +91,13 @@ steps:
 `,
 	}, {
 		Title: "explicitly privileged container",
-		Data:  "{steps: { build: { image: plugins/docker, privileged: true, settings: { test: 'true' } } }, when: { branch: main, event: push } } }",
+		Data:  "{steps: { build: { image: plugins/docker, privileged: true, settings: { test: 'true' } } }, when: { branch: main, event: push } }",
 	}}
 
 	for _, testd := range testdatas {
 		t.Run(testd.Title, func(t *testing.T) {
 			conf, err := yaml.ParseString(testd.Data)
-			assert.NoError(t, err)
+			require.NoError(t, err)
 
 			assert.NoError(t, linter.New(linter.WithTrusted(linter.TrustedConfiguration{
 				Network:  true,
@@ -206,7 +206,7 @@ func TestLintErrors(t *testing.T) {
 			want: "Additional property pipeline is not allowed",
 		},
 		{
-			from: "{steps: { build: { image: plugins/docker, settings: { test: 'true' } } }, when: { branch: main, event: push } } }",
+			from: "{steps: { build: { image: plugins/docker, settings: { test: 'true' } } }, when: { branch: main, event: push } }",
 			want: "The formerly privileged plugin `plugins/docker` is no longer privileged by default, if required, add it to `WOODPECKER_PLUGINS_PRIVILEGED`",
 		},
 		{
@@ -270,7 +270,7 @@ func TestDeprecations(t *testing.T) {
 
 	for _, tt := range testdata {
 		conf, err := yaml.ParseString(tt.from)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		lerr := linter.New().Lint([]*linter.WorkflowConfig{{
 			File:      tt.from,
@@ -310,7 +310,7 @@ func TestBadHabits(t *testing.T) {
 
 	for _, tt := range testdata {
 		conf, err := yaml.ParseString(tt.from)
-		assert.NoError(t, err)
+		require.NoError(t, err)
 
 		lerr := linter.New().Lint([]*linter.WorkflowConfig{{
 			File:      tt.from,
@@ -331,6 +331,7 @@ func TestBadHabits(t *testing.T) {
 	}
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 func TestLintUntrustedCloneWarnsThatItMayReceiveReadOnlyNetrc(t *testing.T) {
 	config, err := yaml.ParseString(`clone:
   git:
@@ -385,4 +386,79 @@ services: {db: {image: postgres, environment: {CI_NETRC_USERNAME: user}}}`
 		"`CI_NETRC_USERNAME` is reserved for server-managed clone credentials and cannot be set in a pipeline",
 		"`CI_NETRC_USERNAME` is reserved for server-managed clone credentials and cannot be set in a pipeline",
 	}, reservedMessages)
+=======
+func TestLintWorkflowDependencies(t *testing.T) {
+	const steps = "when: { event: push }\nsteps: { build: { image: golang } }\n"
+
+	testdata := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{
+			name: "existing and optional dependencies",
+			files: map[string]string{
+				"build":  steps,
+				"test":   steps + "depends_on: [build]",
+				"deploy": steps + "depends_on: [test, { name: docs, optional: true }]",
+			},
+		},
+		{
+			name: "missing dependency",
+			files: map[string]string{
+				"test": steps + "depends_on: [build]",
+			},
+			want: []string{`test: Workflow "build" does not exist`},
+		},
+		{
+			name: "dependency cycle",
+			files: map[string]string{
+				"a": steps + "depends_on: [b]",
+				"b": steps + "depends_on: [a]",
+			},
+			want: []string{"a: Workflow dependency cycle: a -> b -> a"},
+		},
+	}
+
+	for _, tt := range testdata {
+		t.Run(tt.name, func(t *testing.T) {
+			var configs []*linter.WorkflowConfig
+			for name, data := range tt.files {
+				conf, err := yaml.ParseString(data)
+				require.NoError(t, err)
+				configs = append(configs, &linter.WorkflowConfig{File: name, RawConfig: data, Workflow: conf})
+			}
+
+			// without the option every workflow is linted on its own
+			require.NoError(t, linter.New().Lint(configs))
+
+			var got []string
+			for _, lerr := range errors.GetPipelineErrors(linter.New(linter.WithWorkflowDependencies()).Lint(configs)) {
+				got = append(got, errors.GetLinterData(lerr).File+": "+lerr.Message)
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestLintWorkflowDependenciesDuplicateNames(t *testing.T) {
+	const steps = "when: { event: push }\nsteps: { build: { image: golang } }\n"
+	parse := func(name, data string) *linter.WorkflowConfig {
+		conf, err := yaml.ParseString(data)
+		require.NoError(t, err)
+		return &linter.WorkflowConfig{File: name, RawConfig: data, Workflow: conf}
+	}
+
+	configs := []*linter.WorkflowConfig{
+		parse("build", steps+"depends_on: [a]"),
+		parse("build", steps),
+		parse("a", steps+"depends_on: [build]"),
+	}
+
+	var got []string
+	for _, lerr := range errors.GetPipelineErrors(linter.New(linter.WithWorkflowDependencies()).Lint(configs)) {
+		got = append(got, errors.GetLinterData(lerr).File+": "+lerr.Message)
+	}
+	assert.Contains(t, got, "a: Workflow dependency cycle: a -> build -> a")
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }

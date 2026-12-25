@@ -215,6 +215,16 @@ def _ancestors(path: str) -> list[str]:
         current = parent
 
 
+def _configured_operator_policy_path() -> str:
+    """The raw operator policy path from the environment or approval config, if configured."""
+    path = os.environ.get("HERMES_APPROVAL_POLICY_FILE", "").strip()
+    if path:
+        return path
+    from tools.approval_context import _get_approval_config
+    value = _get_approval_config().get("policy_file", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def approval_policy_path() -> str:
     """The resolved operator policy path, or ``""`` when none is configured or it is refused.
 
@@ -234,11 +244,7 @@ def approval_policy_path() -> str:
     instructions for the reviewer, and the terminal tool runs as the agent user, so a policy that user can
     rewrite is never loaded.
     """
-    path = os.environ.get("HERMES_APPROVAL_POLICY_FILE", "").strip()
-    if not path:
-        from tools.approval_context import _get_approval_config
-        value = _get_approval_config().get("policy_file", "")
-        path = value.strip() if isinstance(value, str) else ""
+    path = _configured_operator_policy_path()
     if not path:
         return ""
     resolved = os.path.realpath(os.path.expanduser(path))

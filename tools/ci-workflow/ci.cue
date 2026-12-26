@@ -103,7 +103,7 @@ workflow: #Workflow & {
 					name: "Set up Go"
 					uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 					with: {
-						"go-version": "1.27.4"
+						"go-version": "1.27.5"
 						"cache-dependency-path": {
 							#comment: "This repository has no root go.mod."
 							"""
@@ -310,7 +310,7 @@ workflow: #Workflow & {
 					name: "Set up Go"
 					uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 					with: {
-						"go-version": "1.27.4"
+						"go-version": "1.27.5"
 						cache:        false
 					}
 				},
@@ -406,7 +406,7 @@ workflow: #Workflow & {
 					name: "Set up Go"
 					uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 					with: {
-						"go-version": "1.27.4"
+						"go-version": "1.27.5"
 						"cache-dependency-path": """
 							tools/**/go.sum
 							forks/**/go.sum
@@ -551,7 +551,7 @@ workflow: #Workflow & {
 					name: "Set up Go"
 					uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 					with: {
-						"go-version": "1.27.4"
+						"go-version": "1.27.5"
 						cache:        false
 					}
 				},
@@ -615,7 +615,7 @@ workflow: #Workflow & {
 					name: "Set up Go"
 					uses: "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
 					with: {
-						"go-version": "1.27.4"
+						"go-version": "1.27.5"
 						cache:        false
 					}
 				},

@@ -132,6 +132,40 @@ func TestRepositorySafetyGit(t *testing.T) {
 		{name: "unpublished commit", change: func(t *testing.T, dir string) {
 			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "local")
 		}},
+		{name: "primary reflog only", change: func(t *testing.T, dir string) {
+			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "reflog only")
+			fixtureGit(t, dir, "reset", "--hard", "refs/remotes/origin/main")
+		}},
+		{name: "paused autostash rebase", change: func(t *testing.T, dir string) {
+			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "published")
+			fixtureGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+			if err := os.WriteFile(filepath.Join(dir, "file"), []byte("autostashed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("git", "-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "rebase", "-i", "--autostash", "HEAD~1")
+			cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR=sed -i s/^pick/edit/", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("rebase: %v: %s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".git", "rebase-merge", "autostash")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "rebase apply marker", change: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, ".git", "rebase-apply"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "merge autostash marker", change: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, ".git", "MERGE_AUTOSTASH"), []byte("saved"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "rebase merge marker", change: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, ".git", "rebase-merge"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "local tag", change: func(t *testing.T, dir string) { fixtureGit(t, dir, "tag", "local") }},
 		{name: "stash", change: func(t *testing.T, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "file"), []byte("stash"), 0o600); err != nil {
@@ -167,7 +201,42 @@ func TestRepositorySafetyGit(t *testing.T) {
 			if tc.name == "local tag" && !strings.Contains(log.String(), "local tags or stash") {
 				t.Fatalf("missing local tag reason: %s", log.String())
 			}
+			if strings.Contains(tc.name, "marker") || tc.name == "paused autostash rebase" {
+				if !strings.Contains(log.String(), "git operation in progress") {
+					t.Fatalf("missing operation reason: %s", log.String())
+				}
+			}
 		})
+	}
+}
+
+func TestInspectGitUnreadableUntrackedDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	dir := t.TempDir()
+	fixtureGit(t, dir, "init")
+	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "initial")
+	fixtureGit(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	path := filepath.Join(dir, "unreadable")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "file"), []byte("untracked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(path, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	root := openRootForTest(t, dir)
+	err := inspectGit(root, ".git", false, nil)
+	if err == nil || !strings.Contains(err.Error(), "could not open directory") {
+		t.Fatalf("inspectGit error = %v, want git permission warning", err)
 	}
 }
 
@@ -189,6 +258,16 @@ func TestRepositorySafetyLinkedWorktree(t *testing.T) {
 		{name: "linked HEAD reflog only", change: func(t *testing.T, dir string) {
 			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "reflog only")
 			fixtureGit(t, dir, "reset", "--hard", "refs/remotes/origin/main")
+		}},
+		{name: "linked rebase marker", change: func(t *testing.T, dir string) {
+			marker, err := os.ReadFile(filepath.Join(dir, ".git"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitdir := strings.TrimSpace(strings.TrimPrefix(string(marker), "gitdir: "))
+			if err := os.Mkdir(filepath.Join(gitdir, "rebase-apply"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{name: "shared reflog only", wantSafe: true, change: func(t *testing.T, dir string) {
 			repo := filepath.Join(filepath.Dir(dir), "repo")
@@ -228,6 +307,9 @@ func TestRepositorySafetyLinkedWorktree(t *testing.T) {
 			var log bytes.Buffer
 			if got := repositorySafe(root, "worktree", "candidate", &printer{w: &log}); got != tc.wantSafe {
 				t.Fatalf("safe = %v, log %s", got, log.String())
+			}
+			if tc.name == "linked rebase marker" && !strings.Contains(log.String(), "git operation in progress") {
+				t.Fatalf("missing operation reason: %s", log.String())
 			}
 		})
 	}

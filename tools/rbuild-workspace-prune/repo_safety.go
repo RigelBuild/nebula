@@ -157,6 +157,27 @@ func inspectGit(root *os.Root, marker string, slot bool, cred *syscall.Credentia
 	if err != nil || filepath.Clean(strings.TrimSuffix(top, "\n")) != want {
 		return fmt.Errorf("unexpected git worktree for %s", marker)
 	}
+	gitDir, err := gitRead(dir, cred, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return fmt.Errorf("%w: resolve git directory for %s: %w", errWorktreeCheck, marker, err)
+	}
+	gitPath := strings.TrimSuffix(gitDir, "\n")
+	if !filepath.IsAbs(gitPath) || strings.ContainsAny(gitPath, "\r\n") {
+		return fmt.Errorf("%w: invalid git directory for %s", errWorktreeCheck, marker)
+	}
+	gitPath, err = filepath.EvalSymlinks(gitPath)
+	if err != nil {
+		return fmt.Errorf("%w: resolve git directory for %s: %w", errWorktreeCheck, marker, err)
+	}
+	for _, name := range []string{"rebase-merge", "rebase-apply", "MERGE_AUTOSTASH"} {
+		_, err := os.Lstat(filepath.Join(gitPath, name))
+		if err == nil {
+			return fmt.Errorf("%w: git operation in progress: %s", errWorktreeCheck, name)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: inspect git operation %s: %w", errWorktreeCheck, name, err)
+		}
+	}
 	common, err := gitRead(dir, cred, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("%w: resolve git common directory for %s: %w", errWorktreeCheck, marker, err)
@@ -390,10 +411,27 @@ func gitCommand(dir string, cred *syscall.Credential, args ...string) *exec.Cmd 
 	return cmd
 }
 
+type boundedGitStderr struct {
+	data []byte
+}
+
+func (b *boundedGitStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	if remaining := 1024 - len(b.data); remaining > 0 {
+		if len(p) > remaining {
+			p = p[:remaining]
+		}
+		b.data = append(b.data, p...)
+	}
+	return n, nil
+}
+
 func gitRead(dir string, cred *syscall.Credential, args ...string) (string, error) {
 	cmd := gitCommand(dir, cred, args...)
 	var output bytes.Buffer
 	cmd.Stdout = &output
+	var stderr boundedGitStderr
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
@@ -406,6 +444,9 @@ func gitRead(dir string, cred *syscall.Credential, args ...string) (string, erro
 	}
 	if err != nil {
 		return "", err
+	}
+	if len(args) > 0 && args[0] == "status" && len(stderr.data) != 0 {
+		return "", fmt.Errorf("git status stderr: %q", stderr.data)
 	}
 	return output.String(), nil
 }

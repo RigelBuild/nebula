@@ -1,0 +1,2 @@
+# Live e2e for the manager singleton lease: exactly one manager serves a space across competing supervise processes.
+smoke:manager-singleton:live

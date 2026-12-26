@@ -1,0 +1,2 @@
+# Pi connector smoke: terminal-width-safe inbox rendering, event mapping, and managed-turn lifecycle invariants.
+smoke:pi

@@ -3,8 +3,8 @@
 //!
 //! Invoked by `devenv up -d` via re-exec to avoid fork-safety issues in
 //! multithreaded programs. The parent serializes the task config to a JSON
-//! file, disconnects its standard streams, and spawns it in a separate process
-//! group. The implementation does not create a new Unix session.
+//! file and spawns it in a separate process group. The daemon waits for the
+//! launcher to transfer secret files and reserved sockets before starting its tasks.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,6 +14,18 @@ use miette::{IntoDiagnostic, Result, WrapErr};
 use tokio_shutdown::Shutdown;
 
 pub fn run(config_file: &Path) -> Result<()> {
+    let config_json = std::fs::read_to_string(config_file)
+        .into_diagnostic()
+        .wrap_err("Failed to read daemon config")?;
+    let config: tasks::Config = serde_json::from_str(&config_json).into_diagnostic()?;
+    let _ = std::fs::remove_file(config_file);
+
+    // EOF means the launcher exited before authorizing startup.
+    let reservations =
+        devenv_core::ports::PortReservations::receive_from_launcher(std::io::stdin())
+            .into_diagnostic()
+            .wrap_err("Launcher exited before authorizing daemon startup")?;
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -23,24 +35,16 @@ pub fn run(config_file: &Path) -> Result<()> {
         let shutdown = Shutdown::new();
         shutdown.install_signals().await;
 
-        let config_json = tokio::fs::read_to_string(config_file)
-            .await
-            .into_diagnostic()
-            .wrap_err("Failed to read daemon config")?;
-        let config: tasks::Config = serde_json::from_str(&config_json).into_diagnostic()?;
-
-        let _ = tokio::fs::remove_file(config_file).await;
-
-        let tasks_runner = Arc::new(
-            tasks::Tasks::builder(
-                config,
-                devenv_core::VerbosityLevel::Normal,
-                shutdown.clone(),
-            )
-            .build()
-            .await
-            .map_err(|e| miette::miette!("Failed to build task runner: {}", e))?,
-        );
+        let mut tasks_runner = tasks::Tasks::builder(
+            config,
+            devenv_core::VerbosityLevel::Normal,
+            shutdown.clone(),
+        )
+        .build()
+        .await
+        .map_err(|e| miette::miette!("Failed to build task runner: {}", e))?;
+        tasks_runner.set_port_reservations(reservations);
+        let tasks_runner = Arc::new(tasks_runner);
 
         let phase = devenv_activity::start!(
             devenv_activity::Activity::operation("Running processes").parent(None)

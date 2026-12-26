@@ -2,8 +2,9 @@
 
 # PTY merge gate for attaching to a detached native process manager.
 # Sessions are driven by `devenv-run-tests pty`: stdin is a directive script
-# (expect:/send:/run:), so actions follow observed events and every controller
-# command is bounded. Inputs are sent once; a dropped command is a test failure.
+# (ready:/expect:/send:/run:), so actions follow observed events and every
+# controller command is bounded. Inputs are sent once; a dropped command is a
+# test failure.
 # Attach streams replay a log backlog, so an expect can consume a stale
 # occurrence; markers are unique per session to keep matches live.
 # Expected text must lie within one styled span: the TUI emits escape codes
@@ -15,8 +16,16 @@ set -eux
 
 export DEVENV_NO_AI_AGENT=1
 
-PORT_ALPHA=18641
-PORT_BETA=18642
+PORT_ALPHA=
+ALPHA_PORT_FILE=.devenv/state/alpha-port
+
+start_daemon() {
+  rm -f "$ALPHA_PORT_FILE"
+  devenv up -d >/dev/null 2>&1
+  devenv processes wait
+  wait_until 30 test -s "$ALPHA_PORT_FILE"
+  read -r PORT_ALPHA < "$ALPHA_PORT_FILE"
+}
 
 PROCESS_RUNTIME_DIR="$(devenv_runtime_dir)/processes"
 PID_FILE="$PROCESS_RUNTIME_DIR/native-manager.pid"
@@ -57,18 +66,9 @@ cleanup() {
     echo "alpha port remained bound after cleanup" >&2
     status=1
   fi
-  if http_is_ready "$PORT_BETA"; then
-    echo "beta port remained bound after cleanup" >&2
-    status=1
-  fi
   exit "$status"
 }
 trap cleanup EXIT INT TERM
-
-if http_is_ready "$PORT_ALPHA" || http_is_ready "$PORT_BETA"; then
-  echo "test ports are already in use" >&2
-  exit 1
-fi
 
 # The attach pane shows only the newest log lines, so sessions may only
 # expect text that is near the tail: fresh markers, or a "Serving HTTP" the
@@ -79,7 +79,7 @@ run_detach_session() {
   marker=$3
   set +e
   devenv-run-tests pty "$output" "$command" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/$marker
 expect:$marker
 send:\003
@@ -97,8 +97,7 @@ EOF
   esac
 }
 
-devenv up -d >/dev/null 2>&1
-devenv processes wait
+start_daemon
 DAEMON_PID=$(sed -n '1p' "$PID_FILE")
 kill -0 "$DAEMON_PID"
 
@@ -108,7 +107,7 @@ kill -0 "$DAEMON_PID"
 http_is_ready "$PORT_ALPHA"
 set +e
 devenv-run-tests pty plain-up.typescript "devenv up" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/plain-up-marker
 expect:plain-up-marker
 send:\003
@@ -140,7 +139,7 @@ http_is_ready "$PORT_ALPHA"
 # like; each cycle's check observes the previous cycle's residue.
 set +e
 devenv-run-tests pty fd-baseline.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:sh .fd-count.sh $DAEMON_PID > fd-baseline.txt
 send:\003
 expect:Detach
@@ -161,7 +160,7 @@ for cycle in $(seq 1 5); do
   transcript="repeat-attach-$cycle.typescript"
   set +e
   devenv-run-tests pty "$transcript" "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:[ ! -s fd-baseline.txt ] || [ "\$(sh .fd-count.sh $DAEMON_PID)" -le "\$(cat fd-baseline.txt)" ]
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/$marker
 expect:$marker
@@ -191,7 +190,7 @@ done
 # row (alpha, always last), and the compact process footer confirms selection.
 set +e
 devenv-run-tests pty attached-commands.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:[ ! -s fd-baseline.txt ] || [ "\$(sh .fd-count.sh $DAEMON_PID)" -le "\$(cat fd-baseline.txt)" ]
 run:curl -s -o /dev/null http://127.0.0.1:$PORT_ALPHA/e06-sync-marker
 expect:e06-sync-marker
@@ -255,7 +254,7 @@ grep -q "different configuration" config-skew.txt
 grep -q "devenv processes down" config-skew.txt
 test "$(sed -n '1p' "$PID_FILE")" = "$DAEMON_PID"
 http_is_ready "$PORT_ALPHA"
-if http_is_ready "$PORT_BETA"; then
+if [ -e .devenv/state/beta-started ]; then
   echo "unknown beta process launched in the old graph" >&2
   exit 1
 fi
@@ -265,7 +264,7 @@ fi
 # checks are one-shot.
 set +e
 devenv-run-tests pty stop-manager.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 send:\003
 expect:Detach
 send:s
@@ -284,12 +283,11 @@ wait_for_path_gone "$PID_FILE"
 wait_for_path_gone "$SOCKET_FILE"
 
 # E08: losing the daemon externally is reported as an error, not a detach.
-devenv up -d >/dev/null 2>&1
-devenv processes wait
+start_daemon
 DAEMON_PID=$(sed -n '1p' "$PID_FILE")
 set +e
 devenv-run-tests pty manager-loss.typescript "devenv processes attach" >/dev/null <<EOF
-expect:Attached to the running process manager
+ready:Attached to the running process manager
 run:kill -TERM $DAEMON_PID
 expect:process manager went away
 EOF

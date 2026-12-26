@@ -8,18 +8,22 @@ set -euo pipefail
 step() { echo; echo "── $* ──"; }
 fail() { echo "✗ $*" >&2; exit 1; }
 
+# Consume the complete output so matching cannot give the producer SIGPIPE
+# under pipefail. Keep grep's exit status for the assertion.
+matches() { grep "$@" >/dev/null; }
+
 rm -f devenv.yaml
 
 step "shell exports cmdline + task-defined env vars"
-devenv shell -- env | grep -q DEVENV_CMDLINE
-devenv shell -- env | grep -q "DEVENV_CLI_TEST_VAR=hello-from-task"
+devenv shell -- env | matches DEVENV_CMDLINE
+devenv shell -- env | matches "DEVENV_CLI_TEST_VAR=hello-from-task"
 
 step "build + inspect a single package attribute"
 devenv build languages.python.package
 
 step "shell forwards arguments verbatim and to subdirs"
-devenv shell ls -- -la | grep -q "\.test\.sh"
-devenv shell ls ../ | grep -q "cli"
+devenv shell ls -- -la | matches "\.test\.sh"
+devenv shell ls ../ | matches "cli"
 
 step "shell accepts command strings and literal arguments with or without --"
 for separator in '' --; do
@@ -65,26 +69,26 @@ devenv shell -- sh -c 'exit 3' || rc=$?
 [[ "$rc" == 3 ]] || fail "shell did not preserve exit status 3, got $rc"
 
 step "info/show surface enabled languages"
-devenv info | grep -q "python3-"
-devenv show | grep -q "python3-"
+devenv info | matches "python3-"
+devenv show | matches "python3-"
 
 step "search returns packages and writes trace cache hits"
 devenv search ncdu 2>&1 \
-  | grep -Eq "Found [0-9]+ packages and [0-9]+ options for 'ncdu'"
+  | matches -E "Found [0-9]+ packages and [0-9]+ options for 'ncdu'"
 RUST_LOG=trace devenv --verbose --trace-output file:search-trace.log \
   search '^ncdu$' 2>&1 \
-  | grep -Eq "Found [0-9]+ packages and [0-9]+ options"
-grep "cache hit" search-trace.log | grep -q optionsJSON \
+  | matches -E "Found [0-9]+ packages and [0-9]+ options"
+grep "cache hit" search-trace.log | matches optionsJSON \
   || fail "expected an optionsJSON cache hit in search-trace.log"
 devenv search xyznonexistentpackagexyz 2>&1 \
-  | grep -Eq "Found 0 packages and 0 options"
+  | matches -E "Found 0 packages and 0 options"
 
 step "up fails when no processes are defined"
 if devenv up; then fail "devenv up should fail without processes"; fi
 
 step "unknown profile is reported clearly"
 out=$(devenv --profile some-profile info 2>&1 || true)
-echo "$out" | grep -q "Profile 'some-profile' not found" \
+echo "$out" | matches "Profile 'some-profile' not found" \
   || fail "expected 'Profile not found' error, got: $out"
 
 step "--from loads an external project and ignores local devenv.nix"
@@ -94,9 +98,85 @@ from_test_dir="$(cd from-test && pwd)"
 # we used the --from devenv.nix, not the local one.
 for path in "path:$from_test_dir" "path:./from-test"; do
   out=$(devenv --from "$path" info)
-  echo "$out" | grep -q "rust-toolchain" || fail "--from=$path missing rust toolchain"
-  ! echo "$out" | grep -q "python3" || fail "--from=$path leaked local python3"
+  echo "$out" | matches "rust-toolchain" || fail "--from=$path missing rust toolchain"
+  ! echo "$out" | matches "python3" || fail "--from=$path leaked local python3"
 done
+
+step "--from loads YAML imports from a fetched source"
+fetched_source_repo="$(mktemp -d "${TMPDIR:-/tmp}/devenv-from-source.XXXXXX")"
+fetched_source_remote="$(mktemp -d "${TMPDIR:-/tmp}/devenv-from-remote.XXXXXX")"
+mkdir -p "$fetched_source_repo/configs/source/modules/marker"
+cat > "$fetched_source_repo/configs/source/devenv.nix" <<'EOF'
+{ ... }: { }
+EOF
+cat > "$fetched_source_repo/configs/source/devenv.yaml" <<'EOF'
+imports:
+  - ./modules/marker
+EOF
+cat > "$fetched_source_repo/configs/source/modules/marker/devenv.nix" <<'EOF'
+{ ... }:
+{
+  env.FETCHED_FROM_YAML_IMPORT = "loaded-from-yaml-import";
+}
+EOF
+git -C "$fetched_source_repo" init -q
+git -C "$fetched_source_repo" config user.email "tests@devenv.sh"
+git -C "$fetched_source_repo" config user.name "devenv tests"
+git -C "$fetched_source_repo" config commit.gpgsign false
+git -C "$fetched_source_repo" add .
+git -C "$fetched_source_repo" commit -q -m "Add fetched source fixture"
+git -C "$fetched_source_remote" init -q --bare
+git -C "$fetched_source_repo" remote add origin "$fetched_source_remote"
+git -C "$fetched_source_repo" push -q -u origin HEAD
+fetched_source="git+file://$fetched_source_remote?dir=configs/source"
+
+fetched_source_failures=0
+if ! out=$(devenv --from "$fetched_source" shell -- sh -c 'printf %s "$FETCHED_FROM_YAML_IMPORT"') \
+  || [[ "$out" != *"loaded-from-yaml-import"* ]]; then
+  echo "direct fetched source did not load its YAML import" >&2
+  fetched_source_failures=$((fetched_source_failures + 1))
+fi
+
+if out=$(devenv --from "$fetched_source" \
+  --override-input from "$fetched_source" info 2>&1); then
+  echo "fetched source accepted a from input override" >&2
+  fetched_source_failures=$((fetched_source_failures + 1))
+elif [[ "$out" != *"Input from does not exist so it can't be overridden."* ]]; then
+  echo "fetched source returned an unexpected from input override error: $out" >&2
+  fetched_source_failures=$((fetched_source_failures + 1))
+fi
+
+fetched_target="$(mktemp -d "${TMPDIR:-/tmp}/devenv-from-target.XXXXXX")"
+pushd "$fetched_target" >/dev/null
+mkdir fixture
+cat > devenv.yaml <<'EOF'
+inputs:
+  fixture:
+    url: path:./fixture
+    flake: false
+EOF
+devenv --from "$fetched_source" allow
+if ! out=$(devenv shell -- sh -c 'printf %s "$FETCHED_FROM_YAML_IMPORT"') \
+  || [[ "$out" != *"loaded-from-yaml-import"* ]]; then
+  echo "persisted fetched source did not load its YAML import" >&2
+  fetched_source_failures=$((fetched_source_failures + 1))
+fi
+cat >> "$fetched_source_repo/configs/source/devenv.yaml" <<'EOF'
+require_version: ">=999.0"
+EOF
+git -C "$fetched_source_repo" add configs/source/devenv.yaml
+git -C "$fetched_source_repo" commit -q -m "Change fetched source fixture"
+git -C "$fetched_source_repo" push -q
+if ! devenv update fixture; then
+  echo "updating another input refreshed the fetched source" >&2
+  fetched_source_failures=$((fetched_source_failures + 1))
+fi
+devenv revoke
+popd >/dev/null
+rm -rf "$fetched_target" "$fetched_source_repo" "$fetched_source_remote"
+
+(( fetched_source_failures == 0 )) \
+  || fail "$fetched_source_failures fetched --from checks failed"
 
 step "--from ignores the local devenv.local.nix"
 mkdir -p test-local-override && pushd test-local-override >/dev/null
@@ -117,7 +197,7 @@ cat > devenv.local.nix <<'EOF'
 EOF
 out=$(devenv --from "path:$from_test_dir" info) \
   || fail "--from failed with a local devenv.local.nix present"
-echo "$out" | grep -q "rust-toolchain" \
+echo "$out" | matches "rust-toolchain" \
   || fail "--from=$from_test_dir missing rust toolchain"
 popd >/dev/null
 rm -rf test-local-override
@@ -125,12 +205,37 @@ rm -rf test-local-override
 step "--from works in a directory without devenv.nix"
 mkdir -p test-from-only && pushd test-from-only >/dev/null
 out=$(devenv --from "path:$from_test_dir" info)
-echo "$out" | grep -q "rust-toolchain" || fail "--from didn't load remote project"
+echo "$out" | matches "rust-toolchain" || fail "--from didn't load remote project"
 popd >/dev/null
 rm -rf test-from-only
 
 step "-O packages:pkgs appends ad-hoc packages"
-devenv -O packages:pkgs "hello" shell -- hello | grep -q "Hello, world"
+devenv -O packages:pkgs "hello" shell -- hello | matches "Hello, world"
+
+step "gc leaves the current directory and project lock untouched"
+(
+  gc_dir=$(mktemp -d)
+  trap 'rm -rf "$gc_dir"' EXIT
+  export DEVENV_HOME="$gc_dir/devenv-home"
+  # Nix rejects symlinked store parents, including /tmp on macOS.
+  gc_store_root="$(cd "$gc_dir" && pwd -P)/store"
+  gc_args=(--nix-option store "local?root=$gc_store_root" gc)
+
+  mkdir -p "$gc_dir/empty" "$gc_dir/project" "$DEVENV_HOME/gc"
+  ln -s "$gc_dir/missing" "$DEVENV_HOME/gc/stale"
+  cd "$gc_dir/empty"
+  devenv "${gc_args[@]}"
+  [[ -z "$(ls -A)" ]] || fail "gc wrote files in an empty directory"
+  [[ ! -L "$DEVENV_HOME/gc/stale" ]] || fail "gc left a stale global root"
+
+  cd "$gc_dir/project"
+  printf '{}\n' > devenv.nix
+  printf '{"nodes":{"root":{}},"root":"root","version":7}\n' > "$gc_dir/expected.lock"
+  cp "$gc_dir/expected.lock" devenv.lock
+  devenv "${gc_args[@]}"
+  cmp -s devenv.lock "$gc_dir/expected.lock" || fail "gc changed the project lock"
+  [[ ! -e .devenv ]] || fail "gc created a project state directory"
+)
 
 # Containers are Linux-only.
 if [[ "$(uname)" == "Linux" ]]; then
@@ -138,6 +243,6 @@ if [[ "$(uname)" == "Linux" ]]; then
   if devenv container build shell; then fail "container build should fail without inputs"; fi
   devenv inputs add mk-shell-bin github:rrbutani/nix-mk-shell-bin --follows nixpkgs
   devenv inputs add nix2container github:nlewo/nix2container --follows nixpkgs
-  devenv container build shell | grep -q image-shell.json
+  devenv container build shell | matches image-shell.json
   devenv gc
 fi

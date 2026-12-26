@@ -1,5 +1,6 @@
 use crate::config::{Config, RunMode, parse_dependency};
 use crate::error::Error;
+use crate::process_owner::ProcessOwner;
 use crate::task_cache::TaskCache;
 use crate::task_state::TaskState;
 use crate::types::{
@@ -7,6 +8,7 @@ use crate::types::{
     TaskCompleted, TaskFailure, TaskStatus, TaskType, TasksStatus, VerbosityLevel,
 };
 use devenv_activity::{Activity, ActivityInstrument, TaskInfo, emit_task_hierarchy, next_id};
+use devenv_core::ports::PortReservations;
 use devenv_processes::{
     ExitStatus, ProcessConfig, ProcessPhase, ProcessRunner, StartOutcome, SupervisionMode,
 };
@@ -28,6 +30,7 @@ pub struct TasksBuilder {
     db_path: Option<PathBuf>,
     shutdown: Arc<tokio_shutdown::Shutdown>,
     refresh_task_cache: bool,
+    process_owner: Option<Arc<ProcessOwner>>,
 }
 
 impl TasksBuilder {
@@ -43,6 +46,7 @@ impl TasksBuilder {
             db_path: None,
             shutdown,
             refresh_task_cache: false,
+            process_owner: None,
         }
     }
 
@@ -55,6 +59,16 @@ impl TasksBuilder {
     /// Force a refresh of the task cache, skipping cache reads
     pub fn with_refresh_task_cache(mut self, refresh_task_cache: bool) -> Self {
         self.refresh_task_cache = refresh_task_cache;
+        self
+    }
+
+    /// Hand process tasks to an already-running native manager instead of
+    /// launching them in this runner. Process nodes stay in the schedule and
+    /// keep their typed dependency edges; the owner starts them, and edges on
+    /// them are judged against the owner's live dependency state. Nothing the
+    /// owner runs is registered with, or stopped by, this runner.
+    pub fn with_process_owner(mut self, owner: Arc<ProcessOwner>) -> Self {
+        self.process_owner = Some(owner);
         self
     }
 
@@ -91,6 +105,12 @@ impl TasksBuilder {
         let notify_finished = Arc::new(Notify::new());
         pm.set_task_notify(Arc::clone(&notify_finished));
         let process_runner = Arc::new(pm);
+
+        // External managers launch every process themselves, one wrapper per
+        // process, so there is nothing to hand to an owner.
+        let process_owner = self
+            .process_owner
+            .filter(|_| supervisor == SupervisionMode::Native);
 
         let mut graph = DiGraph::new();
         let mut task_indices = HashMap::new();
@@ -134,6 +154,7 @@ impl TasksBuilder {
             cache,
             shutdown: self.shutdown,
             process_runner,
+            port_reservations: Mutex::default(),
             env: self.config.env,
             bash: self.config.bash,
             refresh_task_cache: self.refresh_task_cache,
@@ -144,6 +165,7 @@ impl TasksBuilder {
             outputs: Arc::new(Mutex::new(Outputs::new())),
             exit_on_idle,
             supervisor,
+            process_owner,
         };
 
         tasks.resolve_dependencies(task_indices).await?;
@@ -185,6 +207,7 @@ pub struct Tasks {
     pub(crate) shutdown: Arc<tokio_shutdown::Shutdown>,
     /// Low-level runner for long-lived process tasks.
     pub(crate) process_runner: Arc<ProcessRunner>,
+    port_reservations: Mutex<PortReservations>,
     /// Environment variables to pass to processes
     pub(crate) env: HashMap<String, String>,
     /// Path to the bash binary to use for probe commands
@@ -206,6 +229,27 @@ pub struct Tasks {
     pub(crate) exit_on_idle: bool,
     /// Selects native or external lifecycle policy for registered processes.
     pub(crate) supervisor: devenv_processes::SupervisionMode,
+    /// Running manager that owns process tasks for this run, if any.
+    pub(crate) process_owner: Option<Arc<ProcessOwner>>,
+}
+
+/// Where dependency edges on process tasks are evaluated: the runner that
+/// launched them, or the running manager that owns them.
+#[derive(Clone)]
+pub(crate) struct ProcessStates {
+    runner: Arc<ProcessRunner>,
+    owner: Option<Arc<ProcessOwner>>,
+}
+
+#[cfg(test)]
+impl ProcessStates {
+    /// Edges judged against a runner that launched its own processes.
+    fn local(runner: &Arc<ProcessRunner>) -> Self {
+        Self {
+            runner: Arc::clone(runner),
+            owner: None,
+        }
+    }
 }
 
 /// Shared dependency evaluation for waiting and parked-state checks.
@@ -242,6 +286,13 @@ impl Tasks {
         &self.process_runner
     }
 
+    fn process_states(&self) -> ProcessStates {
+        ProcessStates {
+            runner: Arc::clone(&self.process_runner),
+            owner: self.process_owner.clone(),
+        }
+    }
+
     /// Connect a capability broker before the task runner is shared or run.
     /// This lets callers validate the task graph before prompting for sudo.
     pub fn set_capability_broker(&mut self, path: &Path) -> miette::Result<()> {
@@ -271,14 +322,26 @@ impl Tasks {
                 // always wins below: it is the graph-owned launch outcome.
                 TaskStatus::Pending if task_state.task.r#type == TaskType::Process => {
                     let pname = crate::types::process_name(&task_state.task.name);
-                    match self.process_runner.get_phase(pname).await {
+                    let (phase, exit_status) = match &self.process_owner {
+                        Some(owner) => match owner.state(pname).await {
+                            Ok(Some(info)) => (info.phase, info.exit_status),
+                            Ok(None) => (None, None),
+                            Err(_) => {
+                                status.failed += 1;
+                                continue;
+                            }
+                        },
+                        None => (
+                            self.process_runner.get_phase(pname).await,
+                            self.process_runner.get_exit_status(pname).await,
+                        ),
+                    };
+                    match phase {
                         Some(ProcessPhase::NotStarted | ProcessPhase::Stopped) => {
                             status.skipped += 1
                         }
                         Some(ProcessPhase::Exited) => {
-                            if self.process_runner.get_exit_status(pname).await
-                                == Some(ExitStatus::Failure)
-                            {
+                            if exit_status == Some(ExitStatus::Failure) {
                                 status.failed += 1;
                                 if self.is_soft_failure(index, &scheduled) {
                                     status.soft_failed += 1;
@@ -556,6 +619,17 @@ impl Tasks {
         }
     }
 
+    /// Whether a node is a process with `start.enable = false`.
+    async fn is_disabled_process(&self, node: NodeIndex) -> bool {
+        let state = self.graph[node].read().await;
+        state.task.r#type == TaskType::Process
+            && state
+                .task
+                .process
+                .as_ref()
+                .is_some_and(|process| !process.start.enable)
+    }
+
     #[instrument(skip(self), fields(graph, subgraph), ret)]
     async fn schedule(&mut self) -> Result<Vec<NodeIndex>, Error> {
         let mut subgraph = DiGraph::new();
@@ -573,20 +647,29 @@ impl Tasks {
             // never selects unrelated dependents.
             // See: https://github.com/cachix/devenv/issues/2337
             let mut activated = HashSet::new();
+            let mut expanded = HashSet::new();
             let mut to_visit: Vec<(NodeIndex, bool)> =
                 self.roots.iter().map(|&root| (root, true)).collect();
             while let Some((node, active)) = to_visit.pop() {
-                if visited.insert(node) {
-                    if let Some(wanted) = self.wants.get(&node) {
-                        to_visit.extend(wanted.iter().map(|&task| (task, true)));
-                    }
-                    if upstream {
-                        to_visit.extend(
-                            self.graph
-                                .neighbors_directed(node, petgraph::Direction::Incoming)
-                                .map(|prerequisite| (prerequisite, false)),
-                        );
-                    }
+                if visited.insert(node)
+                    && let Some(wanted) = self.wants.get(&node)
+                {
+                    to_visit.extend(wanted.iter().map(|&task| (task, true)));
+                }
+                // A process with `start.enable = false` does not start on its
+                // own, so selecting it does not pull in its prerequisites; they
+                // run when the process is started. Reaching it as a
+                // prerequisite of a selected task still does.
+                // See: https://github.com/cachix/devenv/issues/3272
+                if upstream
+                    && (!active || !self.is_disabled_process(node).await)
+                    && expanded.insert(node)
+                {
+                    to_visit.extend(
+                        self.graph
+                            .neighbors_directed(node, petgraph::Direction::Incoming)
+                            .map(|prerequisite| (prerequisite, false)),
+                    );
                 }
                 if active && downstream && activated.insert(node) {
                     to_visit.extend(
@@ -683,6 +766,44 @@ impl Tasks {
     ) -> Outputs {
         self.run_internal(parent_activity, true, Some(scheduled))
             .await
+    }
+
+    /// Launch only this node: the requesting task run has already ordered and
+    /// completed its prerequisites. Serialize with dynamic starts so concurrent
+    /// clients reuse the same process and any existing dependency waiter.
+    pub(crate) async fn ensure_started(&self, name: &str, restart: bool) -> miette::Result<()> {
+        let _serialize = self.start_with_deps_lock.lock().await;
+        let task_name = format!("{PROCESS_TASK_PREFIX}{name}");
+        let index = self.task_index_by_name.get(&task_name).ok_or_else(|| {
+            miette::miette!(
+                "Process '{name}' is not known to the running process manager (it was started \
+             with a different configuration). Restart it with `devenv processes down` \
+             and `devenv up -d` to pick up configuration changes"
+            )
+        })?;
+        match self.process_runner.get_dependency_phase(name).await {
+            Some(
+                ProcessPhase::Waiting
+                | ProcessPhase::Starting
+                | ProcessPhase::Ready
+                | ProcessPhase::Stopping,
+            ) => return Ok(()),
+            Some(ProcessPhase::Exited | ProcessPhase::GaveUp) if !restart => return Ok(()),
+            Some(ProcessPhase::Exited | ProcessPhase::GaveUp) => {
+                self.process_runner.stop_and_keep(name).await?;
+            }
+            _ => {}
+        }
+        let mut config = self.graph[*index].read().await.build_process_config(
+            &self.env,
+            &self.bash,
+            self.supervisor,
+        )?;
+        config.start.enable = true;
+        self.process_runner.rearm_waiting(config).await;
+        self.graph[*index].write().await.status = TaskStatus::Pending;
+        self.process_runner.launch_waiting(name).await?;
+        Ok(())
     }
 
     /// Schedule named process tasks and their dependencies against the live graph.
@@ -795,14 +916,13 @@ impl Tasks {
             let task_state = Arc::clone(&self.graph[index]);
             let notify_finished = Arc::clone(&self.notify_finished);
             let process_runner = Arc::clone(&self.process_runner);
+            let states = self.process_states();
             let shutdown = Arc::clone(&self.shutdown);
             let process_name = name.clone();
 
             // Detached waiters keep unsatisfied starts visible without blocking replies.
             tokio::spawn(async move {
-                match Self::wait_for_task_deps(&deps, &process_runner, &notify_finished, &shutdown)
-                    .await
-                {
+                match Self::wait_for_task_deps(&deps, &states, &notify_finished, &shutdown).await {
                     DependencyWaitOutcome::Ready => {}
                     outcome => {
                         process_runner.cancel_waiting(&process_name).await;
@@ -982,6 +1102,48 @@ impl Tasks {
             .collect()
     }
 
+    /// Transfer the startup sockets before sharing this runner with the manager.
+    pub fn set_port_reservations(&mut self, ports: PortReservations) {
+        *self.port_reservations.get_mut() = ports;
+    }
+
+    /// Supply the shell environment after scheduling has resolved process ports.
+    pub fn set_environment(&mut self, env: HashMap<String, String>) {
+        self.env = env;
+    }
+
+    fn required_by_scheduled_task(&self, index: NodeIndex, scheduled: &HashSet<NodeIndex>) -> bool {
+        !self.roots.contains(&index)
+            && self
+                .graph
+                .edges(index)
+                .any(|edge| scheduled.contains(&edge.target()))
+    }
+
+    /// Ports this transient task runner will need to bind, in stable order.
+    pub async fn scheduled_process_ports(&self) -> Vec<(String, String, u16)> {
+        if self.process_owner.is_some() {
+            return Vec::new();
+        }
+        let scheduled: HashSet<_> = self.tasks_order.iter().copied().collect();
+        let mut ports = Vec::new();
+        for &index in &self.tasks_order {
+            let state = self.graph[index].read().await;
+            if state.task.r#type == TaskType::Process
+                && state.task.command.is_some()
+                && let Some(process) = &state.task.process
+                && (process.start.enable || self.required_by_scheduled_task(index, &scheduled))
+            {
+                let name = crate::types::process_name(&state.task.name);
+                for (port, &value) in &process.ports {
+                    ports.push((name.to_owned(), port.clone(), value));
+                }
+            }
+        }
+        ports.sort_unstable();
+        ports
+    }
+
     /// Find cold-start dependencies that cannot progress without manually
     /// starting a process disabled by `start.enable = false`. A noninteractive
     /// caller such as `devenv test` cannot perform that action.
@@ -1058,7 +1220,7 @@ impl Tasks {
             let notify_ui = Arc::clone(&self.notify_ui);
             let cache = Arc::new(self.cache.clone());
             let shutdown = Arc::clone(&self.shutdown);
-            let process_runner = Arc::clone(&self.process_runner);
+            let states = self.process_states();
             let refresh_task_cache = self.refresh_task_cache;
             let shell_env = self.env.clone();
             let task_activity_id = next_id();
@@ -1072,7 +1234,7 @@ impl Tasks {
                     notify_ui,
                     cache,
                     shutdown,
-                    process_runner,
+                    states,
                     task_activity_id,
                     refresh_task_cache,
                     shell_env,
@@ -1091,12 +1253,12 @@ impl Tasks {
         notify_ui: Arc<Notify>,
         cache: Arc<TaskCache>,
         shutdown: Arc<tokio_shutdown::Shutdown>,
-        process_runner: Arc<ProcessRunner>,
+        states: ProcessStates,
         task_activity_id: u64,
         refresh_task_cache: bool,
         shell_env: HashMap<String, String>,
     ) {
-        match Self::wait_for_task_deps(&deps, &process_runner, &notify_finished, &shutdown).await {
+        match Self::wait_for_task_deps(&deps, &states, &notify_finished, &shutdown).await {
             DependencyWaitOutcome::Ready => {}
             outcome => {
                 let task_name = task_state.read().await.task.name.clone();
@@ -1221,7 +1383,7 @@ impl Tasks {
     async fn eval_dep(
         dep_state: &Arc<RwLock<TaskState>>,
         dep_kind: &DependencyKind,
-        process_runner: &Arc<ProcessRunner>,
+        states: &ProcessStates,
     ) -> DepEval {
         let dep_guard = dep_state.read().await;
         tracing::trace!(
@@ -1233,7 +1395,23 @@ impl Tasks {
         if dep_guard.task.r#type == TaskType::Process {
             let pname = crate::types::process_name(&dep_guard.task.name);
             // Preserve terminal history hidden by an explicit stop.
-            let live_phase = process_runner.get_dependency_phase(pname).await;
+            let live_phase = match &states.owner {
+                Some(_) if matches!(dep_guard.status, TaskStatus::Completed(_)) => None,
+                Some(owner) => match owner.state(pname).await {
+                    Ok(None) => Some(ProcessPhase::Waiting),
+                    Ok(Some(info)) if info.phase.is_some() => info.phase,
+                    result => {
+                        tracing::debug!(?result, process = pname, "owned process is unavailable");
+                        return DepEval {
+                            task_name: dep_guard.task.name.clone(),
+                            sat: DepSatisfaction::NeverSatisfiable,
+                            live_phase: None,
+                            dep_in_flight: false,
+                        };
+                    }
+                },
+                None => states.runner.get_dependency_phase(pname).await,
+            };
             let sat = match live_phase {
                 // Live phases outrank stale terminal graph state.
                 Some(
@@ -1290,8 +1468,9 @@ impl Tasks {
                 return false;
             };
             let mut any_blocker = false;
+            let states = self.process_states();
             for (dep_state, dep_kind) in self.collect_deps(index) {
-                let eval = Self::eval_dep(&dep_state, &dep_kind, &self.process_runner).await;
+                let eval = Self::eval_dep(&dep_state, &dep_kind, &states).await;
                 // Terminal failures settle the waiter; only unresolved edges can park it.
                 if eval.sat != DepSatisfaction::NotYet {
                     continue;
@@ -1317,10 +1496,11 @@ impl Tasks {
     /// Wait for dependencies; concurrent shutdown takes precedence over failure.
     async fn wait_for_task_deps(
         deps: &[(Arc<RwLock<TaskState>>, DependencyKind)],
-        process_runner: &Arc<ProcessRunner>,
+        states: &ProcessStates,
         notify_finished: &Notify,
         shutdown: &tokio_shutdown::Shutdown,
     ) -> DependencyWaitOutcome {
+        let mut owner_changes = states.owner.as_ref().map(|owner| owner.subscribe());
         loop {
             if shutdown.is_cancelled() {
                 return DependencyWaitOutcome::Cancelled;
@@ -1338,9 +1518,11 @@ impl Tasks {
             let mut all_satisfied = true;
 
             for (dep_state, dep_kind) in deps {
-                let satisfaction = Self::eval_dep(dep_state, dep_kind, process_runner)
-                    .await
-                    .sat;
+                let satisfaction = tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for_shutdown() => return DependencyWaitOutcome::Cancelled,
+                    eval = Self::eval_dep(dep_state, dep_kind, states) => eval.sat,
+                };
                 // eval_dep awaits task and manager locks. Shutdown may have
                 // arrived while those were contended; preserve cancellation
                 // precedence before interpreting the dependency result.
@@ -1369,8 +1551,117 @@ impl Tasks {
                     return DependencyWaitOutcome::Cancelled;
                 }
                 _ = notified => {},
+                _ = async {
+                    match &mut owner_changes {
+                        Some(changes) => { let _ = changes.changed().await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {},
             }
         }
+    }
+
+    /// Drive a process node owned by a running manager. After this run's
+    /// prerequisites of the node are met, the owner is asked to start it,
+    /// unless its live or terminal state is what dependents should be judged
+    /// against; from then on dependents read the owner's state. Returns the
+    /// node's local outcome when it never reached the owner.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_owned_process(
+        task_state: &Arc<RwLock<TaskState>>,
+        deps: &[(Arc<RwLock<TaskState>>, DependencyKind)],
+        owner: &ProcessOwner,
+        explicit: bool,
+        wanted: bool,
+        states: &ProcessStates,
+        notify_finished: &Notify,
+        shutdown: &tokio_shutdown::Shutdown,
+        task_activity_id: u64,
+    ) -> Option<TaskCompleted> {
+        let (task_name, requires_ready_wait) = {
+            let ts = task_state.read().await;
+            (ts.task.name.clone(), process_has_ready_config(&ts.task))
+        };
+        let pname = crate::types::process_name(&task_name).to_string();
+
+        let dep_outcome = Self::wait_for_task_deps(deps, states, notify_finished, shutdown).await;
+        let activity = devenv_activity::start!(Activity::task(&task_name).id(task_activity_id));
+        match dep_outcome {
+            DependencyWaitOutcome::Ready => {}
+            DependencyWaitOutcome::Cancelled => {
+                activity.cancel();
+                return Some(TaskCompleted::Cancelled(None));
+            }
+            DependencyWaitOutcome::DependencyFailed => {
+                activity.dependency_failed();
+                return Some(TaskCompleted::DependencyFailed);
+            }
+        }
+
+        let failed = |error: String| {
+            error!(task = %task_name, %error, "process owned by the running manager failed");
+            activity.fail();
+            Some(TaskCompleted::Failed(
+                std::time::Duration::ZERO,
+                TaskFailure {
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    error,
+                },
+            ))
+        };
+
+        if explicit || wanted {
+            let outcome = tokio::select! {
+                biased;
+                _ = shutdown.wait_for_shutdown() => {
+                    activity.cancel();
+                    return Some(TaskCompleted::Cancelled(None));
+                }
+                outcome = owner.start(&pname, explicit) => outcome,
+            };
+            if let Err(error) = outcome {
+                return failed(format!(
+                    "Failed to start process on the running process manager: {error}"
+                ));
+            }
+        }
+        owner.arm(&pname, notify_finished).await;
+        activity.log("using the running process manager");
+
+        // Like a local launch, a readiness-gated process settles its node
+        // once it is ready or can no longer become ready.
+        if requires_ready_wait {
+            let mut changes = owner.subscribe();
+            loop {
+                let state = tokio::select! {
+                    biased;
+                    _ = shutdown.wait_for_shutdown() => break,
+                    state = owner.state(&pname) => state,
+                };
+                let phase = match state {
+                    Ok(info) => info.and_then(|info| info.phase),
+                    Err(error) => {
+                        return failed(format!(
+                            "Failed to query the running process manager: {error}"
+                        ));
+                    }
+                };
+                match phase {
+                    Some(ProcessPhase::Waiting | ProcessPhase::Starting) => {}
+                    Some(ProcessPhase::GaveUp) => {
+                        activity.fail();
+                        break;
+                    }
+                    _ => break,
+                }
+                tokio::select! {
+                    _ = changes.changed() => {}
+                    _ = shutdown.wait_for_shutdown() => break,
+                }
+            }
+        }
+        None
     }
 
     async fn run_internal(
@@ -1385,32 +1676,6 @@ impl Tasks {
             task_ids.insert(index, next_id());
         }
 
-        // Build TaskInfo for all tasks
-        let mut task_infos: Vec<TaskInfo> = Vec::new();
-        for &index in &self.tasks_order {
-            let task_state = self.graph[index].read().await;
-            let task_id = task_ids[&index];
-
-            task_infos.push(TaskInfo {
-                id: task_id,
-                name: task_state.task.name.clone(),
-                show_output: task_state.task.show_output,
-                is_process: task_state.task.r#type == crate::types::TaskType::Process,
-            });
-        }
-
-        // Compute hierarchy edges using the extracted function
-        let edges = compute_hierarchy_edges(
-            &self.graph,
-            &self.tasks_order,
-            &self.roots,
-            &task_ids,
-            orchestration_activity.id(),
-        );
-
-        // Emit hierarchy once upfront
-        emit_task_hierarchy(task_infos, edges);
-
         let total_tasks = self.tasks_order.len() as u64;
         let completed_tasks = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let scheduled: HashSet<NodeIndex> = self.tasks_order.iter().copied().collect();
@@ -1421,11 +1686,16 @@ impl Tasks {
         // Long-lived runners register the full graph for later dynamic starts.
         // Transient task runners expose only their cold schedule.
         let mut process_configs: HashMap<NodeIndex, ProcessConfig> = HashMap::new();
-        let process_indices: Vec<_> = if register_unscheduled_processes {
+        let process_indices: Vec<_> = if self.process_owner.is_some() {
+            // The owner launches and supervises them; this runner must
+            // neither start a second copy nor stop them when it finishes.
+            Vec::new()
+        } else if register_unscheduled_processes {
             self.graph.node_indices().collect()
         } else {
             self.tasks_order.clone()
         };
+        let mut reservations = std::mem::take(&mut *self.port_reservations.lock().await);
         for index in process_indices {
             if self.shutdown.is_cancelled() {
                 break;
@@ -1449,16 +1719,21 @@ impl Tasks {
                         // After/All also schedule downstream processes. Only
                         // override those required by a scheduled dependent.
                         if !register_unscheduled_processes
-                            && !self.roots.contains(&index)
-                            && self
-                                .graph
-                                .edges(index)
-                                .any(|edge| scheduled.contains(&edge.target()))
+                            && self.required_by_scheduled_task(index, &scheduled)
                         {
                             config.start.enable = true;
                         }
+                        let ports = if config.start.enable {
+                            reservations.take_for(config.ports.values().copied())
+                        } else {
+                            PortReservations::default()
+                        };
                         self.process_runner
-                            .register_waiting(config.clone(), Some(orchestration_activity.id()))
+                            .register_waiting_with_ports(
+                                config.clone(),
+                                Some(orchestration_activity.id()),
+                                ports,
+                            )
                             .await;
                         process_configs.insert(index, config);
                     } else {
@@ -1493,6 +1768,45 @@ impl Tasks {
             }
         }
 
+        // Return any unused ports before running prerequisites.
+        drop(reservations);
+
+        // Process registration creates the actual TUI activities. Use those
+        // IDs as dependency parents rather than the unused process-task IDs.
+        let mut display_ids = HashMap::new();
+        let mut task_infos = Vec::new();
+        for &index in &self.tasks_order {
+            let state = self.graph[index].read().await;
+            // Owned processes are shown as the task handing them to the owner.
+            let is_process = state.task.r#type == TaskType::Process && self.process_owner.is_none();
+            let id = if is_process {
+                let name = crate::types::process_name(&state.task.name);
+                let Some(id) = self.process_runner.activity_id(name).await else {
+                    // Failed registration leaves no process parent. Its
+                    // prerequisites fall back to the orchestration activity.
+                    continue;
+                };
+                id
+            } else {
+                task_ids[&index]
+            };
+            display_ids.insert(index, id);
+            task_infos.push(TaskInfo {
+                id,
+                name: state.task.name.clone(),
+                show_output: state.task.show_output,
+                is_process,
+            });
+        }
+        let edges = compute_hierarchy_edges(
+            &self.graph,
+            &self.tasks_order,
+            &self.roots,
+            &display_ids,
+            orchestration_activity.id(),
+        );
+        emit_task_hierarchy(task_infos, edges);
+
         for index in &self.tasks_order {
             let task_state = &self.graph[*index];
             let task_activity_id = task_ids[index];
@@ -1522,6 +1836,64 @@ impl Tasks {
 
             // Run the task
 
+            if is_process_task && let Some(owner) = &self.process_owner {
+                let deps = self.collect_scheduled_deps(*index, &scheduled);
+                let explicit = self.roots.contains(index);
+                // Mirror the local launch policy: a process pulled in only as
+                // a downstream of an After/All root keeps `start.enable`;
+                // one a scheduled task depends on is started regardless.
+                let wanted = self
+                    .graph
+                    .edges(*index)
+                    .any(|edge| scheduled.contains(&edge.target()))
+                    || task_state
+                        .read()
+                        .await
+                        .task
+                        .process
+                        .as_ref()
+                        .is_none_or(|process| process.start.enable);
+                let task_state_clone = Arc::clone(task_state);
+                let owner = Arc::clone(owner);
+                let states = self.process_states();
+                let notify_finished_clone = Arc::clone(&self.notify_finished);
+                let notify_ui_clone = Arc::clone(&self.notify_ui);
+                let shutdown_clone = Arc::clone(&self.shutdown);
+                let orchestration_activity_clone = Arc::clone(&orchestration_activity);
+                let completed_tasks_clone = Arc::clone(&completed_tasks);
+
+                running_tasks.spawn(move || {
+                    let orchestration_activity_inner = Arc::clone(&orchestration_activity_clone);
+                    async move {
+                        let local_outcome = Self::run_owned_process(
+                            &task_state_clone,
+                            &deps,
+                            &owner,
+                            explicit,
+                            wanted,
+                            &states,
+                            &notify_finished_clone,
+                            &shutdown_clone,
+                            task_activity_id,
+                        )
+                        .await;
+                        if let Some(completed) = local_outcome {
+                            task_state_clone.write().await.status =
+                                TaskStatus::Completed(completed);
+                        }
+                        Self::signal_task_done(
+                            &completed_tasks_clone,
+                            total_tasks,
+                            &orchestration_activity_inner,
+                            &notify_finished_clone,
+                            &notify_ui_clone,
+                        );
+                    }
+                    .in_activity(&orchestration_activity_clone)
+                });
+                continue;
+            }
+
             if is_process_task {
                 // Process task: spawn into background with dependency checking.
                 // All process tasks were pre-registered with the process manager,
@@ -1547,6 +1919,7 @@ impl Tasks {
                 let notify_finished_clone = Arc::clone(&self.notify_finished);
                 let notify_ui_clone = Arc::clone(&self.notify_ui);
                 let process_runner_clone = self.process_runner.clone();
+                let states = self.process_states();
                 let orchestration_activity_clone = Arc::clone(&orchestration_activity);
                 let completed_tasks_clone = Arc::clone(&completed_tasks);
                 let shutdown_clone = Arc::clone(&self.shutdown);
@@ -1563,7 +1936,7 @@ impl Tasks {
                         );
                         let dep_outcome = Self::wait_for_task_deps(
                             &deps,
-                            &process_runner_clone,
+                            &states,
                             &notify_finished_clone,
                             &shutdown_clone,
                         )
@@ -1675,7 +2048,7 @@ impl Tasks {
             // TODO: remove this clone
             let cache = Arc::new(self.cache.clone());
             let shutdown_clone = Arc::clone(&self.shutdown);
-            let process_runner_clone = Arc::clone(&self.process_runner);
+            let states = self.process_states();
             let orchestration_activity_clone = Arc::clone(&orchestration_activity);
             let completed_tasks_clone = Arc::clone(&completed_tasks);
             let refresh_task_cache = self.refresh_task_cache;
@@ -1694,7 +2067,7 @@ impl Tasks {
                         notify_ui_clone.clone(),
                         cache,
                         shutdown_clone,
-                        process_runner_clone,
+                        states,
                         task_activity_id,
                         refresh_task_cache,
                         shell_env,
@@ -1750,6 +2123,16 @@ impl Tasks {
                     let mut task_state = self.graph[index].write().await;
                     task_state.status =
                         TaskStatus::Completed(TaskCompleted::Cancelled(Some(elapsed)));
+                } else if is_process && let Some(owner) = &self.process_owner {
+                    // A process already handed to its owner keeps running
+                    // there; only one this run never handed over is cancelled.
+                    if !owner
+                        .is_handed_over(crate::types::process_name(&task_name))
+                        .await
+                    {
+                        let mut task_state = self.graph[index].write().await;
+                        task_state.status = TaskStatus::Completed(TaskCompleted::Cancelled(None));
+                    }
                 } else if is_process {
                     // A process never launched (no manager entry) or still live
                     // is cancelled; terminal phases stay Pending and are counted
@@ -2275,6 +2658,78 @@ mod schedule_tests {
                 "{mode:?}"
             );
         }
+    }
+
+    /// A long-running process with `start.enable = false` that runs after `after`.
+    fn disabled_process_after(name: &str, after: &str) -> TaskConfig {
+        let mut task = long_process_task(name, vec![]);
+        task.after = vec![after.to_string()];
+        task.process = Some(ProcessConfig {
+            start: devenv_processes::config::StartConfig { enable: false },
+            ..Default::default()
+        });
+        task
+    }
+
+    #[tokio::test]
+    async fn disabled_process_root_does_not_select_its_prerequisites() {
+        let configs = vec![
+            oneshot_task("fixture:prepare", vec![]),
+            disabled_process_after("optional", "fixture:prepare"),
+            long_process_task("app", vec![]),
+        ];
+        for mode in [RunMode::Before, RunMode::All] {
+            let (tasks, _tmp) = build_test_tasks_with_run_mode(
+                configs.clone(),
+                vec![
+                    format!("{PROCESS_TASK_PREFIX}optional"),
+                    format!("{PROCESS_TASK_PREFIX}app"),
+                ],
+                mode,
+                false,
+            )
+            .await;
+            let mut names = task_names(&tasks).await;
+            names.sort();
+            assert_eq!(
+                names,
+                vec![
+                    format!("{PROCESS_TASK_PREFIX}app"),
+                    format!("{PROCESS_TASK_PREFIX}optional"),
+                ],
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_process_needed_by_a_root_selects_its_prerequisites() {
+        let configs = vec![
+            oneshot_task("fixture:prepare", vec![]),
+            disabled_process_after("optional", "fixture:prepare"),
+            long_process_task("app", vec!["optional@started"]),
+        ];
+        // Visit the disabled process as a root before reaching it through `app`.
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs,
+            vec![
+                format!("{PROCESS_TASK_PREFIX}app"),
+                format!("{PROCESS_TASK_PREFIX}optional"),
+            ],
+            RunMode::Before,
+            false,
+        )
+        .await;
+        let mut names = task_names(&tasks).await;
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                format!("{PROCESS_TASK_PREFIX}app"),
+                format!("{PROCESS_TASK_PREFIX}optional"),
+                "fixture:prepare".to_string(),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -4005,7 +4460,13 @@ mod schedule_tests {
         let shutdown = tokio_shutdown::Shutdown::new();
 
         assert_eq!(
-            Tasks::wait_for_task_deps(&deps, &manager, &Notify::new(), &shutdown).await,
+            Tasks::wait_for_task_deps(
+                &deps,
+                &ProcessStates::local(&manager),
+                &Notify::new(),
+                &shutdown
+            )
+            .await,
             DependencyWaitOutcome::DependencyFailed
         );
     }
@@ -4025,7 +4486,13 @@ mod schedule_tests {
         shutdown.shutdown();
 
         assert_eq!(
-            Tasks::wait_for_task_deps(&deps, &manager, &Notify::new(), &shutdown).await,
+            Tasks::wait_for_task_deps(
+                &deps,
+                &ProcessStates::local(&manager),
+                &Notify::new(),
+                &shutdown
+            )
+            .await,
             DependencyWaitOutcome::Cancelled
         );
     }
@@ -5248,6 +5715,70 @@ mod schedule_tests {
         );
 
         tasks.process_runner().stop_all().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scheduled_process_ports_follow_transitive_dependencies() {
+        let service = |name| TaskConfig {
+            process: Some(ProcessConfig {
+                ports: HashMap::from([("http".to_string(), 8080)]),
+                ..Default::default()
+            }),
+            ..process_task(name, vec![])
+        };
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            vec![
+                service("devenv:processes:web"),
+                service("devenv:processes:unused"),
+                oneshot_task("app:prepare", vec!["devenv:processes:web"]),
+                oneshot_task("app:check", vec!["app:prepare"]),
+            ],
+            vec!["app:check".to_string()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".to_string(), "http".to_string(), 8080)]
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_process_only_needs_ports_when_required_by_a_task() {
+        let mut service = disabled_process_after("web", "app:prepare");
+        service
+            .process
+            .as_mut()
+            .unwrap()
+            .ports
+            .insert("http".into(), 8080);
+        let configs = vec![
+            oneshot_task("app:prepare", vec![]),
+            service,
+            oneshot_task("app:check", vec!["devenv:processes:web"]),
+        ];
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs.clone(),
+            vec!["devenv:processes:web".into()],
+            RunMode::Single,
+            false,
+        )
+        .await;
+        assert!(tasks.scheduled_process_ports().await.is_empty());
+
+        let (tasks, _tmp) = build_test_tasks_with_run_mode(
+            configs,
+            vec!["app:check".into()],
+            RunMode::Before,
+            false,
+        )
+        .await;
+        assert_eq!(
+            tasks.scheduled_process_ports().await,
+            vec![("web".into(), "http".into(), 8080)]
+        );
     }
 
     #[tokio::test]

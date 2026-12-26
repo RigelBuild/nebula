@@ -40,13 +40,13 @@ jobs:
         ref: ${{ inputs.ref }}
 
     - name: Install Nix
-      uses: cachix/install-nix-action@v31
+      uses: cachix/install-nix-action@v32
       with:
         extra_nix_config: |
           access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}
 
     - name: Configure Cachix
-      uses: cachix/cachix-action@v17
+      uses: cachix/cachix-action@v18
       with:
         name: devenv
         authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}

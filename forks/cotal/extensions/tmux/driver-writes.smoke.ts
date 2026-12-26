@@ -72,7 +72,8 @@ try {
   const runtime = new TmuxRuntime(session);
   const handle = runtime.spawn("write-control", {
     command: "/bin/sh",
-    args: ["-c", 'IFS= read -r line; printf "%s" "$line" > "$1"; exec /bin/sleep 30', "probe", marker],
+    // The rename makes the marker appear only once its text is complete.
+    args: ["-c", 'IFS= read -r line; printf "%s" "$line" > "$1.part" && mv "$1.part" "$1"; exec /bin/sleep 30', "probe", marker],
     env: {},
   }, root);
   const window = tmux.windowRefs(session, "write-control")[0]!;

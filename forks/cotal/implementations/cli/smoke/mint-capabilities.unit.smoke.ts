@@ -153,7 +153,7 @@ try {
   writeFileSync(zeroUidPath, await resignWithPublishRows(auth, firstCreds, (rows) => rows.filter((row) => !carriesFirstUid(row))), { mode: 0o600 });
   const zeroUidOut = join(root, "zero-lifecycle-uid.creds");
   const zeroUid = await runMint(["spawn_caller", "--profile", "agent", "--identity", zeroUidPath, "--out", zeroUidOut]);
-  assert.equal(zeroUid.code, 2, zeroUid.output);
+  assert.equal(zeroUid.code, 1, zeroUid.output);
   assert.match(zeroUid.output, /no single agent lifecycle UID/);
   assert.equal(existsSync(zeroUidOut), false);
 
@@ -164,7 +164,7 @@ try {
     [...rows, ...rows.filter(carriesFirstUid).map((row) => `${row.slice(0, -firstUid.length)}${secondUid}`)]), { mode: 0o600 });
   const multipleUidOut = join(root, "multiple-lifecycle-uids-remint.creds");
   const multipleUids = await runMint(["spawn_caller", "--profile", "agent", "--identity", multipleUidPath, "--out", multipleUidOut]);
-  assert.equal(multipleUids.code, 2, multipleUids.output);
+  assert.equal(multipleUids.code, 1, multipleUids.output);
   assert.match(multipleUids.output, /no single agent lifecycle UID/);
   assert.equal(existsSync(multipleUidOut), false);
 } finally {

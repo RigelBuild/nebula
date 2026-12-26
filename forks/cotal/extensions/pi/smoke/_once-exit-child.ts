@@ -36,7 +36,7 @@ const own = registry()?.exit;
 if (!own) throw new Error("the extension registered no once exit");
 registry()!.exit = () => { say("EXIT"); own(); };
 const ctx = {
-  hasUI: false, ui: { notify() {} }, isIdle: () => true,
+  hasUI: false, hasPendingMessages: (): boolean => false, ui: { notify() {} }, isIdle: () => true,
   shutdown() { say("SHUTDOWN"); },
   sessionManager: { getSessionId: () => "s1", getSessionFile: () => undefined },
 };

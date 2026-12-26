@@ -56,6 +56,7 @@ import { cotalToolSpecs } from "../../../extensions/connector-core/src/tool-spec
 import type { AgentConfig } from "../../../extensions/connector-core/src/config.js";
 import { Manager } from "../src/manager.js";
 import { SMOKE_BROKER_TOKEN, emitSentinel, freePort, makeSeatRoot, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { censusCustodians, runMarker } from "@cotal-ai/seat";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let pass = 0, fail = 0;
@@ -204,7 +205,7 @@ try {
     admitted.every((r) => r.ok), admitted.map((r) => ({ ok: r.ok, error: r.error })));
   check("and the mesh's one owner is what holds them",
     priv(open).ownerSeats(DEV_OWNER) === 3, priv(open).ownerSeats(DEV_OWNER));
-  await open.stop();
+  await open.stop({ withAgents: true });
   managers.splice(managers.indexOf(open), 1);
 
   // ---- 2. THE CEILING ------------------------------------------------------------------------
@@ -259,7 +260,7 @@ try {
   check("and every refusal among them is the seat cap, not a name collision",
     burst.filter((r) => !r.ok).every((r) => seatCapFrom(r) !== undefined), burst.filter((r) => !r.ok).map((r) => r.error));
   check("the owner holds no more seats than the cap", B.ownerSeats(DEV_OWNER) <= CAP, B.ownerSeats(DEV_OWNER));
-  await burstMgr.stop();
+  await burstMgr.stop({ withAgents: true });
   managers.splice(managers.indexOf(burstMgr), 1);
 
   // ---- 7. PER OWNER, NOT GLOBAL ---------------------------------------------------------------
@@ -283,7 +284,7 @@ try {
   for (const n of ROOMY) roomyReplies.push(await spawnSeat(higher, n));
   check(`the launch this cap refused lands on a manager whose cap is ${CAP + 2}`,
     roomyReplies.every((r) => r.ok), roomyReplies.map((r) => r.error));
-  await higher.stop();
+  await higher.stop({ withAgents: true });
   managers.splice(managers.indexOf(higher), 1);
 
   // ---- 8. THE CLI ------------------------------------------------------------------------------
@@ -341,10 +342,16 @@ try {
       isCommandFailure(refusal) && refusal.code === "USAGE_INVALID", refusal);
   }
 } finally {
-  for (const m of managers) { try { await m.stop(); } catch { /* teardown */ } }
+  for (const m of managers) { try { await m.stop({ withAgents: true }); } catch { /* census below reports leaked custodians */ } }
   releaseBroker();
   broker.kill("SIGKILL");
 }
+
+check(
+  "teardown: no custodian of this run outlives the suite",
+  censusCustodians(runMarker()).length === 0,
+  { run: runMarker(), live: censusCustodians(runMarker()).map((custodian) => custodian.pid) },
+);
 
 console.log(`\n${fail === 0 ? "✓" : "✗"} seat-cap: ${pass} passed, ${fail} failed`);
 emitSentinel({ passed: pass, failed: fail });

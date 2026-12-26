@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Manager } from "../src/manager.js";
 import { childlessRuntime } from "./_childless-runtime.js";
+import { LegacyPtyRuntime } from "../src/runtime/pty.js";
 import type { Runtime } from "@cotal-ai/core";
 import { evictDeniedPrincipalWithCreds, registry, type Connector, type EvictionResult, type LaunchOpts, type LaunchSpec } from "@cotal-ai/core";
 
@@ -28,6 +29,9 @@ registry.register({
   buildLaunch: (o): LaunchSpec => ({ command: process.execPath, args: [...delay.args, stub, space], env: { ...envFor(o), ...delay.env } }),
 } as Connector);
 const manager = new Manager({ space, servers, runtime: "pty", workspaceRoot: root, consolePort: 0 });
+// A custodian keeps its seat alive after the manager dies. This suite needs the seat to exit with
+// its manager, so it runs on the in-process pty.
+(manager as unknown as { runtime: Runtime }).runtime = new LegacyPtyRuntime();
 // Only this fixed stub runs here. Its durable birth record is enough because it spawns no tools;
 // stock PTY and arbitrary connectors do not have this fixture's closure guarantee.
 childlessRuntime((manager as unknown as { runtime: Runtime }).runtime, join(root, "childless-runtime"),

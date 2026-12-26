@@ -39,9 +39,9 @@
  *
  * HISTORY. Smoke CI checks out depth 1 (`actions/checkout@v6` with no fetch-depth). A short
  * prefix `git show ee73e33c1:...` is `fatal: invalid object name` there even though the commit
- * is on origin. The loader pins 40-char SHAs, `git cat-file -e <sha>^{commit}`, and if the
- * object is missing `git fetch --no-tags --depth=1 origin <sha>`. Still missing is
- * `missing-history:`, never a silent bind of HEAD and never a vendored copy of the function.
+ * is in upstream Cotal. The loader pins 40-char SHAs, `git cat-file -e <sha>^{commit}`, and if the
+ * object is missing fetches it from the repo that `upstream.json` names, not from `origin`. Still
+ * missing is `missing-history:`, never a silent bind of HEAD and never a vendored copy of the function.
  * The missing-history control proves that: a well-formed SHA that is not in the checkout, with
  * fetch disabled, must throw `missing-history:` rather than classify anything.
  *
@@ -68,8 +68,8 @@
  * Run: pnpm smoke:egress-guard-differential
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AGUI_EVENT_TYPE,
@@ -96,6 +96,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, "..", "..", "..");
 const SRC_DIR = join(HERE, "..", "src");
 const AGUI_PATH = "extensions/connector-core/src/agui.ts";
+/** Where this repository keeps the tree that upstream keeps at its root. */
+const FORK_PREFIX = "forks/cotal/";
 
 let pass = 0;
 const failures: string[] = [];
@@ -320,16 +322,48 @@ const bindRole = (mod: Record<string, unknown>, ref: string): Arm => {
 };
 
 const SHA = /^[0-9a-f]{40}$/;
-/** Boolean predecessor that #1429 replaced. On origin/main's history. */
+/** Boolean predecessor that #1429 replaced. On upstream main's history. */
 const PREDECESSOR = "ee73e33c15f1a147b435d44a6f4feb8fd38512bc";
-/** Adapter-free weakening of that predecessor. On origin; not an ancestor of current main. */
+/** Adapter-free weakening of that predecessor. In the upstream repo; not an ancestor of its main. */
 const ADAPTER_FREE = "1698fe25356b3160b4ccb77f5b3056182ac8b688";
 /** Well-formed and not a commit this checkout should ever contain. Fetch stays off for the control. */
 const MISSING_HISTORY_SHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
+const git = (args: string[]): string =>
+  execFileSync("git", args, {
+    cwd: REPO,
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C", GIT_TERMINAL_PROMPT: "0" },
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+/** The upstream repo and the commit HEAD was synced from, read as committed at HEAD so that an
+ *  uncommitted edit cannot change which history the base may come from. */
+const readUpstream = (): { repo: string; commit: string } => {
+  const spec = `HEAD:${FORK_PREFIX}upstream.json`;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(git(["show", spec]));
+  } catch (e) {
+    throw new Error(`upstream.json: cannot read ${spec}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (typeof parsed !== "object" || parsed === null) throw new Error(`upstream.json: ${spec} is not an object`);
+  const repo = "repo" in parsed ? parsed.repo : undefined;
+  const commit = "commit" in parsed ? parsed.commit : undefined;
+  if (typeof repo !== "string" || !/^https:\/\/\S+$/.test(repo)) {
+    throw new Error(`upstream.json: "repo" must be an https URL, got ${JSON.stringify(repo)}`);
+  }
+  if (typeof commit !== "string" || !SHA.test(commit)) {
+    throw new Error(`upstream.json: "commit" must be a 40-char commit sha, got ${JSON.stringify(commit)}`);
+  }
+  return { repo, commit };
+};
+const UPSTREAM = readUpstream();
+
 const gitOk = (args: string[]): boolean => {
   try {
-    execFileSync("git", args, { cwd: REPO, stdio: ["ignore", "ignore", "ignore"] });
+    git(args);
     return true;
   } catch {
     return false;
@@ -337,6 +371,26 @@ const gitOk = (args: string[]): boolean => {
 };
 
 const hasCommit = (sha: string): boolean => gitOk(["cat-file", "-e", `${sha}^{commit}`]);
+
+const FETCH_RETRIES = 2;
+const NETWORK_ERROR =
+  /could not resolve host|failed to connect|couldn't connect|connection (?:timed out|reset|refused)|operation timed out|early eof|unexpected disconnect|hung up unexpectedly|rpc failed|returned error: 5\d\d/i;
+
+/** Only a network drop is retried: a commit the remote does not have will not appear on a retry. */
+const fetchCommit = (remote: string, sha: string, depth: string): void => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // Background maintenance can rewrite the shallow file while the next fetch reads it.
+      git(["fetch", "--no-tags", "--no-auto-maintenance", depth, remote, sha]);
+      return;
+    } catch (e) {
+      const stderr = e instanceof Error && "stderr" in e ? String(e.stderr).trim() : "";
+      const why = stderr || (e instanceof Error ? e.message : String(e));
+      if (attempt < FETCH_RETRIES && !/not our ref/i.test(why) && NETWORK_ERROR.test(why)) continue;
+      throw new Error(`missing-history: git fetch ${depth} of ${sha} from ${remote} failed: ${why.slice(0, 500)}`);
+    }
+  }
+};
 
 const ensureCommit = (sha: string, opts: { fetch: boolean }): void => {
   if (!SHA.test(sha)) {
@@ -346,20 +400,9 @@ const ensureCommit = (sha: string, opts: { fetch: boolean }): void => {
   if (!opts.fetch) {
     throw new Error(`missing-history: ${sha} is not in this checkout and fetch is disabled`);
   }
-  try {
-    execFileSync("git", ["fetch", "--no-tags", "--depth=1", "origin", sha], {
-      cwd: REPO,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (e) {
-    const err = e as { stderr?: string; message?: string };
-    throw new Error(
-      `missing-history: git fetch --depth=1 origin ${sha} failed: ${(err.stderr ?? err.message ?? "fetch").toString().slice(0, 200)}`,
-    );
-  }
+  fetchCommit(UPSTREAM.repo, sha, "--depth=1");
   if (!hasCommit(sha)) {
-    throw new Error(`missing-history: ${sha} still absent after git fetch --depth=1 origin`);
+    throw new Error(`missing-history: ${sha} still absent after a fetch from ${UPSTREAM.repo}`);
   }
 };
 
@@ -371,25 +414,25 @@ const ensureCommit = (sha: string, opts: { fetch: boolean }): void => {
 const DEEPEN_STEP = 250;
 const DEEPEN_ROUNDS = 8;
 
-const isShallow = (): boolean => {
-  try {
-    return (
-      execFileSync("git", ["rev-parse", "--is-shallow-repository"], {
-        encoding: "utf8",
-        cwd: REPO,
-      }).trim() === "true"
-    );
-  } catch {
-    return false;
-  }
+/** Whether `ref`'s own history is cut short. The repository-wide flag cannot say: a pinned commit
+ *  fetched at depth 1 keeps it set after HEAD's history is complete. */
+const isTruncated = (ref: string): boolean => {
+  const file = resolve(REPO, git(["rev-parse", "--git-path", "shallow"]).trim());
+  if (!existsSync(file)) return false;
+  const reachable = new Set(git(["rev-list", ref]).split("\n"));
+  return readFileSync(file, "utf8").split("\n").some((sha) => sha !== "" && reachable.has(sha));
 };
 
-// A pinned SHA off the default branch is its own shallow boundary, which `--deepen` does not
-// move; `--unshallow` it instead (an absolute `--depth` would shorten other refs' history).
-const deepen = (ref: string): boolean =>
+// HEAD is fetched by sha because a CI merge commit is on no branch. A pinned SHA is its own shallow
+// boundary, so it is unshallowed instead (an absolute `--depth` would shorten other refs' history).
+const deepen = (ref: string): void =>
   ref === "HEAD"
-    ? gitOk(["fetch", "--no-tags", `--deepen=${DEEPEN_STEP}`, "origin"])
-    : gitOk(["fetch", "--no-tags", "--unshallow", "origin", ref]);
+    ? fetchCommit("origin", git(["rev-parse", "HEAD"]).trim(), `--deepen=${DEEPEN_STEP}`)
+    : fetchCommit(UPSTREAM.repo, ref, "--unshallow");
+
+/** Root-relative path of `agui.ts` inside `commit`: prefixed in this repository, bare upstream. */
+const aguiPathIn = (commit: string): string =>
+  gitOk(["cat-file", "-e", `${commit}:${FORK_PREFIX}${AGUI_PATH}`]) ? `${FORK_PREFIX}${AGUI_PATH}` : AGUI_PATH;
 
 /**
  * The source of the classifier as it stands at `ref`. `HEAD` means the WORKING TREE file, not the
@@ -399,7 +442,7 @@ const deepen = (ref: string): boolean =>
 const sourceAt = (ref: string): string =>
   ref === "HEAD"
     ? readFileSync(join(REPO, AGUI_PATH), "utf8")
-    : execFileSync("git", ["show", `${ref}:${AGUI_PATH}`], { encoding: "utf8", cwd: REPO });
+    : git(["show", `${ref}:${aguiPathIn(ref)}`]);
 
 /** A blob that exports neither role is not a predecessor of this predicate; it is older than it. */
 const carriesRole = (src: string): boolean =>
@@ -407,36 +450,19 @@ const carriesRole = (src: string): boolean =>
   /^export function frozenBodyViolatesEgressPolicy\b/m.test(src);
 
 /**
- * The predicate `ref` REPLACED: the newest ancestor of `ref` whose `agui.ts` differs from the
- * source under test and still carries a classifier role.
+ * The newest commit in `tip`'s history whose `agui.ts` differs from `current` and still carries a
+ * role. `undefined` means the complete history holds no older classifier; `null` means the walk
+ * ran out of depth, so no base can be named yet.
  *
  * `--follow` is deliberately absent. It is a heuristic over renames, and a heuristic that picks
- * the wrong file silently grades the wrong function. The path has not moved; if it ever does, the
- * walk stops finding a role-carrying ancestor and this reports `null`, which is an assertion
- * failure rather than a quiet bind of something else.
- *
- * Returns `null` when no such ancestor exists (a shallow clone, or the commit that introduced the
- * predicate). The caller names that, and never falls back to the pinned floor as if it were the
- * base: a fallback here would restore the defect this resolver exists to remove.
+ * the wrong file silently grades the wrong function.
  */
-const resolveBaseFor = (ref: string, opts: { fetch: boolean } = { fetch: true }): string | null => {
-  const current = sourceAt(ref);
-  const walk = ref === "HEAD" ? "HEAD" : ref;
-  // The smoke job checks out at depth 1 (`actions/checkout@v6`, no fetch-depth), where
-  // `git log HEAD -- <path>` lists one commit and there is no ancestor to resolve. Deepening on
-  // demand is what makes this pair exist in CI at all; without it the resolved grading would be
-  // absent on every CI run and present only on a developer box, which is the same invisibility
-  // this file exists to remove. Bounded rounds, and only while the repo is still shallow.
+const walkHistory = (tip: string, current: string, opts: { fetch: boolean }): string | null | undefined => {
+  // The smoke job checks out at depth 1, where `git log` lists one commit and there is no ancestor
+  // to resolve. Deepening on demand, in bounded rounds, is what makes this pair exist in CI at all.
   for (let round = 0; ; round++) {
-    let log: string;
-    try {
-      log = execFileSync("git", ["log", "--format=%H", walk, "--", AGUI_PATH], {
-        encoding: "utf8",
-        cwd: REPO,
-      });
-    } catch {
-      return null;
-    }
+    // `:(top)` because git reads a bare pathspec relative to the working directory.
+    const log = git(["log", "--format=%H", tip, "--", `:(top)${aguiPathIn(tip)}`]);
     for (const sha of log.trim().split("\n").filter(Boolean)) {
       let src: string;
       try {
@@ -445,12 +471,53 @@ const resolveBaseFor = (ref: string, opts: { fetch: boolean } = { fetch: true })
         continue; // a shallow clone can list a commit whose blob is absent
       }
       if (src === current) continue;
-      if (!carriesRole(src)) return null; // walked past the predicate's own introduction
+      if (!carriesRole(src)) {
+        if (!isTruncated(tip)) return undefined; // no older classifier in complete history
+        break; // the shallow boundary could hide the classifier; deepen before choosing a base
+      }
       return sha;
     }
-    if (round >= DEEPEN_ROUNDS || !opts.fetch || !isShallow()) return null;
-    if (!deepen(walk)) return null;
+    if (!isTruncated(tip)) return undefined;
+    if (round >= DEEPEN_ROUNDS || !opts.fetch) return null;
+    deepen(tip);
   }
+};
+
+/**
+ * The predicate `ref` REPLACED. If HEAD's history has no older classifier, continue from the
+ * upstream commit recorded in metadata; an incomplete walk remains an error, not a fallback.
+ *
+ * Returns `null` when no base can be named. The caller names that, and never falls back to the
+ * pinned floor as if it were the base: a fallback here would restore the defect this resolver
+ * exists to remove.
+ */
+const resolveBaseFor = (ref: string, opts: { fetch: boolean } = { fetch: true }): string | null => {
+  const current = sourceAt(ref);
+  const found = walkHistory(ref, current, opts);
+  if (found !== undefined || ref !== "HEAD") return found ?? null;
+  ensureCommit(UPSTREAM.commit, opts);
+  return walkHistory(UPSTREAM.commit, current, opts) ?? null;
+};
+
+/** Exit 1 is git's "no"; any other failure, such as a missing object, is an error and not an answer. */
+const isAncestor = (ancestor: string, tip: string): boolean => {
+  try {
+    git(["merge-base", "--is-ancestor", ancestor, tip]);
+    return true;
+  } catch (e) {
+    if (e instanceof Error && "status" in e && e.status === 1) return false;
+    const why = e instanceof Error && "stderr" in e ? String(e.stderr).trim() : String(e);
+    throw new Error(`cannot tell whether ${ancestor} is an ancestor of ${tip}: ${why}`);
+  }
+};
+
+/** Which history a resolved base came from, or `null` when it is in neither. */
+const historyOf = (base: string): "HEAD" | "upstream" | null => {
+  if (isAncestor(base, "HEAD")) return "HEAD";
+  // Only a base outside HEAD's history needs the upstream commit, which may not be fetched yet.
+  ensureCommit(UPSTREAM.commit, { fetch: true });
+  if (isAncestor(base, UPSTREAM.commit)) return "upstream";
+  return null;
 };
 
 const loadedFiles: string[] = [];
@@ -465,8 +532,7 @@ const loadArm = async (ref: string, opts: { fetch: boolean } = { fetch: true }):
   // Named with a leading dot and cleaned in `finally` so an interrupted run cannot leave an
   // untracked file that makes mutation-proof refuse the tree.
   const dest = join(SRC_DIR, `.egress-guard-arm-${process.pid}-${ref}.ts`);
-  const blob = execFileSync("git", ["show", `${ref}:${AGUI_PATH}`], { encoding: "utf8", cwd: REPO });
-  writeFileSync(dest, blob);
+  writeFileSync(dest, sourceAt(ref));
   loadedFiles.push(dest);
   const mod = (await import(pathToFileURL(dest).href + `?t=${Date.now()}`)) as Record<string, unknown>;
   return bindRole(mod, ref);
@@ -1203,15 +1269,15 @@ try {
     "resolver names the predicate HEAD replaces (not a fixed historical floor, and never a silent fallback to one)",
     headBase !== null && SHA.test(headBase),
     // A null here is history depth, not the guard. Named rather than skipped: a pair that quietly
-    // does not run is the invisibility this file exists to remove, and `git fetch --deepen`
-    // against the checkout's own origin is what CI needs for it to run at all.
-    { headBase, shallow: isShallow(), hint: headBase === null ? "no role-carrying ancestor of agui.ts is reachable; deepen the checkout" : "" },
+    // does not run is the invisibility this file exists to remove.
+    { headBase, truncated: isTruncated("HEAD"), hint: headBase === null ? "no role-carrying ancestor of agui.ts is reachable from HEAD or the upstream.json commit" : "" },
   );
   if (headBase) {
+    const history = historyOf(headBase);
     ok(
-      "the resolved base is an ancestor of HEAD",
-      gitOk(["merge-base", "--is-ancestor", headBase, "HEAD"]),
-      headBase,
+      "the resolved base is an ancestor of HEAD, or of the upstream.json commit HEAD was synced from",
+      history !== null,
+      { headBase, history, upstream: UPSTREAM.commit },
     );
     const headBaseArm = await loadArm(headBase);
     ok(`resolved base ${headBase.slice(0, 9)}: classifier role bound`, Boolean(headBaseArm), headBaseArm.role);

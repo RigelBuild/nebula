@@ -206,7 +206,7 @@ console.log("\n4. the extension registers the driver's shutdown as the once exit
   } as unknown as ExtensionAPI;
   await cotalMesh(api);
   const ctx = {
-    shutdowns: 0, hasUI: false, ui: { notify() {} }, isIdle: () => true,
+    shutdowns: 0, hasUI: false, hasPendingMessages: (): boolean => false, ui: { notify() {} }, isIdle: () => true,
     shutdown() { ctx.shutdowns++; },
     sessionManager: { getSessionId: () => "s1", getSessionFile: () => undefined },
   };
@@ -229,7 +229,7 @@ console.log("\n5. with the session's context cleared, the once exit shuts down t
   await cotalMesh(api);
   const session = (id: string) => {
     const ctx = {
-      shutdowns: 0, hasUI: false, ui: { notify() {} }, isIdle: () => true,
+      shutdowns: 0, hasUI: false, hasPendingMessages: (): boolean => false, ui: { notify() {} }, isIdle: () => true,
       shutdown() { ctx.shutdowns++; },
       sessionManager: { getSessionId: () => id, getSessionFile: () => undefined },
     };

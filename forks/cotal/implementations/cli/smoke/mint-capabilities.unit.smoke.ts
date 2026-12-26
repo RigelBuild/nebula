@@ -3,7 +3,9 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSpaceAuth, DEV_OWNER, epRequestGrantRows, jwtFromCreds, mintCreds, mintLifecycleUid, newIdentity, registry, spawnCallerCapabilities, type EpCaller } from "@cotal-ai/core";
+import { encodeUser, fmtCreds } from "@nats-io/jwt";
+import { fromPublic, fromSeed } from "@nats-io/nkeys";
+import { createSpaceAuth, credsClaims, DEV_OWNER, epRequestGrantRows, identityFromCreds, jwtFromCreds, mintCreds, mintLifecycleUid, newIdentity, registry, spawnCallerCapabilities, type EpCaller, type SpaceAuth } from "@cotal-ai/core";
 import { authDir, recordMesh, saveSpaceAuth } from "@cotal-ai/workspace";
 import { countedAssert, emitSentinel } from "@cotal-ai/smoke-kit";
 import "../src/index.js";
@@ -31,29 +33,17 @@ async function runMint(argv: string[]): Promise<{ output: string; code: number }
   return { output: Buffer.concat(chunks).toString("utf8"), code };
 }
 
-function objectRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
-
-function addLifecycleUid(creds: string, uid: string): string {
-  const jwt = jwtFromCreds(creds);
-  const [header, payload, signature] = jwt?.split(".") ?? [];
-  if (!jwt || !header || !payload || !signature) throw new Error("fixture creds have no compact user JWT");
-  const decoded: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-  const claims = objectRecord(decoded);
-  const nats = objectRecord(claims?.nats);
-  const pub = objectRecord(nats?.pub);
-  const allow = pub?.allow;
-  if (!claims || !nats || !pub || !Array.isArray(allow) || !allow.every((row) => typeof row === "string"))
-    throw new Error("fixture creds have no string publish allow-list");
-  const updated = {
-    ...claims,
-    nats: { ...nats, pub: { ...pub, allow: [...allow, `cotal.main.dm_local-agent-${uid}`] } },
-  };
-  const replacement = `${header}.${Buffer.from(JSON.stringify(updated)).toString("base64url")}.${signature}`;
-  return creds.replace(jwt, replacement);
+/** `creds` with only its publish allow rows changed, signed again by the space's account signing key,
+ *  so it still verifies as the same agent credential. */
+async function resignWithPublishRows(auth: SpaceAuth, creds: string, change: (rows: string[]) => string[]): Promise<string> {
+  const claims = credsClaims(creds), identity = identityFromCreds(creds);
+  const rows = claims.nats?.pub?.allow;
+  if (!claims.name || claims.exp === undefined || !rows) throw new Error("fixture creds have no name, expiry or publish allow-list");
+  const nats = claims.nats as NonNullable<Parameters<typeof encodeUser>[3]>;
+  const jwt = await encodeUser(claims.name, fromPublic(identity.id), fromPublic(auth.account.pub),
+    { ...nats, pub: { ...nats.pub, allow: change(rows) } },
+    { signer: fromSeed(new TextEncoder().encode(auth.account.signingSeed)), exp: claims.exp });
+  return new TextDecoder().decode(fmtCreds(jwt, fromSeed(new TextEncoder().encode(identity.seed))));
 }
 
 const root = mkdtempSync(join(tmpdir(), "cotal-mint-caps-unit-"));
@@ -116,7 +106,7 @@ try {
   assert.notEqual(nextUid, firstUid);
   const ttlPath = join(root, "bounded.creds");
   const before = Math.floor(Date.now() / 1000);
-  const ttlResult = await runMint(["bounded-agent", "--expires-in", "3600", "--out", ttlPath]);
+  const ttlResult = await runMint(["bounded_agent", "--expires-in", "3600", "--out", ttlPath]);
   const after = Math.floor(Date.now() / 1000);
   assert.equal(ttlResult.code, 0, ttlResult.output);
   const ttlJwt = jwtFromCreds(readFileSync(ttlPath, "utf8"));
@@ -131,7 +121,7 @@ try {
   );
 
 
-  for (const [name, capability] of [["admin-caller", "admin"], ["unknown-caller", "unknown"]] as const) {
+  for (const [name, capability] of [["admin_caller", "admin"], ["unknown_caller", "unknown"]] as const) {
     writeFileSync(join(agents, `${name}.md`), `---\nname: ${name}\ncapabilities: [${capability}]\n---\n`);
     const out = join(root, `${name}.creds`);
     const result = await runMint([name, "--out", out]);
@@ -151,25 +141,30 @@ try {
 
   for (const profile of ["observer", "admin"]) {
     const out = join(root, `new-incarnation-${profile}.creds`);
-    const result = await runMint(["some-agent", "--profile", profile, "--identity", observerPath, "--new-incarnation", "--out", out]);
+    const result = await runMint(["some_agent", "--profile", profile, "--identity", observerPath, "--new-incarnation", "--out", out]);
     assert.equal(result.code, 1, result.output);
     assert.match(result.output, /--new-incarnation applies to the agent profile only/);
     assert.equal(existsSync(out), false);
   }
 
+  // The rows that carry the lifecycle UID end with it, as the mint's own reader matches them.
+  const carriesFirstUid = (row: string): boolean => row.endsWith(`-${firstUid}`);
+  const zeroUidPath = join(root, "no-lifecycle-uid.creds");
+  writeFileSync(zeroUidPath, await resignWithPublishRows(auth, firstCreds, (rows) => rows.filter((row) => !carriesFirstUid(row))), { mode: 0o600 });
   const zeroUidOut = join(root, "zero-lifecycle-uid.creds");
-  const zeroUid = await runMint(["spawn_caller", "--profile", "agent", "--identity", observerPath, "--out", zeroUidOut]);
-  assert.equal(zeroUid.code, 2, zeroUid.output);
+  const zeroUid = await runMint(["spawn_caller", "--profile", "agent", "--identity", zeroUidPath, "--out", zeroUidOut]);
+  assert.equal(zeroUid.code, 1, zeroUid.output);
   assert.match(zeroUid.output, /no single agent lifecycle UID/);
   assert.equal(existsSync(zeroUidOut), false);
 
   const secondUid = mintLifecycleUid();
   assert.notEqual(secondUid, firstUid);
   const multipleUidPath = join(root, "multiple-lifecycle-uids.creds");
-  writeFileSync(multipleUidPath, addLifecycleUid(firstCreds, secondUid), { mode: 0o600 });
+  writeFileSync(multipleUidPath, await resignWithPublishRows(auth, firstCreds, (rows) =>
+    [...rows, ...rows.filter(carriesFirstUid).map((row) => `${row.slice(0, -firstUid.length)}${secondUid}`)]), { mode: 0o600 });
   const multipleUidOut = join(root, "multiple-lifecycle-uids-remint.creds");
   const multipleUids = await runMint(["spawn_caller", "--profile", "agent", "--identity", multipleUidPath, "--out", multipleUidOut]);
-  assert.equal(multipleUids.code, 2, multipleUids.output);
+  assert.equal(multipleUids.code, 1, multipleUids.output);
   assert.match(multipleUids.output, /no single agent lifecycle UID/);
   assert.equal(existsSync(multipleUidOut), false);
 } finally {

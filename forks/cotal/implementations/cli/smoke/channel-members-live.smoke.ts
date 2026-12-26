@@ -151,14 +151,15 @@ try {
   const build = member("team.build"), chat = member("team.chat");
   check("while connected, fern is a live and durable member of #team.build", online && build?.live === true && build.durable === true, build);
   check("while connected, fern is a live member of #team.chat with no stored copies", chat?.live === true && chat.durable === false, chat);
+  const fernId = build?.id;
+  const durableMember = (channel: string) => census(channel)?.members.find((m) => m.id === fernId);
   fern.child.kill("SIGINT");
   await fern.exited;
-  const away = await until(() => member("team.build")?.live === false && member("team.chat") === undefined, 90_000);
-  check("once fern stops, #team.build still lists fern as a durable member", away && member("team.build")?.durable === true, census("team.build"));
+  const away = await until(() => durableMember("team.build")?.live === false && member("team.chat") === undefined, 90_000);
+  check("once fern stops, #team.build still lists fern as a durable member", away && durableMember("team.build")?.durable === true, census("team.build"));
   check("once fern stops, #team.chat no longer lists fern", member("team.chat") === undefined, census("team.chat"));
   // Whether the family row counts turns on the channel's class, and no membership change says the
   // class moved: the follow notices it at a feed heartbeat.
-  const fernId = build?.id;
   const holds = (data: Census | undefined) => data?.members.some((m) => m.id === fernId && m.durable) ?? false;
   const follow = started("channel", "members", "team.build", "--follow", "--json");
   const following = await until(() => records(follow.out).some((r) => r.type === "snapshot"), 60_000);

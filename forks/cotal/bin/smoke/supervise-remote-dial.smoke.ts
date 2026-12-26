@@ -50,6 +50,7 @@ import { basename, join, resolve } from "node:path";
 import { clean, cotalPty } from "../../implementations/cli/smoke/_console-pty.js";
 import { approveDevice } from "../../implementations/auth/smoke/_device-approval.js";
 import { openRegistrationFixture, type RegistrationFixture } from "../../implementations/auth/smoke/_registration-family-fixture.js";
+import { makeScratch } from "./_scratch.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const awaitExit = (child: ChildProcess, ms = 5_000): Promise<void> =>
@@ -78,6 +79,10 @@ const must = (name: string, condition: boolean, extra?: unknown): void => {
 
 for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
 const fixtureId = randomUUID().replaceAll("-", "");
+// Cells O, P and Q need empty folders with no `.cotal` above them, and an earlier suite can leave
+// one in the temp root. makeScratch picks a clean base and points tmpdir() at it.
+const scratchBase = makeScratch("cotal-dial-");
+const releaseScratchBase = teardownPathOnSignal(scratchBase);
 const home = mkdtempSync(join(tmpdir(), `cotal-supervise-dial-home-${fixtureId}-`));
 const releaseHome = teardownPathOnSignal(home);
 process.env.COTAL_HOME = home;
@@ -182,7 +187,7 @@ const teardown = async (): Promise<void> => {
   if (tornDown) return;
   tornDown = true;
   await registrationFixture?.close();
-  process.chdir(tmpdir());
+  process.chdir(import.meta.dirname);
   await Promise.all(kids.map(async (child) => { if (child.exitCode === null) child.kill("SIGKILL"); await awaitExit(child); }));
   rmSync(brokerStore, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
@@ -194,6 +199,7 @@ const teardown = async (): Promise<void> => {
     idpServer.close(() => resolveClose());
   });
   for (const path of releaseRoots) rmSync(path, { recursive: true, force: true });
+  rmSync(scratchBase, { recursive: true, force: true });
 };
 try {
   const broker = spawnProc("nats-server", ["-c", conf], { stdio: "ignore" });
@@ -848,7 +854,7 @@ try {
     none.code === 0 && /No manager answered/.test(none.out) && none.out.includes("cotal manager start") && !/PERMISSION_DENIED|Authorization Violation|timeout/i.test(none.out + none.err), none);
 
   await teardown();
-  const remainingArtifacts = [brokerStore, root, home, xdg, ...releaseRoots].filter((path) => existsSync(path)).length;
+  const remainingArtifacts = [scratchBase, brokerStore, root, home, xdg, ...releaseRoots].filter((path) => existsSync(path)).length;
   ok("D: broker store, project root, COTAL_HOME, and XDG artifacts remaining after teardown = 0", remainingArtifacts === 0, remainingArtifacts);
   console.log(`\nsupervise remote dial: ${pass} passed, ${fail} failed`);
   // The trust cells' supervise children hold runtime handles past their kills; the suite exits
@@ -856,6 +862,7 @@ try {
   process.exit(fail ? 1 : 0);
 } finally {
   await teardown();
+  releaseScratchBase();
   releaseHome?.();
   releaseRoot?.();
   releaseBrokerStore();

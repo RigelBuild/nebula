@@ -45,8 +45,8 @@ func localRestic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read restic version: %v", err)
 	}
-	if !strings.Contains(string(output), "0.19.1") {
-		t.Fatalf("restic version = %q, want pinned 0.19.1", output)
+	if !strings.Contains(string(output), "0.20.0") {
+		t.Fatalf("restic version = %q, want pinned 0.20.0", output)
 	}
 }
 

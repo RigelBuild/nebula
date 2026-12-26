@@ -48,7 +48,6 @@ import {
   idFromCreds,
   identityFromCreds,
   inspectCredHealth,
-  credsRenewalDelayMs,
   composeWirePersona,
   loadAgentFile,
   listPersonaCatalog,
@@ -117,7 +116,7 @@ import {
 } from "./runtime/index.js";
 import { CustodialPtyRuntime } from "./runtime/custodial-pty.js";
 import { agentCanReplace, agentPrimaryGid } from "@cotal-ai/seat";
-import { managedStaticCredOffTickRenewalDue } from "./renewal.js";
+import { armServeRenewal, managedStaticCredOffTickRenewalDue } from "./renewal.js";
 import { AttachEndpoint, type SessionEstablishment } from "./attach-endpoint.js";
 import { DELIVERY_ADMIN_BOOT_WAIT_MS, isUnansweredDeliveryAdmin, makeManagerEndpointEvictionEvidence, makeManagerEndpointHolderEvictor, untilDeliveryAdminAnswers, withScopedEndpoint } from "./endpoint-evict.js";
 import { makeManagerHolderLivenessProbe } from "./holder-liveness.js";
@@ -2983,11 +2982,16 @@ export class Manager {
    *  second copy of that arithmetic lives here. */
   private scheduleServeRenewal(creds: string): void {
     if (this.endpointServeRenewalTimer) clearTimeout(this.endpointServeRenewalTimer);
-    const delay = Math.max(1_000, credsRenewalDelayMs(creds));
-    const renewAt = new Date(Date.now() + delay).toISOString();
-    this.endpointServeRenewalTimer = setTimeout(() => { void this.renewDaemonCreds(); }, delay);
-    this.endpointServeRenewalTimer.unref?.();
-    console.error(`manager endpoint-serve renewal scheduled at ${renewAt}`);
+    // A renewal pass still in flight when `stop()` cleared the timer must not set it again.
+    if (this.leaseStopping) return;
+    const { timer, delayMs } = armServeRenewal(creds, {
+      stopping: () => this.leaseStopping,
+      current: () => this.serviceServe?.creds,
+      rearm: (current) => this.scheduleServeRenewal(current),
+      renew: () => { void this.renewDaemonCreds(); },
+    });
+    this.endpointServeRenewalTimer = timer;
+    console.error(`manager endpoint-serve renewal scheduled at ${new Date(Date.now() + delayMs).toISOString()}`);
   }
 
   /** #2073: push a freshly re-minted credential onto its LIVE connection instead of waiting for a

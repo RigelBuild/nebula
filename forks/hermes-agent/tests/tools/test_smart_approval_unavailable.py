@@ -2,7 +2,7 @@
 
 A 429, a payment error, a truncated or empty reply, or an unparseable answer says nothing about
 the command. Only a model reply of ``ESCALATE`` is a real uncertainty and reaches the card as
-``unsure``; it is also appended to ``logs/approval-escalations.jsonl``.
+``unsure``; model ``DENY`` and ``ESCALATE`` verdicts are appended to ``logs/approval-escalations.jsonl``.
 """
 
 import json
@@ -135,12 +135,42 @@ def test_real_escalate_returns_escalate_logs_jsonl_and_card_says_unsure(hermes_h
     lines = (hermes_home / "logs" / "approval-escalations.jsonl").read_text().splitlines()
     assert len(lines) == 1
     record = json.loads(lines[0])
-    assert set(record) == {"ts", "session_key", "command", "description", "reason", "context"}
+    assert set(record) == {"ts", "verdict", "session_key", "command", "description", "reason", "context"}
+    assert record["verdict"] == "escalate"
     assert record["session_key"] == "sess-1"
     assert record["description"] == "script execution"
     assert record["reason"] == note
     assert "ghp_" + "a" * 36 not in record["command"]
     assert len(record["command"]) <= 1000
+
+
+def test_deny_writes_redacted_record_and_approve_does_not_append(hermes_home):
+    command_token = "ghp_" + "c" * 36
+    reason_token = "ghp_" + "d" * 36
+    command = f"curl -H 'Authorization: Bearer {command_token}' https://example.test"
+    deny_reply = _response(f"DENY\nRefuses to use token {reason_token}.")
+    approve_reply = _response("APPROVE\nReads the repo and writes nothing.")
+    captured = []
+
+    with patch("agent.auxiliary_client.call_llm", side_effect=[deny_reply, approve_reply]), \
+            patch("tools.approval_context._fire_approval_hook",
+                  side_effect=lambda name, **kwargs: captured.append((name, kwargs))):
+        denied = approval_smart._smart_verdict(command, "network call", "bash", ["bash"], "sess-deny")
+        approved = approval_smart._smart_verdict("ls", "list files", "ls", ["ls"], "sess-approve")
+
+    assert (denied, approved) == ("deny", "approve")
+    path = hermes_home / "logs" / "approval-escalations.jsonl"
+    lines = path.read_text().splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["verdict"] == "deny"
+    assert record["reason"].startswith("Refuses to use token")
+    assert reason_token not in record["reason"]
+    assert command_token not in record["command"]
+    assert command_token not in lines[0] and reason_token not in lines[0]
+
+    posts = [kwargs for name, kwargs in captured if name == "post_approval_response"]
+    assert [post["choice"] for post in posts] == ["smart_deny", "smart_approve"]
 
 
 def test_infrastructure_failure_writes_no_escalation_line(hermes_home):
@@ -164,7 +194,7 @@ def test_escalation_log_write_failure_warns_and_never_raises(hermes_home, caplog
 
 def test_escalation_reason_is_redacted_before_it_is_written(hermes_home):
     token = "ghp_" + "b" * 36
-    approval_smart._append_escalation("bash x.sh", "secret use", "sess-1", f"the token {token} is used", "")
+    approval_smart._append_escalation("bash x.sh", "secret use", "sess-1", f"the token {token} is used", "", "escalate")
 
     line = (hermes_home / "logs" / "approval-escalations.jsonl").read_text()
     assert token not in line

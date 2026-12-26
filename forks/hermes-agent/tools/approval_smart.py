@@ -285,14 +285,16 @@ def _capped(text: str, limit: int) -> str:
     return raw[:limit].decode("utf-8", errors="ignore") + f"\n…[truncated: {len(raw) - limit} more bytes]"
 
 
-def _append_escalation(command: str, description: str, session_key: str, reason: str, context: str) -> None:
-    """Append one redacted ESCALATE record to ``logs/approval-escalations.jsonl``. Never raises."""
+def _append_escalation(command: str, description: str, session_key: str, reason: str, context: str,
+                       verdict: str) -> None:
+    """Append one redacted DENY or ESCALATE record to ``logs/approval-escalations.jsonl``. Never raises."""
     try:
         from agent.redact import redact_sensitive_text
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
         record = {
             "ts": datetime.now(UTC).isoformat(),
+            "verdict": verdict,
             "session_key": session_key,
             "command": redact_sensitive_text(command, force=True)[:1000],
             "description": redact_sensitive_text(description, force=True)[:500],
@@ -352,7 +354,7 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
     _log_verdict(verdict, pattern_key, session_key)
     if payload is not None and verdict in {"approve", "deny"}:
         _ctx._fire_approval_hook("post_approval_response", **payload, choice=f"smart_{verdict}", decided_by="aux_llm")
-    if verdict == "escalate":
+    if verdict in {"deny", "escalate"}:
         _append_escalation(command, description, session_key, getattr(_last_note, "text", ""),
-                           getattr(_last_review, "text", ""))
+                           getattr(_last_review, "text", ""), verdict)
     return verdict

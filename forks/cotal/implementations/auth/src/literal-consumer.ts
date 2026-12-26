@@ -150,14 +150,27 @@ export async function drainLiteralConsumer(jsm: JetStreamManager, js: JetStreamC
     // re-appears as pending and is fetched in a later round, so the result is one CURRENT row per
     // subject. The completeness fence is num_pending===0 — NOT a per-fetch `got===want` assertion,
     // which a concurrent eviction (a@1 replaced by a@4 between the info read and the fetch) would
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
     // trip falsely. Last-write-wins by concrete subject, keeping the HIGHEST safe sequence.
     signal?.throwIfAborted();
+=======
+    // trip falsely. Once a row is on the wire the broker counts it as sent, not as pending, and
+    // sends it once. So a row lost with its connection leaves a zero as well, and only the broker's own numbers
+    // show it: the rows that arrived are counted against them.
+    // Last-write-wins by concrete subject, keeping the HIGHEST safe sequence.
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
     const latest = new Map<string, DrainedRow>();
     const consumer = await js.consumers.get(stream, name);
-    let noProgress = 0;
+    const lost = () => new EpEnvelopeError("unavailable", `${label} under ${filter} lost rows the broker had sent; the scan fails closed (SPEC 13.9)`);
+    let noProgress = 0, arrived = 0;
     for (let round = 0; ; round++) {
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
       signal?.throwIfAborted();
       const pending = (await consumer.info()).num_pending;
+=======
+      const { num_pending: pending, delivered } = await consumer.info();
+      if (delivered.consumer_seq !== arrived) throw lost();
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
       if (pending === 0) break;
       if (round >= MAX_DRAIN_ROUNDS)
         throw new EpEnvelopeError("unavailable", `${label} under ${filter} never settled to zero pending after ${round} rounds; the scan fails closed (SPEC 13.9)`);
@@ -185,6 +198,7 @@ export async function drainLiteralConsumer(jsm: JetStreamManager, js: JetStreamC
 =======
       for await (const m of iter) {
         got++;
+        if (m.info.deliverySequence !== ++arrived) throw lost();
         // CLOSED subject validation, PER MESSAGE against THIS scan's exact filter: a foreign
         // subject never enters the result, and a literal-name consumer swapped to a different
         // config under the scan is refused loud instead of contaminating it.

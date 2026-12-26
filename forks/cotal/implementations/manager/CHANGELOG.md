@@ -1,5 +1,42 @@
 # @cotal-ai/manager
 
+## 0.234.0
+
+### Patch Changes
+
+- fb8eeae: If a connection interruption causes an access record scan to miss records, Cotal now reports an error instead of returning an incomplete list.
+- 58f4b73: On Windows, a Codex agent gets your saved Codex sign-in through a link, and for most accounts Windows allows one only when Developer Mode is on. When Windows confirms that it won't allow the link, Cotal now refuses the agent and says why. A start through the Manager is refused before the agent is created. Before, the agent was created and then ended with `EPERM: operation not permitted, symlink`. Cotal changes no Windows setting. The Codex plugin for your own conversations needs no such link.
+  
+  A Manager whose agents start on another computer no longer asks its own computer whether Windows allows the sign-in link there. The other computer checks that itself.
+- fd4f16e: Takes in the published security fixes of the npm packages Cotal uses: MCP SDK 1.32.3, `zod` 4.6.7, `ws` 8.23.4 and `semver` 7.8.6. In Claude Code and Codex, arguments that don't fit the input schema of a `cotal_*` tool are now refused in plain words, such as `Unrecognized key: "owner"`, instead of a JSON list. An agent that was already running shows this after its next start.
+- a8f2cc5: When an update or a move of Cotal stopped partway, the message for a refused new agent says what to do for each: after an update, run the Cotal installer again. After a move, run `cotal daemon repair` and apply the plan it shows. That plan is for finishing the move or going back to the previous background service, and it says when it couldn't confirm either.
+- d5f1bfd: One damaged workflow journal no longer keeps a restarted manager from taking back the other runs. The manager reads each run's journal before it takes any run back. A run with a record missing before the last one, or with a record that is not a journal record in a format the manager knows, now stays parked and is named in the manager's log. Before, the first such journal ended the whole scan on every start, and none of the running workflows continued.
+- Updated dependencies [fd4f16e]
+- Updated dependencies [026ce86]
+- Updated dependencies [0dfd0fd]
+- Updated dependencies [d5f1bfd]
+  - @cotal-ai/workspace@0.234.0
+  - @cotal-ai/core@0.234.0
+  - @cotal-ai/seat@0.234.0
+
+## 0.233.0
+
+### Minor Changes
+
+- cafb738: Claude Code agents without a terminal, which is how they run on Windows, can now start with Full access. Allow it once on each computer with `cotal host full-access allow`: it shows Claude Code's whole warning and what your answer covers, and takes a yes that you type. Until you decide, agents and workflow runs of that computer can start such agents, and a start by a person is refused with that command. `cotal host full-access never` refuses everybody, and `reset` goes back.
+  
+  Such an agent doesn't start in a folder whose own Claude Code settings limit what an agent may do, unless you accepted that folder in Claude Code.
+
+### Patch Changes
+
+- bc82ae3: `cotal down --preserve-state` no longer refuses with "unmanaged endpoints are live" because of an agent the manager holds asleep.
+- 7ffc212: When the Manager cannot recover an agent after a crash, its log and the recorded reason no longer say "Pi" for a Codex, OpenCode or other agent. They speak of the agent's session recovery or crash loop without naming a program.
+- Updated dependencies [cafb738]
+- Updated dependencies [5ad5d54]
+  - @cotal-ai/core@0.233.0
+  - @cotal-ai/workspace@0.233.0
+  - @cotal-ai/seat@0.233.0
+
 ## 0.232.1
 
 ### Patch Changes

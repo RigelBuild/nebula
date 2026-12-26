@@ -1,13 +1,13 @@
 import type { ExecutionConnector } from "./execution-connector.js";
 import { copyPersonaEndpoints, DEV_OWNER, discardLaunchArtifacts, EpEnvelopeError, identityFromCreds, idFromCreds, isDelegableCapability, loadCotalConfig, modelPolicyEnv, parsePrincipalKey, principalKey, rejectionText, resolveAuthProvider } from "@cotal-ai/core";
-import type { ControlReply, LaunchOpts, LaunchSpec, MeshLaunchAgent, Presence, RuntimeReference, UserAuthLaunch } from "@cotal-ai/core";
-import { agentCredsDir, agentLifecycleSecretFilePaths, agentSecretFilePaths, agentSecretKeyForFile, isTrustedProject, loadTrustCheckedPersona, manifestPersonaLaunchOptionsRefusal, resolveSkillStacks, userAuthStateDir, decideLaunchConsent } from "@cotal-ai/workspace";
+import type { ControlReply, LaunchOpts, LaunchSpec, Presence, RuntimeReference, UserAuthLaunch } from "@cotal-ai/core";
+import { agentCredsDir, agentLifecycleSecretFilePaths, agentSecretFilePaths, agentSecretKeyForFile, isTrustedProject, resolveSkillStacks, userAuthStateDir, decideLaunchConsent } from "@cotal-ai/workspace";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { sameStrings } from "./credential-renewal.js";
+import { decideFullAccess } from "./full-access.js";
 import { attestLaunchOwner } from "./launch-owner-match.js";
-import { launchSpecForRun } from "./launch.js";
 import type { Manager, FreeSlotCause, ManagerResumeAgent, ManagerResumeIdentity, ManagerResumeInventory, ManagerResumeResult, SupervisedRestart } from "./manager.js";
 import { checkSeatRecordLaunch, HeldSeatRecordError, parseResumeCommitArgs, parseResumeControlArgs, parseResumeFinalizeArgs, reportHeldSeatRecord } from "./resume.js";
 import { seatModeRefusal } from "./harness-sessions.js";
@@ -15,6 +15,7 @@ import { requireRuntimeReap } from "./runtime/index.js";
 import type { CustodialRuntime } from "./runtime/index.js";
 import type { ManagerParts } from "./manager-parts.js";
 import { launchFixedOptions, optInLaunchFields } from "./harness-resolution.js";
+import { readRetainedSource } from "./retained-source.js";
 import { foreignEventChannels } from "./seat-launch.js";
 import type { ManagedAgent } from "./seat-types.js";
 import { ownedBySibling } from "./static-lifecycle.js";
@@ -77,6 +78,7 @@ export interface PreservedResumeDeps {
   resumeRequired: () => Manager["resumeRequired"];
   setResumeRequired: (value: Manager["resumeRequired"]) => void;
   retirement: () => Manager["retirement"];
+  sleep: () => Manager["sleepComponent"];
   abortPreservation: (...args: Parameters<Manager["abortPreservation"]>) => ReturnType<Manager["abortPreservation"]>;
   armSessionRecovery: (...args: Parameters<Manager["armSessionRecovery"]>) => ReturnType<Manager["armSessionRecovery"]>;
   awaitHandleExit: (...args: Parameters<Manager["awaitHandleExit"]>) => ReturnType<Manager["awaitHandleExit"]>;
@@ -89,6 +91,8 @@ export interface PreservedResumeDeps {
   forkProvenance: (...args: Parameters<Manager["forkProvenance"]>) => ReturnType<Manager["forkProvenance"]>;
   freeSlot: (...args: Parameters<Manager["freeSlot"]>) => ReturnType<Manager["freeSlot"]>;
   hostLaunchFields: (...args: Parameters<Manager["hostLaunchFields"]>) => ReturnType<Manager["hostLaunchFields"]>;
+  /** {@link decideFullAccess}, for a resume, which has no caller of its own. */
+  fullAccess: (connector: ExecutionConnector, launch: LaunchOpts, preflight?: true) => Promise<true | undefined>;
   inventoryReferenceError: (...args: Parameters<Manager["inventoryReferenceError"]>) => ReturnType<Manager["inventoryReferenceError"]>;
   loadSeatRuntime: (...args: Parameters<Manager["loadSeatRuntime"]>) => ReturnType<Manager["loadSeatRuntime"]>;
   maintenanceError: (...args: Parameters<Manager["maintenanceError"]>) => ReturnType<Manager["maintenanceError"]>;
@@ -126,6 +130,7 @@ export function preservedResumeDeps(m: Manager): PreservedResumeDeps {
     resumeRequired: () => m["resumeRequired"],
     setResumeRequired: (value) => { m["resumeRequired"] = value; },
     retirement: () => m["retirement"],
+    sleep: () => m["sleepComponent"],
     abortPreservation: (...args) => m["abortPreservation"](...args),
     armSessionRecovery: (...args) => m["armSessionRecovery"](...args),
     awaitHandleExit: (...args) => m["awaitHandleExit"](...args),
@@ -138,6 +143,7 @@ export function preservedResumeDeps(m: Manager): PreservedResumeDeps {
     forkProvenance: (...args) => m["forkProvenance"](...args),
     freeSlot: (...args) => m["freeSlot"](...args),
     hostLaunchFields: (...args) => m["hostLaunchFields"](...args),
+    fullAccess: (connector, launch, preflight) => decideFullAccess(m, connector, launch, { caller: undefined, preflight }),
     inventoryReferenceError: (...args) => m["inventoryReferenceError"](...args),
     loadSeatRuntime: (...args) => m["loadSeatRuntime"](...args),
     maintenanceError: (...args) => m["maintenanceError"](...args),
@@ -442,7 +448,8 @@ export class PreservedResume {
         return { ok: true, data: { attemptId, state: "active" } };
       }
       const result = op === "preparePreservation"
-        ? await this.preparePreservation(attemptId, (rawArgs as { resumeVersion?: unknown }).resumeVersion === 3)
+        // The seats held asleep are not in the inventory: they have no process to stop or to resume.
+        ? { ...await this.preparePreservation(attemptId, (rawArgs as { resumeVersion?: unknown }).resumeVersion === 3), asleep: this.deps.sleep().heldPrincipals() }
         : await this.commitPreservation(attemptId);
       return result.ok
         ? { ok: true, data: result }
@@ -943,6 +950,7 @@ export class PreservedResume {
   private async materializeResume(connector: ExecutionConnector, prepared: PreparedResume, config: ReturnType<typeof loadCotalConfig>, preservedExit = false): Promise<MaterializedResume> {
     // The restart record keeps the original options, never this cut's exit proof. The consent is read
     // here, at final materialization, once: a batch prepared earlier never carries a stale value.
+    prepared.launchOpts.fullAccess = await this.deps.fullAccess(connector, prepared.launchOpts);
     const opts: LaunchOpts = preservedExit ? { ...prepared.launchOpts, preservedExit: true } : prepared.launchOpts;
     const consent = decideLaunchConsent(opts);
     const spec = await connector.buildLaunch(consent.opts);
@@ -1013,39 +1021,9 @@ export class PreservedResume {
       if (retainedSession && !connector.supportsSessionContinuation)
         return { ok: false, error: `${connector.name} connector does not support exact-session continuation` };
 
-      let launchOptions: Record<string, unknown> | undefined;
-      // Re-read from the persona, as launchOptions is. A manifest launch has no slot for them.
-      let stackNames: string[] | undefined;
-      let exact = false;
-      if (entry.launch.source.kind === "manifest") {
-        const launchSource = entry.launch.source;
-        if (!launchSource.runId)
-          return { ok: false, error: `retained manifest launch for ${entry.name} has no runId; refusing to guess a .cotal/run source` };
-        let spec: MeshLaunchAgent | undefined;
-        try {
-          const source = launchSpecForRun(this.config.workspaceRoot, launchSource.runId);
-          if (source.space !== this.config.space)
-            return { ok: false, error: `retained launch spec space "${source.space}" does not match manager space "${this.config.space}"` };
-          spec = source.agents.find((a) => a.name === launchSource.requested);
-        } catch (e) {
-          return { ok: false, error: rejectionText(e) };
-        }
-        if (!spec || spec.hash !== launchSource.hash)
-          return { ok: false, error: `retained manifest agent ${launchSource.requested} is missing or its hash changed; refusing same-principal resume` };
-        const refusal = manifestPersonaLaunchOptionsRefusal(spec.personaPath, spec.launchOptions);
-        if (refusal) return { ok: false, error: refusal };
-        launchOptions = spec.launchOptions;
-        exact = spec.continuity === "exact";
-      } else {
-        try {
-          const checked = loadTrustCheckedPersona(entry.launch.source.configPath, "agent");
-          if (checked.refusal) return { ok: false, error: checked.refusal };
-          launchOptions = checked.def.launchOptions;
-          stackNames = checked.def.stacks;
-        } catch (e) {
-          return { ok: false, error: rejectionText(e) };
-        }
-      }
+      const source = readRetainedSource(this.config.workspaceRoot, this.config.space, entry);
+      if ("refusal" in source) return { ok: false, error: source.refusal };
+      const { launchOptions, stackNames, exact } = source;
       // Asked once `exact` is known: an exact seat reopens its retained session or fails, like its
       // manifest launch, so the connector must honor reopenSession before the batch starts any child.
       const unsupported = this.capabilityRefusal(connector, { ...entry.launch, exact })
@@ -1103,6 +1081,7 @@ export class PreservedResume {
         };
         const value = { launchOpts, ...authority, exact } satisfies PreparedResume;
         if (preflightOnly) {
+          launchOpts.fullAccess = await this.deps.fullAccess(connector, launchOpts, true);
           if (connector.supportsLaunchValidation) {
             const preflightSpec = await connector.buildLaunch({ ...launchOpts, validateOnly: true });
             discardLaunchArtifacts(preflightSpec.artifacts);

@@ -1,5 +1,35 @@
 # @cotal-ai/auth
 
+## 0.234.0
+
+### Patch Changes
+
+- fb8eeae: If a connection interruption causes an access record scan to miss records, Cotal now reports an error instead of returning an incomplete list.
+- 50a1e11: `cotal login` now says that the sign-in was saved when only the refresh of the account's spaces failed, for example because the provider's space list answered 503 or another `cotal` command was refreshing it. It gives the reason, exits 4 instead of 1, and names `cotal sync` as the next step, which needs no new approval.
+- b6db026: When `cotal login` switches accounts and the refresh of the new account's spaces fails, it now still names each credential file of the previous account that it could not delete. `cotal sync` no longer stops with "Cannot read properties of undefined" when an account is signed out while another one is refreshed. It goes on with the accounts that are left.
+- Updated dependencies [fd4f16e]
+- Updated dependencies [026ce86]
+- Updated dependencies [0dfd0fd]
+- Updated dependencies [d5f1bfd]
+  - @cotal-ai/workspace@0.234.0
+  - @cotal-ai/core@0.234.0
+  - @cotal-ai/lang@0.234.0
+
+## 0.233.0
+
+### Patch Changes
+
+- 1fbd0c2: The background service no longer ends when `idp-sessions.json` or `space-catalogs.json` can't be read while it runs. Each account keeps the state it last had, and `cotal daemon status` and `cotal daemon repair` name the file. A service started with a damaged file shows the account as `unavailable` instead of refusing its status. "Sign out on this computer" works again with a damaged sign-in file, as long as every sign-in saved in it can be recovered and `space-catalogs.json` is readable.
+- Updated dependencies [cafb738]
+- Updated dependencies [e596b76]
+- Updated dependencies [5ad5d54]
+- Updated dependencies [28d3db6]
+- Updated dependencies [272aa68]
+- Updated dependencies [6bb91d2]
+  - @cotal-ai/core@0.233.0
+  - @cotal-ai/workspace@0.233.0
+  - @cotal-ai/lang@0.233.0
+
 ## 0.232.1
 
 ### Patch Changes

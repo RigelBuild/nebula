@@ -1,7 +1,7 @@
 {
   "name": "@cotal-ai/cli",
   "description": "Cotal mesh CLI: up, join, watch, console, spawn, mint, channels, history, ext.",
-  "version": "0.232.1",
+  "version": "0.234.0",
   "homepage": "https://cotal.ai",
   "license": "Apache-2.0",
   "repository": {
@@ -112,10 +112,14 @@
     "@clack/prompts": "^1.0.0",
     "ink": "^6.0.0",
     "react": "^19.0.0",
-    "semver": "7.8.5",
+    "semver": "7.8.6",
     "yaml": "^2.9.0",
     "zod": "^4.6.7",
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
     "ws": "^8.21.0"
+=======
+    "ws": "^8.23.4"
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
   },
   "optionalDependencies": {
     "@eplightning/nats-server-darwin-arm64": "^2.14.0",

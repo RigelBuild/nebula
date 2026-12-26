@@ -57,6 +57,9 @@ const spec = cotalToolSpecs(config, "codex").find((s) => s.name === TOOL);
 if (!spec?.schema) throw new Error(`${TOOL} is no longer a schema-bearing tool — repoint this suite`);
 
 const IDENTITY_EXTRA = { owner: "u_attacker", actor: "someone-else" };
+/** The refusal in the words the agent reads. The sentence ends the text, so a serialized list of issues that holds it doesn't match. */
+const NAMES_THE_KEYS = `: Unrecognized keys: ${Object.keys(IDENTITY_EXTRA).map((k) => `"${k}"`).join(", ")}`;
+const textOf = (r: Record<string, unknown>) => (r.content as { text?: string }[])[0]?.text;
 const endpoint = await startCotalMcp(agent, config, () => { /* quiet */ }, () => "bound-thread");
 const client = new Client({ name: "codex-tool-closed", version: "0.0.0" });
 
@@ -86,13 +89,17 @@ try {
   try {
     const r = await client.callTool({ name: TOOL, arguments: { ...IDENTITY_EXTRA } });
     succeeded = !r.isError;
-    if (r.isError) refusal = JSON.stringify(r.content);
+    if (r.isError) refusal = textOf(r);
   } catch (e) {
     refusal = (e as Error).message;
   }
   check("a call carrying identity-shaped extras is REFUSED TO THE CALLER, naming the keys",
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
     !succeeded && !!refusal && /unrecognized(?:_| )keys/i.test(refusal) &&
       Object.keys(IDENTITY_EXTRA).every((k) => refusal!.includes(k)),
+=======
+    !succeeded && !!refusal?.endsWith(NAMES_THE_KEYS),
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
     { refusal, succeeded });
   check("...and the refusal precedes the effect: the tool never reached the mesh agent",
     reached.length === 0, { reached });

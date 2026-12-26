@@ -62,10 +62,15 @@ function spaceProviders(home: string) {
   };
 }
 
+/** For the space list: while the accounts saved here can't be read, no space's account is known. */
+function listProviders(home: string): ReturnType<typeof spaceProviders> {
+  try { return spaceProviders(home); } catch { return () => null; }
+}
+
 /** The account each space belongs to, for the space list and for a removal scoped to one account. */
-function spaceAccounts(home: string, saved: Saved) {
+function spaceAccounts(home: string, saved: Saved, providers = spaceProviders) {
   const { entries, unusable } = readMeshRegistry(), registered = new Map(entries.map(entry => [entry.space, entry]));
-  const providerFor = spaceProviders(home);
+  const providerFor = providers(home);
   return { registered, provider: (space: string): string | null => {
     const entry = registered.get(space);
     // A file that can't be read may be this space's own registration, and may name another account than the saved record.
@@ -75,7 +80,7 @@ function spaceAccounts(home: string, saved: Saved) {
 
 function reconciledSpaceRows(home: string, saved: Saved, desired: Set<string>, connectedHere: (space: string) => boolean,
   spaceView: (space: string, desired: boolean) => AccountComputerStatus["spaces"][number]): AccountComputerStatus["spaces"] {
-  const { registered, provider } = spaceAccounts(home, saved);
+  const { registered, provider } = spaceAccounts(home, saved, listProviders);
   const spaces = new Set([...desired, ...Object.keys(saved.spaces), ...[...registered.keys()].filter(connectedHere)]);
   return [...spaces].map(space => ({ ...spaceView(space, desired.has(space)), provider: provider(space) }));
 }
@@ -358,10 +363,11 @@ function createHostingReport(saved: Saved, managers: Managers) {
   };
 }
 
-function withdrawn(home: string, space: string, owner: string, id: string, bindingRevision: number, session?: string): boolean {
+/** `session` is null where the sign-in can't be read, and the record then stands without it. */
+function withdrawn(home: string, space: string, owner: string, id: string, bindingRevision: number, session?: string | null): boolean {
   const row = readManagerWithdrawal(home, space);
   return !!(row?.local && row.completed && row.binding.owner === owner && row.binding.id === id &&
-    bindingRevision === row.binding.revision && row.binding.session === session);
+    bindingRevision === row.binding.revision && (session === null || row.binding.session === session));
 }
 
 /** What a space reads while its connection is not reported lost: connected once its agent host answers, starting while the
@@ -378,6 +384,12 @@ function locallyRemovedSpace(home: string, space: string, prior: ManagedSpace | 
   const login = owner && loadIdpSession(home, owner.idpUrl);
   const session = owner && login?.sub ? managerLogin(owner.idpUrl, login.sub, login.token).session : undefined;
   return (prior && withdrawn(home, space, prior.owner, prior.id, prior.revision, session)) || prior?.removedAt !== undefined;
+}
+
+/** For the space list, which goes on while the accounts saved here can't be read. */
+function listedAsRemoved(home: string, space: string, prior: ManagedSpace | undefined): boolean {
+  try { return locallyRemovedSpace(home, space, prior); }
+  catch { return prior !== undefined && (prior.removedAt !== undefined || withdrawn(home, space, prior.owner, prior.id, prior.revision, null)); }
 }
 
 async function disconnectAccountSpace(services: ServiceConnections, managers: Managers, space: string): Promise<void> {
@@ -437,7 +449,7 @@ export function createAccountReconciler(home: string, services: ServiceConnectio
   };
   const localRemoval = (space: string) => {
     const state = saved.spaces[space];
-    if (state) { state.removedAt = state.revision; persist(); }
+    if (state) { removedHere(state); persist(); }
   };
   const localAddition = (space: string, owner?: string) => {
     if (owner) desiredByOwner.set(owner, new Set([...(desiredByOwner.get(owner) ?? []), space]));
@@ -533,7 +545,7 @@ export function createAccountReconciler(home: string, services: ServiceConnectio
   };
   const spaceView = (space: string, desired: boolean) => {
     const prior = saved.spaces[space];
-    const removed = locallyRemovedSpace(home, space, prior), managerOnlyHere = managerOnly.has(space);
+    const removed = listedAsRemoved(home, space, prior), managerOnlyHere = managerOnly.has(space);
     const hosted = removed ? undefined : managers.status(space), service = services.status(space).state;
     // An answering Manager lets the account launch here; one that lost its connection names why.
     const statusScopeRefused = isManagerStatusScopeRefused(hosted);
@@ -564,6 +576,19 @@ export function createAccountReconciler(home: string, services: ServiceConnectio
   };
 }
 
+/** The list that turned a space on again after it was removed here. It counts for that removal only, and registering the space replaces its record. */
+const turnedOnAgain = new WeakMap<ManagedSpace, SpaceCatalogSnapshot>();
+
+function removedHere(state: ManagedSpace): void { state.removedAt = state.revision; turnedOnAgain.delete(state); }
+
+/** Whether a list leaves a space removed here as it is. One from before the removal does. The very list that turned the space on
+ *  again counts for later attempts too. */
+function staysRemoved(prior: ManagedSpace, removedAt: number, revision: number, snapshot: SpaceCatalogSnapshot, fresh: boolean): boolean {
+  if (revision <= removedAt || (!fresh && turnedOnAgain.get(prior) !== snapshot)) return true;
+  turnedOnAgain.set(prior, snapshot);
+  return false;
+}
+
 async function reconcileDesiredSpaces({ account, snapshot, bindingRevisions, fresh, signal, session, failures, saved, persist, conflicts,
   refusals, holds, managerOnly, managers, services, home, observe, connectedHere, disconnect, log }: {
   account: AuthSpaceCatalogAccount; snapshot: SpaceCatalogSnapshot; bindingRevisions: Record<string, number>; fresh: boolean; signal?: AbortSignal;
@@ -585,9 +610,9 @@ async function reconcileDesiredSpaces({ account, snapshot, bindingRevisions, fre
         refusals.set(row.slug, `The local space connection is held by ${holder?.idpUrl ?? "an unknown account"}.`);
         continue;
       }
-      if (prior?.removedAt !== undefined && (!fresh || bindingRevisions[row.id]! <= prior.removedAt)) continue;
+      if (prior?.removedAt !== undefined && staysRemoved(prior, prior.removedAt, bindingRevisions[row.id]!, snapshot, fresh)) continue;
       if (prior && prior.removedAt === undefined && !findMesh(row.slug)) {
-        prior.removedAt = prior.revision; persist();
+        removedHere(prior); persist();
         try { await disconnect(row.slug); }
         catch { refusals.set(row.slug, "local removal could not stop the space; inspect daemon status"); }
         continue;
@@ -613,7 +638,6 @@ async function reconcileDesiredSpaces({ account, snapshot, bindingRevisions, fre
         }
         if (manager.state !== "answering") throw new Error("Manager is not answering");
         awaitingManager = false;
-        if (!manager.connectors?.some(connector => connector.state === "available")) throw new Error("no available application");
         if (check.outcome === "unsupported-by-space") {
           managerOnly.add(row.slug);
           refusals.delete(row.slug); holds.clear(row.slug);

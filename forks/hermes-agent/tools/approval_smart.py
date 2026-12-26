@@ -285,9 +285,9 @@ def _capped(text: str, limit: int) -> str:
     return raw[:limit].decode("utf-8", errors="ignore") + f"\n…[truncated: {len(raw) - limit} more bytes]"
 
 
-def _append_escalation(command: str, description: str, session_key: str, reason: str, context: str,
-                       verdict: str) -> None:
-    """Append one redacted DENY or ESCALATE record to ``logs/approval-escalations.jsonl``. Never raises."""
+def _append_verdict_record(command: str, description: str, session_key: str, reason: str, context: str,
+                           verdict: str) -> None:
+    """Append a redacted verdict. Rows without verdict are older ESCALATE rows; filter on the field."""
     try:
         from agent.redact import redact_sensitive_text
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
@@ -318,7 +318,7 @@ def _append_escalation(command: str, description: str, session_key: str, reason:
                 _chmod_quietly(path, 0o660)
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception as exc:
-        logger.warning("Smart approvals: could not record escalation (%s: %s)", type(exc).__name__, exc)
+        logger.warning("Smart approvals: could not record DENY or ESCALATE verdict (%s: %s)", type(exc).__name__, exc)
 
 
 def _log_verdict(verdict: str, pattern_key: str, session_key: str) -> None:
@@ -355,6 +355,6 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
     if payload is not None and verdict in {"approve", "deny"}:
         _ctx._fire_approval_hook("post_approval_response", **payload, choice=f"smart_{verdict}", decided_by="aux_llm")
     if verdict in {"deny", "escalate"}:
-        _append_escalation(command, description, session_key, getattr(_last_note, "text", ""),
-                           getattr(_last_review, "text", ""), verdict)
+        _append_verdict_record(command, description, session_key, getattr(_last_note, "text", ""),
+                               getattr(_last_review, "text", ""), verdict)
     return verdict

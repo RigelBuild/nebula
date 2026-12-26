@@ -4,7 +4,11 @@ import { ref } from 'vue';
 import type { Ref } from 'vue';
 import { createI18n } from 'vue-i18n';
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 import en from '~/assets/locales/en.json';
+=======
+import Panel from '~/components/layout/Panel.vue';
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 import PipelineStepList from '~/components/repo/pipeline/PipelineStepList.vue';
 import type { Pipeline, PipelineConfig, PipelineStep, PipelineWorkflow } from '~/lib/api/types';
 
@@ -18,18 +22,34 @@ const i18n = createI18n({
   messages: { en },
 });
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 const pipelineConfigs = ref<PipelineConfig[]>([{ hash: 'h', name: 'default', data: '' }]);
 
 function mountStepList(pipeline: Pipeline, configs: Ref<PipelineConfig[]> = pipelineConfigs) {
+=======
+function mountStepList(pipeline: Pipeline, configs?: PipelineConfig[]) {
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
   return shallowMount(PipelineStepList, {
     props: { pipeline },
     global: {
       plugins: [i18n],
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
       provide: { 'pipeline-configs': configs },
+=======
+      provide: { 'pipeline-configs': ref(configs) },
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
       // router-link resolves globally, so shallowMount does not stub it.
       stubs: { 'router-link': true, RouterLink: true },
     },
   });
+}
+
+function makeConfig(name: string): PipelineConfig {
+  return {
+    hash: `hash-${name}`,
+    name,
+    data: '',
+  };
 }
 
 function makeStep(pid: number): PipelineStep {
@@ -55,7 +75,11 @@ function makeWorkflow(
   id: number,
   children: PipelineStep[] | null | undefined,
   state: PipelineWorkflow['state'],
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
   attempts?: number,
+=======
+  options: { started?: number; depends_on?: string[] } = {},
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 ): LooseWorkflow {
   const workflow: LooseWorkflow = {
     id,
@@ -63,14 +87,26 @@ function makeWorkflow(
     pid: id,
     name: `workflow-${id}`,
     state,
-    started: 1,
     finished: 2,
     attempts,
   };
+  if (options.started !== undefined) {
+    workflow.started = options.started;
+  }
+  if (options.depends_on !== undefined) {
+    workflow.depends_on = options.depends_on;
+  }
   if (children !== undefined) {
     workflow.children = children;
   }
   return workflow;
+}
+
+function workflowTitles(wrapper: ReturnType<typeof mountStepList>): (string | undefined)[] {
+  return wrapper
+    .findAll('button[title]')
+    .filter((button) => (button.attributes('title') ?? '').startsWith('workflow-'))
+    .map((button) => button.attributes('title'));
 }
 
 function makePipeline(workflows: LooseWorkflow[]): Pipeline {
@@ -122,7 +158,7 @@ describe('pipelineStepList', () => {
   it('renders a single stepless workflow without throwing', () => {
     const pipeline = makePipeline([makeWorkflow(1, null, 'skipped')]);
 
-    let wrapper;
+    let wrapper!: ReturnType<typeof mountStepList>;
     expect(() => {
       wrapper = mountStepList(pipeline);
     }).not.toThrow();
@@ -150,6 +186,7 @@ describe('pipelineStepList', () => {
     expect(() => mountStepList(pipeline)).not.toThrow();
   });
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
   it('omits the attempt label on the first attempt', () => {
     const workflow = makeWorkflow(1, [], 'success', 0);
     const wrapper = mountStepList(makePipeline([workflow]), ref<PipelineConfig[]>([]));
@@ -168,5 +205,95 @@ describe('pipelineStepList', () => {
     const wrapper = mountStepList(makePipeline([workflow]));
 
     expect(wrapper.text()).toContain('attempt 2');
+=======
+  it('renders without crashing and shows no workflow buttons when there are no workflows', () => {
+    const pipeline = makePipeline([]);
+
+    expect(() => mountStepList(pipeline)).not.toThrow();
+    const wrapper = mountStepList(pipeline);
+    expect(
+      wrapper.findAll('button[title]').filter((b) => (b.attributes('title') ?? '').startsWith('workflow-')),
+    ).toHaveLength(0);
+    expect(wrapper.findComponent(Panel).exists()).toBe(true);
+    expect(wrapper.text()).not.toContain('workflow-');
+  });
+
+  it('hides the collapse button for a single workflow', () => {
+    const wrapper = mountStepList(makePipeline([makeWorkflow(1, [makeStep(1)], 'success')]));
+    expect(wrapper.find('button[title="workflow-1"]').exists()).toBe(false);
+  });
+
+  it('hides the workflow name for a single workflow with one config', () => {
+    const wrapper = mountStepList(makePipeline([makeWorkflow(1, [makeStep(1)], 'success')]), [makeConfig('ci')]);
+    expect(wrapper.text()).not.toContain('workflow-1');
+    expect(wrapper.find('button[title="workflow-1"]').exists()).toBe(false);
+  });
+
+  it('shows the workflow collapse button for a single workflow with multiple configs', () => {
+    const wrapper = mountStepList(makePipeline([makeWorkflow(1, [makeStep(1)], 'success')]), [
+      makeConfig('ci'),
+      makeConfig('lint'),
+      makeConfig('deploy'),
+    ]);
+    expect(wrapper.find('button[title="workflow-1"]').exists()).toBe(true);
+  });
+
+  it('hides the workflow name for a single workflow when configs are not loaded yet', () => {
+    const wrapper = mountStepList(makePipeline([makeWorkflow(1, [makeStep(1)], 'success')]));
+    expect(wrapper.text()).not.toContain('workflow-1');
+    expect(wrapper.find('button[title="workflow-1"]').exists()).toBe(false);
+  });
+
+  it('shows the collapse button for multiple workflows', () => {
+    const pipeline = makePipeline([
+      makeWorkflow(1, [makeStep(1)], 'success'),
+      makeWorkflow(2, [makeStep(2)], 'success'),
+    ]);
+
+    const wrapper = mountStepList(pipeline);
+    expect(wrapper.find('button[title="workflow-1"]').exists()).toBe(true);
+    expect(wrapper.find('button[title="workflow-2"]').exists()).toBe(true);
+  });
+
+  it('only links http(s) forge URLs', () => {
+    const pipeline = makePipeline([makeWorkflow(1, [makeStep(1)], 'success')]);
+    expect(mountStepList(pipeline).find('a[href="https://example.com"]').exists()).toBe(true);
+
+    pipeline.forge_url = 'javascript:void(0)';
+    const hrefs = mountStepList(pipeline)
+      .findAll('a')
+      .map((a) => a.attributes('href'));
+    expect(hrefs).not.toContain('javascript:void(0)');
+  });
+
+  it('sorts workflows by depends_on before started time', () => {
+    const pipeline = makePipeline([
+      makeWorkflow(1, [makeStep(1)], 'success', { started: 10, depends_on: ['workflow-2'] }),
+      makeWorkflow(2, [makeStep(2)], 'success', { started: 20 }),
+    ]);
+
+    const wrapper = mountStepList(pipeline);
+    expect(workflowTitles(wrapper)).toEqual(['workflow-2', 'workflow-1']);
+  });
+
+  it('sorts independent workflows by started time', () => {
+    const pipeline = makePipeline([
+      makeWorkflow(1, [makeStep(1)], 'success', { started: 20 }),
+      makeWorkflow(2, [makeStep(2)], 'success', { started: 10 }),
+    ]);
+
+    const wrapper = mountStepList(pipeline);
+    expect(workflowTitles(wrapper)).toEqual(['workflow-2', 'workflow-1']);
+  });
+
+  it('sorts workflows by pid when not started', () => {
+    const pipeline = makePipeline([
+      makeWorkflow(2, [makeStep(2)], 'pending'),
+      makeWorkflow(1, [makeStep(1)], 'pending'),
+    ]);
+
+    const wrapper = mountStepList(pipeline);
+    expect(workflowTitles(wrapper)).toEqual(['workflow-1', 'workflow-2']);
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
   });
 });

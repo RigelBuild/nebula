@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.woodpecker-ci.org/woodpecker/v3/pipeline"
 	"go.woodpecker-ci.org/woodpecker/v3/pipeline/frontend/builder"
 	"go.woodpecker-ci.org/woodpecker/v3/pipeline/frontend/yaml/constraint"
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
@@ -70,7 +71,7 @@ func TestQueuePipelineConcurrency(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tasks, err := pipelineTasks(repo, activePipeline, []*builder.Item{tt.item})
+			tasks, err := pipelineTasks(repo, nil, activePipeline, []*builder.Item{tt.item})
 			require.NoError(t, err)
 			require.Len(t, tasks, 1)
 
@@ -88,7 +89,7 @@ func TestQueuePipelineCreated(t *testing.T) {
 
 	runOnce := func(t *testing.T, pipeline *model.Pipeline) *model.Task {
 		t.Helper()
-		tasks, err := pipelineTasks(repo, pipeline, []*builder.Item{item})
+		tasks, err := pipelineTasks(repo, nil, pipeline, []*builder.Item{item})
 		require.NoError(t, err)
 		require.Len(t, tasks, 1)
 		return tasks[0]
@@ -106,6 +107,7 @@ func TestQueuePipelineCreated(t *testing.T) {
 	})
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 func TestPipelineTasksBlockedCount(t *testing.T) {
 	items := []*builder.Item{
 		{Workflow: &builder.Workflow{ID: 1, Name: "A"}},
@@ -125,4 +127,41 @@ func TestPipelineTasksBlockedCount(t *testing.T) {
 		countsByName[task.Name] = task.BlockedCount
 	}
 	assert.Equal(t, map[string]int{"A": 3, "B": 1, "C": 1, "D": 0, "E": 0}, countsByName)
+=======
+func TestQueuePipelineOrgAgentsOnly(t *testing.T) {
+	repo := &model.Repo{ID: 7, OrgID: 3}
+	activePipeline := &model.Pipeline{ID: 42}
+
+	newItem := func() *builder.Item {
+		return &builder.Item{
+			Workflow: &builder.Workflow{ID: 1, Name: "build"},
+			Labels:   map[string]string{"platform": "linux"},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		org      *model.Org
+		expected bool
+	}{
+		{name: "no org", org: nil, expected: false},
+		{name: "org not requiring org agents", org: &model.Org{ID: 3}, expected: false},
+		{name: "org requiring org agents", org: &model.Org{ID: 3, RequireOrgAgents: true}, expected: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tasks, err := pipelineTasks(repo, tt.org, activePipeline, []*builder.Item{newItem()})
+			require.NoError(t, err)
+			require.Len(t, tasks, 1)
+
+			value, ok := tasks[0].Labels[pipeline.LabelOrgAgentsOnly]
+			assert.Equal(t, tt.expected, ok)
+			if tt.expected {
+				assert.Equal(t, "true", value)
+			}
+			assert.Equal(t, "3", tasks[0].Labels[pipeline.LabelFilterOrg])
+		})
+	}
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }

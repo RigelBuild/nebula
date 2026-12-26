@@ -1,6 +1,7 @@
 import ApiClient, { encodeQueryString } from './client';
 import type {
   Agent,
+  AgentSnapshot,
   Cron,
   ExtensionSettings,
   Forge,
@@ -18,9 +19,10 @@ import type {
   RepoSettings,
   Secret,
   User,
+  WorkflowInfo,
 } from './types';
 
-const DEFAULT_FORGE_ID = 1;
+export const DEFAULT_FORGE_ID = 1;
 
 interface RepoListOptions {
   all?: boolean;
@@ -30,6 +32,8 @@ interface RepoListOptions {
 interface PipelineOptions {
   branch: string;
   variables: Record<string, string>;
+  // only run this workflow and its hard dependencies
+  workflow?: string;
 }
 
 interface DeploymentOptions {
@@ -93,6 +97,11 @@ export default class WoodpeckerClient extends ApiClient {
     return this._post(`/api/repos/${repoId}/repair`);
   }
 
+  async getRepoWorkflows(repoId: number, branch: string): Promise<WorkflowInfo[]> {
+    const query = encodeQueryString({ branch });
+    return this._get(`/api/repos/${repoId}/workflows?${query}`) as Promise<WorkflowInfo[]>;
+  }
+
   async createPipeline(repoId: number, options: PipelineOptions): Promise<Pipeline | string> {
     return this._post(`/api/repos/${repoId}/pipelines`, options) as Promise<Pipeline | string>;
   }
@@ -124,6 +133,13 @@ export default class WoodpeckerClient extends ApiClient {
 
   async getPipelineConfig(repoId: number, pipelineNumber: number): Promise<PipelineConfig[]> {
     return this._get(`/api/repos/${repoId}/pipelines/${pipelineNumber}/config`) as Promise<PipelineConfig[]>;
+  }
+
+  // Silent, as 404 is expected for workflows without agent information.
+  async getWorkflowAgent(repoId: number, pipelineNumber: number, workflowId: number): Promise<AgentSnapshot> {
+    return this._get(`/api/repos/${repoId}/pipelines/${pipelineNumber}/workflows/${workflowId}/agent`, {
+      silent: true,
+    }) as Promise<AgentSnapshot>;
   }
 
   async getPipelineMetadata(repoId: number, pipelineNumber: number): Promise<any> {
@@ -256,6 +272,10 @@ export default class WoodpeckerClient extends ApiClient {
 
   async getOrg(orgId: number): Promise<Org> {
     return this._get(`/api/orgs/${orgId}`) as Promise<Org>;
+  }
+
+  async updateOrg(orgId: number, org: Partial<Org>): Promise<Org> {
+    return this._patch(`/api/orgs/${orgId}`, org) as Promise<Org>;
   }
 
   async lookupOrg(name: string): Promise<Org> {

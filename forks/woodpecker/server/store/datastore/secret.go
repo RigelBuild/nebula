@@ -34,8 +34,8 @@ func (s storage) SecretList(repo *model.Repo, includeGlobalAndOrgSecrets bool, p
 	var secrets []*model.Secret
 	var cond builder.Cond = builder.Eq{"repo_id": repo.ID}
 	if includeGlobalAndOrgSecrets {
-		cond = cond.Or(builder.Eq{"org_id": repo.OrgID}).
-			Or(builder.And(builder.Eq{"org_id": 0}, builder.Eq{"repo_id": 0}))
+		cond = cond.Or(builder.Eq{"org_id": repo.OrgID, "repo_id": 0}).
+			Or(builder.Eq{"org_id": 0, "repo_id": 0})
 	}
 	return secrets, s.paginate(p).Where(cond).OrderBy(orderSecretsBy).Find(&secrets)
 }
@@ -53,6 +53,7 @@ func (s storage) SecretCreate(secret *model.Secret) error {
 // SecretUpdate writes the row only if its version still matches the one read, so
 // a guard checked against a stale read cannot overwrite a newer row.
 func (s storage) SecretUpdate(secret *model.Secret) error {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	affected, err := s.engine.ID(secret.ID).AllCols().Update(secret)
 	if err != nil {
 		return err
@@ -61,11 +62,17 @@ func (s storage) SecretUpdate(secret *model.Secret) error {
 		return types.ErrUpdateConflict
 	}
 	return nil
+=======
+	return retryWrite(func() error {
+		return wrapUpdate(s.engine.ID(secret.ID).AllCols().Update(secret))
+	})
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }
 
 // SecretDelete removes the row only if its version still matches the one read, so
 // a guard checked against a stale read cannot delete a newer, gated row.
 func (s storage) SecretDelete(secret *model.Secret) error {
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	affected, err := s.engine.ID(secret.ID).Where("version = ?", secret.Version).Delete(new(model.Secret))
 	if err != nil {
 		return err
@@ -81,6 +88,11 @@ func (s storage) SecretDelete(secret *model.Secret) error {
 		return types.ErrUpdateConflict
 	}
 	return types.ErrRecordNotExist
+=======
+	return retryWrite(func() error {
+		return wrapDelete(s.engine.ID(secret.ID).Delete(new(model.Secret)))
+	})
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }
 
 func (s storage) OrgSecretFind(orgID int64, name string) (*model.Secret, error) {

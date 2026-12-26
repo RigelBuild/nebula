@@ -18,7 +18,7 @@ package github
 import (
 	"testing"
 
-	"github.com/google/go-github/v92/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
 
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
@@ -44,12 +44,18 @@ func Test_convertStatus(t *testing.T) {
 		{name: "pending", status: model.StatusPending, want: statusPending},
 		{name: "running", status: model.StatusRunning, want: statusPending},
 		{name: "blocked", status: model.StatusBlocked, want: statusPending},
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 		{name: "skipped", status: model.StatusSkipped, want: statusPending},
 		// A never-started supersede (StatusCanceled) is terminal → success, so it
 		// can't wedge the required aggregate check / block the merge queue.
 		{name: "canceled", status: model.StatusCanceled, want: statusSuccess},
 		// Regression: StatusCreated ("internal use only") briefly surfaces
 		// during a merge-queue re-run. It used to fall through to statusError.
+=======
+		{name: "skipped", status: model.StatusSkipped, want: statusError},
+		{name: "canceled", status: model.StatusCanceled, want: statusError},
+		// StatusCreated is internal-only and never terminal.
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 		{name: "created", status: model.StatusCreated, want: statusPending},
 	}
 
@@ -100,6 +106,7 @@ func TestConvertRepoList(t *testing.T) {
 	assert.Equal(t, "octocat/hello-world", to[0].FullName)
 	assert.Equal(t, "octocat", to[0].Owner)
 	assert.Equal(t, "hello-world", to[0].Name)
+	assert.Equal(t, model.VisibilityPublic, to[0].Visibility)
 }
 
 func TestConvertRepo(t *testing.T) {
@@ -128,6 +135,7 @@ func TestConvertRepo(t *testing.T) {
 	assert.Equal(t, "hello-world", to.Name)
 	assert.Equal(t, "develop", to.Branch)
 	assert.True(t, to.IsSCMPrivate)
+	assert.Equal(t, model.VisibilityPrivate, to.Visibility)
 	assert.Equal(t, "https://github.com/octocat/hello-world.git", to.Clone)
 	assert.Equal(t, "https://github.com/octocat/hello-world", to.ForgeURL)
 }
@@ -186,6 +194,7 @@ func TestConvertRepoHook(t *testing.T) {
 		assert.Equal(t, *from.Name, repo.Name)
 		assert.Equal(t, *from.FullName, repo.FullName)
 		assert.Equal(t, *from.Private, repo.IsSCMPrivate)
+		assert.Equal(t, model.VisibilityPrivate, repo.Visibility)
 		assert.Equal(t, *from.HTMLURL, repo.ForgeURL)
 		assert.Equal(t, *from.CloneURL, repo.Clone)
 		assert.Equal(t, *from.DefaultBranch, repo.Branch)

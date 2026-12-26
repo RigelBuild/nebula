@@ -69,7 +69,11 @@ func Decline(ctx context.Context, store store.Store, pipeline *model.Pipeline, u
 		}
 	}
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	updatePipelineStatus(ctx, forge, store, pipeline, repo, user)
+=======
+	updatePipelineStatusOnForge(ctx, forge, pipeline, repo, user)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 
 	if err := server.Config.Services.Scheduler.PublishPipelineEvent(ctx, repo, pipeline); err != nil {
 		log.Error().Err(err).Msg("could not push pipeline status change to pubsub provider")

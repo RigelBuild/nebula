@@ -85,6 +85,7 @@ func (c *Compiler) createProcess(container *yaml_types.Container, workflow *yaml
 		volumes = append(volumes, volume.String())
 	}
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	environment := make(map[string]string, len(c.env)+len(c.nonPluginEnv)+1)
 	// Pipeline-provided netrc values are not trusted compile-time metadata.
 	for name := range c.env {
@@ -92,6 +93,12 @@ func (c *Compiler) createProcess(container *yaml_types.Container, workflow *yaml
 			environment[name] = c.env[name]
 		}
 	}
+=======
+	// append default environment variables
+	environment := make(map[string]string)
+	maps.Copy(environment, c.env)
+
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	if !container.IsPlugin() {
 		for name, value := range c.nonPluginEnv {
 			if !strings.HasPrefix(name, "CI_NETRC_") {
@@ -128,7 +135,7 @@ func (c *Compiler) createProcess(container *yaml_types.Container, workflow *yaml
 		return secret.Value, nil
 	}
 
-	secretMapping := map[string]string{}
+	secretMapping := make(map[string]string)
 
 	if err := settings.ParamsToEnv(container.Settings, environment, "PLUGIN_", true, getSecretValue, secretMapping); err != nil {
 		return nil, err
@@ -166,7 +173,7 @@ func (c *Compiler) createProcess(container *yaml_types.Container, workflow *yaml
 		ports = append(ports, port)
 	}
 
-	whenEnv := map[string]string{}
+	whenEnv := make(map[string]string)
 	maps.Copy(whenEnv, c.env)
 	maps.Copy(whenEnv, c.nonPluginEnv)
 

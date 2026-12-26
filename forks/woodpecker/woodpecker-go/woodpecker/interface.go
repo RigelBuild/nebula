@@ -107,6 +107,9 @@ type Client interface {
 	// PipelineMetadata returns metadata for a pipeline.
 	PipelineMetadata(repoID int64, pipelineNumber int) ([]byte, error)
 
+	// WorkflowAgent returns the snapshot of the agent the workflow got assigned to.
+	WorkflowAgent(repoID, pipeline, workflowID int64) (*AgentSnapshot, error)
+
 	// StepLogEntries returns the LogEntries for the given pipeline step
 	StepLogEntries(repoID, pipeline, stepID int64) ([]*LogEntry, error)
 
@@ -185,6 +188,9 @@ type Client interface {
 
 	// OrgLookup returns an organization id by name.
 	OrgLookup(orgName string) (*Org, error)
+
+	// OrgPatch updates an organization.
+	OrgPatch(orgID int64, org *OrgPatch) (*Org, error)
 
 	// OrgList returns a list of all organizations.
 	OrgList(opt ListOptions) ([]*Org, error)

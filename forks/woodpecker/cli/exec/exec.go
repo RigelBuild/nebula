@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"codeberg.org/6543/xyaml/v2"
 	"github.com/rs/zerolog/log"
 	"github.com/urfave/cli/v3"
@@ -54,13 +55,25 @@ var Command = &cli.Command{
 	Usage:     "execute a local pipeline",
 	ArgsUsage: "[path/to/.woodpecker.yaml]",
 	Action:    run,
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	Flags:     slices.Concat(flags, docker.Flags, kubernetes.Flags(), local.Flags),
+=======
+	Flags:     slices.Concat(flags, backendFlags(backends)),
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }
 
 var backends = []backend_types.Backend{
 	kubernetes.New(),
 	docker.New(),
 	local.New(),
+}
+
+func backendFlags(backends []backend_types.Backend) []cli.Flag {
+	var all []cli.Flag
+	for _, b := range backends {
+		all = append(all, b.Flags()...)
+	}
+	return all
 }
 
 func run(ctx context.Context, c *cli.Command) error {
@@ -243,7 +256,7 @@ func runExec(ctx context.Context, c *cli.Command, yamls []*builder.YamlFile, rep
 	items, err := b.Build()
 	if err != nil {
 		str, fmtErr := lint.FormatLintError("pipeline", err, false)
-		fmt.Print(str)
+		_, _ = lipgloss.Fprint(c.Writer, str)
 		if fmtErr != nil {
 			return fmtErr
 		}

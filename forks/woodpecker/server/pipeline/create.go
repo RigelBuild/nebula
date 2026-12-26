@@ -109,12 +109,16 @@ func Create(ctx context.Context, _store store.Store, repo *model.Repo, pipeline 
 		return nil, updatePipelineWithErr(ctx, _forge, _store, pipeline, repo, repoUser, fmt.Errorf("%s: %w", msg, err))
 	}
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	doneParse := startPhase(repo, pipeline, "parse")
 	currentPipeline, pipelineItems, parseErr, err := createPipelineItems(ctx, _forge, _store, pipeline, repoUser, repo, forgeYamlConfigs, nil, false, nil)
 	doneParse(err)
 	if err != nil {
 		return nil, updatePipelineWithErr(ctx, _forge, _store, pipeline, repo, repoUser, fmt.Errorf("createPipelineItems failed: %w", err))
 	}
+=======
+	currentPipeline, pipelineItems, parseErr, err := createPipelineItems(ctx, _forge, _store, pipeline, repoUser, repo, forgeYamlConfigs, false)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 	*pipeline = *currentPipeline
 	// A run that needs a withheld secret waits for approval instead of failing.
 	if compiler.OnlyApprovalErrors(parseErr) {

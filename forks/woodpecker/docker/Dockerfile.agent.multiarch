@@ -14,16 +14,21 @@ COPY . .
 ARG TARGETOS TARGETARCH CI_COMMIT_SHA CI_COMMIT_TAG CI_COMMIT_BRANCH
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    make build-agent
+    CGO_ENABLED=0 make build-agent
 
 FROM scratch AS stage
 
-# collect certs, timezone data, user and config directory from build image
+# collect certs, timezone data, user, config and temp directory from build image
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 COPY --from=build /etc/passwd /etc/passwd
 COPY --from=build /etc/group /etc/group
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 COPY --from=build --chown=woodpecker:woodpecker /etc/woodpecker /etc/woodpecker
+=======
+COPY --from=build --chown=woodpecker:woodpecker /etc/woodpecker /etc
+COPY --from=build --chown=woodpecker:woodpecker /tmp /tmp
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 
 FROM scratch
 ENV GODEBUG=netdns=go

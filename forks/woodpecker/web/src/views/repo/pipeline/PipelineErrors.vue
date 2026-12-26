@@ -42,7 +42,9 @@
                 </span>
               </span>
               <span
-                v-if="isLinterError(error) || isDeprecationError(error) || isBadHabitError(error)"
+                v-if="
+                  isLinterError(error) || isDeprecationError(error) || isBadHabitError(error) || isCompilerError(error)
+                "
                 class="flex items-center gap-x-2 whitespace-nowrap"
               >
                 <span>
@@ -106,8 +108,13 @@ function isBadHabitError(error: PipelineError): error is PipelineError<{ file?: 
   return error.type === 'bad_habit';
 }
 
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 function isApprovalError(error: PipelineError): error is PipelineError<{ name: string }> {
   return error.type === 'approval';
+=======
+function isCompilerError(error: PipelineError): error is PipelineError<{ file?: string; field?: undefined }> {
+  return error.type === 'compiler';
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }
 
 const { t } = useI18n();

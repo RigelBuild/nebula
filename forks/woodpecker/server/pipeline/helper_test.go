@@ -15,6 +15,7 @@
 package pipeline
 
 import (
+<<<<<<< 8772bccf7766c22c8fb630948fefe8b7506b68c8
 	"context"
 	"errors"
 	"testing"
@@ -860,4 +861,29 @@ func TestUpdatePipelineStatusPerWorkflowStatusesAreNotGated(t *testing.T) {
 		"per-workflow statuses write workflow-scoped contexts and are not gated by the guard")
 	assert.Zero(t, f.aggregateCalls,
 		"the shared aggregate context is still suppressed on a stale pending")
+=======
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/mock"
+
+	forge_mocks "go.woodpecker-ci.org/woodpecker/v3/server/forge/mocks"
+	"go.woodpecker-ci.org/woodpecker/v3/server/model"
+)
+
+// A status the forge refuses for one workflow must not keep the other
+// workflows of the pipeline from getting theirs.
+func TestUpdatePipelineStatusSendsEveryWorkflow(t *testing.T) {
+	repo := &model.Repo{ID: 1, FullName: "octocat/hello-world"}
+	user := &model.User{ID: 1}
+	failing := &model.Workflow{ID: 1, State: model.StatusSuccess}
+	next := &model.Workflow{ID: 2, State: model.StatusFailure}
+	pipeline := &model.Pipeline{ID: 1, Workflows: []*model.Workflow{failing, next}}
+
+	forge := forge_mocks.NewMockForge(t)
+	forge.EXPECT().Status(mock.Anything, user, repo, pipeline, failing).Return(errors.New("forge unavailable")).Once()
+	forge.EXPECT().Status(mock.Anything, user, repo, pipeline, next).Return(nil).Once()
+
+	updatePipelineStatusOnForge(t.Context(), forge, pipeline, repo, user)
+>>>>>>> 67ea88cdfdb1ddb651e8be51788f9890e5f5fc5d
 }

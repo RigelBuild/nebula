@@ -7,6 +7,8 @@ mid-line log text and JSON-serialized request dumps.
 
 import re
 
+from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
+
 # A header value that only names where the credential lives (a shell or env reference, a
 # template expression, a docs placeholder) holds no secret bytes. Masking it corrupts the
 # command or config the agent reads back and then copies (#96529, #133402, #141960). A full
@@ -389,9 +391,10 @@ def _mask_unquoted_curl_header_value(m: re.Match) -> str:
     return m.group(1) + "***"
 
 
-def redact_header_credentials(text: str) -> str:
+def redact_header_credentials(text: str, folded: FoldedText | None = None) -> str:
     """Mask secret-header and cookie-header values in raw, curl and inline forms; the JSON
     forms run with the assignment passes in agent/redact.py."""
+<<<<<<< d9fd73ede24f2d21b38a045016059e7d59dd2975
     text = _SECRET_HEADER_LINE_RE.sub(
         _redact_header_line_value,
         text,
@@ -405,6 +408,16 @@ def redact_header_credentials(text: str) -> str:
     text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
     if "curl" in text:
         text = _redact_curl_cookies(text)
+=======
+    folded = folded or FoldedText()
+    if folded.contains(text, SECRET_HEADER_LITERALS):
+        text = _SECRET_HEADER_LINE_RE.sub(_redact_header_line_value, text)
+        if folded.contains(text, CURL_HEADER_LITERALS):
+            for pattern in (_SECRET_HEADER_DOUBLE_QUOTED_RE, _SECRET_HEADER_SINGLE_QUOTED_RE):
+                text = pattern.sub(_mask_quoted_header_value, text)
+            text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
+        text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
+>>>>>>> f6d8a25675653c9d60a805f2243ea69726e45489
 
     text = _HAR_HEADER_ENTRY_RE.sub(lambda m: m.group(1) + m.group(2) + m.group(3) + "***" + m.group(5), text)
     text = _redact_har_cookie_arrays(text)
@@ -412,12 +425,14 @@ def redact_header_credentials(text: str) -> str:
     # code_file=True, and a raw ``Cookie: name=value`` line is a credential wherever it
     # appears, like the secret headers above. The JSON-fixture exemption lives in the
     # assignment passes. IGNORECASE is the filter, so ``CoOkie:`` cannot slip past.
+    if not folded.contains(text, ("cookie:",)):
+        return text
     text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
-    for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
-        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
-    text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
-    text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
-    return text
+    if folded.contains(text, CURL_HEADER_LITERALS):
+        for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
+            text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
+        text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
+    return _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
 
 
 # Cookie credentials are bearer credentials, but ``cookie`` stays out of the shared

@@ -49,7 +49,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           # This repository has no root go.mod.
           cache-dependency-path: |
             tools/**/go.sum
@@ -208,7 +208,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Wait for published releases
         env:
@@ -284,7 +284,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-dependency-path: |
             tools/**/go.sum
             forks/**/go.sum
@@ -389,7 +389,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Run ref-gate over the tree
         env:
@@ -439,7 +439,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: false
       - name: Regenerate and compare the root Cotal workflows
         env:

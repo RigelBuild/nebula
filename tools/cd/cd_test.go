@@ -69,6 +69,25 @@ release: {
 images: {}
 `
 
+const testCDWorkflow = `name: CD
+jobs:
+  plan:
+    steps:
+      - uses: actions/setup-go@v1
+        with:
+          go-version: '1.27.4'
+  batch:
+    steps:
+      - uses: actions/setup-go@v1
+        with:
+          go-version: '1.27.4'
+  release:
+    steps:
+      - uses: actions/setup-go@v1
+        with:
+          go-version: '1.27.4'
+`
+
 // newRepo makes a repo with binary tools alpha and beta, library tool lib and fork vine.
 func newRepo(t *testing.T) string {
 	t.Helper()
@@ -85,6 +104,7 @@ func newRepo(t *testing.T) string {
 	writeFile(t, dir, "tools/lib/component.cue", `release: {base: "0.1.0", artifacts: {lib: {kind: "library"}}}`+"\n")
 	writeFile(t, dir, "forks/vine/moon.yml", "layer: application\n")
 	writeFile(t, dir, "forks/vine/src.rs", "fn main() {}\n")
+	writeFile(t, dir, ".github/workflows/cd.yaml", testCDWorkflow)
 	writeFile(t, dir, "README.md", "nebula\n")
 	commitAll(t, dir, "init")
 	return dir
@@ -125,6 +145,87 @@ func TestPlanFirstRunPlansEveryProject(t *testing.T) {
 	}
 	if p.PreviousTag != "" {
 		t.Fatalf("previous tag = %q, want none", p.PreviousTag)
+	}
+}
+
+func TestPlanRebuildsGoBinariesWhenWorkflowGoVersionChanges(t *testing.T) {
+	tests := []struct {
+		name       string
+		newVersion string
+		workflow   string
+		want       []string
+	}{
+		{
+			name:       "version changed",
+			newVersion: "1.27.5",
+			want:       []string{"tools/alpha", "tools/beta"},
+		},
+		{
+			name:     "version unchanged but workflow edited",
+			workflow: "\n# unrelated workflow change\n",
+			want:     []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newRepo(t)
+			addNixTool(t, dir, "nixtool", "nixtool")
+			first := testGit(t, dir, "rev-parse", "HEAD")
+			release(t, dir, "nebula-20261101-1", first, nil)
+			workflow := testCDWorkflow
+			if tt.newVersion != "" {
+				workflow = strings.Replace(
+					workflow,
+					"  batch:\n    steps:\n      - uses: actions/setup-go@v1\n        with:\n          go-version: '1.27.4'",
+					"  batch:\n    steps:\n      - uses: actions/setup-go@v1\n        with:\n          go-version: '"+tt.newVersion+"'",
+					1,
+				)
+			} else {
+				workflow += tt.workflow
+			}
+			writeFile(t, dir, ".github/workflows/cd.yaml", workflow)
+			commitAll(t, dir, "edit workflow")
+
+			p, err := makePlan(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(p.Projects, tt.want) {
+				t.Fatalf("projects = %v, want %v", p.Projects, tt.want)
+			}
+			if contains(p.Projects, "tools/nixtool") {
+				t.Fatalf("projects = %v, must not include Nix-only project", p.Projects)
+			}
+		})
+	}
+}
+
+func TestPlanErrorsWhenWorkflowGoVersionIsMissing(t *testing.T) {
+	tests := []struct {
+		name     string
+		workflow string
+	}{
+		{
+			name:     "missing pin",
+			workflow: strings.ReplaceAll(testCDWorkflow, "          go-version: '1.27.4'\n", ""),
+		},
+		{
+			name:     "multiple batch setup-go steps",
+			workflow: strings.Replace(testCDWorkflow, "  release:", "      - uses: actions/setup-go@v1\n        with:\n          go-version: '1.27.5'\n  release:", 1),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := newRepo(t)
+			first := testGit(t, dir, "rev-parse", "HEAD")
+			release(t, dir, "nebula-20261101-1", first, nil)
+			writeFile(t, dir, ".github/workflows/cd.yaml", tt.workflow)
+			commitAll(t, dir, "edit workflow Go pins")
+
+			if _, err := makePlan(t.Context(), dir); !errors.Is(err, errNoWorkflowGoVersion) {
+				t.Fatalf("err = %v, want errNoWorkflowGoVersion", err)
+			}
+		})
 	}
 }
 

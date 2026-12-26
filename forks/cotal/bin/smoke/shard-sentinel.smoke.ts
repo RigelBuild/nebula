@@ -106,7 +106,7 @@ exit 2
       { mode: 0o755 },
     );
     const sudoShim = join(dir, "sudo");
-    writeFileSync(sudoShim, "#!/bin/sh\nif [ \"$1\" = \"systemd-run\" ]; then\n  printf '%s\\n' '[test-sudo] systemd-run --scope -p Delegate=yes'\n  shift\n  [ \"$1\" = \"--scope\" ] && shift\n  [ \"$1\" = \"-p\" ] && shift 2\n  [ \"$1\" = \"--quiet\" ] && shift\n  [ \"$1\" = \"--\" ] && shift\n  exec \"$@\"\nfi\nif [ \"$1\" = \"env\" ]; then\n  printf '%s\\n' '[test-sudo] env'\n  shift\n  exec env \"$@\"\nfi\nexit 2\n", { mode: 0o755 });
+    writeFileSync(sudoShim, "#!/bin/sh\nif [ \"$1\" = \"systemd-run\" ]; then\n  printf '%s\\n' '[test-sudo] systemd-run --scope -p Delegate=yes'\n  shift\n  [ \"$1\" = \"--scope\" ] && shift\n  while [ \"$1\" = \"-p\" ]; do shift 2; done\n  [ \"$1\" = \"--quiet\" ] && shift\n  [ \"$1\" = \"--\" ] && shift\n  exec \"$@\"\nfi\nif [ \"$1\" = \"env\" ]; then\n  printf '%s\\n' '[test-sudo] env'\n  shift\n  exec env \"$@\"\nfi\nexit 2\n", { mode: 0o755 });
     const pnpmShim = join(dir, "pnpm");
     writeFileSync(pnpmShim, "#!/bin/sh\nif [ \"$1\" = \"--silent\" ]; then shift; fi\nSCRIPT=$(node -e 'process.stdout.write(JSON.parse(require(\"node:fs\").readFileSync(\"package.json\",\"utf8\")).scripts[process.argv[1]])' \"$1\")\nexec sh -c \"$SCRIPT\"\n", { mode: 0o755 });
     const env: NodeJS.ProcessEnv = { ...process.env };

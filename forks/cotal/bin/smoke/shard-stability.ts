@@ -318,7 +318,7 @@ const verifierMatches = (sha: string): boolean => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const actual = createHash("sha256").update(source).digest("hex");
-    return actual === "f1c3dd5ba5cb7d50953718a5051c22274bfd12e8c50e7e5db25542c109b3ff5a";
+    return actual === "c98984ebdda4688f05cf454f6b56ab4dbeb61cdad2338059bbbe0c4d3176e42c";
   } catch {
     return false;
   }

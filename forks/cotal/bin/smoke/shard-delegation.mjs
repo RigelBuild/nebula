@@ -12,7 +12,7 @@ export function isDelegatedShard(route) {
     route.shard === route.pinnedShard;
 }
 
-/** @typedef {{ delegated: boolean, bin: string, args: string[], path: string, runMarker: string, brokerScope: string }} SuiteInvocationInput */
+/** @typedef {{ delegated: boolean, bin: string, args: string[], path: string, runMarker: string, brokerScope: string, timeoutSeconds?: number }} SuiteInvocationInput */
 
 /** @param {SuiteInvocationInput} input @returns {{ bin: string, args: string[] }} */
 export function suiteInvocation(input) {
@@ -20,7 +20,7 @@ export function suiteInvocation(input) {
   return {
     bin: "sudo",
     args: [
-      "systemd-run", "--scope", "-p", "Delegate=yes", "--quiet", "--", "env",
+      "systemd-run", "--scope", "-p", "Delegate=yes", "-p", `RuntimeMaxSec=${input.timeoutSeconds ?? 1200}`, "-p", "TimeoutStopSec=10", "--quiet", "--", "env",
       `PATH=${input.path}`,
       `COTAL_RUN=${input.runMarker}`,
       `SMOKE_BROKER_SCOPE=${input.brokerScope}`,

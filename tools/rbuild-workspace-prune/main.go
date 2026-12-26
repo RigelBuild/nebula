@@ -554,13 +554,3 @@ func readDirFS(root *os.Root, name string) ([]fs.DirEntry, error) {
 	defer func() { _ = dir.Close() }()
 	return dir.ReadDir(-1)
 }
-
-func cleanGitEnv() []string {
-	env := make([]string, 0, len(os.Environ())+3)
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(entry), "GIT_") {
-			env = append(env, entry)
-		}
-	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-}

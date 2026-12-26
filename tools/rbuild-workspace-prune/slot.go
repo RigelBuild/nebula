@@ -10,9 +10,9 @@ import (
 	"io/fs"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,9 +24,9 @@ const (
 )
 
 // inspectSlot accepts only the two-commit trees produced by rbuild.
-func inspectSlot(root *os.Root, dir string) (slotPatch, error) {
+func inspectSlot(root *os.Root, dir string, cred *syscall.Credential) (slotPatch, error) {
 	marker := filepath.Join(dir, ".git")
-	if err := inspectGit(root, marker, true); err != nil {
+	if err := inspectGit(root, marker, true, cred); err != nil {
 		return slotPatch{}, err
 	}
 	revision, err := root.ReadFile(filepath.Join(dir, ".rbuild-revision"))
@@ -43,7 +43,7 @@ func inspectSlot(root *os.Root, dir string) (slotPatch, error) {
 		}
 	}
 	path := filepath.Join(root.Name(), dir)
-	read := func(args ...string) (string, error) { return gitRead(path, args...) }
+	read := func(args ...string) (string, error) { return gitRead(path, cred, args...) }
 	refs, err := read("for-each-ref", "--format=%(refname)")
 	if err != nil {
 		return slotPatch{}, fmt.Errorf("read refs: %w", err)
@@ -96,7 +96,7 @@ func inspectSlot(root *os.Root, dir string) (slotPatch, error) {
 	if remote != "" {
 		return slotPatch{}, fmt.Errorf("configured remote: %q", remote)
 	}
-	if err := inspectIndexFlags(path); err != nil {
+	if err := inspectIndexFlags(path, cred); err != nil {
 		return slotPatch{}, err
 	}
 	status, err := read("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
@@ -106,7 +106,7 @@ func inspectSlot(root *os.Root, dir string) (slotPatch, error) {
 	if !slotStatusIsOnlyCacheTagDeletion(status) {
 		return slotPatch{}, fmt.Errorf("dirty slot: %q", status)
 	}
-	return slotPatch{path: dir, revision: rev, base: base, head: head}, nil
+	return slotPatch{path: dir, revision: rev, base: base, head: head, cred: cred}, nil
 }
 func archiveSlots(root *os.Root, candidate, original string, slots []slotPatch, opts options, now time.Time, out *printer) bool {
 	perPatch, total := opts.patchLimits.values()
@@ -131,7 +131,7 @@ func archiveSlots(root *os.Root, candidate, original string, slots []slotPatch, 
 			return false
 		}
 		originalPath := filepath.Join(opts.root, original, rel)
-		patch, err := gitDiff(filepath.Join(root.Name(), slot.path), slot.base, slot.head, perPatch)
+		patch, err := gitDiff(filepath.Join(root.Name(), slot.path), slot.base, slot.head, perPatch, slot.cred)
 		if err != nil {
 			out.printf("skip %s: patch generation failed: %v\n", originalPath, err)
 			return false
@@ -311,6 +311,7 @@ type slotPatch struct {
 	revision string
 	base     string
 	head     string
+	cred     *syscall.Credential
 }
 
 func slotStatusIsOnlyCacheTagDeletion(status string) bool {
@@ -320,9 +321,8 @@ func slotStatusIsOnlyCacheTagDeletion(status string) bool {
 	return strings.TrimSuffix(status, "\n") == " D .moon/cache/CACHEDIR.TAG"
 }
 
-func gitDiff(dir, base, head string, limit int64) ([]byte, error) {
-	cmd := exec.Command("git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir, "--no-pager", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--default-prefix", "--unified=3", "--submodule=short", "--ignore-submodules=none", base, head, "--")
-	cmd.Env = cleanGitEnv()
+func gitDiff(dir, base, head string, limit int64, cred *syscall.Credential) ([]byte, error) {
+	cmd := gitCommand(dir, cred, "--no-pager", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--default-prefix", "--unified=3", "--submodule=short", "--ignore-submodules=none", base, head, "--")
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -64,6 +67,17 @@ func repositorySlots(root *os.Root, rel, label string, out *printer, allow bool,
 		out.printf("skip jj %s: entry %s, bytes %d\n", label, jjPath, bytes)
 		return false
 	}
+	var cred *syscall.Credential
+	if len(gitPaths) != 0 {
+		info, err := root.Lstat(rel)
+		if err == nil {
+			cred, err = candidateCredential(info, uint32(os.Geteuid()))
+		}
+		if err != nil {
+			out.printf("skip safety inspection %s: %v\n", label, err)
+			return false
+		}
+	}
 	for _, marker := range gitPaths {
 		slotDir := filepath.Dir(marker)
 		name := filepath.Base(slotDir)
@@ -78,7 +92,7 @@ func repositorySlots(root *os.Root, rel, label string, out *printer, allow bool,
 				out.printf("skip slot %s: patch directory not configured or rjc-hook protected\n", marker)
 				return false
 			}
-			slot, err := inspectSlot(root, slotDir)
+			slot, err := inspectSlot(root, slotDir, cred)
 			if err != nil {
 				out.printf("skip slot %s: %v\n", marker, err)
 				return false
@@ -92,7 +106,7 @@ func repositorySlots(root *os.Root, rel, label string, out *printer, allow bool,
 			out.printf("skip git %s: nested or bare repository %s\n", label, marker)
 			return false
 		}
-		if err := inspectGit(root, marker, false); err != nil {
+		if err := inspectGit(root, marker, false, cred); err != nil {
 			if errors.Is(err, errWorktreeCheck) {
 				out.worktreeSkips++
 				out.worktreeBytes += bytes
@@ -107,7 +121,7 @@ func repositorySlots(root *os.Root, rel, label string, out *printer, allow bool,
 }
 
 // inspectGit accepts ordinary worktrees whose local history is remote-reachable.
-func inspectGit(root *os.Root, marker string, slot bool) error {
+func inspectGit(root *os.Root, marker string, slot bool, cred *syscall.Credential) error {
 	if filepath.Base(marker) != ".git" {
 		return fmt.Errorf("bare repository %s", marker)
 	}
@@ -131,7 +145,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 		return fmt.Errorf("linked or corrupt git marker %s", marker)
 	}
 	dir := filepath.Join(root.Name(), filepath.Dir(marker))
-	top, err := gitRead(dir, "rev-parse", "--show-toplevel")
+	top, err := gitRead(dir, cred, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return fmt.Errorf("inspect %s: %w", marker, err)
 	}
@@ -143,7 +157,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 	if err != nil || filepath.Clean(strings.TrimSuffix(top, "\n")) != want {
 		return fmt.Errorf("unexpected git worktree for %s", marker)
 	}
-	common, err := gitRead(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := gitRead(dir, cred, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return fmt.Errorf("%w: resolve git common directory for %s: %w", errWorktreeCheck, marker, err)
 	}
@@ -165,7 +179,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 	}
 	primary := filepath.IsLocal(commonRel)
 	if primary {
-		listing, err := gitRead(dir, "worktree", "list", "--porcelain", "-z")
+		listing, err := gitRead(dir, cred, "worktree", "list", "--porcelain", "-z")
 		if err != nil {
 			return fmt.Errorf("%w: list git worktrees for %s: %w", errWorktreeCheck, marker, err)
 		}
@@ -186,7 +200,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 		}
 		return nil
 	}
-	if err := inspectIndexFlags(dir); err != nil {
+	if err := inspectIndexFlags(dir, cred); err != nil {
 		return fmt.Errorf("inspect %s: %w", marker, err)
 	}
 
@@ -199,7 +213,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 	}
 	checks = append(checks, []string{"for-each-ref", "--format=%(refname)", "refs/remotes"})
 	for i, args := range checks {
-		output, err := gitRead(dir, args...)
+		output, err := gitRead(dir, cred, args...)
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", marker, err)
 		}
@@ -223,7 +237,7 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 		}
 	}
 	if primary {
-		output, err := gitRead(dir, "rev-list", "--all", "HEAD", "--not", "--remotes", "--max-count=1")
+		output, err := gitRead(dir, cred, "rev-list", "--all", "--reflog", "HEAD", "--not", "--remotes", "--max-count=1")
 		if err != nil {
 			return fmt.Errorf("inspect %s: %w", marker, err)
 		}
@@ -232,16 +246,21 @@ func inspectGit(root *os.Root, marker string, slot bool) error {
 		}
 		return nil
 	}
-	refs, err := gitRead(dir, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+	refs, err := gitRead(dir, cred, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", marker, err)
+	}
+	reflog, err := gitRead(dir, cred, "reflog", "show", "--format=%H", "HEAD")
 	if err != nil {
 		return fmt.Errorf("inspect %s: %w", marker, err)
 	}
 	revList := []string{"rev-list", "HEAD"}
+	revList = append(revList, strings.Fields(reflog)...)
 	for _, ref := range strings.Fields(refs) {
 		revList = append(revList, ref)
 	}
 	revList = append(revList, "--not", "--remotes", "--max-count=1")
-	output, err := gitRead(dir, revList...)
+	output, err := gitRead(dir, cred, revList...)
 	if err != nil {
 		return fmt.Errorf("inspect %s: %w", marker, err)
 	}
@@ -311,8 +330,8 @@ func inspectWorktreeList(listing, want string) error {
 	return nil
 }
 
-func inspectIndexFlags(dir string) error {
-	output, err := gitRead(dir, "ls-files", "-v", "-z")
+func inspectIndexFlags(dir string, cred *syscall.Credential) error {
+	output, err := gitRead(dir, cred, "ls-files", "-v", "-z")
 	if err != nil {
 		return fmt.Errorf("read index flags: %w", err)
 	}
@@ -324,15 +343,55 @@ func inspectIndexFlags(dir string) error {
 	return nil
 }
 
-func gitRead(dir string, args ...string) (string, error) {
+func gitCredential(euid, uid, gid uint32) (*syscall.Credential, error) {
+	if uid == 0 || (euid == 0 && gid == 0) {
+		return nil, errors.New("root-owned candidate or root primary group")
+	}
+	if euid != 0 {
+		if euid != uid {
+			return nil, errors.New("candidate owner differs from current user")
+		}
+		return nil, nil
+	}
+	return &syscall.Credential{Uid: uid, Gid: gid, Groups: []uint32{}}, nil
+}
+
+func candidateCredential(info fs.FileInfo, euid uint32) (*syscall.Credential, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, errors.New("candidate owner unavailable")
+	}
+	gid := stat.Gid
+	if euid == 0 && stat.Uid != 0 {
+		account, err := user.LookupId(strconv.FormatUint(uint64(stat.Uid), 10))
+		if err != nil {
+			return nil, fmt.Errorf("lookup candidate owner: %w", err)
+		}
+		group, err := strconv.ParseUint(account.Gid, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("parse candidate primary group: %w", err)
+		}
+		gid = uint32(group)
+	}
+	return gitCredential(euid, stat.Uid, gid)
+}
+
+func gitCommand(dir string, cred *syscall.Credential, args ...string) *exec.Cmd {
 	args = append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir}, args...)
 	cmd := exec.Command("git", args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
 	for _, env := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(env), "GIT_") {
+		key, _, _ := strings.Cut(env, "=")
+		if !strings.HasPrefix(strings.ToUpper(key), "GIT_") && key != "HOME" && key != "XDG_CONFIG_HOME" {
 			cmd.Env = append(cmd.Env, env)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(cmd.Env, "HOME=/dev/null/nonexistent", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	return cmd
+}
+
+func gitRead(dir string, cred *syscall.Credential, args ...string) (string, error) {
+	cmd := gitCommand(dir, cred, args...)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	if err := cmd.Start(); err != nil {

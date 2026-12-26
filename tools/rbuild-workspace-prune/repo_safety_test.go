@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -183,6 +185,15 @@ func TestRepositorySafetyLinkedWorktree(t *testing.T) {
 		}},
 		{name: "unlanded", change: func(t *testing.T, dir string) {
 			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "unlanded")
+		}},
+		{name: "linked HEAD reflog only", change: func(t *testing.T, dir string) {
+			fixtureGit(t, dir, "commit", "--allow-empty", "-m", "reflog only")
+			fixtureGit(t, dir, "reset", "--hard", "refs/remotes/origin/main")
+		}},
+		{name: "shared reflog only", wantSafe: true, change: func(t *testing.T, dir string) {
+			repo := filepath.Join(filepath.Dir(dir), "repo")
+			fixtureGit(t, repo, "commit", "--allow-empty", "-m", "shared reflog")
+			fixtureGit(t, repo, "reset", "--hard", "refs/remotes/origin/main")
 		}},
 		{name: "outside common directory", change: func(t *testing.T, dir string) {
 			marker, err := os.ReadFile(filepath.Join(dir, ".git"))
@@ -560,5 +571,106 @@ func TestFixtureGitIgnoresGitEnvironment(t *testing.T) {
 	fixtureGit(t, dir, "commit", "--allow-empty", "-m", "isolated")
 	if _, err := os.Stat(filepath.Join(dir, ".git", "HEAD")); err != nil {
 		t.Fatalf("fixture repository was not initialized: %v", err)
+	}
+}
+
+func TestGitCredentialSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		euid, uid, gid        uint32
+		wantSwitch, wantError bool
+	}{
+		{name: "root owned candidate", euid: 0, uid: 0, gid: 0, wantError: true},
+		{name: "root switches owner", euid: 0, uid: 1001, gid: 1002, wantSwitch: true},
+		{name: "root primary group", euid: 0, uid: 1001, gid: 0, wantError: true},
+		{name: "same non-root owner", euid: 1001, uid: 1001, gid: 1002},
+		{name: "different non-root owner", euid: 1001, uid: 1002, gid: 1002, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cred, err := gitCredential(tc.euid, tc.uid, tc.gid)
+			if (err != nil) != tc.wantError || (cred != nil) != tc.wantSwitch {
+				t.Fatalf("credential = %#v, error = %v", cred, err)
+			}
+			if cred != nil && (cred.Uid != tc.uid || cred.Gid != tc.gid || len(cred.Groups) != 0 || cred.NoSetGroups) {
+				t.Fatalf("unexpected credential: %#v", cred)
+			}
+		})
+	}
+}
+
+func TestGitReadCredentialSwitchFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can switch credentials")
+	}
+	cred := &syscall.Credential{Uid: uint32(os.Geteuid()) + 1, Gid: uint32(os.Getegid())}
+	if _, err := gitRead(t.TempDir(), cred, "--version"); err == nil {
+		t.Fatal("credential switch unexpectedly succeeded")
+	}
+}
+
+func TestCandidateCredentialRejectsRootAndUnknownOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		uid, gid uint32
+	}{
+		{name: "root-owned", uid: 0, gid: 0},
+		{name: "unknown uid", uid: ^uint32(0), gid: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := fakeOwnerInfo{FileInfo: mustStat(t, t.TempDir()), stat: syscall.Stat_t{Uid: tc.uid, Gid: tc.gid}}
+			if _, err := candidateCredential(info, 0); err == nil {
+				t.Fatal("unsafe owner accepted")
+			}
+		})
+	}
+}
+
+type fakeOwnerInfo struct {
+	fs.FileInfo
+	stat syscall.Stat_t
+}
+
+func (f fakeOwnerInfo) Sys() any { return &f.stat }
+
+func mustStat(t *testing.T, path string) fs.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info
+}
+
+func TestRootOwnedCandidateDoesNotRunGit(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root-owned temp directory")
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "executed")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n: > \""+marker+"\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	var log bytes.Buffer
+	if repositorySafe(openRootForTest(t, dir), ".", "candidate", &printer{w: &log}) {
+		t.Fatal("root-owned candidate accepted")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("git was run or marker check failed: %v", err)
+	}
+}
+
+func TestGitCommandIgnoresRootHomeAndXDG(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cmd := gitCommand(t.TempDir(), nil, "status")
+	for _, entry := range cmd.Env {
+		if strings.HasPrefix(entry, "XDG_CONFIG_HOME=") || strings.HasPrefix(entry, "HOME=") && entry != "HOME=/dev/null/nonexistent" {
+			t.Fatalf("unsafe environment entry: %s", entry)
+		}
 	}
 }

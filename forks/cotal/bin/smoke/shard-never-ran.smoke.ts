@@ -124,10 +124,10 @@ async function interruptedFixture() {
     child.stdout.on("data", take);
     child.stderr.on("data", take);
     const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
-    const { promise, resolve, reject } = Promise.withResolvers<number | null>();
-    child.on("error", reject);
-    child.on("close", resolve);
-    const status = await promise.finally(() => clearTimeout(timer));
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    }).finally(() => clearTimeout(timer));
     runnerPid = undefined;
     return { status, out, sent };
   } finally {

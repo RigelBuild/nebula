@@ -1,0 +1,2 @@
+# Chat name validation, resolution by mode, and collision checks against active holders.
+smoke:chat-name

@@ -1,0 +1,2 @@
+# Drive private connection-bundle exports through the built CLI; no broker, login session or signer export.
+smoke:space-export

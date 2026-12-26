@@ -1,0 +1,2 @@
+# A Better Auth device login records a chat handle, and cotal login reports the recorded or saved name.
+smoke:auth-login-name

@@ -1,0 +1,2 @@
+# Codex refresh distinguishes no installed plugin from an installed plugin it cannot update.
+smoke:codex-setup-refresh

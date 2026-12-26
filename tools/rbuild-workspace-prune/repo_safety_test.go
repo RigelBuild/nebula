@@ -533,7 +533,12 @@ func TestRepositorySafetyLinkedCandidateWithNestedPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixtureGit(t, repo, "init")
-	fixtureGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+	// Ignored, so git status is clean and only the nested check can keep the candidate.
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("nested/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, repo, "add", ".gitignore")
+	fixtureGit(t, repo, "commit", "-m", "initial")
 	fixtureGit(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	candidate := filepath.Join(parent, "candidate")
 	fixtureGit(t, repo, "worktree", "add", "--detach", candidate, "HEAD")

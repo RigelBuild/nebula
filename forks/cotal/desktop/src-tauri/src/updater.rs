@@ -726,8 +726,10 @@ mod configured {
     fn begin_run(app: &AppHandle, state: &Updates) -> Result<bool, String> {
         let pid = std::process::id();
         let start = update_run::process_start(pid).ok_or("This process's start time cannot be read, so the update cannot be recorded.")?;
+        let mut own = state.run.lock().map_err(|_| "The update record is unavailable.")?;
+        if own.is_some() { return Ok(true); }
         match update_run::begin(&run_path(app)?, pid, start)? {
-            update_run::Begin::Started(run) => { *state.run.lock().map_err(|_| "The update record is unavailable.")? = Some(run); Ok(false) }
+            update_run::Begin::Started(run) => { *own = Some(run); Ok(false) }
             update_run::Begin::Joined => Ok(true),
         }
     }
@@ -741,7 +743,9 @@ mod configured {
     async fn join_run(app: &AppHandle, state: &Updates) -> Result<UpdateView, String> {
         let path = run_path(app)?;
         while let Some(run) = update_run::read(&path)? {
-            if update_run::is_terminal(&run.phase) || !update_run::alive(&run) { break; }
+            // An update of this process has ended when it is let go of here, also when its end could not be written.
+            let ended = run.pid == std::process::id() && state.run.lock().map_or(true, |own| own.is_none());
+            if ended || update_run::is_terminal(&run.phase) || !update_run::alive(&run) { break; }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         publish(app, state)
@@ -1034,7 +1038,7 @@ mod configured {
             let (update, bytes) = with_pending(state, |pending| {
                 Ok::<_, String>((pending.update.clone().ok_or("The verified update is unavailable.")?, pending.bytes.take().ok_or("The verified download is unavailable.")?))
             })??;
-            crate::app::stop_watch(&app);
+            crate::app::end_own_programs(&app);
             let mut receipt = Receipt { schema: 1, from: app.package_info().version.to_string(), target: update.version.clone(), phase: "installing".into(), reopen: (explicit && !quiet) || activity.take_show_request()?, relaunch_pending: true, reason: recovery_reason, code: None, outcome: None, blocking: None, continuity: None, handover_until: None };
             #[cfg(target_os = "windows")]
             let update = {

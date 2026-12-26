@@ -18,6 +18,9 @@ SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
 
+ExecutionState = Literal["idle", "running", "waiting", "unknown", "terminal"]
+
+
 @dataclass(frozen=True)
 class SessionActor:
     subject: str
@@ -39,7 +42,7 @@ class SessionHandle:
     authority_epoch: int
     revision: int
     execution_generation: int
-    execution_state: Literal["idle", "running", "waiting", "unknown", "terminal"]
+    execution_state: ExecutionState
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,8 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    # Epoch seconds the running turn was claimed; None while the session is idle.
+    turn_started_at: float | None = None
 
 
 class SessionAuthority(Protocol):

@@ -1,0 +1,2 @@
+# Chat composer rules for slash commands, routing, drafts and publish settlement; no broker or session.
+smoke:chat-compose

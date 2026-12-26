@@ -86,12 +86,12 @@ type UngatedExemption =
 // 31 → 28 on 2026-12-22: restore, conservation and faults joined smoke:ci with passing evidence
 // from 0f727928; usermode remained exempt at that point.
 // 28 → 27 on 2026-12-22: backup usermode joined smoke:ci with passing evidence from 40040d31.
-const EXPECTED_EXEMPTIONS = 27;
+const EXPECTED_EXEMPTIONS = 17;
 const standing = (reason: string): UngatedExemption => ({ reason, recheckBy: "2026-11-30" });
 const UNGATED: Record<string, UngatedExemption> = {
   // Need external tooling no CI runner has.
   "smoke:orca:live": { reason: "drives the public orca CLI; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
-  "smoke:orca-e2e:live": { reason: "drives the public orca CLI; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" }, "smoke:pi": { reason: "pi-sdk.smoke.ts starts a JetStream broker via resolveNatsServer(): a nats-server on PATH or the bundled @eplightning/nats-server, unless PI_EVENTS_TEST_SERVER names an existing broker; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" }, "smoke:codex-live": { reason: "needs a logged-in codex CLI; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
+  "smoke:orca-e2e:live": { reason: "drives the public orca CLI; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" }, "smoke:codex-live": { reason: "needs a logged-in codex CLI; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   "smoke:codex-tui-live": { reason: "needs a codex TUI session; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   "smoke:personal-codex-native:live": { reason: "needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home and a local scripted model; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   "smoke:personal-codex-local:live": { reason: "needs an installed codex CLI with native plugins and thread queue APIs; uses an isolated home, local meshes and a local scripted model; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
@@ -100,17 +100,9 @@ const UNGATED: Record<string, UngatedExemption> = {
   "smoke:claude-plugin-refresh:live": { reason: "drives the real claude CLI on PATH against a scratch Claude config; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   "smoke:auth-oracle-order:live": { reason: "takes an installed npm prefix and a new evidence directory as arguments; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   // Upstream does not gate these suites.
-  "smoke:auth-login-name": { reason: "upstream: ungated; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
-  "smoke:chat-compose": { reason: "upstream: ungated; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
-  "smoke:chat-name": { reason: "upstream: ungated; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
-  "smoke:chat-open:live": { reason: "upstream: ungated; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
-  "smoke:standing-authenticator": { reason: "upstream: ungated; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
-  "smoke:codex-setup-refresh": { reason: "upstream: ungated; disabled on sync per fork policy; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
   "smoke:delivery-standby": { reason: "upstream: a post was not delivered exactly once while the first host served 0; 52/53 passed on 2026-12-26 (RIG-22212)", recheckBy: "2027-02-09" },
-  "smoke:space-export": { reason: "upstream: ungated; disabled on sync per fork policy; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
   "smoke:registry-host": { reason: "upstream: user-auth registry listing, listing after renewal and restart discovery checks failed; 16/26 passed on 2026-12-26 (RIG-22212)", recheckBy: "2027-02-09" },
   "smoke:registry-host-cli": { reason: "upstream: public preset registry flag did not reach native registration and real user-auth listing; 7/8 passed on 2026-12-26 (RIG-22212)", recheckBy: "2027-02-09" },
-  "smoke:runtime-migration-orphan-pause": { reason: "upstream: ungated; disabled on sync per fork policy; passed once on infra01 on 2026-12-26, not yet added to CI (RIG-22212)", recheckBy: "2027-01-12" },
   // A STANDING DECISION, and only for the REAL-SESSION arm. The same suite is GATED as
   // `smoke:agui-map`, pointed at a fixture DERIVED from a real session by
   // `scripts/redact-claude-session.mjs` (whitelist by construction, identifiers pseudonymised
@@ -121,7 +113,7 @@ const UNGATED: Record<string, UngatedExemption> = {
   // a belief about which fields matter and could be wrong in the same direction as the mapper.
   "smoke:agui-map:real": { reason: "names an operator's own uncommittable session JSONL (COTAL_AGUI_SESSION); the fixture arm is gated as smoke:agui-map; not rechecked as of 2026-12-26 (RIG-22212)", recheckBy: "2027-03-02" },
   // Full-stack live suites: boot a real broker + install tree, too slow/stateful for the PR gate.
-  "smoke:manager-singleton:live": { reason: "full live stack: needs a real broker and two real supervise processes racing for one space; passed once on infra01 on 2026-12-26, still not added to CI (RIG-22212)", recheckBy: "2027-01-12" }, "smoke:seed-tarball:live": { reason: "packs a tarball: pack failed because linux-arm64 pty and other platform native artifacts were missing; failed again on 2026-12-26 (RIG-22212)", recheckBy: "2027-02-09" },
+  "smoke:seed-tarball:live": { reason: "packs a tarball: pack failed because linux-arm64 pty and other platform native artifacts were missing; failed again on 2026-12-26 (RIG-22212)", recheckBy: "2027-02-09" },
   // `smoke:user-spawn:live` left this list when it was gated: it had thrown at section B1e on a
   // missing explicit `tls` and stopped after 14 of its 66 cells, and being ungated is why nobody
   // heard about it. "Too slow for the gate" was 105 seconds.

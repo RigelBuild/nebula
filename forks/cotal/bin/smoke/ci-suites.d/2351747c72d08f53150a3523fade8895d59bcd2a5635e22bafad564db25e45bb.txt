@@ -1,0 +1,2 @@
+# Standing-connection options and credential-supply compatibility at real Manager dial methods; no broker.
+smoke:standing-authenticator

@@ -14,7 +14,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { assertSmokeSandboxDown, createSuite } from "@cotal-ai/smoke-kit";
 
 const BIN = join(import.meta.dirname, "..", "..", "..", "bin", "dist", "cotal.js");
@@ -32,6 +32,20 @@ process.on("exit", () => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true });
 });
 
+/** `path` with each folder that holds pwsh replaced by links to its other entries, since pwsh can
+ *  share a folder with tools the binary needs. */
+function withoutPwsh(path: string): string {
+  return path.split(delimiter).map((dir) => {
+    if (!dir || !existsSync(join(dir, "pwsh"))) return dir;
+    const links = mkdtempSync(join(tmpdir(), "cotal-completion-no-pwsh-"));
+    roots.push(links);
+    for (const name of readdirSync(dir)) if (name !== "pwsh") symlinkSync(resolve(dir, name), join(links, name));
+    return links;
+  }).join(delimiter);
+}
+// PowerShell's state depends on whether pwsh is installed, so a sandbox has none unless its case adds one.
+const SANDBOX_ENV = HOST_ENV.PATH ? { ...HOST_ENV, PATH: withoutPwsh(HOST_ENV.PATH) } : HOST_ENV;
+
 /** A sandboxed home: `run` invokes the binary there. */
 function sandbox(shell = "/bin/bash") {
   const home = mkdtempSync(join(tmpdir(), "cotal-completion-status-"));
@@ -42,7 +56,7 @@ function sandbox(shell = "/bin/bash") {
     assertSmokeSandboxDown(undefined, args, { cwd: home });
     const r = spawnSync(process.execPath, [BIN, ...args], {
       cwd: home,
-      env: { ...HOST_ENV, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, COTAL_HOME: join(home, ".cotal"), COTAL_SKIP_CONNECTOR_SEED: "1", SHELL: shell, ...extraEnv },
+      env: { ...SANDBOX_ENV, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, COTAL_HOME: join(home, ".cotal"), COTAL_SKIP_CONNECTOR_SEED: "1", SHELL: shell, ...extraEnv },
       encoding: "utf8",
       timeout: 120_000,
     });
@@ -59,6 +73,12 @@ function sandbox(shell = "/bin/bash") {
 function failingPwsh(bin: string): string {
   mkdirSync(bin, { mode: 0o700 });
   writeFileSync(join(bin, "pwsh"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  return `${bin}:${process.env.PATH ?? ""}`;
+}
+/** A pwsh on PATH whose current-user profile is `$PROFILE_DIR/profile.ps1`. */
+function workingPwsh(bin: string): string {
+  mkdirSync(bin, { mode: 0o700 });
+  writeFileSync(join(bin, "pwsh"), `#!/bin/sh\nprintf '%s' "$PROFILE_DIR/profile.ps1"\n`, { mode: 0o700 });
   return `${bin}:${process.env.PATH ?? ""}`;
 }
 const shown = (r: { status: number | null; stdout: string; stderr: string }) => ({ status: r.status, stdout: r.stdout.slice(0, 400), stderr: r.stderr.slice(0, 400) });
@@ -141,6 +161,14 @@ const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
   check("an unknown $SHELL names no shell", tcsh.json().env?.result.shell === null);
   const tcshPlain = tcsh.run(["completion", "--plain"]);
   check("with an unknown $SHELL the report offers no line for this shell", tcshPlain.status === 0 && !/this shell only/.test(tcshPlain.stdout) && /cotal completion install/.test(tcshPlain.stdout), shown(tcshPlain));
+}
+// ── A fresh machine that has pwsh ─────────────────────────────────────────────────────────────────
+{
+  const s = sandbox();
+  const fresh = s.json({ PATH: workingPwsh(join(s.home, "bin")), PROFILE_DIR: join(s.xdg, "powershell") });
+  const powershell = s.shellOf(fresh.env, "powershell");
+  check("with pwsh installed, PowerShell is missing its stub and names the stub's path",
+    fresh.status === 0 && fresh.env?.outcome === "ok" && powershell?.state === "missing" && powershell.stub === join(s.xdg, "cotal", "completion.ps1") && powershell.wiredIn === null, { ...shown(fresh), powershell });
 }
 // ── A profile probe failure matters to completeness only for the selected shell ────────────────────
 {
@@ -544,12 +572,7 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const pwsh = s.run(["completion", "install", "powershell"], noPwshPath ? { PATH: noPwshPath } : {});
   check("completion install powershell is refused when pwsh is missing, naming the supported loading command", pwsh.status === 2 && pwsh.stdout === "" && pwsh.stderr.includes("the supported loading command is: `cotal completion script powershell | Out-String | Invoke-Expression`"), shown(pwsh));
   const profileFolder = join(s.xdg, "powershell");
-  const profileTool = mkdtempSync(join(tmpdir(), "cotal-pwsh-fixture-bin-"));
-  roots.push(profileTool);
-  const fakePwsh = join(profileTool, "pwsh");
-  writeFileSync(fakePwsh, `#!/bin/sh\nprintf '%s' "$PROFILE_DIR/profile.ps1"\n`);
-  chmodSync(fakePwsh, 0o755);
-  const missingProfile = s.run(["completion", "install", "powershell"], { PATH: `${profileTool}:${process.env.PATH ?? ""}`, PROFILE_DIR: profileFolder });
+  const missingProfile = s.run(["completion", "install", "powershell"], { PATH: workingPwsh(join(s.home, "bin")), PROFILE_DIR: profileFolder });
   check("PowerShell completion install refuses a missing profile directory without creating it", missingProfile.status === 2 && missingProfile.stdout === "" && missingProfile.stderr.includes(`the shell startup folder ${profileFolder} does not exist; nothing was changed`) && !existsSync(profileFolder) && !existsSync(join(s.xdg, "cotal", "completion.ps1")) && !existsSync(join(s.xdg, "cotal", "completion.ps1.ownership.json")), shown(missingProfile));
   const fromShell = s.run(["completion", "install"], { SHELL: "/bin/tcsh" });
   check("a SHELL that names an unsupported shell is refused UNSUPPORTED, exit 2, naming it without the whole help",

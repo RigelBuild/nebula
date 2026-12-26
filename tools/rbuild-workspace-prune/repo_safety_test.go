@@ -452,7 +452,7 @@ func TestRepositorySafetyWorktreeListFailures(t *testing.T) {
 			if err := os.Mkdir(bin, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			script := "#!/bin/sh\ncase \"$*\" in\n  *'rev-parse --show-toplevel') cd \"$5\" && pwd -P ;;\n  *'rev-parse --path-format=absolute --git-common-dir') cd \"$5\" && printf '%s/.git\\n' \"$(pwd -P)\" ;;\n  *'worktree list --porcelain -z') " + tc.response + " ;;\n  *) exit 2 ;;\nesac\n"
+			script := "#!/bin/sh\ncase \"$*\" in\n  *'rev-parse --show-toplevel') cd \"$5\" && pwd -P ;;\n  *'rev-parse --absolute-git-dir'|*'rev-parse --path-format=absolute --git-common-dir') cd \"$5\" && printf '%s/.git\\n' \"$(pwd -P)\" ;;\n  *'worktree list --porcelain -z') " + tc.response + " ;;\n  *) exit 2 ;;\nesac\n"
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}

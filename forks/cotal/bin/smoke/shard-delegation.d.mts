@@ -4,7 +4,7 @@
 /** @typedef {{ suite: string, shard: number, count: number, pinnedShard: number | undefined, pinnedCount: number, platform: string, githubActions: string | undefined }} DelegationRoute */
 /** @param {DelegationRoute} route @returns {boolean} */
 export function isDelegatedShard(route: DelegationRoute): boolean;
-/** @typedef {{ delegated: boolean, bin: string, args: string[], path: string, runMarker: string, brokerScope: string }} SuiteInvocationInput */
+/** @typedef {{ delegated: boolean, bin: string, args: string[], path: string, runMarker: string, brokerScope: string, timeoutSeconds?: number }} SuiteInvocationInput */
 /** @param {SuiteInvocationInput} input @returns {{ bin: string, args: string[] }} */
 export function suiteInvocation(input: SuiteInvocationInput): {
     bin: string;
@@ -49,4 +49,5 @@ export type SuiteInvocationInput = {
     path: string;
     runMarker: string;
     brokerScope: string;
+    timeoutSeconds?: number;
 };

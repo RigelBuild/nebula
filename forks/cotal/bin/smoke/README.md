@@ -115,7 +115,7 @@ a logging exception. Node prints an Error with its stack and preserves other thr
 Node children with Error, string, null and undefined inputs. It checks diagnostic behavior only;
 it does not run those scenarios or establish their teardown and exit-status behavior.
 
-A shard stops at its first failing suite. It names that suite, lists the planned suites that
+By default, a shard stops at its first failing suite. It names that suite, lists the planned suites that
 never started, and prints how many of its planned suites started. Under GitHub Actions it also
 emits an error annotation with the failing suite and that count. The platform jobs run the
 separate `platform-suites.txt` inventory through the same runner. Those steps do not use
@@ -123,6 +123,13 @@ separate `platform-suites.txt` inventory through the same runner. Those steps do
 
 `pnpm smoke:ci:offline` keeps its existing live-suite exclusions and reports them. It is
 not the full gate or a replacement name for a smaller testing tier.
+
+`node bin/smoke/shard.mjs <i> <n> --keep-going` continues after failures and exits 20 if any
+suite failed. CI uses this mode. The default mode stops at the first failure.
+
+Each suite has a 1200-second limit, configurable with `SMOKE_CI_SUITE_TIMEOUT_SECONDS` outside CI.
+The runner terminates the suite process group; processes that left it are covered only by the
+broker and custodian reapers. The delegated suite instead runs with a systemd scope limit.
 
 ## Workspace commands
 

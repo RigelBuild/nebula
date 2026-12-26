@@ -55,7 +55,7 @@ function spawnWithState(bin, args, state) {
   }
 }
 
-export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
+export async function runPool(commands, { jobs, runMarker, indices, onStart, keepGoing = false, timeoutSeconds = 1200 }) {
   const root = mkdtempSync(join(tmpdir(), "csp-"));
   // Corepack otherwise changes its cache when HOME/XDG_CACHE_HOME changes for a suite.
   const corepackHome = process.env.COREPACK_HOME ?? join(
@@ -66,11 +66,16 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
   let next = 0;
   let printed = 0;
   let failure;
+  const failures = new Map();
+  const fail = (found) => { if (!failures.has(found.cmd)) failures.set(found.cmd, found); if (!keepGoing) failure ??= found; };
   let interrupted;
   const stop = (entry, reason) => {
     entry.stopped ??= reason;
     killGroup(entry.child, "SIGTERM");
-    entry.grace ??= setTimeout(() => killGroup(entry.child, "SIGKILL"), 3000);
+    entry.grace ??= setTimeout(() => {
+      killGroup(entry.child, "SIGKILL");
+      entry.backstop = setTimeout(() => { entry.child.stdout.destroy(); entry.child.stderr.destroy(); entry.finish(1); }, 5000);
+    }, 3000);
   };
   const stopOthers = (reason) => { for (const entry of active) stop(entry, reason); };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) => {
@@ -115,6 +120,7 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
     const child = spawnWithState(bin, ["--silent", ...args], state);
     const entry = { child, stopped: undefined, grace: undefined };
     active.add(entry);
+    entry.timeout = setTimeout(() => stop(entry, `timed out after ${timeoutSeconds} seconds`), timeoutSeconds * 1000);
     const chunks = [];
     let bytes = 0;
     let done = false;
@@ -122,8 +128,8 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
       if (bytes > OUTPUT_LIMIT) return;
       bytes += chunk.length;
       if (bytes > OUTPUT_LIMIT) {
-        failure ??= { cmd, reason: "output exceeded 32 MiB", status: 1 };
-        stopOthers(`failure of ${cmd}`);
+        stop(entry, "output exceeded 32 MiB");
+        if (!keepGoing) { failure ??= { cmd, reason: "output exceeded 32 MiB", status: 1 }; stopOthers(`failure of ${cmd}`); }
       } else chunks.push(chunk);
     };
     child.stdout.on("data", take);
@@ -131,7 +137,9 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
     const finish = (status, error) => {
       if (done) return;
       done = true;
+      clearTimeout(entry.timeout);
       if (entry.grace) clearTimeout(entry.grace);
+      clearTimeout(entry.backstop);
       try {
         const out = Buffer.concat(chunks).toString("utf8") + (error ? `${error.message}\n` : "");
         const r = { cmd, status: status ?? 1, out, stopped: entry.stopped, seconds: (performance.now() - start) / 1000 };
@@ -142,14 +150,9 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
         r.skipped = sentinel?.kind === "skipped" ? sentinel.reason : undefined;
         const brokerFailure = r.brokers.failed[0];
         const custodianFailure = r.seats.failed[0];
-        if (brokerFailure || custodianFailure) {
-          const failedReap = brokerFailure
-            ? `broker reaper could not kill pid ${brokerFailure.pid}`
-            : `custodian reaper could not kill pid ${custodianFailure.pid}`;
-          failure ??= { cmd, reason: failedReap, status: 1 };
-        }
-        const reason = r.status !== 0 ? `exit ${r.status}` : !sentinel ? "no sentinel" : sentinel.kind !== "skipped" && sentinel.cells === 0 ? "zero cells" : undefined;
-        if (!r.stopped && reason) failure ??= { cmd, reason, status: r.status || 1 };
+        const failedReap = brokerFailure ? `broker reaper could not kill pid ${brokerFailure.pid}` : custodianFailure ? `custodian reaper could not kill pid ${custodianFailure.pid}` : undefined;
+        const reason = r.stopped || failedReap || (r.status !== 0 ? `exit ${r.status}` : !sentinel ? "no sentinel" : sentinel.kind !== "skipped" && sentinel.cells === 0 ? "zero cells" : keepGoing && (r.brokers.reaped.length || r.seats.reaped.length) ? "leaked process" : undefined);
+        if (reason) fail({ cmd, reason, status: r.status || 1 });
         if (r.stopped) r.status = r.status || 1;
         // Reap and record attributable leaks before sweeping the remaining process group.
         killGroup(child, "SIGKILL");
@@ -164,6 +167,7 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
         reject(error);
       }
     };
+    entry.finish = finish;
     child.on("error", (error) => { if (child.pid === undefined) finish(1, error); });
     child.on("close", (status) => finish(status));
   });
@@ -182,7 +186,7 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart }) {
     const workers = await Promise.allSettled(Array.from({ length: jobs }, worker));
     const failed = workers.find((r) => r.status === "rejected");
     if (failed) throw failed.reason;
-    return { results: results.filter(Boolean), failure, interrupted };
+    return { results: results.filter(Boolean), failure, failures: [...failures.values()], interrupted };
   } finally {
     clearInterval(heartbeat);
     onExit();

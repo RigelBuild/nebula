@@ -2,7 +2,7 @@
  * Run a round-robin SHARD of the `smoke:ci` chain, so CI can fan the (serial) protocol/security
  * suite across N parallel runners without dropping or duplicating a single smoke.
  *
- *   node bin/smoke/shard.mjs <shardIndex> <shardCount> [--offline]
+ *   node bin/smoke/shard.mjs <shardIndex> <shardCount> [--offline] [--keep-going]
  *
  * `--offline` runs the SAME shard minus its live-shaped suites, classified by behaviour through the
  * shared predicate in scripts/mutation-command-safety.mjs: a live-named script, a live-named source
@@ -24,6 +24,9 @@
  * as an empty chain; the runner parses a cell-count sentinel from the suite's own output and refuses
  * a missing sentinel or a zero-cell run, naming the suite and the reason. A suite that declares a
  * platform skip is listed as skipped and adds no cell to the total.
+ *
+ * `--keep-going` runs every planned suite despite failures, then lists them and exits 20.
+ * Each suite is stopped at SMOKE_CI_SUITE_TIMEOUT_SECONDS (default 1200; the slowest takes about 730).
  */
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -45,12 +48,15 @@ const DELEGATED_REAPER = fileURLToPath(new URL("./reap-delegated-suite.mjs", imp
 const REPO = process.cwd();
 const offline = process.argv.includes("--offline");
 const SHARD_COSTS = readShardCosts();
-const positional = process.argv.slice(2).filter((arg) => arg !== "--offline");
+const keepGoing = process.argv.includes("--keep-going");
+const positional = process.argv.slice(2).filter((arg) => arg !== "--offline" && arg !== "--keep-going");
+const timeoutSeconds = Number(process.env.SMOKE_CI_SUITE_TIMEOUT_SECONDS ?? 1200);
+if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) throw new Error("SMOKE_CI_SUITE_TIMEOUT_SECONDS must be positive");
 const shard = Number(positional[0]);
 const count = Number(positional[1]);
 if (!Number.isInteger(shard) || !Number.isInteger(count) || count < 1 || shard < 0 || shard >= count) {
   console.error(
-    `usage: node bin/smoke/shard.mjs <shardIndex 0..N-1> <shardCount N> [--offline]  (got: ${positional.join(" ")})`,
+    `usage: node bin/smoke/shard.mjs <shardIndex 0..N-1> <shardCount N> [--offline] [--keep-going]  (got: ${positional.join(" ")})`,
   );
   process.exit(2);
 }
@@ -109,7 +115,7 @@ if (mutationExcluded.length > 0) {
   for (const cmd of mutationExcluded) console.log(`  skipped ${cmd} (mutation execution disabled)`);
 }
 if (offline) {
-  console.log(`smoke:ci OFFLINE shard ${shard}/${count} — excluding ${excluded.length} live-shaped suite(s):`);
+  console.log(`smoke:ci OFFLINE ${keepGoing ? "KEEP-GOING " : ""}shard ${shard}/${count} — excluding ${excluded.length} live-shaped suite(s):`);
   for (const { cmd, reason } of excluded) console.log(`  ${cmd} (${reason})`);
   console.log("");
 }
@@ -118,7 +124,7 @@ for (const cmd of quarantined) {
   console.log(`===== ${cmd} ===== QUARANTINED, not run: ${reason} (recheck by ${recheckBy})`);
 }
 console.log(
-  `smoke:ci ${offline ? "OFFLINE " : ""}shard ${shard}/${count} — ${planned.length} of ${all.length} smokes:\n  ${planned.join("\n  ")}\n`,
+  `smoke:ci ${offline ? "OFFLINE " : ""}${keepGoing ? "KEEP-GOING " : ""}shard ${shard}/${count} — ${planned.length} of ${all.length} smokes:\n  ${planned.join("\n  ")}\n`,
 );
 console.log(`[seat-reaper] this run is named ${RUN_MARKER}; custodians it leaves behind are reaped by that marker\n`);
 
@@ -134,25 +140,50 @@ if (pre.supported && pre.reaped.length > 0) {
 const isWin = process.platform === "win32";
 
 /** Capture stdout+stderr while still writing them, so the sentinel can be parsed from the suite. */
-function runSuite(bin, args) {
+function runSuite(bin, args, { delegated = false, limit = timeoutSeconds, interruptible = true } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(bin, args, {
-      stdio: ["inherit", "pipe", "pipe"], shell: isWin,
-    });
+    const start = Date.now();
+    const child = spawn(bin, args, { stdio: ["inherit", "pipe", "pipe"], shell: isWin, detached: !isWin && !delegated });
     let out = "";
-    const take = (buf, write) => {
-      const s = typeof buf === "string" ? buf : buf.toString();
-      out += s;
-      write(s);
+    let reason;
+    let grace;
+    let backstop;
+    let done = false;
+    const signalGroup = (signal) => {
+      try { if (child.pid) isWin ? child.kill(signal) : process.kill(-child.pid, signal); }
+      catch (error) { if (error.code !== "ESRCH") console.error(`[suite] signal failed: ${error.message}`); }
     };
+    const finish = (status) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline); clearTimeout(grace); clearTimeout(backstop);
+      for (const [signal, handler] of signals) process.off(signal, handler);
+      // Closed pipes do not prove the group exited. Sweep only stopped suites, so a normal exit still
+      // leaves its leaked brokers for the reaper to name.
+      if (!delegated && reason) signalGroup("SIGKILL");
+      if (delegated && status !== 0 && Date.now() - start >= limit * 1000) reason ??= `timed out after ${limit} seconds`;
+      resolve({ status: status ?? 1, out, reason });
+    };
+    const closePipes = () => { child.stdout?.destroy(); child.stderr?.destroy(); finish(1); };
+    const stop = (why) => {
+      reason ??= why;
+      if (delegated) { console.error(`[suite] delegated scope stops at its own limit`); return; }
+      signalGroup("SIGTERM");
+      grace ??= setTimeout(() => { signalGroup("SIGKILL"); backstop = setTimeout(closePipes, 5000); }, 3000);
+    };
+    const signals = interruptible ? ["SIGHUP", "SIGINT", "SIGTERM"].map((signal) => {
+      const handler = () => { interruption ??= signal; stop(`interrupted by ${signal}`); };
+      process.on(signal, handler); return [signal, handler];
+    }) : [];
+    const deadline = setTimeout(() => {
+      if (delegated) { reason ??= `timed out after ${limit} seconds`; closePipes(); }
+      else stop(`timed out after ${limit} seconds`);
+    }, (limit + (delegated ? 30 : 0)) * 1000);
+    const take = (buf, write) => { const s = buf.toString(); out += s; write(s); };
     child.stdout?.on("data", (buf) => take(buf, (s) => process.stdout.write(s)));
     child.stderr?.on("data", (buf) => take(buf, (s) => process.stderr.write(s)));
-    child.on("error", (err) => {
-      resolve({ status: 1, out: `${out}${err}\n` });
-    });
-    child.on("close", (status, signal) => {
-      resolve({ status: status === null ? (signal ? 1 : 1) : status, out });
-    });
+    child.on("error", (error) => { out += `${error}\n`; if (!child.pid) finish(1); });
+    child.on("close", (status) => finish(status));
   });
 }
 
@@ -161,6 +192,8 @@ const leakedSeats = [];
 const skipped = [];
 let failure;
 let totalCells = 0;
+const failures = new Map();
+let interruption;
 
 /** One emit site for ordinary failures, pooled failures and interruption. */
 function reportNeverRan(i) {
@@ -169,6 +202,15 @@ function reportNeverRan(i) {
 }
 
 function failAt(cmd, i, reason, status) {
+  if (!failures.has(cmd)) failures.set(cmd, { cmd, reason, status });
+  if (keepGoing && !interruption) {
+    console.error(`\n✗ ${cmd} FAILED (${reason}); keep-going continues`);
+    return;
+  }
+  haltAt(cmd, i, reason, status);
+}
+
+function haltAt(cmd, i, reason, status) {
   console.error(`\n✗ shard ${shard}/${count} FAILED at: ${cmd} (${reason})`);
   reportNeverRan(i);
   // A step that continues on error reports its job green, and then the plan printed above is the
@@ -190,6 +232,8 @@ async function runPoolPhase() {
       jobs: pool.jobs, runMarker: RUN_MARKER,
       indices: new Map(planned.map((cmd, i) => [cmd, i])),
       onStart: (cmd) => started.add(cmd),
+      keepGoing,
+      timeoutSeconds,
     });
     for (const r of result.results) {
       if (r.brokers.reaped.length > 0) leaked.push({ cmd: r.cmd, count: r.brokers.reaped.length });
@@ -197,6 +241,7 @@ async function runPoolPhase() {
       if (r.status === 0 && !r.stopped) totalCells += r.cells;
       if (r.skipped !== undefined) skipped.push({ cmd: r.cmd, reason: r.skipped });
     }
+    for (const f of result.failures) if (!failures.has(f.cmd)) failures.set(f.cmd, f);
     if (result.interrupted) {
       failure = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }[result.interrupted];
       console.error(`[pool] interrupted by ${result.interrupted}`);
@@ -210,7 +255,7 @@ async function runPoolPhase() {
 
 async function main() {
   try { await runPoolPhase(); }
-  catch (error) { failAt("pool", -1, error.message, 1); }
+  catch (error) { haltAt("pool", -1, error.message, 1); }
   for (let i = 0; failure === undefined && i < planned.length; i++) {
     const cmd = planned[i];
     if (started.has(cmd)) continue;
@@ -236,13 +281,14 @@ async function main() {
       path: process.env.PATH ?? "",
       runMarker: RUN_MARKER,
       brokerScope: scope,
+      timeoutSeconds,
     });
     process.env.SMOKE_BROKER_SCOPE = scope;
-    const r = await runSuite(invocation.bin, invocation.args);
+    const r = await runSuite(invocation.bin, invocation.args, { delegated });
     let delegatedLeaks;
     if (delegated) {
       const reaper = reaperInvocation({ delegated, bin: process.execPath, args: [DELEGATED_REAPER, RUN_MARKER, scope], path: process.env.PATH ?? "", pythonPath: resolvePython3Path() });
-      const reap = await runSuite(reaper.bin, reaper.args);
+      const reap = await runSuite(reaper.bin, reaper.args, { interruptible: false });
       const marker = reap.out.split("\n").find((line) => line.startsWith("__DELEGATED_REAP__"));
       if (marker) {
         try {
@@ -256,15 +302,12 @@ async function main() {
       }
       if (delegatedLeaks.status !== 0 || delegatedLeaks.error || delegatedLeaks.brokers?.failed?.length || delegatedLeaks.custodians?.failed?.length) {
         console.error(`[delegated-reaper] ${DELEGATED_SUITE} failed to account for privileged leftovers: ${JSON.stringify(delegatedLeaks)}`);
-        failAt(cmd, i, `privileged reaper failed: ${delegatedLeaks.error ?? `exit ${delegatedLeaks.status}`}`, 1);
-        break;
-      }
-      const brokerPids = delegatedLeaks.brokers?.reaped ?? [];
-      const custodianPids = delegatedLeaks.custodians?.reaped ?? [];
-      if (brokerPids.length > 0 || custodianPids.length > 0) {
+        r.reason ??= `privileged reaper failed: ${delegatedLeaks.error ?? `exit ${delegatedLeaks.status}`}`;
+      } else if (delegatedLeaks.brokers?.reaped?.length || delegatedLeaks.custodians?.reaped?.length) {
+        const brokerPids = delegatedLeaks.brokers?.reaped ?? [];
+        const custodianPids = delegatedLeaks.custodians?.reaped ?? [];
+        r.delegatedLeak = brokerPids[0] ?? custodianPids[0];
         console.error(`[delegated-reaper] ${DELEGATED_SUITE} leaked privileged process(es); killed broker pid(s) ${brokerPids.join(",") || "none"}; custodian pid(s) ${custodianPids.join(",") || "none"}`);
-        failAt(cmd, i, `leaked privileged process pid ${brokerPids[0] ?? custodianPids[0]}`, 1);
-        break;
       }
     }
     // Reap before deciding the exit status, but claim only this suite's brokers. Another run's owner
@@ -274,8 +317,7 @@ async function main() {
     if (after.reaped.length > 0) leaked.push({ cmd, count: after.reaped.length });
     if (after.failed.length > 0) {
       for (const { pid, error } of after.failed) console.error(`[reaper] ${cmd}: could not kill broker pid ${pid}: ${error}`);
-      failAt(cmd, i, `could not kill leaked broker pid ${after.failed[0].pid}`, 1);
-      break;
+      r.reason ??= `could not kill leaked broker pid ${after.failed[0].pid}`;
     }
     // Same rule for seat custodians: anything still carrying this run's marker outlived the suite
     // that launched it, so it is that suite's leak and it is killed here rather than left to the
@@ -285,17 +327,21 @@ async function main() {
     if (seats.reaped.length > 0) leakedSeats.push({ cmd, count: seats.reaped.length });
     if (seats.failed.length > 0) {
       for (const { pid, run, error } of seats.failed) console.error(`[seat-reaper] ${cmd}: could not kill pid ${pid} (run ${run}): ${error}`);
-      failAt(cmd, i, `could not kill leaked custodian pid ${seats.failed[0].pid}`, 1);
-      break;
+      r.reason ??= `could not kill leaked custodian pid ${seats.failed[0].pid}`;
+    }
+    if (r.reason) {
+      failAt(cmd, i, r.reason, 1);
+      if (interruption) failure = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 }[interruption];
+      continue;
     }
     if (r.status !== 0) {
       failAt(cmd, i, `exit ${r.status}`, r.status || 1);
-      break;
+      continue;
     }
     const sentinel = parseSentinel(r.out);
     if (!sentinel) {
       failAt(cmd, i, "no sentinel", 1);
-      break;
+      continue;
     }
     if (sentinel.kind === "skipped") {
       skipped.push({ cmd, reason: sentinel.reason });
@@ -303,8 +349,9 @@ async function main() {
     }
     if (sentinel.cells === 0) {
       failAt(cmd, i, "zero cells", 1);
-      break;
+      continue;
     }
+    if (r.delegatedLeak) { failAt(cmd, i, `leaked privileged process pid ${r.delegatedLeak}`, 1); continue; }
     totalCells += sentinel.cells;
   }
 
@@ -314,6 +361,25 @@ async function main() {
   // suite is reported by its own status first: it already has a reason, and a leak on the way out is a
   // consequence of it, not an independent finding.
   // The pool may have just queued a complete suite log. Let piped output drain before exiting.
+  if (keepGoing) {
+    for (const { cmd, count } of leaked) if (!failures.has(cmd)) failures.set(cmd, { cmd, reason: `leaked ${count} broker(s)`, status: 1 });
+    for (const { cmd, count } of leakedSeats) if (!failures.has(cmd)) failures.set(cmd, { cmd, reason: `leaked ${count} custodian(s)`, status: 1 });
+    const mode = `smoke:ci ${offline ? "OFFLINE " : ""}KEEP-GOING shard ${shard}/${count}`;
+    const skips = skipped.filter(({ cmd }) => !failures.has(cmd)).length;
+    const totals = `${planned.length} planned, ${started.size} started, ${started.size - failures.size - skips} passed, ${failures.size} failed, ${skips} skipped, ${totalCells} cells`;
+    if (failures.size) {
+      console.error(`\n✗ ${mode}: ${failures.size} suite(s) FAILED:`);
+      for (const cmd of planned) if (failures.has(cmd)) console.error(`  ${cmd} (${failures.get(cmd).reason})`);
+      console.error(`  totals: ${totals}`);
+      if (process.env.GITHUB_ACTIONS === "true") console.log(`::error title=smoke shard ${shard}/${count} keep-going failed::${failures.size} suite(s) failed; ${totals}`);
+    } else if (failure === undefined && started.size === planned.length) {
+      console.log(`\n✓ ${mode} passed (${totals}${offline ? `; ${excluded.length} live-shaped suite(s) excluded` : ""})`);
+      for (const { cmd, reason } of skipped) console.log(`  skipped ${cmd} (${reason})`);
+    }
+    if (!interruption && failure === undefined) reportNeverRan(-1);
+    process.exitCode = failure ?? (failures.size || started.size < planned.length ? 20 : 0);
+    return;
+  }
   if (failure !== undefined) {
     process.exitCode = failure;
     return;

@@ -192,9 +192,9 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     needs: [workspace-native, seat-native-linux-x64, seat-native-linux-arm64]
     name: smoke (shard ${{ matrix.shard }}/4)
-    # The slowest shard runs about 58 minutes with no single smoke over 7 minutes.
-    # Sized at about 1.5x that, so runner variance does not cancel healthy runs.
-    timeout-minutes: 90
+    # A full shard can take about 90 minutes and shard 2 may take longer.
+    # The limit leaves room for runner variance, so healthy runs are not canceled.
+    timeout-minutes: 150
     runs-on: ubuntu-latest
     defaults:
       run:

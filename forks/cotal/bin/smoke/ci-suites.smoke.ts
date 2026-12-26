@@ -225,7 +225,7 @@ check(
   "delegated invocation uses systemd-run with Delegate=yes and runs the manager smoke directly",
   managerInvocation.bin === "sudo" &&
     JSON.stringify(managerInvocation.args) === JSON.stringify([
-      "systemd-run", "--scope", "-p", "Delegate=yes", "--quiet", "--", "env",
+      "systemd-run", "--scope", "-p", "Delegate=yes", "-p", "RuntimeMaxSec=1200", "-p", "TimeoutStopSec=10", "--quiet", "--", "env",
       "PATH=/usr/bin", "COTAL_RUN=run-1", "SMOKE_BROKER_SCOPE=scope-1", "DO_NOT_TRACK=1",
       "COTAL_SEAT_CGROUP_DELEGATED=1", "/cotal/root/node_modules/.bin/tsx", "bin/smoke/manager-stop-reaps-agents.smoke.ts",
     ]),

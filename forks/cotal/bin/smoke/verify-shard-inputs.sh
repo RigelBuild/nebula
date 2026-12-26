@@ -148,4 +148,4 @@ exec /usr/bin/env -i \
   RUNNER_ARCH=X64 \
   BASE="$base_rev" \
   HEAD="$head_rev" \
-  "$node_bin" bin/smoke/shard.mjs "$2" "$3"
+  "$node_bin" bin/smoke/shard.mjs "$2" "$3" --keep-going

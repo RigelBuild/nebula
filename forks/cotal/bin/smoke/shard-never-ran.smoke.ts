@@ -9,7 +9,7 @@
  *
  * Run: pnpm smoke:shard-never-ran
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +22,7 @@ const { packageManager } = JSON.parse(readFileSync(new URL("../../package.json",
 if (typeof packageManager !== "string") throw new Error("repository package-manager pin is missing");
 
 /** Drive the shipped shard runner over a four-suite fixture. Never the repo registry. */
-function runShippedShard(scripts: Record<string, string>) {
+function runShippedShard(scripts: Record<string, string>, args = ["0", "1"], timeoutSeconds?: number, directPnpm = false) {
   const dir = mkdtempSync(join(tmpdir(), "cotal-shard-never-ran-"));
   try {
     const names = Object.keys(scripts);
@@ -46,9 +46,14 @@ function runShippedShard(scripts: Record<string, string>) {
     // connection material this fixture has no use for.
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(env)) if (key.startsWith("COTAL_")) delete env[key];
-    const r = spawnSync(process.execPath, [SHARD, "0", "1"], {
+    if (directPnpm) {
+      // Exits with its script, so the suite's pipes close before the runner's grace period ends.
+      writeFileSync(join(dir, "pnpm"), "#!/bin/sh\nif [ \"$1\" = \"--silent\" ]; then shift; fi\nexec sh -c \"$(node -p 'require(\"./package.json\").scripts[process.argv[1]]' \"$1\")\"\n", { mode: 0o755 });
+      env.PATH = `${dir}:${env.PATH ?? ""}`;
+    }
+    const r = spawnSync(process.execPath, [SHARD, ...args], {
       cwd: dir,
-      env: { ...env, COTAL_CI_SUITES: listPath, SMOKE_CI_JOBS: process.platform === "linux" ? "2" : "1" },
+      env: { ...env, COTAL_CI_SUITES: listPath, SMOKE_CI_JOBS: process.platform === "linux" ? "2" : "1", ...(timeoutSeconds ? { SMOKE_CI_SUITE_TIMEOUT_SECONDS: String(timeoutSeconds) } : {}) },
       encoding: "utf8",
       timeout: 60_000,
       maxBuffer: 2 * 1024 * 1024,
@@ -60,6 +65,78 @@ function runShippedShard(scripts: Record<string, string>) {
       out,
     };
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    if (process.platform === "linux") return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH" && (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+function timeoutFixture(pooled: boolean, closedPipes = false) {
+  const dir = mkdtempSync(join(tmpdir(), "cotal-shard-child-"));
+  const pidFile = join(dir, "child.pid");
+  let pid: number | undefined;
+  try {
+    const childCode = `process.on('SIGTERM',()=>{});require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));setInterval(()=>{},1000)`;
+    const body = `require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(childCode)}],{stdio:${JSON.stringify(closedPipes ? "ignore" : "inherit")}});setInterval(()=>{},1000)`;
+    const hang = `node -e ${JSON.stringify(body)}`;
+    const scripts: Record<string, string> = pooled ? { "smoke:attach-stdin": hang, "smoke:opencode": OK, "smoke:c": OK } : { "smoke:a": hang, "smoke:b": OK };
+    // Long enough for the child to install its SIGTERM handler on a loaded host.
+    const result = runShippedShard(scripts, keep, 10, closedPipes);
+    try { pid = Number(readFileSync(pidFile, "utf8")); } catch { /* No child started. */ }
+    return { ...result, childGone: Number.isSafeInteger(pid) && pid !== undefined && pid > 0 && !running(pid) };
+  } finally {
+    if (pid === undefined) { try { pid = Number(readFileSync(pidFile, "utf8")); } catch { /* No child started. */ } }
+    if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0 && running(pid)) {
+      try { process.kill(pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function interruptedFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "cotal-shard-interrupt-"));
+  const pidFile = join(dir, "suite.pid");
+  let suitePid: number | undefined;
+  let runnerPid: number | undefined;
+  try {
+    const body = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(process.pid));console.log('INTERRUPT_FIXTURE_READY');setInterval(()=>{},1000)`;
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true, packageManager, scripts: { "smoke:a": `node -e ${JSON.stringify(body)}`, "smoke:b": OK } }));
+    const list = join(dir, "ci-suites.txt");
+    writeFileSync(list, "smoke:a\nsmoke:b\n");
+    const env: NodeJS.ProcessEnv = { ...process.env, SMOKE_CI_JOBS: "1" };
+    for (const key of Object.keys(env)) if (key.startsWith("COTAL_")) delete env[key];
+    env.COTAL_CI_SUITES = list;
+    const child = spawn(process.execPath, [SHARD, ...keep], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    runnerPid = child.pid;
+    let out = "";
+    let sent = false;
+    const take = (chunk: Buffer) => {
+      out += chunk.toString();
+      if (!sent && out.includes("INTERRUPT_FIXTURE_READY")) { sent = true; child.kill("SIGTERM"); }
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    const { promise, resolve, reject } = Promise.withResolvers<number | null>();
+    child.on("error", reject);
+    child.on("close", resolve);
+    const status = await promise.finally(() => clearTimeout(timer));
+    runnerPid = undefined;
+    return { status, out, sent };
+  } finally {
+    try { suitePid = Number(readFileSync(pidFile, "utf8")); } catch { /* No suite started. */ }
+    for (const pid of [suitePid, runnerPid]) {
+      if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0 && running(pid)) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -155,7 +232,27 @@ check(
   broken.out.slice(-500),
 );
 
-const EXPECTED = 17;
+const OK = `node -e ${JSON.stringify("console.log('COTAL_SMOKE_SENTINEL cells=1 passed=1 failed=0')")}`;
+const red = (n: number) => `node -e ${JSON.stringify(`process.exit(${n})`)}`;
+const keep = ["0", "1", "--keep-going"];
+const one = runShippedShard({ "smoke:a": red(7), "smoke:b": OK }, keep);
+check("keep-going starts a later suite and reports the failure", one.status === 20 && one.out.includes("pnpm smoke:a (exit 7)") && one.out.includes("===== pnpm smoke:b ====="), one.out);
+const two = runShippedShard({ "smoke:a": red(3), "smoke:b": red(7), "smoke:c": OK }, keep);
+check("keep-going names both failures", two.status === 20 && two.out.includes("pnpm smoke:a (exit 3)") && two.out.includes("pnpm smoke:b (exit 7)") && two.out.includes("===== pnpm smoke:c ====="), two.out);
+const greenKeep = runShippedShard({ "smoke:a": OK, "smoke:b": OK }, keep);
+check("green keep-going prints totals", greenKeep.status === 0 && /KEEP-GOING shard 0\/1 passed \(2 planned, 2 started, 2 passed, 0 failed, 0 skipped, 2 cells\)/.test(greenKeep.out), greenKeep.out);
+const serialHang = timeoutFixture(false);
+check("serial timeout stops its child and continues", serialHang.status === 20 && serialHang.childGone && serialHang.out.includes("timed out after 10 seconds") && serialHang.out.includes("===== pnpm smoke:b ====="), serialHang.out);
+const pooledHang = timeoutFixture(true);
+check("pool timeout stops its child and continues", pooledHang.status === 20 && pooledHang.childGone && pooledHang.out.includes("timed out after 10 seconds") && pooledHang.out.includes("===== pnpm smoke:c ====="), pooledHang.out);
+const closedPipes = timeoutFixture(false, true);
+check("serial timeout kills a child that ignores SIGTERM and closes pipes", closedPipes.status === 20 && closedPipes.childGone && closedPipes.out.includes("timed out after 10 seconds"), closedPipes.out);
+const stopped = runShippedShard({ "smoke:a": red(3), "smoke:b": red(7) });
+check("flag off stops at first failure and names the second as never run", stopped.status === 3 && !stopped.out.includes("===== pnpm smoke:b =====") && /NEVER RAN[\s\S]*pnpm smoke:b/.test(stopped.out), stopped.out);
+const interrupted = await interruptedFixture();
+check("interruption names the stopped suite and never-run suites", interrupted.sent && interrupted.status === 143 && /pnpm smoke:a \(interrupted by SIGTERM\)/.test(interrupted.out) && /NEVER RAN[\s\S]*pnpm smoke:b/.test(interrupted.out) && (interrupted.out.match(/NEVER RAN/g) ?? []).length === 1 && !interrupted.out.includes("keep-going continues"), interrupted.out);
+
+const EXPECTED = 25;
 check(
   `every cell ran - ${EXPECTED} expected, so a cell that stops existing is not mistaken for one that passed`,
   pass + fail === EXPECTED,

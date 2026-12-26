@@ -15,9 +15,11 @@
  */
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { skipSuite } from "@cotal-ai/smoke-kit";
+import { skipSuite, teardownPathOnSignal } from "@cotal-ai/smoke-kit";
 
 if (process.platform === "win32") {
   // Managed Codex agents are POSIX-only by design: the isolated CODEX_HOME symlinks the
@@ -45,6 +47,11 @@ const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
 for (const k of Object.keys(cleanEnv)) if (k.startsWith("COTAL_")) delete cleanEnv[k];
 cleanEnv.PATH = "/nonexistent-dir-for-codex-dist-smoke"; // guarantee `codex` is NOT resolvable
 
+// The host creates `.cotal/codex` under its data root before the PATH preflight. A shared root such
+// as /tmp would keep that `.cotal`, and later suites would resolve it as their project.
+const dataRoot = mkdtempSync(join(tmpdir(), "cotal-codex-dist-"));
+teardownPathOnSignal(dataRoot);
+process.on("exit", () => rmSync(dataRoot, { recursive: true, force: true }));
 const child = spawn(process.execPath, [HOST_JS], {
   env: {
     ...cleanEnv,
@@ -52,7 +59,7 @@ const child = spawn(process.execPath, [HOST_JS], {
     COTAL_NAME: "distpeer",
     COTAL_SERVERS: "nats://127.0.0.1:1", // unreachable — the mesh connect is background/best-effort
     COTAL_SUBSCRIBE: "team",
-    COTAL_CODEX_HOME: "/tmp",
+    COTAL_CODEX_HOME: dataRoot,
   },
   stdio: ["ignore", "ignore", "pipe"],
 });

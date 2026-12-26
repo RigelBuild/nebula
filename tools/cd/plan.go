@@ -19,9 +19,13 @@ import (
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/cuecontext"
+	"go.yaml.in/yaml/v3"
 )
 
-const manifestFile = "release-manifest.json"
+const (
+	manifestFile = "release-manifest.json"
+	workflowFile = ".github/workflows/cd.yaml"
+)
 
 // Artifact kinds in component.cue. kindGo is built with go build in the project
 // directory; kindNix is built with nix build .#<attr> in the project directory.
@@ -43,6 +47,8 @@ var (
 	errNixWindows    = errors.New("nix artifact cannot name windows-amd64")
 	errNoRepoSlug    = errors.New("GITHUB_REPOSITORY is empty; cannot check GitHub Releases")
 )
+
+var errNoWorkflowGoVersion = errors.New("CD workflow has no readable Go version for the binary build")
 
 // defaultSystems are the release systems an artifact gets when it names none.
 // windowsAMD64 is opt-in: an artifact must name it in systems.
@@ -89,6 +95,44 @@ type Plan struct {
 	// project changed. The rest are re-tagged at their previous digest.
 	Images      []ImageSpec `json:"images"`
 	BuildImages []string    `json:"buildImages"`
+}
+
+// workflowGoVersion reads the batch pin because that job builds the release binaries.
+func workflowGoVersion(ctx context.Context, repo, rev string) (string, error) {
+	data, err := git(ctx, repo, "show", rev+":"+workflowFile)
+	if err != nil {
+		return "", fmt.Errorf("read %s at %s: %w", workflowFile, rev, err)
+	}
+	var workflow struct {
+		Jobs struct {
+			Batch struct {
+				Steps []struct {
+					Uses string `yaml:"uses"`
+					With struct {
+						GoVersion string `yaml:"go-version"`
+					} `yaml:"with"`
+				} `yaml:"steps"`
+			} `yaml:"batch"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &workflow); err != nil {
+		return "", fmt.Errorf("parse %s at %s: %w", workflowFile, rev, err)
+	}
+
+	version := ""
+	for _, step := range workflow.Jobs.Batch.Steps {
+		if !strings.HasPrefix(step.Uses, "actions/setup-go@") {
+			continue
+		}
+		if version != "" || strings.TrimSpace(step.With.GoVersion) == "" {
+			return "", fmt.Errorf("%w: %s", errNoWorkflowGoVersion, rev)
+		}
+		version = strings.TrimSpace(step.With.GoVersion)
+	}
+	if version == "" {
+		return "", fmt.Errorf("%w: %s", errNoWorkflowGoVersion, rev)
+	}
+	return version, nil
 }
 
 func makePlan(ctx context.Context, repo string) (Plan, error) {
@@ -147,6 +191,14 @@ func makePlan(ctx context.Context, repo string) (Plan, error) {
 		if !ok {
 			return Plan{}, fmt.Errorf("%w: %s is not an ancestor of %s", errNotDescendant, prev.Source, head)
 		}
+		goVersion, err := workflowGoVersion(ctx, repo, prev.Source)
+		if err != nil {
+			return Plan{}, err
+		}
+		headGoVersion, err := workflowGoVersion(ctx, repo, head)
+		if err != nil {
+			return Plan{}, err
+		}
 		changed, err := git(ctx, repo, "diff", "--name-only", prev.Source, head)
 		if err != nil {
 			return Plan{}, err
@@ -155,6 +207,13 @@ func makePlan(ctx context.Context, repo string) (Plan, error) {
 		for _, file := range lines(changed) {
 			if project, ok := projectOf(file); ok && slices.Contains(all, project) {
 				set[project] = true
+			}
+		}
+		if goVersion != headGoVersion {
+			for _, binary := range binaries {
+				if binary.Kind == kindGo {
+					set[binary.Project] = true
+				}
 			}
 		}
 		for _, held := range prev.Held {

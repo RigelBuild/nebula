@@ -299,8 +299,11 @@ writeFileSync(statePath, JSON.stringify({ version: 1, sessionId, status: "runnin
 }
 
 // Fourth crash in the rolling window is a loop: no fourth spawn and normal terminal cleanup runs.
+const errors: string[] = [], print = console.error;
+console.error = (...args: unknown[]) => { errors.push(args.join(" ")); print(...args); };
 handles.at(-1)!.crash();
 await waitFor(() => !agents.has(managed.name), "crash-loop retirement");
+check(errors.some((line) => line.startsWith("! pi-seat: crash loop (4 crashes in ")), "the log names the crash loop and no agent program");
 check(spawnedOpts.length === 3, "the fourth crash starts no replacement process");
 check(!agents.has(managed.name), "crash-loop exhaustion retires the seat");
 check(!existsSync(statePath), "terminal cleanup removes the managed session-state carrier");
@@ -323,6 +326,7 @@ const before = spawnedOpts.length;
 check(spawnedOpts.length === before, "a deliberate terminal starts no replacement");
 check(!agents.has(deliberate.name), "a deliberate terminal follows normal cleanup");
 
+<<<<<<< 2a989718327fb3889b232751f83b2fd59656513a
 // A recovery that fails to relaunch retires the seat and still closes the exited seat's handle.
 const failingConnector: Connector = {
   ...connector,
@@ -350,6 +354,21 @@ await waitFor(() => !agents.has(failing.name), "recovery-failure retirement");
 check(failingHandle.released(), "a failed recovery closes the exited seat's handle");
 
 // The same recovery entry refuses missing or failed work-closure proof without declaring work done.
+=======
+// A seat whose session state cannot be read is retired, and the log blames no agent program.
+rmSync(statePath, { force: true });
+const unread = {
+  ...managed, name: "unread-state", id: "unreadid", handle: makeHandle("unread-state", { command: "true", args: [], env: {} }), terminalizing: false,
+  restart: { ...managed.restart, crashes: [], recovering: false, armed: true },
+};
+agents.set(unread.name, unread);
+(manager as unknown as { onAgentExit(agent: typeof unread): void }).onAgentExit(unread);
+check(!agents.has(unread.name) && errors.some((line) => line.startsWith("! unread-state: cannot tell from its session state whether to recover it: ")), "an unreadable session state is named without an agent program");
+check(errors.every((line) => !/\bPi\b/.test(line)), "no line of the Manager's log about a lost seat names Pi");
+console.error = print;
+
+// The same recovery entry refuses missing/failed proof without declaring outstanding work done.
+>>>>>>> de1d0b178377610f0d7d812cf4ef829537ee6584
 for (const mode of ["absent", "rejected", "pending", "retired", "timeout"] as const) {
   const handle = makeHandle(`closure-${mode}`, { command: "true", args: [], env: {} });
   let resolveWorkClosure: () => void = () => {};

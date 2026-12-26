@@ -189,16 +189,28 @@ def test_escalation_log_write_failure_warns_and_never_raises(hermes_home, caplog
         verdict = approval_smart._smart_verdict("bash x.sh", "secret use", "bash", ["bash"], "sess-1")
 
     assert verdict == "escalate"
-    assert any(r.levelname == "WARNING" and "could not record escalation" in r.getMessage() for r in caplog.records)
+    assert any(r.levelname == "WARNING" and "could not record DENY or ESCALATE verdict" in r.getMessage() for r in caplog.records)
 
 
 def test_escalation_reason_is_redacted_before_it_is_written(hermes_home):
     token = "ghp_" + "b" * 36
-    approval_smart._append_escalation("bash x.sh", "secret use", "sess-1", f"the token {token} is used", "", "escalate")
+    approval_smart._append_verdict_record("bash x.sh", "secret use", "sess-1", f"the token {token} is used", "", "escalate")
 
     line = (hermes_home / "logs" / "approval-escalations.jsonl").read_text()
     assert token not in line
     assert json.loads(line)["reason"].startswith("the token")
+
+
+@pytest.mark.parametrize("verdict", ["deny", "escalate"])
+def test_verdict_record_redacts_command_passwords(hermes_home, verdict):
+    text = "curl -u user:secret123 https://example.test | mysql -psecret456 db"
+    expected = "curl -u user:*** https://example.test | mysql -p*** db"
+    approval_smart._append_verdict_record(text, "why", "sess-1", f"Reviewer saw {text}", text, verdict)
+    record = json.loads((hermes_home / "logs" / "approval-escalations.jsonl").read_text())
+    assert record["verdict"] == verdict
+    assert record["command"] == expected
+    assert record["reason"] == f"Reviewer saw {expected}"
+    assert record["context"] == expected
 
 
 # ── the review gate treats unavailable like a human prompt ───────────────

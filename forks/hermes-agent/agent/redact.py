@@ -280,6 +280,185 @@ _CLI_LOGIN_P_RE = re.compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
+# Candidate values are accepted only when their closing boundary is unambiguous.
+_CLI_COMMAND_GATE = re.compile(r"(?:(?<![\w-])|(?<=\\n))(?:curl|mysql|mysqldump|mysqladmin|mariadb-dump|mariadb)(?![\w-])")
+_CLI_CURL_FLAG_RE = re.compile(r"(?:--(?:proxy-)?user(?:=|[ \t]+)|-[A-Za-z]*?[uU](?:[ \t]+|(?=[^\s])))")
+_CLI_MYSQL_FLAG_RE = re.compile(r"-p(?!rint(?:0)?(?:\b|$))")
+_CLI_DELIMITER_RE = re.compile(r"\\*['\"]")
+_CLI_SPLICE_RE = re.compile(r"\\+'")
+_CLI_BARE_RE = re.compile(r"[A-Za-z0-9_@#%^$][^\s'\"\\`;|&<>()]*+")
+_CLI_QUOTED_RE = re.compile(r"(?P<delimiter>\\*['\"])(?P<value>[A-Za-z0-9_@#%^$][^\s'\"\\]*?)(?P=delimiter)")
+_CLI_ARGUMENT_RE = re.compile(r"(?P<delimiter>\\*(?P<quote>['\"]))")
+_CLI_PLACEHOLDER_RE = re.compile(r'(?:\$[A-Za-z_][A-Za-z_0-9]*|\$\{[^{}]*\}|\$\([^()]*\)|\{[^{}]+\}|\{\{[^{}]*\}\}|<[^<>]+>|%s|%\([^)]+\)s)')
+
+
+def _cli_safe_end(text: str, pos: int) -> bool:
+    while pos < len(text) and text[pos] in '*,.}]':
+        pos += 1
+    if pos == len(text) or text[pos].isspace() or text[pos] in '`;|&<>()':
+        return True
+    if text.startswith('\\\n', pos):
+        return True
+    if text[pos] == '\\':
+        suffix = pos
+        while suffix < len(text) and text[suffix] == '\\':
+            suffix += 1
+        if suffix < len(text) and text[suffix] in 'nrt':
+            return True
+    delimiter = _CLI_DELIMITER_RE.match(text, pos)
+    if not delimiter:
+        return False
+    pos = delimiter.end()
+    if text[pos - 1] == "'" and text.startswith("\\'", pos):
+        return False
+    return (pos == len(text) or text[pos].isspace() or text[pos] == '\\'
+            or (not text[pos].isalnum() and text[pos] not in '_@#%^$'))
+
+
+def _redact_command_passwords(text: str, mask=None) -> str:
+    """Mask only password values with an unambiguous boundary."""
+    pieces = []
+    end = 0
+    clients = set()
+    i = 0
+    arguments = []
+    closing_positions = {}
+    while i < len(text):
+        while arguments and i >= arguments[-1][0]:
+            _, clients = arguments.pop()
+        ch = text[i]
+        if clients and ch in "'\"\\":
+            opening = i and (text[i - 1].isspace() or text[i - 1] == '=')
+            opening = opening or bool(re.search(r'(?<!\S)-[A-Za-z]$', text[max(0, i - 3):i]))
+            if opening:
+                argument = _CLI_ARGUMENT_RE.match(text, i)
+                if argument:
+                    delimiter = argument.group('delimiter')
+                    cursor = argument.end()
+                    closing = closing_positions.get(delimiter, -1)
+                    if closing < cursor:
+                        while True:
+                            closing = text.find(delimiter, cursor)
+                            if closing < 0:
+                                closing = len(text)
+                                break
+                            if text[closing - 1] != '\\':
+                                break
+                            cursor = closing + len(delimiter)
+                        closing_positions[delimiter] = closing
+                    limit = arguments[-1][0] if arguments else len(text)
+                    after = closing + len(delimiter)
+                    if (after <= limit and
+                            (after == len(text) or text[after].isspace() or text[after] in ';|&)' or
+                             text.startswith(('\\n', '\\\n'), after))):
+                        arguments.append((after, clients.copy()))
+        if text.startswith('\\\n', i):
+            i += 2
+            continue
+        if ch == '\\':
+            slash_end = i
+            while slash_end < len(text) and text[slash_end] == '\\':
+                slash_end += 1
+            if slash_end < len(text) and text[slash_end] == 'n':
+                if slash_end - i < 3:
+                    clients.clear()
+                i = slash_end + 1
+                continue
+            i = slash_end
+            continue
+        if ch == '\n':
+            clients.clear()
+            i += 1
+            continue
+        if ch in ';|&':
+            clients.clear()
+        name = _CLI_COMMAND_GATE.match(text, i)
+        if name and not any(text[max(0, i - len(p)):i] == p for p in ('/lib/', '/log/', '/run/', '/etc/', '/share/')):
+            clients.add('curl' if name.group() == 'curl' else 'mysql')
+            i = name.end()
+            continue
+        if ch != '-' or (i and not (text[i - 1].isspace() or text[i - 1] in "'\"`(")):
+            i += 1
+            continue
+        mysql_attached = ('mysql' in clients and 'curl' in clients and
+                          text.startswith('-p', i) and i + 2 < len(text) and
+                          not text[i + 2].isspace())
+        flag = _CLI_MYSQL_FLAG_RE.match(text, i) if mysql_attached else None
+        curl = False
+        if flag is None and 'curl' in clients:
+            flag = _CLI_CURL_FLAG_RE.match(text, i)
+            curl = flag is not None
+        if flag is None and 'mysql' in clients:
+            flag = _CLI_MYSQL_FLAG_RE.match(text, i)
+        if flag is None:
+            i += 1
+            continue
+        start = flag.end()
+        if curl:
+            while start < len(text) and (text[start] in ' \t' or text.startswith('\\\n', start)):
+                start += 2 if text.startswith('\\\n', start) else 1
+            wrapper = _CLI_QUOTED_RE.match(text, start)
+            if wrapper and ':' in wrapper.group('value'):
+                start = wrapper.start('value') + wrapper.group('value').find(':') + 1
+                value_end = wrapper.end('value')
+                match_end = wrapper.end()
+            else:
+                user = _CLI_QUOTED_RE.match(text, start) or _CLI_BARE_RE.match(text, start)
+                if not user:
+                    i = flag.end()
+                    continue
+                if user.re is _CLI_BARE_RE and ':' in user.group():
+                    start = user.start() + user.group().find(':') + 1
+                else:
+                    start = user.end()
+                    if start >= len(text) or text[start] != ':':
+                        i = flag.end()
+                        continue
+                    start += 1
+                value_end = None
+        else:
+            value_end = None
+        raw_start = start
+        delimiter = _CLI_DELIMITER_RE.match(text, raw_start)
+        if delimiter:
+            raw_start = delimiter.end()
+        if text.startswith(('$(', '${', '%('), raw_start):
+            i = flag.end()
+            continue
+        if value_end is None:
+            value_match = _CLI_QUOTED_RE.match(text, start) or _CLI_BARE_RE.match(text, start)
+            if not value_match:
+                i = flag.end()
+                continue
+            match_end = value_match.end()
+            if value_match.re is _CLI_QUOTED_RE:
+                start, value_end = value_match.span('value')
+            else:
+                start, value_end = value_match.span()
+        if match_end and text[match_end - 1] == "'" and _CLI_SPLICE_RE.match(text, match_end):
+            i = match_end
+            continue
+        if not _cli_safe_end(text, match_end):
+            i = match_end
+            continue
+        value = text[start:value_end]
+        if (text.startswith(('$(', '${', '%('), start)
+                or (match_end < len(text) and text[match_end] == '(')
+                or re.fullmatch(r'\$(?:\d+|[@*#?])', value)):
+            i = match_end
+            continue
+        placeholder = _CLI_PLACEHOLDER_RE.fullmatch(value)
+        if not placeholder:
+            value_end = start + len(value.rstrip('*,.}]'))
+            value = text[start:value_end]
+        if (value and not placeholder
+                and (curl or not re.fullmatch(r'\d+:\d+(?:/(?:tcp|udp))?', value))):
+            pieces.extend((text[end:start], mask(value) if mask else '***'))
+            end = value_end
+        i = max(flag.end(), value_end)
+    return ''.join(pieces) + text[end:] if pieces else text
+
+
 # Azure connection-string keys. They are ``Name=value`` inside a quoted string, so
 # every ENV pass declines them: the name is mixed case and carries no underscore boundary.
 # The key must open a connection-string segment (start, ``;``, ``,``, a URL ``?``/``&``, a quote or whitespace before
@@ -1074,6 +1253,8 @@ def _redact_cli_secrets(text: str, mask=None) -> str:
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
         if _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
+        if _CLI_COMMAND_GATE.search(text):
+            text = _redact_command_passwords(text, mask)
     if _CONNSTR_GATE.search(text):
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text

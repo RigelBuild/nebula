@@ -143,7 +143,7 @@ def test_h2_a_secret_in_the_command_is_absent_from_the_logged_context(home):
     """The escalation ``context`` repeats the command, so it must be redacted too, not only the ``command`` field."""
     command = f'curl -H "Authorization: token {GH_TOKEN}" https://api.example.test'
     review = render_review_context(command=command)
-    approval_smart._append_escalation(command, "why", "sess-h2", "reason", review, "escalate")
+    approval_smart._append_verdict_record(command, "why", "sess-h2", "reason", review, "escalate")
     record = _escalation_record(home.parent / "hermes")
     assert GH_TOKEN not in record["context"]
     assert GH_TOKEN not in record["command"]
@@ -171,7 +171,7 @@ def test_h2_script_bodies_are_not_written_to_the_escalation_log(home, session):
 
 def test_h2_the_logged_context_is_capped(home):
     """A large context is cut to 8 KiB with a marker, so one row cannot grow the log without bound."""
-    approval_smart._append_escalation("ls", "why", "sess-h2", "reason", "x" * 50_000, "escalate")
+    approval_smart._append_verdict_record("ls", "why", "sess-h2", "reason", "x" * 50_000, "escalate")
     record = _escalation_record(home.parent / "hermes")
     assert len(record["context"].encode("utf-8")) <= 8 * 1024 + 200
     assert "truncated" in record["context"]

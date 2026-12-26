@@ -3,7 +3,8 @@
 from unittest.mock import patch
 
 from agent.context_compressor import ContextCompressor
-from hermes_state import SessionDB
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _compressor():
@@ -30,6 +31,7 @@ def _finish_boundary(compressor):
 
 def test_bench_probe_deadline_survives_a_compressor_rebuild(tmp_path):
     """The gateway rebuilds the agent on cache eviction: a fresh compressor bound to the same
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     session must resume the persisted bench window, not restart it (else the probe starves).
     A failed probe re-benches for a fresh window, and that window follows a rotating compaction."""
     db = SessionDB(db_path=tmp_path / "state.db")
@@ -98,8 +100,14 @@ def test_failed_probe_rebenches_for_another_window(tmp_path):
     db = SessionDB(db_path=tmp_path / "state.db")
     db.create_session("s1", "cli")
     db.set_compression_fallback_streak("s1", 2)
+=======
+    session must resume the persisted bench window, not restart it (else the probe starves)."""
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli")
+    db.lineage.set_compression_fallback_streak("s1", 2)
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     compressor = _compressor()
-    compressor.bind_session_state(db, "s1")
+    compressor.bind_session_state(db, "s1", persistence=db)
     window = compressor._ANTI_THRASH_RECOVERY_SECONDS
 
     with patch("agent.context_compressor.time.time", return_value=1000.0):
@@ -115,6 +123,7 @@ def test_failed_probe_rebenches_for_another_window(tmp_path):
         compressor.compress(_messages(), force=False)
     mock_gen.assert_not_called()
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 
 def test_saved_streak_without_probe_deadline_probes_on_next_compression(tmp_path):
     """A streak saved before deadlines were recorded (streak 2, no timestamp) must not bench
@@ -177,3 +186,22 @@ def test_aborted_probe_arms_deadline_and_prevents_same_window_retry(tmp_path):
         mock_gen.assert_called_once()
 
     assert db.get_session_model_config_value("s1", "_fallback_probe_at") == now + window
+=======
+    rebuilt = _compressor()
+    rebuilt.bind_session_state(db, "s1", persistence=db)
+    with patch("agent.context_compressor.time.time", return_value=1000.0 + window + 1), \
+            patch.object(rebuilt, "_generate_summary", return_value="LLM summary") as mock_gen:
+        rebuilt.compress(_messages(), force=False)
+    mock_gen.assert_called_once()
+
+    # Rotating compaction (in_place: false) binds a fresh child row: the deadline must follow it.
+    with patch("agent.context_compressor.time.time", return_value=2000.0), \
+            patch.object(rebuilt, "_generate_summary", return_value="LLM summary"):
+        rebuilt.compress(_messages(), force=False)  # benched again, re-arms the window
+    seed_session(db, "s2", "cli", parent_session_id="s1")
+    rebuilt.on_session_start("s2", boundary_reason="compression", old_session_id="s1", session_db=db, persistence=db)
+    with patch("agent.context_compressor.time.time", return_value=2000.0 + window + 1), \
+            patch.object(rebuilt, "_generate_summary", return_value="LLM summary") as mock_gen:
+        rebuilt.compress(_messages(), force=False)
+    mock_gen.assert_called_once()
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

@@ -63,6 +63,7 @@ def test_unparseable_json_still_degrades_and_preserves_a_copy(store_file):
     corrupt = store_file.with_suffix(".json.corrupt")
     assert corrupt.exists(), "genuine corruption must still be preserved"
     assert corrupt.read_text(encoding="utf-8") == "{ not json"
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 
 def test_healthy_store_is_returned_unchanged(store_file):
     result = auth._load_auth_store(store_file)
@@ -80,3 +81,5 @@ def test_sandboxed_auth_permission_error_returns_empty_only_for_eperm(store_file
     else:
         with pytest.raises(PermissionError):
             auth._load_auth_store(store_file)
+=======
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

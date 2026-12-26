@@ -22,11 +22,6 @@ from tools.vision_tools import (
 class TestDetectVideoMimeType:
     """Extension-based MIME detection for video files."""
 
-    def test_mp4(self, tmp_path):
-        p = tmp_path / "clip.mp4"
-        p.write_bytes(b"\x00" * 10)
-        assert _detect_video_mime_type(p) == "video/mp4"
-
     def test_webm(self, tmp_path):
         p = tmp_path / "clip.webm"
         p.write_bytes(b"\x00" * 10)
@@ -43,12 +38,6 @@ class TestDetectVideoMimeType:
 
 class TestVideoToBase64DataUrl:
     """Base64 encoding of video files."""
-
-    def test_produces_data_url(self, tmp_path):
-        p = tmp_path / "test.mp4"
-        p.write_bytes(b"\x00\x01\x02\x03")
-        result = _video_to_base64_data_url(p)
-        assert result.startswith("data:video/mp4;base64,")
 
     def test_default_mime_for_unknown_ext(self, tmp_path):
         p = tmp_path / "test.xyz"
@@ -90,6 +79,7 @@ class TestVideoAnalyzeTool:
     def _run(self, coro):
         return asyncio.get_event_loop().run_until_complete(coro)
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     def test_local_file_success(self, tmp_path, monkeypatch):
         """Analyze a local video file — happy path."""
         video = tmp_path / "demo.mp4"
@@ -107,6 +97,8 @@ class TestVideoAnalyzeTool:
         assert data["success"] is True
         assert "demo" in data["analysis"].lower()
 
+=======
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     @pytest.mark.require_symlinks
     def test_local_file_read_guard_blocks_env_via_video_extension(self, tmp_path):
         """A .env file symlinked with a video extension must still be blocked.

@@ -2,10 +2,17 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1920,
       "volatile": 1268
     },
     "tool_tokens": 11484,
+=======
+      "stable": 2463,
+      "volatile": 1246
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -23,7 +30,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -36,10 +42,17 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1315,
       "volatile": 1268
     },
     "tool_tokens": 11484,
+=======
+      "stable": 1852,
+      "volatile": 1246
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -57,7 +70,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -70,10 +82,17 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1737,
       "volatile": 1266
     },
     "tool_tokens": 11484,
+=======
+      "stable": 2067,
+      "volatile": 1245
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -91,7 +110,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -104,10 +122,17 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 2510,
       "volatile": 1264
     },
     "tool_tokens": 11639,
+=======
+      "stable": 1852,
+      "volatile": 1243
+    },
+    "tool_tokens": 10565,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -125,7 +150,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -138,10 +162,17 @@
   "cli.hermes": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1315,
       "volatile": 1268
     },
     "tool_tokens": 11484,
+=======
+      "stable": 1449,
+      "volatile": 1246
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -159,7 +190,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -172,10 +202,17 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1302,
       "volatile": 1268
     },
     "tool_tokens": 11484,
+=======
+      "stable": 1018,
+      "volatile": 1247
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -193,7 +230,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -206,10 +242,17 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1564,
       "volatile": 1269
     },
     "tool_tokens": 12139,
+=======
+      "stable": 2159,
+      "volatile": 1247
+    },
+    "tool_tokens": 11140,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -228,7 +271,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -241,10 +283,17 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1335,
       "volatile": 1269
     },
     "tool_tokens": 11484,
+=======
+      "stable": 1871,
+      "volatile": 1247
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -262,7 +311,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -275,10 +323,17 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1421,
       "volatile": 1269
     },
     "tool_tokens": 11484,
+=======
+      "stable": 1958,
+      "volatile": 1248
+    },
+    "tool_tokens": 10485,
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -296,7 +351,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",

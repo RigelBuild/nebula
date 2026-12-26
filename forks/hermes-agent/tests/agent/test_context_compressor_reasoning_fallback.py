@@ -5,18 +5,31 @@ stored compaction summary, because every later request would replay it as plain 
 A reply whose visible ``content`` is empty or think-only takes the existing empty-content failure path.
 """
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor, SUMMARY_PREFIX
+=======
+from agent.auxiliary_client import extract_content_or_reasoning
+from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from tests.fakes.fake_llm_provider import MODEL_ID, Text
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
 
-def _compressor(**overrides):
-    kwargs = dict(model="test/model", quiet_mode=True, tail_mode="legacy")
+def _compressor(fake_llm, **overrides):
+    kwargs = dict(
+        model=MODEL_ID,
+        config_context_length=100_000,
+        provider="custom",
+        base_url=fake_llm.base_url,
+        api_key="sk-fake-test",
+        quiet_mode=True,
+        tail_mode="legacy",
+    )
     kwargs.update(overrides)
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
-        return ContextCompressor(**kwargs)
+    return ContextCompressor(**kwargs)
 
 
 def _turns():
@@ -26,6 +39,7 @@ def _turns():
     ]
 
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 def test_content_summary_is_stored_and_reasoning_is_ignored():
     response = SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(
@@ -36,10 +50,18 @@ def test_content_summary_is_stored_and_reasoning_is_ignored():
     with patch("agent.context_compressor.call_llm", return_value=response):
         out = _compressor()._generate_summary(_turns())
     assert out is not None
+=======
+def test_whitespace_content_falls_back_for_dict_and_object(fake_llm):
+    fake_llm.push_aux(Text(" ", reasoning="wire reasoning"))
+    out = _compressor(fake_llm)._generate_summary(_turns())
+    assert out is not None
+    assert "wire reasoning" in out
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     assert out.startswith(SUMMARY_PREFIX)
     assert "visible summary body" in out
     assert "PRIVATE_THINKING_STEP" not in out
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 
 @pytest.mark.parametrize("field,value", [
     ("reasoning", "PRIVATE_THINKING_STEP " * 40),
@@ -56,6 +78,9 @@ def test_reasoning_only_reply_is_never_stored_as_summary(field, value):
 
 
 def test_whitespace_content_with_reasoning_is_not_stored_for_dict_and_object():
+=======
+    # Also verify dict-shaped and custom-object message payloads directly.
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
     class _Msg:
         content = " "
         reasoning_content = "PRIVATE_OBJECT_REASONING"
@@ -64,6 +89,7 @@ def test_whitespace_content_with_reasoning_is_not_stored_for_dict_and_object():
         {"content": " ", "reasoning_content": "PRIVATE_DICT_REASONING"},
         _Msg(),
     ):
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
         response = {"choices": [{"message": message}]}
         with patch("agent.context_compressor.call_llm", return_value=response):
             out = _compressor()._generate_summary(_turns())
@@ -286,3 +312,15 @@ def test_pair_in_span_keeps_prefix_on_micro_path(reply, visible):
     with patch("agent.auxiliary_client.call_llm", return_value=_micro_response(reply)):
         out = _compressor()._micro_summarize_one("user: hi\nassistant: hello")
     assert out == visible
+=======
+        assert extract_content_or_reasoning({"choices": [{"message": message}]}) == needle
+
+
+def test_oversized_reasoning_fallback_is_truncated(fake_llm):
+    reasoning = "t" * 20_000
+    fake_llm.push_aux(Text("", reasoning=reasoning))
+    out = _compressor(fake_llm)._generate_summary(_turns())
+    assert out is not None
+    assert reasoning not in out
+    assert len(out) < 15_000
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

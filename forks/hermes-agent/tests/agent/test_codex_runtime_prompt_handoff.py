@@ -141,6 +141,7 @@ def test_runtime_gives_no_approval_callback_when_nobody_can_answer(monkeypatch):
     assert single_query._codex_session._approval_callback is None
 
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 def test_plugin_origin_turn_never_inherits_codex_auto_approve(monkeypatch):
     """approvals.mode off arms codex auto-approve for operator turns only; a reused session drops it for a
     plugin-origin turn and restores it for the next operator turn."""
@@ -169,3 +170,26 @@ def test_plugin_origin_turn_never_inherits_codex_auto_approve(monkeypatch):
     codex_runtime._ensure_codex_session(operator_first)
     codex_runtime._ensure_codex_session(plugin_first)
     assert flags(operator_first) == flags(plugin_first) == (True, True)
+=======
+def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
+    """The codex thread takes no api_content sidecar and keeps every input it is sent, so only the
+    spoken-reply note rides it; per-turn pre_llm_call context stays off it, as before, instead of
+    piling up in the thread. ``original_user_message`` stays the words the user sent."""
+    from agent import conversation_loop, turn_recovery
+
+    sent = []
+
+    def _run(**kw):
+        sent.append((kw["user_message"], kw["original_user_message"]))
+        return {"final_response": "ok", "completed": True}
+
+    monkeypatch.setattr(turn_recovery, "activate_codex_app_server_fallback", lambda agent, result: False)
+    agent = SimpleNamespace(_run_codex_app_server_turn=_run)
+    turns = (("[Recalled memory]\n\n[Voice: reply briefly]", "[Voice: reply briefly]"), ("[Recalled memory]", ""), ("", ""))
+    for context, spoken in turns:
+        state = SimpleNamespace(user_message="hi", original_user_message="hi", _plugin_user_context=context,
+                                _spoken_reply_note=spoken, messages=[], effective_task_id="t",
+                                _should_review_memory=False, turn_id=1)
+        conversation_loop._codex_app_server_turn(agent, state)
+    assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

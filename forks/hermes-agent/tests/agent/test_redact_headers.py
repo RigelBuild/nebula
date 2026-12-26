@@ -43,6 +43,7 @@ def test_raw_headers_mask_all_values_without_consuming_shell_or_next_line():
         assert redact_sensitive_text(benign, force=True) == benign
 
 
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 def test_curl_cookie_options_and_csrf_headers_are_masked():
     for command in (
         "curl -b 'a=opaque-cookie-secret' https://example.com",
@@ -107,3 +108,13 @@ def test_har_cookie_arrays_handle_nesting_and_truncation_in_linear_time():
     result = redact_sensitive_text(truncated, force=True, code_file=True)
     assert time.monotonic() - start < 1
     assert '"value":"***"' in result
+=======
+def test_egress_bearer_sweep_folds_scheme_case():
+    # #108807 sibling: the bearer sweep's regex is IGNORECASE, so its fast-path gate must be too.
+    from agent.redact import redact_for_egress
+
+    token = "Opaque" + "Credential" + "9" * 20
+    for scheme in ("Bearer", "BEARER", "bEaReR"):
+        out = redact_for_egress(f"token: {scheme} {token}")
+        assert token not in out, out
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

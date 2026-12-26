@@ -1,29 +1,14 @@
-"""Thin orchestration layer over the tool registry.
+"""The old module name of the tool list and the call path, kept for releases and plugins until v1.3.0.
 
-Importing runs tool discovery (each tools/*.py self-registers via
-tools.registry.register()); exposes get_tool_definitions() (toolset-filtered
-schemas sent to the model) and handle_function_call() (dispatch with
-hooks/middleware) plus registry pass-throughs.
+The code is ``tools/schemas.py`` (loading the tools and the tool list sent to the model) and
+``tools/calls.py`` (one model tool call). Importing this module still loads the built-in and plugin
+tools, through ``tools.schemas``. Nothing in this repository imports it: a process that started on a
+release up to v0.23.5 imports some of these names inside functions after an update, and pinned catalog
+plugins import the public ones.
 """
 
-import os
-import json
-import re
-import asyncio
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
-from contextvars import ContextVar
-import logging
-import threading
-import time
-from typing import Dict, Any, List, Optional, Tuple
-
-from tools.registry import (
-    CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
-    registry, tool_error)
-from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN
-from toolsets import resolve_toolset, validate_toolset
 from tools.arg_coercion import coerce_tool_args
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 
 logger = logging.getLogger(__name__)
@@ -1029,3 +1014,15 @@ def check_toolset_requirements() -> dict[str, bool]:
 def check_tool_availability(quiet: bool = False) -> tuple[list[str], list[dict]]:
     """(available_toolsets, unavailable_info)."""
     return registry.check_tool_availability(quiet=quiet)
+=======
+from tools.calls import (
+    _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES, _apply_transform_tool_result_hook, _approval_observability,
+    _emit_post_tool_call_hook, handle_function_call, suppress_post_tool_call_hook)
+from tools.context import CallIds as _CallIds, run_async as _run_async
+from tools.results import _sanitize_tool_error
+from tools.schemas import (
+    TOOLSET_REQUIREMENTS, _DYNAMIC_SCHEMA_REWRITERS, _clear_tool_defs_cache, check_tool_availability,
+    check_toolset_requirements, get_all_tool_names, get_available_toolsets, get_tool_definitions,
+    get_toolset_for_tool)
+from tools.toolsets import _LEGACY_TOOLSET_MAP, _apply_toolset_selection, _select_tool_names
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5

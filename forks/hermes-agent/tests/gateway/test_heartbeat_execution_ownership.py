@@ -9,7 +9,13 @@ from evals.heartbeat_idle_wire import WireAdapter
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, SessionStore
+<<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
 from hermes_cli.heartbeat import HeartbeatState, save_heartbeat
+=======
+from hermes_cli.heartbeat import HeartbeatState, migrate_heartbeat_to_session, save_heartbeat
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
+>>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 
 
 @pytest.mark.asyncio
@@ -40,10 +46,10 @@ async def test_admitted_heartbeat_executes_only_in_own_conversation(tmp_path, bo
             runner.session_store.suspend_session(key)
         elif boundary == "compression":
             child = old + "-child"
-            runner.session_store._db_for_key(key).publish_compression_child(
-                parent_session_id=old, child_session_id=child, source="telegram",
-                require_compression_lease=False, model="offline", model_config={},
-                system_prompt="offline", messages=[{"role": "user", "content": "retained"}],
+            runner.session_store._persistence_for_key(key).lineage.publish_compression_child(
+                old, CompressionChild(session_id=child, source="telegram", model="offline", model_config={},
+                                      system_prompt="offline"),
+                [NewMessage.from_live({"role": "user", "content": "retained"})], require_compression_lease=False,
             )
             assert runner.session_store.advance_compression_session(key, old, child)
 

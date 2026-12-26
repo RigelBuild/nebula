@@ -17,6 +17,9 @@
  *      this cell with `BOUNDARY_RESULT=FAILED`. Proves the cell tests the schedule, not something
  *      adjacent. The mutant lives in the probe, not on disk, so a green cell requires the SHIPPED
  *      helper to still be correct AND the mutant path to still fail.
+ *   3. CLOCK CELLS (`_serve-renewal-clock.ts`): on a controlled clock, a one-shot that fires 1-2 ms
+ *      early is set again and then renews, and a one-shot that is lost is recovered by the periodic
+ *      tick or by the closed-connection re-dial.
  *
  * COTAL_HOME is scrubbed; the probe boots its own broker on an OS-assigned free loopback port
  * and kills only that process, per {@link bootBroker}. Compressed-ratio: TTL=20s preserves the
@@ -28,6 +31,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { runServeRenewalClockCells } from "./_serve-renewal-clock.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROBE = join(HERE, "_probe-457-renewal-boundary.ts");
@@ -145,6 +149,9 @@ const check = (name: string, cond: boolean, extra?: unknown) => {
 };
 
 console.log("== #457 renewal-boundary cell ==");
+
+// Before the probes start: these cells replace the process clock and timers while they run.
+await runServeRenewalClockCells(check);
 
 const probes = runProbes();
 

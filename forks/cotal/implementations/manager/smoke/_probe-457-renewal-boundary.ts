@@ -70,9 +70,10 @@ import { join as pathJoin } from "node:path";
 import { connect, credsAuthenticator, type NatsConnection } from "@nats-io/transport-node";
 import {
   createSpaceAuth, mintCreds, newIdentity, inspectCredHealth, mintLifecycleUid,
-  credsRenewalDelayMs, serverConfig, isReachable, type SpaceAuth,
+  serverConfig, isReachable, type SpaceAuth,
 } from "@cotal-ai/core";
 import { credRenewIntervalMs, STATIC_RECONCILE_RETRY_DELAYS_MS } from "../src/manager.js";
+import { armServeRenewal } from "../src/renewal.js";
 import { bootBroker } from "./_boot-broker.js";
 import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
 
@@ -234,27 +235,32 @@ async function runPhaseMode(mutant: boolean, mutantNoPush: boolean): Promise<voi
   }, decoyIntervalMs);
   decoyTimer.unref?.();
 
-  // The shipped renewAt timeout: one-shot at `Math.max(1_000, credsRenewalDelayMs(creds))` from
-  // the current credential, independent of the decoy interval's phase. `--mutant` omits it.
+  // The shipped renewAt timeout, armed through the manager's own helper so an early fire sets the
+  // timer again here too. Independent of the decoy interval's phase. `--mutant` omits it.
   let renewAtTimer: ReturnType<typeof setTimeout> | undefined;
-  if (!mutant) {
-    const delay = Math.max(1_000, credsRenewalDelayMs(diskState.creds));
-    renewAtTimer = setTimeout(async () => {
-      const health = inspectCredHealth(diskState.creds);
-      const t = Math.floor((Date.now() - start) / 1000);
-      if (health.state === "near-expiry") nearExpiryObserved = true;
-      diskState.creds = await mint();
-      console.log(`RENEW_AT_TICK {"t":${t},"stateBefore":"${health.state}"}`);
-      // The push IS setting `authState.creds` before the reconnect call, mirroring step 2's
-      // `s.creds = fresh; await s.nc.reconnect()` -- the authenticator reads `authState.creds`
-      // live, so this is the only place the fresh credential ever reaches the wire.
-      if (!mutantNoPush) {
-        authState.creds = diskState.creds;
-        await nc.reconnect().catch(() => {});
-      }
-    }, delay);
-    renewAtTimer.unref?.();
-  }
+  const renewAt = async (): Promise<void> => {
+    const health = inspectCredHealth(diskState.creds);
+    const t = Math.floor((Date.now() - start) / 1000);
+    if (health.state === "near-expiry") nearExpiryObserved = true;
+    diskState.creds = await mint();
+    console.log(`RENEW_AT_TICK {"t":${t},"stateBefore":"${health.state}"}`);
+    // The push IS setting `authState.creds` before the reconnect call, mirroring step 2's
+    // `s.creds = fresh; await s.nc.reconnect()` -- the authenticator reads `authState.creds`
+    // live, so this is the only place the fresh credential ever reaches the wire.
+    if (!mutantNoPush) {
+      authState.creds = diskState.creds;
+      await nc.reconnect().catch(() => {});
+    }
+  };
+  const schedule = (creds: string): void => {
+    renewAtTimer = armServeRenewal(creds, {
+      stopping: () => false,
+      current: () => diskState.creds,
+      rearm: schedule,
+      renew: () => { void renewAt(); },
+    }).timer;
+  };
+  if (!mutant) schedule(diskState.creds);
 
   await new Promise((r) => setTimeout(r, TTL_SEC * 1000 + 4_000));
 

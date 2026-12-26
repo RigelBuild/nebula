@@ -19,7 +19,7 @@ Busy or non-idle candidates are restored; restoration works only on Linux.
 If both names are busy, the staged copy stays and no error is returned.
 A kept staged copy can be deleted by a later run once it is idle.
 
-Jujutsu trees are always kept. Git trees are kept when they are dirty, have local tags or a stash, have no remote refs, contain unpushed commits, or have another or incomplete worktree registration. Git must be on `PATH`.
+Jujutsu trees are always kept. Git trees are kept when they are dirty, have local tags or a stash, have no remote refs, contain unpushed commits, have a rebase, `git am` or merge autostash in progress, use reftable ref storage, make `git status` print a warning, or have another or incomplete worktree registration. Git must be on `PATH`.
 
 An rbuild candidate may contain slots named `s` followed by digits. A slot is pruned only if it has the expected clean two-commit rbuild history and no extra refs or remotes. Slots under `rjc-hook` are always kept. Configure `--patch-dir` to save each slot's full binary patch before the candidate is deleted; without it, candidates containing slots are kept. The directory must already exist, be absolute, contain no symlink components, have no group or world permissions, and be outside every prune root. All roots are checked before pruning starts.
 

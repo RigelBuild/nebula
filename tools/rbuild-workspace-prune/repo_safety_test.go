@@ -210,6 +210,27 @@ func TestRepositorySafetyGit(t *testing.T) {
 	}
 }
 
+func TestRepositorySafetyReftableAutostash(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	fixtureGit(t, parent, "init", "--ref-format=reftable", repo)
+	fixtureGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+	fixtureGit(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	fixtureGit(t, repo, "update-ref", "MERGE_AUTOSTASH", "HEAD")
+	fixtureGit(t, repo, "worktree", "add", "--detach", filepath.Join(parent, "worktree"), "HEAD")
+	for _, name := range []string{"repo", "worktree"} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			if repositorySafe(openRootForTest(t, parent), name, "candidate", &printer{w: &log}) {
+				t.Fatal("accepted reftable repository")
+			}
+			if !strings.Contains(log.String(), "reftable ref storage") {
+				t.Fatalf("missing reftable reason: %s", log.String())
+			}
+		})
+	}
+}
+
 func TestInspectGitUnreadableUntrackedDirectory(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses directory permissions")

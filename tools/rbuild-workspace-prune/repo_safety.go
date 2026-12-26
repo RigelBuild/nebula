@@ -194,6 +194,12 @@ func inspectGit(root *os.Root, marker string, slot bool, cred *syscall.Credentia
 	if err != nil {
 		return fmt.Errorf("%w: resolve git common directory for %s: %w", errWorktreeCheck, marker, err)
 	}
+	// Reftable stores MERGE_AUTOSTASH in its table, so the file check above misses it.
+	if _, err := os.Lstat(filepath.Join(commonPath, "reftable")); err == nil {
+		return fmt.Errorf("%w: reftable ref storage is not supported: %s", errWorktreeCheck, marker)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: inspect ref storage for %s: %w", errWorktreeCheck, marker, err)
+	}
 	commonRel, err := filepath.Rel(want, commonPath)
 	if err != nil {
 		return fmt.Errorf("%w: locate git common directory for %s: %w", errWorktreeCheck, marker, err)

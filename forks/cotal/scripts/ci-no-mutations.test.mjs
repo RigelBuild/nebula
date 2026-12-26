@@ -74,7 +74,7 @@ test('the shard pool fails when either reaper cannot kill an attributed process'
       encoding: 'utf8', timeout: 30000,
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /POOL_REAP_FAILURES:\[\{"cmd":"pnpm fixture\\.mjs","reason":"broker reaper could not kill pid 123","status":1\},\{"cmd":"pnpm fixture\\.mjs","reason":"custodian reaper could not kill pid 456","status":1\}\]/);
+    assert.match(result.stdout, /POOL_REAP_FAILURES:\[\{"cmd":"pnpm fixture\.mjs","reason":"broker reaper could not kill pid 123","status":1\},\{"cmd":"pnpm fixture\.mjs","reason":"custodian reaper could not kill pid 456","status":1\}\]/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

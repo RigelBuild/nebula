@@ -2,7 +2,7 @@
   description = "sops-install-secrets with portable custom-path cleanup";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/d176bec6d3f7dc613eb18ae8cec9397610ef826f";
+    nixpkgs.url = "github:NixOS/nixpkgs/cdaea047fcab9e534ffff5011e32872ec500665d";
     sops-nix = {
       url = "github:Mic92/sops-nix/7c637afdccdf9bcf35c4a2d67b58a77c1fd843a4";
       inputs.nixpkgs.follows = "nixpkgs";

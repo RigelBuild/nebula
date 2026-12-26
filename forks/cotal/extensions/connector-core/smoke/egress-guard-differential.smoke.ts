@@ -451,8 +451,8 @@ const carriesRole = (src: string): boolean =>
 
 /**
  * The newest commit in `tip`'s history whose `agui.ts` differs from `current` and still carries a
- * classifier role. `undefined` means the complete history holds no differing version; `null` means
- * the walk passed the predicate's introduction or ran out of depth, so no base can be named.
+ * role. `undefined` means the complete history holds no older classifier; `null` means the walk
+ * ran out of depth, so no base can be named yet.
  *
  * `--follow` is deliberately absent. It is a heuristic over renames, and a heuristic that picks
  * the wrong file silently grades the wrong function.
@@ -471,7 +471,10 @@ const walkHistory = (tip: string, current: string, opts: { fetch: boolean }): st
         continue; // a shallow clone can list a commit whose blob is absent
       }
       if (src === current) continue;
-      if (!carriesRole(src)) return null; // walked past the predicate's own introduction
+      if (!carriesRole(src)) {
+        if (!isTruncated(tip)) return undefined; // no older classifier in complete history
+        break; // the shallow boundary could hide the classifier; deepen before choosing a base
+      }
       return sha;
     }
     if (!isTruncated(tip)) return undefined;
@@ -481,8 +484,8 @@ const walkHistory = (tip: string, current: string, opts: { fetch: boolean }): st
 };
 
 /**
- * The predicate `ref` REPLACED. This repository's history starts at the import, so when all of it
- * holds the same `agui.ts` as HEAD, the walk continues from the upstream commit it was synced from.
+ * The predicate `ref` REPLACED. If HEAD's history has no older classifier, continue from the
+ * upstream commit recorded in metadata; an incomplete walk remains an error, not a fallback.
  *
  * Returns `null` when no base can be named. The caller names that, and never falls back to the
  * pinned floor as if it were the base: a fallback here would restore the defect this resolver

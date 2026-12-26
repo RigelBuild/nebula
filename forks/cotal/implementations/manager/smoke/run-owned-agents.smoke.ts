@@ -76,13 +76,14 @@ if (subcommand === "tool-seat") {
   }) + "\n");
   mesh.on("error", () => {});
   const tool = cotalToolSpecs(config).find((s) => s.name === "cotal_run")!;
-  const waitFor = async (condition: () => boolean | Promise<boolean>) => {
+  const waitFor = async (condition: () => boolean) => {
     const deadline = Date.now() + 30_000;
-    while (!await condition()) {
+    while (!condition()) {
       if (Date.now() >= deadline) throw new Error("managed connector native condition timed out");
       await new Promise((r) => setTimeout(r, 100));
     }
   };
+  const signalled = (state: string) => waitFor(() => existsSync(process.env.MC_CONTROL!) && readFileSync(process.env.MC_CONTROL!, "utf8") === state);
   try {
     await mesh.start();
     trace({ kind: "tool-joined", runCapability: config.capabilities?.includes("run"), managerPinned: !!config.managerInstanceId });
@@ -147,38 +148,35 @@ if (subcommand === "tool-seat") {
       trace({ kind: "tool-start", ...started });
       const runId = started.text.match(/Started run (run-[a-f0-9]+)/)?.[1];
       if (!runId || started.isError) throw new Error("native child cotal_run start refused");
-      await waitFor(async () => {
+      // Each tool call opens a broker connection, so the parent does the polling and the child reads each state once.
+      const statusAt = async (state: string, expected: string) => {
+        await signalled(state);
         const status = await tool.run(mesh, config, { verb: "status", runId });
-        if (!status.isError && status.text.includes("/checkpoint:child-owned#0")) { trace({ kind: "tool-status", runId, ...status }); return true; }
-        return false;
-      });
+        if (status.isError || !status.text.includes(expected)) {
+          trace({ kind: "tool-status-mismatch", state, runId, ...status });
+          throw new Error(`native child status did not show ${state}`);
+        }
+        return status;
+      };
+      trace({ kind: "tool-status", runId, ...await statusAt("child-owned", "/checkpoint:child-owned#0") });
       // The parent observes the real drive at a native pause, requests public release, then signals.
       await waitFor(() => existsSync(process.env.MC_RELEASE!));
       const answer = await tool.run(mesh, config, { verb: "answer", runId, stepKey: "/checkpoint:child-owned#0", value: "native child approval" });
       trace({ kind: "tool-answer", runId, ...answer });
       if (answer.isError) throw new Error("native child answer refused");
-      await waitFor(async () => {
-        const status = await tool.run(mesh, config, { verb: "status", runId });
-        if (!status.isError && status.text.includes(": released,")) { trace({ kind: "tool-released", runId }); return true; }
-        return false;
-      });
+      await statusAt("released", ": released,");
+      trace({ kind: "tool-released", runId });
       const resumed = await tool.run(mesh, config, { verb: "resume", runId });
       trace({ kind: "tool-resume", runId, ...resumed });
       if (resumed.isError) throw new Error("native child resume refused");
-      await waitFor(async () => {
-        const status = await tool.run(mesh, config, { verb: "status", runId });
-        return !status.isError && status.text.includes("/checkpoint:child-finish#0");
-      });
+      await statusAt("child-finish", "/checkpoint:child-finish#0");
       const finished = await tool.run(mesh, config, { verb: "answer", runId, stepKey: "/checkpoint:child-finish#0", value: "finish" });
       trace({ kind: "tool-answer-finish", runId, ...finished });
       if (finished.isError) throw new Error("native child resumed checkpoint answer refused");
-      await waitFor(async () => {
-        const status = await tool.run(mesh, config, { verb: "status", runId });
-        if (!status.isError && status.text.includes(": completed,")) { trace({ kind: "tool-completed", runId }); return true; }
-        return false;
-      });
+      await statusAt("completed", ": completed,");
+      trace({ kind: "tool-completed", runId });
       for (const scenario of ["parent-denied", "parent-restored", "stale-uid", "wrong-instance"]) {
-        await waitFor(() => existsSync(process.env.MC_CONTROL!) && readFileSync(process.env.MC_CONTROL!, "utf8") === scenario);
+        await signalled(scenario);
         const originalUid = config.lifecycleUid, originalInstance = config.managerInstanceId;
         if (scenario === "stale-uid") config.lifecycleUid = mintLifecycleUid();
         if (scenario === "wrong-instance") config.managerInstanceId = mintLifecycleUid();
@@ -517,11 +515,29 @@ try {
   writeFileSync(join(root, ".cotal", "agents", "toolowned.md"), "---\nname: toolowned\nagent: u4-seat\ncapabilities: [run]\nsubscribe: []\nallowSubscribe: []\nallowPublish: []\n---\nNative connector workflow caller.\n");
   // The hold stays open through MC-1 to MC-6, which take over a minute on a loaded host.
   const toolParent = await start('await spawn("toolowned"); await checkpoint("tool-parent", "Keep managed tool child alive", { timeout: "5m" });');
-  await until(() => trace().some((e) => e.actor === "toolowned" && (e.kind === "tool-status" || e.kind === "tool-failure")), "native tool child checkpoint status");
+  const toolFailed = () => trace().some((e) => e.actor === "toolowned" && e.kind === "tool-failure");
+  await until(() => toolFailed() || trace().some((e) => e.actor === "toolowned" && e.kind === "tool-start"), "native tool child start");
+  const startedRunId = String(trace().find((e) => e.actor === "toolowned" && e.kind === "tool-start")?.text).match(/Started run (run-[a-f0-9]+)/)?.[1];
+  // A failed child ends the wait, so the outcome checks below report its own reason.
+  const signalWhen = async (state: string, reached: (run: { state?: string; open: (step: string) => boolean }) => boolean, ms?: number) => {
+    await until(async () => {
+      if (toolFailed()) return true;
+      if (startedRunId === undefined) return false;
+      const view = await status(startedRunId);
+      const journal = view.journal as Array<{ step?: string; state?: string }>;
+      return reached({ state: (view.status as { state?: string } | undefined)?.state, open: (step) => journal.some((e) => e.step === step && e.state === "pending") });
+    }, `native child run ${state}`, ms);
+    writeFileSync(controlPath, state);
+  };
+  await signalWhen("child-owned", (run) => run.open("/checkpoint:child-owned#0"));
+  await until(() => toolFailed() || trace().some((e) => e.actor === "toolowned" && e.kind === "tool-status"), "native tool child checkpoint status");
   const firstToolStatus = trace().find((e) => e.kind === "tool-status");
   if (firstToolStatus) {
     drives.get(firstToolStatus.runId as string)!.release("native child connector resume acceptance");
     writeFileSync(releasePath, "released requested at genuine pause");
+    await signalWhen("released", (run) => run.state === "released");
+    await signalWhen("child-finish", (run) => run.open("/checkpoint:child-finish#0"));
+    await signalWhen("completed", (run) => run.state === "completed", 40_000);
   }
   await until(() => trace().some((e) => e.actor === "toolowned" && (e.kind === "tool-completed" || e.kind === "tool-failure")), "genuine child connector run outcome", 40_000);
   const toolStarted = trace().find((e) => e.kind === "tool-start" && e.actor === "toolowned");
@@ -539,7 +555,10 @@ try {
   const recordsBeforeParentDenial = await runCount();
   writeFileSync(controlPath, "parent-denied");
   await until(() => trace().some((e) => e.kind === "tool-parent-denied"), "native direct parent run denial");
-  check("MC-4 current direct parent without run refuses child tool start", trace().find((e) => e.kind === "tool-parent-denied")?.isError === true && drives.size === beforeParentDenial && await runCount() === recordsBeforeParentDenial);
+  const parentDenied = trace().find((e) => e.kind === "tool-parent-denied");
+  const parentDeniedRuns = await runCount();
+  cell("MC-4 current direct parent without run refuses child tool start", parentDenied?.isError === true && !String(parentDenied.text).includes("is over its limit of") && drives.size === beforeParentDenial && parentDeniedRuns === recordsBeforeParentDenial,
+    { drives: { before: beforeParentDenial, after: drives.size }, runs: { before: recordsBeforeParentDenial, after: parentDeniedRuns }, result: parentDenied });
   // The denied call memoized a legacy view for this credential. The next connection must adopt
   // its own accepted row when the restored parent makes it eligible for issued run authority.
   grantActor(hostDir, { ...row, owner, actor: "cli", scope: ["spawn", "run", "supervise", "admin"], lifecycleUid: row.lifecycleUid });
@@ -548,8 +567,15 @@ try {
     const recordsBefore = await runCount();
     writeFileSync(controlPath, scenario);
     await until(() => trace().some((e) => e.kind === `tool-${scenario}`), `native tool ${scenario}`);
-    check(`MC-5 ${scenario} uses authentic child caller without new acceptance on denial`, (trace().find((e) => e.kind === `tool-${scenario}`)?.isError === true) === (scenario !== "parent-restored") && drives.size === before + (scenario === "parent-restored" ? 1 : 0) && await runCount() === recordsBefore + (scenario === "parent-restored" ? 1 : 0));
+    const result = trace().find((e) => e.kind === `tool-${scenario}`);
+    const accepted = scenario === "parent-restored" ? 1 : 0;
+    const records = await runCount();
+    cell(`MC-5 ${scenario} uses authentic child caller without new acceptance on denial`, (result?.isError === true) === (scenario !== "parent-restored") && !String(result?.text).includes("is over its limit of") && drives.size === before + accepted && records === recordsBefore + accepted,
+      { drives: { before, after: drives.size }, runs: { before: recordsBefore, after: records }, result });
   }
+  const toolConnects = authOutput.split("\n").filter((line) => line.includes(" outcome=minted ") && line.includes(" actor=toolowned ")).length;
+  // Zero would mean the log format moved and the bound proves nothing.
+  cell("MC-5 the managed child stays well under the actor connect limit", toolConnects > 0 && toolConnects < 30, { toolConnects });
   writeFileSync(join(root, ".cotal", "agents", "toolbaseline.md"), "---\nname: toolbaseline\nagent: u4-seat\ncapabilities: []\nsubscribe: []\nallowSubscribe: []\nallowPublish: []\n---\nNative child without run.\n");
   assert.equal((await manager.startAgent({ name: "toolbaseline" }, `${owner}.cli`)).ok, true);
   const beforeMissingRun = drives.size;

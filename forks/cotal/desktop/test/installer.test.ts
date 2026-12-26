@@ -96,6 +96,18 @@ test('welcome page comes forward when the app window is already open', () => {
   assert.equal(source.split('MUI_PAGE_CUSTOMFUNCTION_SHOW').length, 3);
 });
 
+test('setup says in Cotal\'s own words that the app is running, and every text the pinned template reads is there', () => {
+  const texts = new Map([...readText('English.nsh').matchAll(/^LangString (\w+) \$\{LANG_ENGLISH\} "(.+)"$/gm)].map(([, name, text]) => [name, text]));
+  // Tauri's utils.nsh reads the three about the running app. The template itself sets the empty one with the old spelling.
+  const read = new Set([...readText('tauri-2.12.4.nsi').matchAll(/\$\((\w+)\)/g)].map(([, name]) => name!).filter(name => !/^\^|^MUI_|^choow/.test(name)));
+  assert.ok(read.size > 15, `the template reads ${read.size} texts`);
+  assert.deepEqual([...read, 'appRunning', 'appRunningOkKill', 'failedToKillApp'].filter(name => !texts.has(name)), []);
+  assert.equal(texts.get('appRunningOkKill'), '{{product_name}} is running.$\\nChoose OK to quit it and continue.');
+  assert.deepEqual([...texts.values()].filter(text => /\bkill\b/i.test(text)), []);
+  const { nsis } = JSON.parse(readText('../tauri.conf.json')).bundle.windows;
+  assert.deepEqual([nsis.languages, nsis.customLanguageFiles], [['English'], { English: 'installers/English.nsh' }]);
+});
+
 test('pinned installer guard precedes the old uninstaller without changing update mode', () => {
   execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/prepare-installer.mjs', import.meta.url))]);
   const source = readText('installer.nsi');
@@ -165,6 +177,11 @@ test('setup owns task suppression without task termination and persists caller-r
   for (const phase of ['recover', 'prepare', 'finish', 'abort']) assert.ok(hooks.includes(`StrCpy $CotalPhase "${phase}"`));
   for (const field of ['helperExit', 'phase']) assert.ok(hooks.includes(field));
   assert.match(hooks, /TIMEOUT=360000[^\n]*finish/);
+  // Each of the two long steps says what it does right before it begins.
+  assert.match(hooks, /DetailPrint "Waiting for Cotal to close before replacing its files\."\n(?: *;.*\n)* *nsExec::ExecToLog [^\n]* drain /);
+  assert.match(hooks, /DetailPrint "Checking the new files and the background service\."\n *nsExec::ExecToLog [^\n]* finish /);
+  // An exit code of 0 counts only with the result that the helper leaves. Without one the last step runs once more, and then setup refuses.
+  assert.match(hooks, /finish "\$INSTDIR" "\$\{VERSION\}"'\n *Pop \$CotalCode\n(?: *;.*\n)* *\$\{IfNot\} \$\{FileExists\} "\$LOCALAPPDATA\\CotalSetup\\result\.json"\n *\$\{If\} \$CotalFinishRun < 2\n[^\n]*"timeout"\n *Goto cotal_finish\n *\$\{EndIf\}\n *\$\{If\} \$CotalCode == "0"\n *StrCpy \$CotalCode "0 without a result"\n *\$\{EndIf\}\n *\$\{EndIf\}\n *Call CotalHelperExit\n/);
   assert.match(task, /'preparing','copying','ready'/);
   assert.match(task, /An unreadable or invalid setup handover was repaired/);
   assert.match(task, /installation folder that no longer exists/);

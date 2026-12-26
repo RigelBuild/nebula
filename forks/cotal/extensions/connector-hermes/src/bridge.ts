@@ -134,7 +134,7 @@ function wireItem(agent: MeshAgent, i: InboxItem): Record<string, unknown> {
 }
 
 /** A request the adapter answers. */
-export type BridgeRequest = "interrupt" | "usage" | "commands" | "model" | "model_choices" | "native" | "native_act" | "fork_source" | "session_command" | "busy_mode";
+export type BridgeRequest = "interrupt" | "usage" | "commands" | "model" | "model_choices" | "native" | "native_act" | "fork_source" | "session_command" | "busy_mode" | "skills_apply" | "skills_list";
 
 /** The refusal codes an adapter answer may carry. */
 const REFUSALS = new Set(["bad-request", "not-found", "failed-precondition"]);
@@ -157,6 +157,8 @@ export interface BridgeServer {
    *  refused it. A turn handed to an adapter that disconnects before it answers is not handed again,
    *  because whether the gateway started it cannot be known. */
   submitTurn(text: string, images?: readonly TurnImage[]): Promise<void>;
+  /** What the next turn waits for before it is taken, or undefined. */
+  beforeTurn(): Promise<void> | undefined;
   /** Ask the subscribed adapter to run a request on the gateway, with `args` beside its id,
    *  resolving with its answer's data. Rejects when no adapter is subscribed, or it fails or
    *  disconnects before it answers. A failure whose cause the adapter names comes as a
@@ -166,6 +168,8 @@ export interface BridgeServer {
   /** An adapter is subscribed, the gateway has no Cotal message or turn in progress, and no turn
    *  waits for its answer. */
   idle(): boolean;
+  /** No delivery has been sent to the adapter but not yet reflected in its busy count. */
+  skillIdle(): boolean;
   /** The subscribed adapter confirmed it can read native Tasks. */
   readonly nativeTasks?: boolean;
   /** The subscribed adapter confirmed it can read native Checkpoints. */
@@ -180,6 +184,8 @@ export interface BridgeServer {
 
 /** What the bridge tells its owner. */
 interface BridgeEvents {
+  skillsPending?(): boolean;
+  beforeTurn?(): Promise<void> | undefined;
   /** An authenticated adapter subscribed. */
   onSubscribe?(): void;
   /** The bridge may have become {@link BridgeServer.idle}. */
@@ -322,6 +328,12 @@ function bridgeTools(agent: MeshAgent, config: AgentConfig) {
   };
 }
 
+function sendAtTurnBoundary(events: BridgeEvents, send: () => void): void {
+  const settling = events.beforeTurn?.();
+  if (settling) void settling.then(send);
+  else send();
+}
+
 /** Start the adapter bridge. Returns a handle whose `close()` stops the server. `control` is the
  *  launch's control endpoint; the first frame must carry {@link bridgeToken} of its key. */
 export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketPath: string, control: ControlEndpoint, events: BridgeEvents = {}, listenPipe?: ListenBridgePipe): BridgeServer {
@@ -344,8 +356,12 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
   let adapterNativeCheckpoints = false;
   let adapterNativeMcpWrites = false;
   let awaitingId: string | undefined;
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 =======
+=======
+  let awaitingDelivery = false;
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
   /** Counts pushes, so a take that answers after a fresh `subscribe` sends nothing. */
   let pushes = 0;
   /** Receive keys of deliveries the host would not take, each held back until its timer frees it. */
@@ -378,7 +394,7 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
    *  pushed only once its take is recorded (SPEC §8.1); one whose take is refused gives way to the
    *  next. */
   const pump = (): void => {
-    if (!adapter || awaitingId) return;
+    if (!adapter || awaitingId || (busy !== 0 && events.skillsPending?.())) return;
     const next = agent.inboxPreview("automatic").find((i) => !deferred.has(i.recvKey));
     if (!next) return;
     const to = adapter;
@@ -392,7 +408,11 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
         pump();
         return;
       }
-      sendFrame(to, { t: "incoming", msg: wireItem(agent, shown) });
+      sendAtTurnBoundary(events, () => {
+        if (push !== pushes || adapter !== to) return;
+        awaitingDelivery = true;
+        sendFrame(to, { t: "incoming", msg: wireItem(agent, shown) });
+      });
     });
   };
   const release = (): void => {
@@ -402,12 +422,14 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
 
   let checkpointChanged: (() => void) | undefined, checkpointPending = false;
   const idle = (): boolean => adapter !== undefined && busy === 0 && desk.pending() === 0;
+  const skillIdle = (): boolean => idle() && !awaitingDelivery;
   const maybeIdle = (): void => {
     if (checkpointPending && idle()) {
       checkpointPending = false;
       checkpointChanged?.();
     }
     events.onIdle?.();
+    if (busy === 0) pump();
   };
   const desk = createTurnDesk(() => adapter, sendFrame, maybeIdle);
 
@@ -424,7 +446,7 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
 
   const handleFrame = async (sock: Socket, frame: Record<string, unknown>): Promise<void> => {
     switch (frame.t) {
-      case "subscribe":
+    case "subscribe":
         adapter = sock;
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         release();
@@ -434,6 +456,7 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
         adapterNativeMcpWrites = frame.nativeMcpWrites === true;
         checkpointPending = false;
         awaitingId = undefined;
+        awaitingDelivery = false;
         busy = 0;
         pushes++;
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
@@ -471,7 +494,27 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
           // mis-ack a newer, unsurfaced message (losing it). If the front is no longer ours, the
           // overflow already acked it — just resync and let pump() surface the new front.
           agent.drainInboxDeliveries([awaitingId]);
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
           release();
+=======
+          awaitingId = undefined;
+          awaitingDelivery = false;
+          if (busy === 0 && events.skillsPending?.()) maybeIdle();
+          pump();
+        }
+        return;
+      case "deferred":
+        // The host would not run it where it belongs (see adapter.py). It stays buffered and unacked.
+        if (typeof frame.recvKey === "string" && frame.recvKey !== "" && frame.recvKey === awaitingId) {
+          const key = awaitingId;
+          deferred.add(key);
+          awaitingId = undefined;
+          awaitingDelivery = false;
+          setTimeout(() => {
+            deferred.delete(key);
+            pump();
+          }, DEFER_MS).unref();
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
           pump();
         }
         return;
@@ -512,7 +555,12 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
     sock.on("close", () => {
       if (sock === adapter) {
         adapter = undefined;
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
         release();
+=======
+        awaitingId = undefined;
+        awaitingDelivery = false;
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
         log("adapter disconnected");
       }
       desk.connectionClosed(sock);
@@ -528,6 +576,7 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
 
   return {
     submitTurn: desk.submitTurn,
+    beforeTurn: () => events.beforeTurn?.(),
     ask: desk.ask,
     get nativeTasks() { return adapter !== undefined && adapterNativeTasks; },
     get nativeCheckpoints() { return adapter !== undefined && adapterNativeCheckpoints; },
@@ -535,7 +584,8 @@ export function startBridgeServer(agent: MeshAgent, config: AgentConfig, socketP
     shutdownGateway() {
       if (adapter) sendFrame(adapter, { t: "shutdown" });
     },
-    idle,
+    idle: () => events.skillsPending?.() ? skillIdle() : idle(),
+    skillIdle,
     watchCheckpoints(changed) { checkpointChanged = changed; },
     answerPrompt(answer) {
       if (!adapter) return false;

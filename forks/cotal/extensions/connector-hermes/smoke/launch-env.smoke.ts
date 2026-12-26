@@ -32,6 +32,7 @@ import { hermesConnector } from "../src/extension.js";
 import { bridgeToken, startBridgeServer } from "../src/bridge.js";
 import { ADOPT_HOME_ENV, LaunchRefused, adoptedHome, assertHermesVersion, setupAdoptedProfile, setupProfile } from "../src/launch.js";
 import { windowsHostFromPreload } from "../src/windows-gateway.js";
+import { SKILL_VIEW_FORMAT } from "@cotal-ai/core/agent-selection";
 import { briefing, DeltaJournal, type AgentConfig, type MeshAgent } from "@cotal-ai/connector-core";
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
@@ -65,10 +66,14 @@ const assert: typeof nodeAssert = new Proxy(nodeAssert, {
  * guarantee is the false-green shape this package keeps being bitten by. Pinning the floor turns a
  * smaller green into a red. Raise it deliberately when you add a cell; a drop means one vanished.
  */
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const EXPECTED_CELLS = 181;
 =======
 const EXPECTED_CELLS = process.platform === "linux" ? 209 : 199;
+=======
+const EXPECTED_CELLS = process.platform === "linux" ? 215 : 205;
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
 const EXPECTED_WINDOWS_CELLS = 29;
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
@@ -419,7 +424,7 @@ assert.throws(
 // test, so it stayed green on a tree that refused every hermes-agent an operator could install.
 // Both ends of the range are asserted here, and so is the shape of the check: a REFUSE row for a
 // version just outside each end, an ACCEPT row for the version just inside it.
-const checkVersion = (raw: string): void =>
+const checkVersion = (raw: string): string =>
   assertHermesVersion({
     env: bootResolved,
     pkgDir: "/connector/hermes",
@@ -519,6 +524,7 @@ assert.throws(
   /persona cannot be applied/,
   "a persona that would overwrite the operator's SOUL.md must refuse the launch",
 );
+assert.throws(() => setupAdoptedProfile(opAdopt, { guidance: "Ask Ada before you publish." }), /Operating Model or limits cannot be applied/, "standing guidance that would overwrite the operator's SOUL.md must refuse the launch");
 
 // A profile that has not enabled the plugin is told what to add, and is NOT edited into shape.
 const opBare = mkdtempSync(join(tmpdir(), "cotal-hermes-adopt-bare-"));
@@ -593,6 +599,8 @@ const mgdPersona = mkdtempSync(join(tmpdir(), "cotal-hermes-managed-persona-"));
 setupProfile(mgdPersona, { model: "vendor/some-model", persona: "I review changes.", config: mgdConfig });
 const soul = readFileSync(join(mgdPersona, "SOUL.md"), "utf8");
 assert.equal(soul, `I review changes.\n\n${briefing(mgdConfig, "hermes")}\n`, "a managed persona's SOUL.md is the persona followed by the shared briefing for Hermes");
+setupProfile(mgdPersona, { model: "vendor/some-model", config: { ...mgdConfig, guidance: "Ask Ada before you publish." } });
+assert.match(readFileSync(join(mgdPersona, "SOUL.md"), "utf8"), /^You are connected to the Cotal mesh[\s\S]*Ask Ada before you publish\.\n$/, "standing guidance reaches an agent without a persona");
 rmSync(mgdPersona, { recursive: true, force: true });
 rmSync(mgdNone, { recursive: true, force: true });
 rmSync(mgdSet, { recursive: true, force: true });
@@ -602,6 +610,11 @@ rmSync(mgdSet, { recursive: true, force: true });
 process.env.COTAL_HERMES_ADOPT_HOME = "/srv/op/.hermes";
 const adoptEnv = buildLaunch({ space: "smoke", name: "hermes-adopt" }).env ?? {};
 assert.equal(adoptEnv.COTAL_HERMES_ADOPT_HOME, "/srv/op/.hermes", "the adopt-home opt-in reaches the launcher");
+assert.throws(
+  () => hermesConnector.buildLaunch({ space: "smoke", name: "hermes-adopt", validateOnly: true, skills: { view: { format: SKILL_VIEW_FORMAT, revision: 1, store: "/store", skills: [] }, guided: true } }),
+  /Operating Model or limits/,
+  "a check before the launch already refuses standing guidance for an adopted profile",
+);
 delete process.env.COTAL_HERMES_ADOPT_HOME;
 const plainEnv = buildLaunch({ space: "smoke", name: "hermes-plain" }).env ?? {};
 assert.ok(!("COTAL_HERMES_ADOPT_HOME" in plainEnv), "without the opt-in the child gets the managed default");
@@ -641,7 +654,8 @@ console.log(
 
 // ---- the launcher's stop: the control socket's directory goes only once the gateway is gone -----
 // Drives the real launcher (src/launch.ts) with an adopted profile and a stand-in `uv` whose
-// gateway ignores SIGTERM, so the stop has to kill its process tree, which needs `ps`.
+// gateway ignores SIGTERM, so the stop has to kill its process tree, which needs `ps`. It runs for 30 s,
+// twice as long as `stopRun` waits, so a gateway that is gone was ended by the stop.
 const launcher = fileURLToPath(new URL("../src/launch.ts", import.meta.url));
 const stopRoot = mkdtempSync(join(tmpdir(), "cotal-hermes-stop-"));
 const bin = join(stopRoot, "bin");
@@ -650,9 +664,24 @@ const home = join(stopRoot, "home");
 for (const d of [bin, noPs, home]) mkdirSync(d);
 writeFileSync(
   join(bin, "uv"),
-  "#!/bin/sh\ncase \"$*\" in\n  *\"python -c\"*) echo 0.19.0 ;;\n  *\"gateway run\"*) trap '' TERM; echo $$ > \"$FAKE_GW_PID\"; i=0; while [ $i -lt 40 ]; do sleep 0.25; i=$((i+1)); done ;;\n  *) exit 2 ;;\nesac\n",
+  "#!/bin/sh\ncase \"$*\" in\n  *\"python -c\"*) echo 0.19.0 ;;\n  *\"gateway run\"*) trap '' TERM; echo $$ > \"$FAKE_GW_PID\"; i=0; while [ $i -lt 120 ]; do sleep 0.25; i=$((i+1)); done ;;\n  *) exit 2 ;;\nesac\n",
   { mode: 0o755 },
 );
+// Stops the launcher as soon as its gateway runs, while the call that started the gateway has not returned yet.
+const stopInSpawn = join(stopRoot, "stop-in-spawn.mjs");
+writeFileSync(stopInSpawn, `import child from "node:child_process";
+import { readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const { spawn } = child;
+const started = () => { try { return readFileSync(process.env.FAKE_GW_PID, "utf8").trim() !== ""; } catch { return false; } };
+child.spawn = (...args) => {
+  const gateway = spawn(...args);
+  while (!started()) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  process.kill(process.pid, "SIGTERM");
+  return gateway;
+};
+syncBuiltinESMExports();
+`);
 writeFileSync(join(noPs, "ps"), "#!/bin/sh\necho 'ps: unavailable' >&2\nexit 1\n", { mode: 0o755 });
 writeFileSync(join(home, "config.yaml"), "plugins:\n  enabled: [cotal]\ngateway:\n  platforms:\n    cotal:\n      enabled: true\n");
 writeFileSync(join(home, "SOUL.md"), OP_SOUL);
@@ -674,7 +703,7 @@ const waitFor = async (ok: () => boolean, ms: number): Promise<boolean> => {
   return ok();
 };
 /** Start the launcher, stop it with SIGTERM, and report what was left. */
-const stopRun = async (label: string, opts: { psFails: boolean; holdBridge: boolean; agentFile?: string }) => {
+const stopRun = async (label: string, opts: { psFails: boolean; holdBridge: boolean; agentFile?: string; inSpawn?: boolean }) => {
   // The launcher's own temp dir, kept short: the control socket's path has to fit in sun_path.
   const tmp = mkdtempSync(join(tmpdir(), "chs-"));
   const pidFile = join(tmp, "gateway.pid");
@@ -683,7 +712,7 @@ const stopRun = async (label: string, opts: { psFails: boolean; holdBridge: bool
   const material = writeLaunchMaterial({ servers: "nats://127.0.0.1:9" });
   if (outer === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = outer;
-  const child = spawn(process.execPath, ["--import", "tsx", launcher], {
+  const child = spawn(process.execPath, ["--import", "tsx", ...(opts.inSpawn ? ["--import", stopInSpawn] : []), launcher], {
     env: {
       PATH: opts.psFails ? `${noPs}:${process.env.PATH}` : (process.env.PATH ?? ""),
       HOME: process.env.HOME ?? "",
@@ -712,7 +741,7 @@ const stopRun = async (label: string, opts: { psFails: boolean; holdBridge: bool
     held.once("close", () => (heldClosedWithDir = existsSync(dir)));
     await new Promise((r) => held.once("connect", r));
   }
-  child.kill("SIGTERM");
+  if (!opts.inSpawn) child.kill("SIGTERM");
   await Promise.race([exited, new Promise((r) => setTimeout(r, 15_000))]);
   await new Promise((r) => setTimeout(r, 200));
   const report = { started, dirKept: dir !== "" && existsSync(dir), gatewayAlive: gateway > 0 && alive(gateway), heldClosedWithDir, stderr, dir };
@@ -732,8 +761,13 @@ assert.ok(held.started, `the guide's agent file starts the gateway on the adopte
 assert.equal(readFileSync(join(home, "SOUL.md"), "utf8"), OP_SOUL, "the guide's adopted launch preserves SOUL.md byte-for-byte");
 assert.equal(held.heldClosedWithDir, true, `stop: the sidecar ends an accepted bridge connection before the directory goes: ${held.stderr}`);
 assert.ok(!held.dirKept && !held.gatewayAlive, `stop: once the gateway's exit is proved, the directory is removed: ${held.stderr}`);
+const early = await stopRun("stop-in-spawn", { psFails: false, holdBridge: false, inSpawn: true });
+assert.ok(early.started && early.dir, `stop: the launcher started its gateway before the early stop: ${early.stderr}`);
+assert.ok(!early.gatewayAlive, `stop: a stop that arrives while the gateway is being started still ends the gateway: ${early.stderr}`);
+assert.ok(!early.dirKept, `stop: and then removes the control socket's directory: ${early.stderr}`);
 rmSync(stopRoot, { recursive: true, force: true });
 console.log("stop: the control socket's directory is kept without proof of the gateway's exit, and removed after it");
+console.log("stop: a stop that arrives while the gateway is being started ends the gateway");
 
 // Terminal sentinel, last line of output, with the count taken from the counting proxy above.
 // Any assertion that threw would have aborted before this line, so reaching it means every

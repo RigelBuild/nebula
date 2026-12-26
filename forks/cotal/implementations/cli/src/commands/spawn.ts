@@ -66,7 +66,9 @@ import {
   materializeSecretToFile,
   mergeLaunchOptions,
   parseLaunchModes,
-  resolveSkillStacks,
+  personaSkillChoice,
+  prepareSeatSkills,
+  previewSeatSkills,
   parseLaunchOptions,
   preflightOrThrow,
   provenance,
@@ -1407,7 +1409,7 @@ export async function spawn(args: ParsedArgs): Promise<void> {
   const launchOpts: LaunchOpts = {
     ...(connector.name === "codex" ? resolvedWindowsCodex() : {}),
     space, name, role, servers: server, configPath: path,
-    model, variant, modes, stacks: resolveSkillStacks(connector.name, def.stacks), launchOptions, subscribe, allowSubscribe, allowPublish,
+    model, variant, modes, skills: previewSeatSkills(name, personaSkillChoice(def)), launchOptions, subscribe, allowSubscribe, allowPublish,
     endpoints: copyPersonaEndpoints(def.endpoints) ?? [], prompt: values.prompt,
     resume: values.resume, events: launchEvents, eventPayloads, eventsRequired,
     mcpServers, mcpServersExclusive: shareTools !== undefined, envAllow,
@@ -1690,6 +1692,7 @@ export async function spawn(args: ParsedArgs): Promise<void> {
         ...(acceptedToken !== undefined ? { acceptedToken } : {}),
         userAuth,
         lifecycleUid,
+        skills: prepareSeatSkills({ workspaceRoot: target.root, lifecycleUid, agent: name, space, choice: personaSkillChoice(def) }),
         // Provisioning can replace the requested ACLs or add an event grant.
         subscribe,
         allowSubscribe,
@@ -1746,6 +1749,7 @@ export async function spawn(args: ParsedArgs): Promise<void> {
     await retireProvision("launch build failed");
     // The launch's private files (core launch-artifacts) go too: no child will read them.
     discardLaunchArtifacts(artifacts);
+    removeSeatStore(target.root, lifecycleUid);
     throw e;
   }
   const signals = foregroundChildSignals(child, agentType);

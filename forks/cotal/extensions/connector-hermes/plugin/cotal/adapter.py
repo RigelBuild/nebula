@@ -38,6 +38,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.session import build_session_key
 
 from . import approvals, clarify, hooks, journal, mcp_control, model_switch, models, native, replies, session_controls, streams
+from . import skills
 from .bridge_client import get_client
 from .commands import operator_commands
 from .permissions import widening_turn
@@ -141,7 +142,11 @@ class CotalAdapter(BasePlatformAdapter):
         self._operator_resumed = False
         self._listing_models = False
         self._session_control = asyncio.Lock()
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
 >>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+=======
+        self._skill_prompts_ready = False
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the bridge and start receiving.
@@ -447,6 +452,21 @@ class CotalAdapter(BasePlatformAdapter):
             chat_id=OPERATOR_CHAT, chat_name=OPERATOR_CHAT, chat_type="dm", user_id=OPERATOR_CHAT, user_name=OPERATOR_CHAT
         )
 
+    def _prepare_skill_prompts(self) -> None:
+        if self._skill_prompts_ready or not skills.live():
+            return
+        skills.refresh(self.gateway_runner)
+        self._skill_prompts_ready = True
+
+    async def _skill_request(self, kind: str) -> dict:
+        if kind == "skills_apply":
+            if self._busy or self._session_control.locked():
+                raise native.NativeRefused("failed-precondition", "Wait for the Hermes turn to finish.")
+            skills.refresh(self.gateway_runner)
+            self._skill_prompts_ready = True
+            return {}
+        return skills.listed(self._operator_source())
+
     async def _inject_turn(self, text: str, images: list) -> None:
         # The base adapter drops a message it has no handler for yet, and a dropped turn would hold
         # the seat busy for good.
@@ -473,6 +493,8 @@ class CotalAdapter(BasePlatformAdapter):
             media_types=[i["mimeType"] for i in images],
         )
         # Busy from here, so the sidecar holds the next turn until this one is done.
+        if fork:
+            self._prepare_skill_prompts()
         self._set_busy(event, None)
         try:
             await self.handle_message(event)
@@ -499,6 +521,8 @@ class CotalAdapter(BasePlatformAdapter):
             work = lambda: self._fork_source(frame)  # noqa: E731
         elif frame.get("t") in ("session_command", "busy_mode"):
             work = lambda: self._session_request(frame)  # noqa: E731
+        elif frame.get("t") in ("skills_apply", "skills_list"):
+            work = lambda: self._skill_request(str(frame["t"]))  # noqa: E731
         loop = self._loop
         if work is None or loop is None:
             self._client.answer(request_id, error="the gateway is not running" if work else f"unknown request {frame.get('t')!r}")
@@ -752,6 +776,7 @@ class CotalAdapter(BasePlatformAdapter):
         fork = os.environ.get("COTAL_HERMES_FORK_SESSION")
         if fork:
             seed_chat(getattr(self, "_session_store", None), source, fork)
+<<<<<<< 6b661a53c8b79d561bc64cc032fe1eacfa5d4925
 <<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         if not self._single:
             await self.handle_message(event)
@@ -781,6 +806,9 @@ class CotalAdapter(BasePlatformAdapter):
         finally:
             del self._held[key]
 =======
+=======
+            self._prepare_skill_prompts()
+>>>>>>> 3e832c4c91ba003b03168ea0ff7de130d65f7538
         await self.handle_message(event)
 
 

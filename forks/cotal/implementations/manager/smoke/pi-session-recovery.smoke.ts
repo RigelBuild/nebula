@@ -14,6 +14,7 @@ import {
   type LaunchSpec,
 } from "@cotal-ai/core";
 import { controlEndpoint, startControlServer, type MeshAgent } from "@cotal-ai/connector-core";
+import { changeSeatSkills, prepareSeatSkills } from "@cotal-ai/workspace";
 import { Manager } from "../src/manager.js";
 
 /** The control sockets' per-launch directories, removed at the end. */
@@ -31,6 +32,8 @@ interface CrashHandle extends AgentHandle {
 }
 
 const workspaceRoot = mkdtempSync(join(tmpdir(), "cotal-pi-recovery-"));
+process.env.COTAL_HOME = join(workspaceRoot, "home");
+mkdirSync(join(workspaceRoot, ".cotal"), { mode: 0o700 });
 const stateDir = join(workspaceRoot, ".cotal", "pi-sessions");
 mkdirSync(stateDir, { recursive: true });
 const sessionId = "01999999-9999-7999-8999-000000000123";
@@ -148,7 +151,7 @@ const manager = new Manager({ space: "smoke", workspaceRoot, runtime: "pty" });
   writeFileSync(statePath, JSON.stringify({ version: 1, sessionId, status: "running" }) + "\n");
 }
 
-const initialOpts: LaunchOpts = {
+const initialOpts = {
   space: "smoke",
   name: "pi-seat",
   id: "seatid",
@@ -156,7 +159,9 @@ const initialOpts: LaunchOpts = {
   prompt: "must not replay",
   resume: "source-fork",
   workspaceRoot,
-};
+} satisfies LaunchOpts;
+const skills = prepareSeatSkills({ workspaceRoot, lifecycleUid: initialOpts.lifecycleUid, agent: initialOpts.name, space: initialOpts.space, choice: { skills: ["general-skills", "coding-skills"] } });
+const expectedSkills = skills.view.skills.filter((skill) => skill.package === "coding-skills");
 const initial = makeHandle("pi-seat", { command: "true", args: [], env: {}, sessionStatePath: statePath });
 const managed = {
   name: "pi-seat",
@@ -173,7 +178,7 @@ const managed = {
     events: false,
   },
   restart: {
-    opts: initialOpts,
+    opts: { ...initialOpts, skills },
     sessionStatePath: statePath,
     crashes: [],
     recovering: false,
@@ -194,6 +199,8 @@ const waitFor = async (predicate: () => boolean, label: string, ms = 5_000): Pro
 };
 
 // Three unexpected exits recover in place.
+check(skills.view.skills.some((skill) => skill.package === "general-skills"), "the original session has general skills");
+check(changeSeatSkills(skills.dir!, skills.view.revision, { remove: [{ package: "general-skills" }] }).ok, "the running seat's selection can switch general skills off");
 for (let attempt = 1; attempt <= 3; attempt++) {
   handles.at(-1)!.crash();
   await waitFor(() => spawnedOpts.length === attempt && managed.restart.recovering === false, `recovery ${attempt}`);
@@ -201,6 +208,9 @@ for (let attempt = 1; attempt <= 3; attempt++) {
   check(managed.id === "seatid" && managed.lifecycleUid === initialOpts.lifecycleUid, `crash ${attempt} keeps identity and lifecycle`);
   const opts = spawnedOpts.at(-1)!;
   check(opts.continueSession === sessionId, `crash ${attempt} reopens the exact Pi session`);
+  assert.equal(opts.skills?.dir, skills.dir);
+  assert.deepEqual(opts.skills?.view.skills, expectedSkills, `crash ${attempt} keeps general skills off in the recovered session`);
+  checks++;
   check(opts.resume === undefined && opts.prompt === undefined, `crash ${attempt} never replays fork source or initial prompt`);
   check(handles.at(-2)!.released(), `crash ${attempt} closes the exited seat's handle`);
 }
@@ -416,4 +426,5 @@ check((await recover.restartSupervisedSeat({ alias: "orphan" }, storedPolicy))?.
 check((await recover.restartSupervisedSeat({ alias: "orphan", runtime: { kind: "fake", id: "owned" } }, storedPolicy))?.includes("cannot prove prior local work ended"), "successor refuses a runtime without durable work closure");
 for (const server of servers) try { server.close(); } catch { /* already closed */ }
 for (const dir of controlDirs) rmSync(dir, { recursive: true, force: true });
+rmSync(workspaceRoot, { recursive: true, force: true });
 console.log(`pi session recovery smoke: ${checks} checks passed`);

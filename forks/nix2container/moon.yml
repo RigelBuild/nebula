@@ -12,9 +12,10 @@ tasks:
     args: ['test', './...']
     options:
       cache: false
+  # Not `nix flake check`: it rejects `packages.<system>.nix2container`, a function set devenv uses.
   lint:
-    command: nix
-    args: ['flake', 'check']
+    command: go
+    args: ['vet', './...']
     options:
       cache: false
   package:

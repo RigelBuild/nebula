@@ -34,6 +34,7 @@ import type { Settings } from "../config/settings";
 import { isProviderEnabled } from "../capability";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { CustomTool } from "../extensibility/custom-tools/types";
+import { inheritableSkills } from "../extensibility/skills";
 import { sessionLocalProtocolOptions } from "../internal-urls/context";
 import { registerArtifactsDir } from "../internal-urls/registry-helpers";
 import { MCPManager } from "../mcp/manager";
@@ -788,6 +789,7 @@ async function refreshSkillsForAutoload(session: ToolSession, agent: AgentDefini
 }
 
 function resolveAutoloadSkills(session: ToolSession, agent: AgentDefinition) {
+<<<<<<< 8951c95156838e652dbffbfc6b0a99e3ffba6067
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	const roster = [...(session.skills ?? [])];
 =======
@@ -797,6 +799,9 @@ function resolveAutoloadSkills(session: ToolSession, agent: AgentDefinition) {
 		hidden?.has(skill.name) && skill.hide !== true ? { ...skill, hide: true } : skill,
 	);
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+	const skills = inheritableSkills(session.skills ?? [], session.hiddenSkillNames);
+>>>>>>> d47a7a42c7068c9e5c5a2858d7795010bc39edb7
 	const autoloadSkills = agent.autoloadSkills?.length
 		? agent.autoloadSkills.map(name => roster.find(skill => skill.name === name)).filter(skill => skill !== undefined)
 		: [];

@@ -294,6 +294,186 @@ func TestPruneDryRunReportsWithoutRemoving(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsJJAddedAfterStage(t *testing.T) {
+	root := t.TempDir()
+	old := testNow.Add(-48 * time.Hour)
+	setWorkspace(t, root, "seat", "race", old)
+	staged := filepath.Join(resolvedRoot(t, root), stagedName(filepath.Join("seat", "race")))
+	calls := 0
+	readCwd := func(path string) (string, error) {
+		calls++
+		if calls == 2 {
+			marker := filepath.Join(staged, ".jj")
+			if err := os.WriteFile(marker, []byte("staged state"), 0o600); err != nil {
+				return "", err
+			}
+			for _, path := range []string{marker, staged} {
+				if err := os.Chtimes(path, old, old); err != nil {
+					return "", err
+				}
+			}
+		}
+		return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ENOENT}
+	}
+	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: makeProcTable(t, "100"), readCwd: readCwd}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("cwd scans = %d, want 2", calls)
+	}
+	if _, err := os.Stat(filepath.Join(root, "seat", "race", ".jj")); err != nil {
+		t.Fatalf("restored marker not kept: %v", err)
+	}
+	for _, want := range []string{"skip jj seat/race: entry " + filepath.Base(staged) + "/.jj, bytes ", "jj skips: 1 bytes: "} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output %q does not contain %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "removed ") || strings.Contains(out.String(), "skip non-idle") {
+		t.Fatalf("staged safety check was bypassed: %q", out.String())
+	}
+}
+
+func TestPruneDryRunKeepsJJOperationLog(t *testing.T) {
+	root := t.TempDir()
+	old := testNow.Add(-48 * time.Hour)
+	var total int64
+	bytesByName := make(map[string]int64)
+	for _, tc := range []struct{ name, data string }{{"first", "first operation head\n"}, {"second", "second operation head\n"}} {
+		workspace := setWorkspace(t, root, "seat", tc.name, old)
+		opHeads := filepath.Join(workspace, ".jj", "repo", "op_heads")
+		if err := os.MkdirAll(opHeads, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(opHeads, "head"), []byte(tc.data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := filepath.WalkDir(workspace, func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			total += info.Size()
+			bytesByName[tc.name] += info.Size()
+			return os.Chtimes(path, old, old)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: makeProcTable(t), dryRun: true, readCwd: os.Readlink}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, data string }{{"first", "first operation head\n"}, {"second", "second operation head\n"}} {
+		state := filepath.Join(root, "seat", tc.name, ".jj", "repo", "op_heads", "head")
+		got, err := os.ReadFile(state)
+		if err != nil || string(got) != tc.data {
+			t.Fatalf("operation head %s = %q, err %v", tc.name, got, err)
+		}
+		want := fmt.Sprintf("skip jj seat/%s: entry seat/%s/.jj, bytes %d\n", tc.name, tc.name, bytesByName[tc.name])
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output %q does not contain %q", out.String(), want)
+		}
+	}
+	want := fmt.Sprintf("jj skips: 2 bytes: %d\n", total)
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "would remove") {
+		t.Fatalf("unexpected dry-run output %q, want %q", out.String(), want)
+	}
+}
+
+func TestPruneRemovesCleanPushedGitWorkspace(t *testing.T) {
+	root := t.TempDir()
+	old := testNow.Add(-48 * time.Hour)
+	workspace := setWorkspace(t, root, "seat", "git", old)
+	remote := t.TempDir()
+	fixtureGit(t, remote, "init", "--bare")
+	fixtureGit(t, workspace, "init")
+	if err := os.WriteFile(filepath.Join(workspace, "file"), []byte("clean"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, workspace, "add", "file")
+	fixtureGit(t, workspace, "commit", "-m", "initial")
+	fixtureGit(t, workspace, "remote", "add", "origin", remote)
+	fixtureGit(t, workspace, "push", "origin", "HEAD:refs/heads/main")
+	if err := filepath.WalkDir(workspace, func(path string, _ fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		return os.Chtimes(path, old, old)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: makeProcTable(t), readCwd: os.Readlink}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(workspace); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("clean pushed workspace still present: %v; output %q", err, out.String())
+	}
+	if !strings.Contains(out.String(), "removed seat/git\n") {
+		t.Fatalf("output %q does not report removal", out.String())
+	}
+}
+
+func TestPruneKeepsGitWorktreeAddedAfterStage(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	old := testNow.Add(-48 * time.Hour)
+	workspace := setWorkspace(t, root, "seat", "race", old)
+	fixtureGit(t, workspace, "init")
+	fixtureGit(t, workspace, "commit", "--allow-empty", "-m", "initial")
+	fixtureGit(t, workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+	age := func(dir string) error {
+		return filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chtimes(path, old, old)
+		})
+	}
+	if err := age(workspace); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(resolvedRoot(t, root), stagedName(filepath.Join("seat", "race")))
+	calls := 0
+	readCwd := func(path string) (string, error) {
+		calls++
+		if calls == 2 {
+			fixtureGit(t, staged, "worktree", "add", "--detach", filepath.Join(parent, "linked"), "HEAD")
+			if err := age(staged); err != nil {
+				return "", err
+			}
+		}
+		return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ENOENT}
+	}
+	opts := options{root: resolvedRoot(t, root), maxIdle: 24 * time.Hour, procDir: makeProcTable(t, "100"), readCwd: readCwd}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("cwd scans = %d, want 2", calls)
+	}
+	if _, err := os.Stat(workspace); err != nil {
+		t.Fatalf("restored workspace not kept: %v", err)
+	}
+	for _, want := range []string{"linked git worktrees found", "git worktree skips: 1 bytes: "} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output %q does not contain %q", out.String(), want)
+		}
+	}
+	if strings.Contains(out.String(), "removed ") || strings.Contains(out.String(), "skip non-idle") {
+		t.Fatalf("staged safety check was bypassed: %q", out.String())
+	}
+}
+
 // TestPruneSymlinkSwapCannotDeleteOutsideRoot replaces a seat with a symlink
 // to a directory outside the root between listing and deletion. The root
 // handle must refuse to follow it, so the outside workspace survives.

@@ -24,9 +24,11 @@
  * today.
  *
  * Capability labels (describe/grant vocabulary, one per tier class):
+ *   manager.agent-apps list installed versions on this exact Manager's computer
  *   manager.vitals read host CPU, memory and filesystem capacity on this exact Manager
  *   manager.read     status / ps / inspect / models / list-personas / show-persona
- *   manager.spawn    spawn / resolve-cwd / resolve-agent   (privileged-grade creation)
+ *   manager.spawn    spawn / resolve-cwd / resolve-agent / list-dir / harness-commands   (privileged-grade creation)
+ *   manager.sessions.read harness-sessions                  (owner-only: a person's interactive view)
  *   manager.lifecycle despawn / attach / input             (owner-mode terminal/interactive)
  *   manager.self     stop                                  (self-mode halt; baseline)
  *   manager.persona  definePersona / removePersona         (privileged-grade; ownership-checked)
@@ -36,8 +38,29 @@
  *                    run-status / run-ps ride manager.read
  */
 import type { BrowserContractSource } from "@cotal-ai/core/browser-validators-build";
+import { MANAGER_SET_LIMITS_COMMAND } from "@cotal-ai/core";
+import { MAX_MANAGER_MAX_AGENTS } from "@cotal-ai/workspace/manager-seat-limit";
 import type { ManagerVitals } from "./vitals.js";
+import { HARNESS_SESSIONS_INPUT_SCHEMA, HARNESS_SESSIONS_OUTPUT_SCHEMA } from "./harness-sessions-contract.js";
 import {
+  RUN_START_INPUT_SCHEMA,
+  RUN_RESUME_INPUT_SCHEMA,
+  RUN_SUBMISSION_INPUT_SCHEMA,
+  RUN_SUBMISSION_OUTPUT_SCHEMA,
+  RUN_CANCEL_INPUT_SCHEMA,
+  RUN_CANCEL_OUTPUT_SCHEMA,
+  RUN_STATUS_INPUT_SCHEMA,
+  RUN_ID_OUTPUT_SCHEMA,
+  RUN_PS_INPUT_SCHEMA,
+  RUN_PS_OUTPUT_SCHEMA,
+  RUN_STATUS_OUTPUT_SCHEMA,
+  RUN_ANSWER_INPUT_SCHEMA,
+  RUN_ANSWER_OUTPUT_SCHEMA,
+} from "./manager-run-contract.js";
+import { ATTEMPT_INPUT_SCHEMA, FINALIZE_INPUT_SCHEMA, PRESERVATION_PREPARE_INPUT_SCHEMA, RESUME_INPUT_SCHEMA } from "./maintenance-contract.js";
+import {
+  AGENT_COMMAND_ENTRY_SCHEMA,
+  AGENT_COMMAND_LIST_MAX,
   buildClusterArtifacts,
   buildClusterDocument,
   serviceContractTable,
@@ -49,6 +72,7 @@ import {
   AGENT_ROW_SCHEMA,
   INSPECT_INPUT_SCHEMA,
   SPAWN_INPUT_SCHEMA,
+  PERSONA_ENDPOINTS_SCHEMA,
   SPAWN_OUTPUT_SCHEMA,
   GRACEFUL_INPUT_SCHEMA,
   STOP_OUTPUT_SCHEMA,
@@ -124,6 +148,25 @@ const STOP_IMPACT_SCHEMA = {
   },
 } as const;
 
+const AGENT_APPS_INPUT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["op"], properties: { op: { const: "list" } },
+} as const;
+const AGENT_APPS_OUTPUT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["apps"],
+  properties: { apps: { type: "array", maxItems: 64, items: {
+    type: "object", additionalProperties: false, required: ["name", "state"],
+    properties: {
+      name: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,63}$" },
+      state: { enum: ["installed", "missing", "unreported"] },
+      version: { type: "string", maxLength: 80, pattern: "^[0-9][0-9A-Za-z.+-]{0,79}$" },
+    },
+    oneOf: [
+      { properties: { state: { const: "installed" } }, required: ["version"] },
+      { properties: { state: { enum: ["missing", "unreported"] } }, not: { required: ["version"] } },
+    ],
+  } } },
+} as const;
+
 const VITALS_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -173,6 +216,9 @@ const STATUS_OUTPUT_SCHEMA = {
     instanceId: { type: "string" },
     /** Answering Manager's host name. Advisory display metadata, never routing authority. */
     host: { type: "string" },
+    /** This machine's id (`managerMachineId`): an HMAC of the OS machine id, never the id. Absent
+     *  when the host has none this reads. Advisory, never routing authority. */
+    machine: { type: "string", pattern: "^[0-9a-f]{64}$" },
     /** Running @cotal-ai/manager package version. Optional for older status payloads. */
     version: { type: "string" },
     /** Native per-process incarnation, not inferred from a PID or a logical instance name. */
@@ -188,6 +234,10 @@ const STATUS_OUTPUT_SCHEMA = {
     terminalSessions: { type: "boolean" },
     /** How many agents this manager currently supervises. */
     agentCount: { type: "integer", minimum: 0 },
+    slotLimit: {
+      type: "object", additionalProperties: false, required: ["maxAgents", "aboveLimit"],
+      properties: { maxAgents: { type: "integer", minimum: 1 }, aboveLimit: { type: "boolean" }, warning: { type: "string" } },
+    },
     /** Milliseconds since this manager process started serving. */
     uptimeMs: { type: "integer", minimum: 0 },
     /** Whether this instance takes unpinned `spawn`/`launch` on the class `one` rail.
@@ -200,7 +250,7 @@ const STATUS_OUTPUT_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["agent", "state", "binaries", "eventPlane"],
+        required: ["agent", "state", "binaries", "eventPlane", "prompts", "askPermissions", "reasoningEvents"],
         properties: {
           agent: { type: "string" },
           state: { enum: ["available", "unavailable"] },
@@ -208,6 +258,14 @@ const STATUS_OUTPUT_SCHEMA = {
           /** Whether this connector publishes the AG-UI event plane. Required and explicit: a
            *  client must never read an absent fact as true. */
           eventPlane: { type: "boolean" },
+          /** Whether a session this connector launches here serves its harness's tool permissions on
+           *  the agent endpoint: the connector declares it and the mesh is user-auth. A launch
+           *  capability, not a promise that a given session's endpoint opens. */
+          prompts: { type: "boolean" },
+          /** Whether this connector takes `askPermissions` and `reasoningEvents` on `spawn`. A
+           *  launch that asks for one the row reports false is refused before provisioning. */
+          askPermissions: { type: "boolean" },
+          reasoningEvents: { type: "boolean" },
           reason: { type: "string" },
         },
       },
@@ -276,6 +334,9 @@ export interface ManagerStatus {
   instanceId: string;
   /** Answering Manager's host name. Advisory only; older payloads may omit it. */
   host?: string;
+  /** The answering Manager's machine, as `managerMachineId` derives it. Advisory only; absent when
+   *  the host has no OS machine id it reads, and on older payloads. */
+  machine?: string;
   /** Running @cotal-ai/manager package version. Older payloads may omit it. */
   version?: string;
   /** Older managers can omit this process-incarnation coordinate. */
@@ -286,6 +347,7 @@ export interface ManagerStatus {
   runHosting: boolean;
   terminalSessions: boolean;
   agentCount: number;
+  slotLimit?: { maxAgents: number; aboveLimit: boolean; warning?: string };
   uptimeMs: number;
   connectors: ManagerConnectorStatus[];
   classSpawn: boolean;
@@ -363,6 +425,9 @@ export interface ManagerConnectorStatus {
   state: "available" | "unavailable";
   binaries: Record<string, string>;
   eventPlane: boolean;
+  prompts: boolean;
+  askPermissions: boolean;
+  reasoningEvents: boolean;
   reason?: string;
 }
 
@@ -417,9 +482,32 @@ const nonBlank = () => ({ type: "string", pattern: "^\\s*\\S" }) as const;
  *  than carrying a second, driftable copy of it. */
 export const SPAWN_INPUT_KEYS: readonly string[] = Object.keys(SPAWN_INPUT_SCHEMA.properties);
 
-/** Resolve a host-local spawn directory on the manager that will launch the seat. The runtime
- * already consumes this exact closed shape; keeping it in the manager command table makes the
- * registered contract and the served validator one source. */
+/** Bounded directory navigation for an authorized host-local launch. */
+const LIST_DIR_INPUT_SCHEMA = {
+  type: "object", additionalProperties: false,
+  properties: {
+    path: { type: "string", minLength: 1 },
+    includeHidden: { type: "boolean" },
+    limit: { type: "integer", minimum: 1, maximum: 1000 },
+  },
+} as const;
+const LIST_DIR_OUTPUT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["path", "parent", "directories", "truncated", "roots"],
+  properties: {
+    path: { type: "string" }, parent: { type: ["string", "null"] },
+    directories: {
+      type: "array", maxItems: 1000,
+      items: {
+        type: "object", additionalProperties: false, required: ["name", "symlink"],
+        properties: { name: { type: "string" }, symlink: { type: "boolean" } },
+      },
+    },
+    truncated: { type: "boolean" },
+    roots: { type: "array", maxItems: 26, items: { type: "string" } },
+  },
+} as const;
+
+/** Resolve a host-local spawn directory on the manager that will launch the seat. */
 const RESOLVE_CWD_INPUT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["cwd"],
   properties: { cwd: { type: "string", minLength: 1 } },
@@ -438,6 +526,28 @@ const RESOLVE_AGENT_INPUT_SCHEMA = {
 const RESOLVE_AGENT_OUTPUT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["agent"],
   properties: { agent: { type: "string" } },
+} as const;
+
+/** `harness-commands`: the commands and skills a harness would offer a seat started in `cwd` on this
+ *  manager's host, read before any seat exists. `supported: false` says why it offers none. */
+const HARNESS_COMMANDS_INPUT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["agent", "cwd"],
+  properties: { agent: { type: "string", minLength: 1 }, cwd: { type: "string", minLength: 1 } },
+} as const;
+const HARNESS_COMMANDS_OUTPUT_SCHEMA = {
+  oneOf: [
+    {
+      type: "object", additionalProperties: false, required: ["agent", "cwd", "supported", "commands"],
+      properties: {
+        agent: { type: "string" }, cwd: { type: "string" }, supported: { const: true },
+        commands: { type: "array", maxItems: AGENT_COMMAND_LIST_MAX, items: AGENT_COMMAND_ENTRY_SCHEMA },
+      },
+    },
+    {
+      type: "object", additionalProperties: false, required: ["agent", "cwd", "supported", "reason"],
+      properties: { agent: { type: "string" }, cwd: { type: "string" }, supported: { const: false }, reason: { type: "string", minLength: 1 } },
+    },
+  ],
 } as const;
 
 // Attach returns the holder-bound §13.6 session GRANT, never a 127.0.0.1 ws:// URL. The
@@ -486,6 +596,14 @@ const INPUT_INPUT_SCHEMA = {
 const INPUT_OUTPUT_SCHEMA = {
   type: "object", additionalProperties: false, required: ["name", "bytes"],
   properties: { name: { type: "string" }, bytes: { type: "integer", minimum: 0 } },
+} as const;
+
+/** `interrupt` takes no input: the target block names the seat, and its connector names the key.
+ *  `interrupt` output: the seat whose terminal took the connector's interrupt key. The key was
+ *  written, which is all the responder can know; the run's end, if any, rides the event plane. */
+const INTERRUPT_OUTPUT_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["name"],
+  properties: { name: { type: "string" } },
 } as const;
 
 /** `turn-participate`: a native personal connection opts into the existing self turn relay.
@@ -616,6 +734,7 @@ const PERSONA_INPUT_SCHEMA = {
     allowSubscribe: CHANNEL_LIST,
     allowPublish: CHANNEL_LIST,
     capabilities: { type: "array", items: { type: "string" } },
+    endpoints: PERSONA_ENDPOINTS_SCHEMA,
   },
 } as const;
 const PERSONA_OUTPUT_SCHEMA = {
@@ -717,6 +836,7 @@ const SHOW_PERSONA_OUTPUT_SCHEMA = {
     name: { type: "string" },
     role: { type: "string" },
     model: { type: "string" },
+    variant: { type: "string" },
     description: { type: "string" },
     owner: { type: "string" },
     persona: { type: "string" },
@@ -746,22 +866,6 @@ const LAUNCH_INPUT_SCHEMA = {
  *  are not part of the goal acceptance; the spawned outcome rides the goal terminal. */
 const LAUNCH_OUTPUT_SCHEMA = SPAWN_OUTPUT_SCHEMA;
 
-// The resume/preservation family (admin maintenance coordination). Inputs pin the coordination
-// keys; the INVENTORY payload and the plan/result outputs stay OPEN objects — their deep schema
-// is the SHARED `parseResumeControlArgs`/plan validation in the handlers (the ctl parser is the
-// single deep gate both doors run), and the action model reshapes these surfaces anyway.
-const ATTEMPT_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["attemptId"],
-  properties: { attemptId: { type: "string", minLength: 1 } },
-} as const;
-const RESUME_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["attemptId", "inventory"],
-  properties: { attemptId: { type: "string", minLength: 1 }, inventory: { type: "object" } },
-} as const;
-const FINALIZE_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["attemptId", "durableCommitToken"],
-  properties: { attemptId: { type: "string", minLength: 1 }, durableCommitToken: { type: "string", minLength: 1 } },
-} as const;
 // `transcript-receive` (#1499, docs/design/resume-transfer.md 5.1): the operator announces carried
 // bytes by digest; the answer is a claim on a staged copy, or a request to upload.
 const TRANSCRIPT_RECEIVE_INPUT_SCHEMA = {
@@ -805,250 +909,6 @@ const ATTEMPT_STATE_OUTPUT_SCHEMA = {
   properties: { attemptId: { type: "string" }, state: { type: "string" } },
 } as const;
 
-// The workflow-run family (SPEC 14.3): the manager hosts a run's driver. Inputs are closed; the
-// program SOURCE travels inline (a run's program is recorded beside it, so no host ever needs a
-// path), and `answer`'s value is an open payload because the checkpoint's own schema is the
-// program's, not this door's. A started run is recorded under THIS endpoint (the record's endpoint
-// is the one hosting the driver), so `run-start` takes no endpoint; the reads and `answer` take an
-// optional one because a run driven elsewhere (`cotal run --local`) may sit under another name.
-const RUN_START_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["source"],
-  properties: {
-    source: { type: "string", minLength: 1 },
-    file: { type: "string", minLength: 1 },
-    timeout: { type: "string", minLength: 1 },
-  },
-} as const;
-const RUN_RESUME_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId"],
-  properties: { runId: { type: "string", minLength: 1 }, timeout: { type: "string", minLength: 1 } },
-} as const;
-const RUN_SUBMISSION_INPUT_SCHEMA = { type: "object", additionalProperties: false, required: ["submissionId"],
-  properties: { submissionId: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$" } } } as const;
-const RUN_SUBMISSION_OUTPUT_SCHEMA = { type: "object", additionalProperties: false,
-  required: ["submissionId", "state", "instanceId", "processEpoch"], properties: {
-    submissionId: { type: "string" }, state: { type: "string", enum: ["unbound", "binding-only", "admitted", "activated", "indeterminate"] },
-    instanceId: { type: "string" }, processEpoch: { type: "integer", minimum: 0 }, runId: { type: "string" },
-    fingerprint: { type: "string" }, callbackDeadline: { type: "integer", minimum: 1 }, reason: { type: "string" },
-  } } as const;
-const RUN_CANCEL_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId", "reason"],
-  properties: { runId: { type: "string", minLength: 1 }, reason: { type: "string", minLength: 1, maxLength: 512 } },
-} as const;
-const RUN_CANCEL_OUTPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId", "duplicate", "authority", "observed"],
-  properties: {
-    runId: { type: "string" }, duplicate: { type: ["boolean", "null"] },
-    authority: { enum: ["original", "owner-interactive", "admin"] },
-    revocation: { type: "object", additionalProperties: false, required: ["by", "reason", "revokedAt"],
-      properties: { by: { type: "string" }, reason: { type: "string" }, revokedAt: { type: "integer" } } },
-    observed: { type: "object", additionalProperties: false, required: ["processEpoch", "phase"], properties: {
-      processEpoch: { type: "integer", minimum: 0 },
-      phase: { enum: ["terminal", "launch-abandoned", "stop-requested", "stopped", "not-driven-here"] },
-      recordedState: { enum: ["running", "released", "completed", "failed"] },
-      runEpoch: { type: "integer", minimum: 0 }, fencingToken: { type: "integer", minimum: 0 }, holder: { type: "string" },
-      driveOutcome: { anyOf: [
-        { type: "object", additionalProperties: false, required: ["status", "steps"], properties: {
-          status: { const: "completed" }, steps: { type: "integer", minimum: 0 }, value: {},
-        } },
-        { type: "object", additionalProperties: false, required: ["status", "reason"], properties: {
-          status: { const: "released" }, reason: { type: "object", additionalProperties: false, required: ["name", "message"],
-            properties: { name: { type: "string" }, message: { type: "string" } } },
-        } },
-        { type: "object", additionalProperties: false, required: ["status", "error"], properties: {
-          status: { const: "failed" }, error: { type: "object", additionalProperties: false, required: ["name", "message"],
-            properties: { name: { type: "string" }, message: { type: "string" }, code: { type: "string" } } },
-        } },
-      ] },
-    } },
-  },
-} as const;
-const RUN_ID_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId"],
-  properties: { runId: { type: "string", minLength: 1 }, endpoint: { type: "string", minLength: 1 } },
-} as const;
-/** With `journal`, the reply holds the journal rows from `offset` that fit in one reply. */
-const RUN_STATUS_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId"],
-  properties: {
-    ...RUN_ID_INPUT_SCHEMA.properties,
-    journal: { type: "object", additionalProperties: false, required: ["offset"], properties: { offset: { type: "integer", minimum: 0 } } },
-  },
-} as const;
-const RUN_ID_OUTPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId"],
-  properties: { runId: { type: "string" } },
-} as const;
-const RUN_PS_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false,
-  properties: {
-    endpoint: { type: "string", minLength: 1 },
-    page: {
-      type: "object", additionalProperties: false,
-      properties: {
-        limit: { type: "integer", minimum: 1, maximum: 16 },
-        cursor: { type: "string", minLength: 1, maxLength: 3072, pattern: "^[A-Za-z0-9_-]+$" },
-      },
-    },
-  },
-} as const;
-const RUN_ROW_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId", "endpoint"],
-  properties: {
-    runId: { type: "string" },
-    endpoint: { type: "string" },
-    state: { type: "string", enum: ["running", "released", "completed", "failed"] },
-    holder: { type: "string" },
-    epoch: { type: "integer", minimum: 0 },
-    journalHigh: { type: "integer", minimum: -1 },
-    failure: {
-      type: "object", additionalProperties: false, required: ["message"],
-      properties: { code: { type: "string", pattern: "^L[0-9]{4}$" }, message: { type: "string" } },
-    },
-    startedAt: { type: "number" },
-    programHash: { type: "string" },
-    forkedFrom: {
-      type: "object", additionalProperties: false, required: ["run", "step"],
-      properties: { run: { type: "string" }, step: { type: "string" } },
-    },
-    revoked: {
-      type: "object", additionalProperties: false, required: ["by", "reason"],
-      properties: { by: { type: "string" }, reason: { type: "string" } },
-    },
-    revocationUnreadable: { type: "string" },
-  },
-} as const;
-const RUN_PAGE_STATUS_SCHEMA = {
-  type: "object", additionalProperties: false,
-  required: ["v", "observedSpecRevision", "state", "holder", "epoch", "fencingToken", "journalHigh", "at", "statusRevision", "staleProjection"],
-  properties: {
-    v: { const: 1 }, observedSpecRevision: { type: "integer", minimum: 0 },
-    state: { type: "string", enum: ["running", "released", "completed", "failed"] },
-    holder: { type: "string" }, epoch: { type: "integer", minimum: 0 }, fencingToken: { type: "integer", minimum: 0 },
-    journalHigh: { type: "integer", minimum: -1 }, at: { type: "number", minimum: 0 },
-    statusRevision: { type: "integer", minimum: 1 }, staleProjection: { type: "boolean" },
-  },
-} as const;
-const RUN_PAGE_SCHEMA = {
-  type: "object", additionalProperties: false,
-  required: ["v", "semantics", "space", "endpointFilter", "responder", "cutSeq", "nextSeq", "items", "endObserved", "stopReason", "storageReads"],
-  properties: {
-    v: { const: 1 }, semantics: { const: "diagnostic" }, space: { type: "string" },
-    endpointFilter: { anyOf: [{ type: "null" }, { type: "string", minLength: 1, maxLength: 64 }] },
-    responder: {
-      type: "object", additionalProperties: false, required: ["instanceId", "epoch"],
-      properties: { instanceId: { type: "string", pattern: "^[a-z0-9]{26,32}$" }, epoch: { type: "integer", minimum: 0 } },
-    },
-    cutSeq: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER - 1 },
-    nextSeq: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-    items: {
-      type: "array", maxItems: 16,
-      items: {
-        type: "object", additionalProperties: false,
-        required: ["endpoint", "runId", "specRevision", "startedAt", "observedAt", "status", "revocation"],
-        properties: {
-          endpoint: { type: "string", minLength: 1, maxLength: 64 },
-          runId: { type: "string", pattern: "^[A-Za-z0-9_-]{1,64}$" },
-          specRevision: { type: "integer", minimum: 1 }, startedAt: { type: "number", minimum: 0 }, observedAt: { type: "number", minimum: 0 },
-          status: { anyOf: [{ type: "null" }, RUN_PAGE_STATUS_SCHEMA] }, revocation: { enum: ["present", "not-observed"] },
-        },
-      },
-    },
-    nextCursor: { type: "string", minLength: 1, maxLength: 3072, pattern: "^[A-Za-z0-9_-]+$" },
-    endObserved: { type: "boolean" }, stopReason: { enum: ["end", "rows", "bytes", "read-budget"] },
-    storageReads: { type: "integer", minimum: 0, maximum: 64 },
-  },
-} as const;
-const RUN_PS_OUTPUT_SCHEMA = { anyOf: [{ type: "array", items: RUN_ROW_SCHEMA }, RUN_PAGE_SCHEMA] } as const;
-const RUN_STATUS_OUTPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId", "endpoint", "spec", "journal"],
-  properties: {
-    runId: { type: "string" },
-    endpoint: { type: "string" },
-    revoked: RUN_ROW_SCHEMA.properties.revoked,
-    revocationUnreadable: RUN_ROW_SCHEMA.properties.revocationUnreadable,
-    programHash: RUN_ROW_SCHEMA.properties.programHash,
-    programUnreadable: { type: "string" },
-    // The record halves are core's own closed shapes; they ride here as the values the store holds.
-    spec: { type: "object" },
-    status: { type: "object" },
-    journal: {
-      type: "array",
-      items: {
-        type: "object", additionalProperties: false, required: ["n", "kind"],
-        properties: {
-          n: { type: "integer", minimum: 0 },
-          kind: { type: "string", enum: ["activation", "step"] },
-          holder: { type: "string" },
-          epoch: { type: "integer", minimum: 0 },
-          replayedTo: { type: "integer", minimum: 0 },
-          step: { type: "string" },
-          effect: { type: "string" },
-          name: { type: "string" },
-          state: { type: "string", enum: ["pending", "settled"] },
-          outcome: { type: "string" },
-          status: { type: "string" },
-          errorCode: { type: "string" },
-          errorMessage: { type: "string" },
-          startedAt: { type: "number" },
-          endedAt: { type: "number" },
-          winner: { type: "string" },
-          lostRace: { type: "string" },
-          asks: { type: "string" },
-          addressee: { type: "string" },
-          deadlineAt: { type: "number" },
-          onExpiry: { type: "string" },
-          answer: {
-            type: "object", additionalProperties: false, required: ["answerId"],
-            properties: {
-              answerId: { type: "string" },
-              value: {},
-              by: { type: "string" },
-              artifact: { type: "string" },
-              at: { type: "number" },
-            },
-          },
-          amendments: {
-            type: "array",
-            items: {
-              type: "object", additionalProperties: false, required: ["answerId", "supersedes", "by", "at"],
-              properties: {
-                answerId: { type: "string" },
-                supersedes: { type: "string" },
-                value: {},
-                by: { type: "string" },
-                artifact: { type: "string" },
-                at: { type: "number" },
-              },
-            },
-          },
-        },
-      },
-    },
-    journalTotal: { type: "integer", minimum: 0 },
-  },
-} as const;
-/** No `by`: the answerer is the caller as the manager knows them, decided from the authenticated
- *  principal at the serve layer (SPEC 14.5), so a request cannot name someone else. `amend` files a
- *  later answer beside a SETTLED pause's accepted one instead of answering an open pause. */
-const RUN_ANSWER_INPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["runId", "stepKey"],
-  properties: {
-    runId: { type: "string", minLength: 1 },
-    endpoint: { type: "string", minLength: 1 },
-    stepKey: { type: "string", minLength: 1 },
-    value: {},
-    artifact: { type: "string", minLength: 1 },
-    amend: { type: "boolean" },
-  },
-} as const;
-/** An answer names its `settle`; an amendment names the accepted answer it `supersedes` and
- *  presents nothing. */
-const RUN_ANSWER_OUTPUT_SCHEMA = {
-  type: "object", additionalProperties: false, required: ["token", "answerId"],
-  properties: { token: { type: "string" }, answerId: { type: "string" }, settle: { type: "object" }, supersedes: { type: "string" } },
-} as const;
-
 // ---- the command table (ONE source for the document, the defs, the caller contracts, AND the
 // ---- published store artifacts) ----------------------------------------------------------------
 
@@ -1068,16 +928,32 @@ interface CommandRow {
 const ROSTER_INPUT_SCHEMA = structuredClone(AUTH_ROSTER_INPUT_SCHEMA);
 const ROSTER_OUTPUT_SCHEMA = structuredClone(AUTH_ROSTER_OUTPUT_SCHEMA);
 
+const MAX_AGENTS_SCHEMA = { type: "integer", minimum: 1, maximum: MAX_MANAGER_MAX_AGENTS } as const;
+const SET_LIMITS_INPUT = {
+  type: "object", additionalProperties: false, required: ["maxAgents"], properties: { maxAgents: MAX_AGENTS_SCHEMA },
+} as const;
+const SET_LIMITS_OUTPUT = {
+  type: "object", additionalProperties: false, required: ["maxAgents", "occupied"],
+  properties: { maxAgents: MAX_AGENTS_SCHEMA, occupied: { type: "integer", minimum: 0 } },
+} as const;
+
 const ROWS: CommandRow[] = [
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   { name: AUTH_ROSTER_COMMAND, capability: "manager.read", input: ROSTER_INPUT_SCHEMA, output: ROSTER_OUTPUT_SCHEMA, targeted: false, handler: "roster" },
+=======
+  { name: "agent-apps", capability: "manager.agent-apps", input: AGENT_APPS_INPUT_SCHEMA, output: AGENT_APPS_OUTPUT_SCHEMA, targeted: false, handler: "agentApps" },
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   { name: "vitals", capability: "manager.vitals", input: VOID_SCHEMA, output: VITALS_OUTPUT_SCHEMA, targeted: false, handler: "vitals" },
   { name: "status", capability: "manager.read", input: VOID_SCHEMA, output: STATUS_OUTPUT_SCHEMA, targeted: false, handler: "status" },
   { name: "ps", capability: "manager.read", input: VOID_SCHEMA, output: PS_OUTPUT_SCHEMA, targeted: false, handler: "ps" },
   { name: "inspect", capability: "manager.read", input: INSPECT_INPUT_SCHEMA, output: AGENT_ROW_SCHEMA, targeted: false, handler: "inspect" },
   { name: "slots", capability: "manager.read", input: SLOTS_INPUT_SCHEMA, output: SLOTS_OUTPUT_SCHEMA, targeted: false, handler: "slots" },
   { name: "models", capability: "manager.read", input: MODELS_INPUT_SCHEMA, output: MODELS_OUTPUT_SCHEMA, targeted: false, handler: "models" },
+  { name: "list-dir", capability: "manager.spawn", input: LIST_DIR_INPUT_SCHEMA, output: LIST_DIR_OUTPUT_SCHEMA, targeted: false, handler: "listDir" },
   { name: "resolve-cwd", capability: "manager.spawn", input: RESOLVE_CWD_INPUT_SCHEMA, output: RESOLVE_CWD_OUTPUT_SCHEMA, targeted: false, handler: "resolveCwd" },
   { name: "resolve-agent", capability: "manager.spawn", input: RESOLVE_AGENT_INPUT_SCHEMA, output: RESOLVE_AGENT_OUTPUT_SCHEMA, targeted: false, handler: "resolveAgent" },
+  { name: "harness-commands", capability: "manager.spawn", input: HARNESS_COMMANDS_INPUT_SCHEMA, output: HARNESS_COMMANDS_OUTPUT_SCHEMA, targeted: false, handler: "harnessCommands" },
+  { name: "harness-sessions", capability: "manager.sessions.read", input: HARNESS_SESSIONS_INPUT_SCHEMA, output: HARNESS_SESSIONS_OUTPUT_SCHEMA, targeted: false, handler: "harnessSessions" },
   { name: "spawn", capability: "manager.spawn", input: SPAWN_INPUT_SCHEMA, output: SPAWN_OUTPUT_SCHEMA, targeted: false, handler: "spawn" },
   // `owner` = the caller's own domain (the spawn capability's standing mint); `any` = the operator
   // instrument's cross-agent reach (rev 3): the any-mode subject row
@@ -1089,6 +965,7 @@ const ROWS: CommandRow[] = [
   // rides the same authorization: writing into a seat's terminal is what an attach session already
   // lets its holder do. One row, one policy, no second tier to keep in step.
   { name: "input", capability: "manager.lifecycle", input: INPUT_INPUT_SCHEMA, output: INPUT_OUTPUT_SCHEMA, targeted: true, modes: ["owner", "any"], handler: "input" },
+  { name: "interrupt", capability: "manager.lifecycle", input: VOID_SCHEMA, output: INTERRUPT_OUTPUT_SCHEMA, targeted: true, modes: ["owner", "any"], handler: "interrupt" },
   // The turn relay family rides the SAME authorization tiers already minted: driving a seat for a
   // turn is `manager.lifecycle` at owner/any exactly as `input` is (writing into a seat is what an
   // attach holder can already do), and a seat pulling or yielding ITS OWN turns is `manager.self`
@@ -1121,11 +998,12 @@ const ROWS: CommandRow[] = [
   { name: "list-personas", capability: "manager.read", input: VOID_SCHEMA, output: LIST_PERSONAS_OUTPUT_SCHEMA, targeted: false, handler: "listPersonas" },
   { name: "show-persona", capability: "manager.read", input: SHOW_PERSONA_INPUT_SCHEMA, output: SHOW_PERSONA_OUTPUT_SCHEMA, targeted: false, handler: "showPersona" },
   { name: "purge", capability: "manager.admin", input: PURGE_INPUT_SCHEMA, output: PURGE_OUTPUT_SCHEMA, targeted: false, handler: "purge" },
+  { name: MANAGER_SET_LIMITS_COMMAND, capability: "manager.admin", input: SET_LIMITS_INPUT, output: SET_LIMITS_OUTPUT, targeted: false, handler: "setLimits" },
   { name: "launch", capability: "manager.admin", input: LAUNCH_INPUT_SCHEMA, output: LAUNCH_OUTPUT_SCHEMA, targeted: false, handler: "launch" },
   { name: "resume-preserved", capability: "manager.admin", input: RESUME_INPUT_SCHEMA, output: OPEN_OBJECT_SCHEMA, targeted: false, handler: "resumePreserved" },
   { name: "commit-resume", capability: "manager.admin", input: ATTEMPT_INPUT_SCHEMA, output: COMMIT_RESUME_OUTPUT_SCHEMA, targeted: false, handler: "commitResume" },
   { name: "finalize-resume", capability: "manager.admin", input: FINALIZE_INPUT_SCHEMA, output: ATTEMPT_STATE_OUTPUT_SCHEMA, targeted: false, handler: "finalizeResume" },
-  { name: "prepare-preservation", capability: "manager.admin", input: ATTEMPT_INPUT_SCHEMA, output: OPEN_OBJECT_SCHEMA, targeted: false, handler: "preparePreservation" },
+  { name: "prepare-preservation", capability: "manager.admin", input: PRESERVATION_PREPARE_INPUT_SCHEMA, output: OPEN_OBJECT_SCHEMA, targeted: false, handler: "preparePreservation" },
   { name: "commit-preservation", capability: "manager.admin", input: ATTEMPT_INPUT_SCHEMA, output: OPEN_OBJECT_SCHEMA, targeted: false, handler: "commitPreservation" },
   { name: "abort-preservation", capability: "manager.admin", input: ATTEMPT_INPUT_SCHEMA, output: ATTEMPT_STATE_OUTPUT_SCHEMA, targeted: false, handler: "abortPreservation" },
   { name: "transcript-receive", capability: "manager.admin", input: TRANSCRIPT_RECEIVE_INPUT_SCHEMA, output: TRANSCRIPT_RECEIVE_OUTPUT_SCHEMA, targeted: false, handler: "transcriptReceive" },
@@ -1269,12 +1147,121 @@ export const MANAGER_STATUS_CONTRACT: { input: CompiledContract; output: Compile
  *  background jobs or subagents). A changed output contract is a changed described surface even though
  *  the command names are unchanged.
  *
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  *  54 = the `ps`/`inspect` row's `background` also takes `idle`, so a seat with the publisher and no
  *  work reads `idle`. A changed output contract is a changed described surface even though the command
  *  names are unchanged.
  */
 export function managerClusterDocument(): ClusterDocument {
   return buildClusterDocument(MANAGER_CLUSTER_URN, 54, ROWS);
+=======
+ *  32 = `slots` accepts an optional name selection and retired-row request. A changed input
+ *  contract is a changed described surface even though the command name is unchanged.
+ *
+ *  33 = `status.stopImpact` adds the optional `preservation` binding a preserved-exit stop names.
+ *  The status output schema is closed, so a revision-32 contract rejects it.
+ *
+ *  34 = `chat-session-open` and `chat-session-retire`: a static manager admits and retires a chat
+ *  session. New served commands cannot fold into 33.
+ *
+ *  35 = keyed workflow submission and submission-status.
+ *  36 = authenticated workflow cancellation with observed local stop results.
+ *
+ *  38 = `run-status` accepts a journal page request and answers with `journalTotal`.
+ *
+ *  39 = `run-status` adds the recorded program's `programHash`, or `programUnreadable` when that
+ *  record cannot be read. The status output schema is closed, so a revision-38 contract rejects it.
+ *
+ *  40 = `ps`/`inspect` add optional joinHealth for a launch whose bounded wait elapsed without
+ *  a join. Process liveness remains separate, and an exact-incarnation late join clears it.
+ *
+ *  41 = `remove-persona` removes one caller-owned machine-local persona definition, including a
+ *  filename whose stem is no longer a valid spawn name. A new served command cannot fold into 40.
+ *
+ *  42 = every `status.connectors` row requires `eventPlane`, including rows projected from the
+ *  declared extension inventory before its connector package is imported.
+ *
+ *  43 = `turn-participate` authorizes an exact personal native lifecycle for a finite self-only
+ *  workflow turn lease without creating a managed seat or granting terminal custody.
+ *
+ *  44 = `once` on `spawn`: the spawn input grows `once` (`deadlineMs`), a `turn-pending` row gains
+ *  `once` and its `deadlineAt` becomes optional (a once task with no deadline never expires), the
+ *  `turn-pending` reply gains `stop` for a once seat the manager does not hold whose task ended, and
+ *  the new `turn-unconfirmed` command lets a once seat report an unconfirmed handoff of its task.
+ *
+ *  45 = `spawn` takes an inline `persona` record and a run's `runId`, and `define-persona` takes
+ *  `capabilities`. Both input schemas are closed, so a revision-44 contract rejects either.
+ *
+ *  46 = `define-persona` refuses empty or whitespace-only model, role and agent arguments.
+ *  The changed input schema advances the described surface without adding a command.
+ *
+ *  47 = the inline `persona` on `spawn` and the `define-persona` input take `endpoints`, the endpoint
+ *  commands a persona hands on. Both input schemas are closed, so a revision-46 contract rejects it.
+ *
+ *  48 = `list-dir` lists bounded child directory names on the selected Manager's host.
+ *
+ *  49 = `spawn` takes `eventPayloads` to withhold tool arguments and results. The input schema
+ *  is closed, so a revision-48 contract rejects this field.
+ *
+ *  50 = every `status.connectors` row required `permissionRequests`, for the harness permission
+ *  requests that revision 51 withdraws.
+ *
+ *  51 = `status.connectors` rows no longer carry `permissionRequests`. The status output schema is
+ *  closed, so a revision-50 contract rejects a row without the field and this one rejects a row
+ *  with it. The number moves forward because revision 50 was published.
+ *
+ *  52 = every `status.connectors` row requires `prompts`, whether a session the connector launches
+ *  serves its harness's tool permissions on the agent endpoint on this mesh. The status output schema
+ *  is closed, so a revision-51 contract rejects it.
+ *
+ *  53 = the targeted `interrupt` command, which writes the seat's connector-declared interrupt key
+ *  into its terminal. A new served command is what a revision is for.
+ *
+ *  54 = `harness-commands` lists what a harness would offer a seat in a directory before launch,
+ *  `spawn` input takes `firstCommand`, and its acceptance names `firstCommand.id`. A new served
+ *  command cannot fold into 53.
+ *
+ *  55 = `spawn` takes `autoName`, so the seat labels itself from its first message. The input schema
+ *  is closed, so a revision-54 contract rejects this field.
+ *
+ *  56 = `spawn` takes the opt-in `askPermissions` and `reasoningEvents`, and every `status.connectors`
+ *  row requires both as booleans, the connector's declarations. The spawn input and status output
+ *  schemas are closed, so a revision-55 contract rejects either.
+ *
+ *  57 = `status` adds the optional `machine`, the answering Manager's machine id. The status output
+ *  schema is closed, so a revision-56 contract rejects it.
+ *
+ *  58 = `spawn` takes `modes`, the launch's mode choices, which the Manager checks with its variant
+ *  against the connector's model catalog. The input schema is closed, so a revision-57 contract
+ *  rejects the field.
+ *
+ *  59 = `harness-sessions` lists a harness's saved sessions for a directory under opaque `ncs1_`
+ *  handles, and the seat modes its launch catalog offers, for the person this Manager runs for. A
+ *  new served command cannot fold into 58. Every earlier command keeps its schemas and digests.
+ *
+ *  60 = `status` reports the Manager slot limit to operators and `prepare-preservation` accepts
+ *  an optional resume inventory version for wide cuts.
+ *
+ *  61 = `set-limits` records and applies the running Manager's new-spawn ceiling.
+ *
+ *  62 = `harness-sessions` accepts the optional `source` pin for an exact managed live seat.
+ *
+ *  63 = `run-status` accepts `outline` and answers with the recorded program's `outline`, or
+ *  `outlineUnreadable` when this host refuses to parse it. Both schemas are closed, so a
+ *  revision-62 contract rejects the request and the reply.
+ *
+ *  64 = `show-persona` reports the template's pinned variant when it has one.
+ *
+ *  65 = a `run-status` step row names the agents the step produced or addressed (`agents`). The
+ *  journal item schema is closed, so a revision-64 contract rejects a reply that carries it.
+ *
+ *  66 = `agent-apps` reads installed application versions from the owning service.
+ *
+ *  67 = `ps` and `inspect` agent rows add optional non-secret `startupDiagnostics`. The row schema
+ *  is closed, so a revision-66 contract rejects a row that carries the field. */
+export function managerClusterDocument(): ClusterDocument {
+  return buildClusterDocument(MANAGER_CLUSTER_URN, 67, ROWS);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 /** Revision, count, and names from the shipped cluster document. Reached smokes derive surface pins from this. */
@@ -1325,20 +1312,29 @@ export function managerBrowserContractSource(): BrowserContractSource {
  *  manager can run its shared admission chokepoint and derive the caller principal; each returns
  *  the command's output value (the compiled output contract validates it at the serve boundary).
  *  Kept as a narrow interface so the contract module stays broker-free. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 export interface ManagerServiceHandlers {
   roster(ctx: EpServeContext): unknown | Promise<unknown>;
+=======
+interface ManagerServiceHandlers {
+  agentApps(ctx: EpServeContext): Promise<unknown>;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   vitals(ctx: EpServeContext): ManagerVitals | Promise<ManagerVitals>;
   status(ctx: EpServeContext): ManagerStatus | Promise<ManagerStatus>;
   ps(ctx: EpServeContext): unknown | Promise<unknown>;
   inspect(ctx: EpServeContext): unknown | Promise<unknown>;
   slots(ctx: EpServeContext): unknown | Promise<unknown>;
   models(ctx: EpServeContext): unknown | Promise<unknown>;
+  harnessCommands(ctx: EpServeContext): unknown | Promise<unknown>;
+  harnessSessions(ctx: EpServeContext): unknown | Promise<unknown>;
+  listDir(ctx: EpServeContext): unknown | Promise<unknown>;
   resolveCwd(ctx: EpServeContext): unknown | Promise<unknown>;
   resolveAgent(ctx: EpServeContext): unknown | Promise<unknown>;
   spawn(ctx: EpServeContext): unknown | Promise<unknown>;
   despawn(ctx: EpServeContext): unknown | Promise<unknown>;
   attach(ctx: EpServeContext): unknown | Promise<unknown>;
   input(ctx: EpServeContext): unknown | Promise<unknown>;
+  interrupt(ctx: EpServeContext): unknown | Promise<unknown>;
   turn(ctx: EpServeContext): unknown | Promise<unknown>;
   turnParticipate(ctx: EpServeContext): unknown | Promise<unknown>;
   turnPending(ctx: EpServeContext): unknown | Promise<unknown>;
@@ -1362,6 +1358,7 @@ export interface ManagerServiceHandlers {
   listPersonas(ctx: EpServeContext): unknown | Promise<unknown>;
   showPersona(ctx: EpServeContext): unknown | Promise<unknown>;
   purge(ctx: EpServeContext): unknown | Promise<unknown>;
+  setLimits(ctx: EpServeContext): unknown | Promise<unknown>;
   launch(ctx: EpServeContext): unknown | Promise<unknown>;
   resumePreserved(ctx: EpServeContext): unknown | Promise<unknown>;
   commitResume(ctx: EpServeContext): unknown | Promise<unknown>;

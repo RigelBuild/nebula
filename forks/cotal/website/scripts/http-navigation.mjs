@@ -21,6 +21,7 @@ export const httpSidebarTitles = {
     'auth-exchange': 'Exchange token',
     'auth-manager-service-authority': 'Manager authority',
     'auth-manager-instances': 'Manager instances',
+    'auth-endpoint-deregister': 'Remove Manager registration',
     'auth-service-endpoint-authority-info': 'Authority metadata',
     'auth-service-endpoint-authority': 'Service authority',
     'auth-service-endpoint-host': 'Host operation',
@@ -30,12 +31,14 @@ export const httpSidebarTitles = {
     'auth-mesh-discovery': 'Mesh registration',
   },
   'auth-host': {
+    'auth-host-retained-expiry': 'Read retained expiry',
     'auth-host-retire-interactive': 'Retire interactive',
     'auth-host-activate-managed': 'Activate managed',
     'auth-host-retire-managed': 'Retire managed',
     'auth-host-verify-enrollment': 'Verify host decision',
     'auth-host-verify-human-proof': 'Verify human proof',
     'auth-host-issue-consent': 'Issue consent',
+    'auth-host-service-management': 'Manage service callers',
   },
   'manager-console': {
     'list-console-agents': 'Agents',

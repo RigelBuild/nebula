@@ -2,6 +2,7 @@
  * The protected-path rule in `protected-records.ts`. Group write is accepted only when the account
  * database proves the group is the caller's user private group, as Debian's OpenSSH does for
  * StrictModes, the account list comes only from local name services, and the entry has no
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  * extended ACL. World write, a foreign owner and a symlink always refuse, a root-owned sticky
  * ancestor is accepted, a root-owned ancestor in group daemon (1) is accepted on macOS only, and a
  * credential file keeps its owner-only rule. A declared adapter path in Cotal's own install, as the
@@ -11,17 +12,31 @@
  * may not enter or write, each chmod step quoting a path a shell would split, and a link keeps the
  * no-follow refusal. Only `win32` selects the Windows record model; the platform is passed in, so
  * that runs here. Broker-free.
+=======
+ * extended ACL, or when a Linux ancestor blocks other accounts from reaching a directory.
+ * World write, a foreign owner and a symlink always refuse, a root-owned sticky
+ * ancestor is accepted, and a credential file keeps its owner-only rule. A declared adapter path in
+ * Cotal's own install, as the launcher runs it, names `cotal update` as the fix. The account database and
+ * the ACL read are injected, so no case reads this machine's accounts or ACLs. A record this account
+ * may not open names the folder that withholds it, as does a store folder it may not enter or write,
+ * each chmod step quoting a path a shell would split,
+ * and a link keeps the no-follow refusal. Only `win32` selects the Windows record model; the platform
+ * is passed in, so that runs here. Broker-free.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
  *
  * Run: pnpm smoke:protected-paths
  */
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { strict as nodeAssert } from "node:assert";
 import { countedAssert, emitSentinel, skipSuite } from "@cotal-ai/smoke-kit";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync as nodeStat, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isConnectRefusal, readCredsFile } from "../src/connect.js";
 import { CommandFailure } from "../src/output.js";
 import {
-  assertProtectedEntry, localRecordAccess, privateGroupGap, protectedCredentialReference, protectedFileAccessAvailable,
+  assertProtectedEntry, localRecordAccess, openFolderWriterGap, privateGroupGap, protectedCredentialReference, protectedFileAccessAvailable,
   protectedLocalDirectory, protectedLocalEntries, protectedLocalEntry, protectedPathPolicy, ProtectedRecordStore, readLocalRecordSource, type AccountDatabase, type ProtectedPathPolicy,
 } from "../src/protected-records.js";
 import { validateServiceAdapterPaths } from "../src/service-adapter.js";
@@ -196,9 +211,16 @@ refused(() => assertProtectedEntry("the path", "/home/dev/Projects", stat(FILE |
 // 5. The same rule on real paths. The walk reads the whole chain, so the temporary directory and its
 //    ancestors must themselves be protected. These paths belong to the real caller, and no group on
 //    them is proven.
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const local: ProtectedPathPolicy = { uid: process.getuid!(), platform: process.platform, privateGroupGap: unproven.privateGroupGap, extendedAcl: noAcl };
 const dir = mkdtempSync(join(tmpdir(), "cotal-protected-paths-"));
+=======
+const local: ProtectedPathPolicy = { uid: process.getuid!(), privateGroupGap: unproven.privateGroupGap, extendedAcl: noAcl };
+// The reachability controls must not inherit the runner's private TMPDIR.
+const dir = mkdtempSync(join(realpathSync(process.platform === "linux" ? "/tmp" : tmpdir()), "cotal-protected-paths-"));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 try {
+  chmodSync(dir, 0o755);
   const open = join(dir, "open");
   mkdirSync(open);
   chmodSync(open, 0o777);
@@ -236,6 +258,20 @@ try {
   refused(() => protectedLocalEntries(artifact, ["manifest.json", "safe.snap"], "the backup artifact", local),
     `the backup artifact is not protected against other local writers: ${artifact}, ${join(artifact, "manifest.json")}, ${inner} and ${grouped} are group-writable and the private-group proof is unavailable: getent is not installed`,
     `chmod g-w ${shellPath(artifact)} ${shellPath(join(artifact, "manifest.json"))} ${shellPath(inner)} ${shellPath(grouped)}`, "a group-writable directory and entry in group-writable folders");
+  if (process.platform === "linux") {
+    const uid = process.getuid!();
+    const shared: ProtectedPathPolicy = { ...local, privateGroupGap: () => "its group has other members" };
+    const sss = protectedPathPolicy(accounts({ nameServices: () => "passwd: files systemd sss\ngroup: files systemd sss\n" }), noAcl, uid);
+    refused(() => protectedLocalDirectory(inner, undefined, shared), /are group-writable and its group has other members$/,
+      `chmod g-w ${shellPath(inner)} ${shellPath(grouped)}`, "a 0755 parent does not protect a directory with a shared group");
+    chmodSync(dir, 0o700);
+    assert.equal(protectedLocalDirectory(inner, undefined, sss), true, "a 0700 ancestor protects both group-writable directories despite SSSD");
+    accepts(() => protectedLocalEntry(inner, undefined, shared), "a group-writable directory entry below a private ancestor");
+    accepts(() => protectedLocalEntries(artifact, ["safe.snap"], undefined, sss), "an artifact directory below a private ancestor");
+    refused(() => protectedLocalEntry(binary, undefined, shared), /is group-writable and its group has other members$/,
+      `chmod g-w ${shellPath(binary)}`, "the directory exception does not trust group-writable files");
+    chmodSync(dir, 0o755);
+  }
   const mixed = join(open, "inner");
   mkdirSync(mixed);
   chmodSync(mixed, 0o770);
@@ -254,6 +290,26 @@ try {
   symlinkSync(clean, above);
   refused(() => protectedLocalDirectory(join(above, "sub"), "the project root", local), /: .*\/above is a symbolic link$/,
     `use the physical path ${shellPath(realpathSync.native(join(clean, "sub")))}`, "a link above the folder names the folder's physical path");
+
+  const filename = "operator's sample.txt";
+  const physicalFile = join(realpathSync.native(clean), "sub", filename);
+  writeFileSync(physicalFile, "not a credential", { mode: 0o600 });
+  assert.throws(() => readCredsFile(join(above, "sub", filename)), (e) => isConnectRefusal(e) && e.code === "PERMISSION_DENIED"
+    && e.parts?.remedy === `use the physical path ${shellPath(physicalFile)}`, "a linked credential directory refuses and its hint keeps the quoted filename");
+  assert.throws(() => readCredsFile(physicalFile), (e) => isConnectRefusal(e) && e.code === "SCHEMA_INVALID"
+    && e.message.includes("NATS user JWT"), "the suggested file reaches credential validation");
+  const spacedCreds = join(realpathSync.native(clean), "sub", "guest copy.creds");
+  writeFileSync(spacedCreds, [
+    "-----BEGIN NATS USER JWT-----",
+    "not-a-real-jwt",
+    "------END NATS USER JWT------",
+    "-----BEGIN USER NKEY SEED-----",
+    "SUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "------END USER NKEY SEED-----",
+    "",
+  ].join("\r\n"), { mode: 0o600 });
+  assert.throws(() => readCredsFile(spacedCreds), (e) => isConnectRefusal(e) && e.code === "SCHEMA_INVALID"
+    && e.parts?.remedy === `save it with LF line endings, for example with \`dos2unix ${shellPath(spacedCreds)}\``, "a CRLF credential in a spaced path gets a quoted dos2unix remedy");
 
   // A credential keeps its owner-only rule: group write refuses before any group is considered.
   const creds = join(dir, "creds");
@@ -281,6 +337,32 @@ try {
     try { readLocalRecordSource(path, 1024, true); } catch (error) { read = error; }
     assert.ok(read instanceof CommandFailure && read.code === "PERMISSION_DENIED" && read.message === text && (read.target as { path?: unknown } | undefined)?.path === path, `${path} (mode ${mode.toString(8)}) is refused naming it\n${String(read)}`);
   }
+  // 5c. A saved record this account owns but other accounts can read, as a backup restored with
+  //     ordinary file permissions leaves a stack journal, refuses with the chmod from its folder. The
+  //     foreign-owner branch runs only as root, the one account that can create a file another account
+  //     owns; neither refusal changes the file.
+  chmodSync(creds, 0o644);
+  let groupRead: unknown;
+  try { readLocalRecordSource(creds, 1024, true); } catch (error) { groupRead = error; }
+  assert.ok(groupRead instanceof CommandFailure && groupRead.code === "PERMISSION_DENIED"
+    && groupRead.message === `the saved local record ${creds} is not owned and private`, `a group-readable record this account owns refuses\n${String(groupRead)}`);
+  assert.equal((groupRead as CommandFailure).remedy, `from the folder that holds it, run chmod 600 ${shellPath(creds)}, then retry this command`, "its Next is the chmod that makes the file private again, quoted when a shell would split it");
+  if (process.getuid!() === 0) {
+    const owned = realpathSync(mkdtempSync(join(realpathSync(process.platform === "linux" ? "/tmp" : tmpdir()), "cotal-foreign-record-")));
+    try {
+      const foreign = join(owned, "foreign.json");
+      writeFileSync(foreign, "{}", { mode: 0o600 });
+      chownSync(foreign, 1, process.getgid!());
+      let foreignRead: unknown;
+      try { readLocalRecordSource(foreign, 1024, true); } catch (error) { foreignRead = error; }
+      assert.ok(foreignRead instanceof CommandFailure && foreignRead.code === "PERMISSION_DENIED"
+        && foreignRead.message === `the saved local record ${foreign} is not owned and private`, `a record owned by another account refuses\n${String(foreignRead)}`);
+      assert.match((foreignRead as CommandFailure).remedy ?? "", /^the record needs to be restored with the correct owner: it is owned by uid [0-9]+, not this account \(uid [0-9]+\), so it was not read or changed$/, "its Next names the restore it needs rather than a chmod");
+    } finally {
+      rmSync(owned, { recursive: true, force: true });
+    }
+  }
+  chmodSync(creds, 0o600);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
@@ -449,6 +531,78 @@ if (process.getuid?.() !== 0) {
   } finally {
     try { chmodSync(dir, 0o700); } catch { /* already restored */ }
     if (prior === undefined) delete process.env.COTAL_HOME; else process.env.COTAL_HOME = prior;
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+// The system reader uses Python only when getfacl is absent. Exercise the real Python xattr
+// read on this entry, with PATH-local readers for unavailable/ACL and getfacl precedence cases.
+if (process.platform === "linux" && process.getuid?.() !== 0) {
+  const uid = process.getuid!();
+  const gid = process.getgid!();
+  const systemAccounts: AccountDatabase = {
+    nameServices: () => readFileSync("/etc/nsswitch.conf", "utf8"),
+    user: (id) => spawnSync("getent", ["passwd", String(id)], { encoding: "utf8" }).stdout,
+    group: (id) => spawnSync("getent", ["group", String(id)], { encoding: "utf8" }).stdout,
+    users: () => spawnSync("getent", ["passwd"], { encoding: "utf8" }).stdout,
+  };
+  const python = spawnSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
+  if (privateGroupGap(systemAccounts, uid, gid) === undefined && python.status === 0) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "cotal-acl-reader-")));
+    const tools = join(base, "tools");
+    const entry = join(base, "entry");
+    mkdirSync(tools); mkdirSync(entry); chmodSync(entry, 0o775);
+    const prior = process.env.PATH;
+    const getent = spawnSync("/bin/sh", ["-c", "command -v getent"], { encoding: "utf8" }).stdout.trim();
+    symlinkSync(getent, join(tools, "getent"));
+    const executable = (name: string, body: string) => writeFileSync(join(tools, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+    const check = () => assertProtectedEntry("the path", entry, nodeStat(entry));
+    const openEntry = openSync(entry, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      process.env.PATH = tools;
+      symlinkSync(python.stdout.trim(), join(tools, "python3"));
+      assert.doesNotThrow(check, "Python accepts a real clean group-writable entry without getfacl");
+      unlinkSync(join(tools, "python3"));
+      for (const attribute of ["system.posix_acl_access", "system.posix_acl_default"]) {
+        executable("python3", `exec '${python.stdout.trim()}' -I -c 'import os,sys; os.listxattr=lambda *a,**k: ["${attribute}"]; exec(sys.argv[1])' "$3" "$4"`);
+        refused(check, /has an extended ACL/, `chmod g-w ${entry}`, `${attribute} refuses through the Python reader`);
+      }
+      executable("python3", "exit 1");
+      refused(check, /python3 ACL read failed/, `chmod g-w ${entry}, or install acl`, "a failed Python read refuses");
+      executable("getfacl", "exit 0");
+      assert.doesNotThrow(check, "installed getfacl takes precedence over a failing Python reader");
+      assert.equal(openFolderWriterGap(openEntry), undefined, "an open folder is read with the installed getfacl too");
+      executable("getfacl", `[ "$4" = /proc/self/fd/3 ] && [ /proc/self/fd/3 -ef '${entry}' ] && echo user:1:rwx`);
+      assert.equal(openFolderWriterGap(openEntry), "is group-writable and has an extended ACL", "getfacl reads the folder the descriptor holds");
+      executable("getfacl", "exit 1");
+      refused(check, /getfacl failed/, `chmod g-w ${entry}, or install acl`, "a failing installed getfacl does not fall back");
+      assert.throws(() => openFolderWriterGap(openEntry), /^Error: is group-writable and the private-group proof is unavailable: getfacl failed/, "a failed read is no answer about an open folder");
+      unlinkSync(join(tools, "getfacl")); unlinkSync(join(tools, "python3"));
+      refused(check, /python3 is not installed/, `chmod g-w ${entry}, or install acl`, "neither reader installed refuses");
+    } finally {
+      closeSync(openEntry);
+      if (prior === undefined) delete process.env.PATH; else process.env.PATH = prior;
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+}
+
+// 6e. The rule for an open folder describes the folder the descriptor holds, whatever its path names by
+//     then. World write is used, so the answer does not depend on this host's groups.
+{
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cotal-open-folder-")));
+  const path = join(base, "folder");
+  mkdirSync(path, { mode: 0o700 });
+  const closed = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
+  renameSync(path, join(base, "moved"));
+  mkdirSync(path);
+  chmodSync(path, 0o777);
+  const open = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    assert.equal(openFolderWriterGap(closed), undefined, "a folder only its owner can write is accepted, although its path now names an open one");
+    assert.equal(openFolderWriterGap(open), "is writable by every local account", "the folder at that path refuses by its own mode");
+  } finally {
+    closeSync(closed); closeSync(open);
     rmSync(base, { recursive: true, force: true });
   }
 }

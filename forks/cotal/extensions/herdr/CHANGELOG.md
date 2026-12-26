@@ -1,5 +1,843 @@
 # @cotal-ai/herdr
 
+## 0.234.0
+
+No changes in this release.
+
+## 0.233.0
+
+No changes in this release.
+
+## 0.232.1
+
+No changes in this release.
+
+## 0.232.0
+
+No changes in this release.
+
+## 0.231.0
+
+No changes in this release.
+
+## 0.230.0
+
+No changes in this release.
+
+## 0.229.1
+
+No changes in this release.
+
+## 0.229.0
+
+No changes in this release.
+
+## 0.228.1
+
+No changes in this release.
+
+## 0.228.0
+
+No changes in this release.
+
+## 0.227.1
+
+No changes in this release.
+
+## 0.227.0
+
+No changes in this release.
+
+## 0.226.0
+
+No changes in this release.
+
+## 0.225.0
+
+No changes in this release.
+
+## 0.224.7
+
+No changes in this release.
+
+## 0.224.6
+
+No changes in this release.
+
+## 0.224.5
+
+No changes in this release.
+
+## 0.224.4
+
+No changes in this release.
+
+## 0.224.3
+
+No changes in this release.
+
+## 0.224.2
+
+No changes in this release.
+
+## 0.224.1
+
+No changes in this release.
+
+## 0.224.0
+
+No changes in this release.
+
+## 0.223.1
+
+No changes in this release.
+
+## 0.223.0
+
+No changes in this release.
+
+## 0.222.0
+
+No changes in this release.
+
+## 0.221.0
+
+No changes in this release.
+
+## 0.220.0
+
+No changes in this release.
+
+## 0.219.1
+
+No changes in this release.
+
+## 0.219.0
+
+No changes in this release.
+
+## 0.218.0
+
+No changes in this release.
+
+## 0.217.0
+
+No changes in this release.
+
+## 0.216.0
+
+No changes in this release.
+
+## 0.215.0
+
+No changes in this release.
+
+## 0.214.0
+
+No changes in this release.
+
+## 0.213.2
+
+No changes in this release.
+
+## 0.213.1
+
+No changes in this release.
+
+## 0.213.0
+
+No changes in this release.
+
+## 0.212.0
+
+No changes in this release.
+
+## 0.211.3
+
+No changes in this release.
+
+## 0.211.2
+
+No changes in this release.
+
+## 0.211.1
+
+No changes in this release.
+
+## 0.211.0
+
+No changes in this release.
+
+## 0.210.0
+
+No changes in this release.
+
+## 0.209.0
+
+No changes in this release.
+
+## 0.208.0
+
+No changes in this release.
+
+## 0.207.0
+
+No changes in this release.
+
+## 0.206.0
+
+No changes in this release.
+
+## 0.205.2
+
+No changes in this release.
+
+## 0.205.1
+
+No changes in this release.
+
+## 0.205.0
+
+No changes in this release.
+
+## 0.204.0
+
+No changes in this release.
+
+## 0.203.6
+
+No changes in this release.
+
+## 0.203.5
+
+No changes in this release.
+
+## 0.203.4
+
+No changes in this release.
+
+## 0.203.3
+
+No changes in this release.
+
+## 0.203.2
+
+No changes in this release.
+
+## 0.203.1
+
+No changes in this release.
+
+## 0.203.0
+
+No changes in this release.
+
+## 0.202.8
+
+No changes in this release.
+
+## 0.202.7
+
+No changes in this release.
+
+## 0.202.6
+
+No changes in this release.
+
+## 0.202.5
+
+No changes in this release.
+
+## 0.202.4
+
+No changes in this release.
+
+## 0.202.3
+
+No changes in this release.
+
+## 0.202.2
+
+No changes in this release.
+
+## 0.202.1
+
+No changes in this release.
+
+## 0.202.0
+
+No changes in this release.
+
+## 0.201.1
+
+No changes in this release.
+
+## 0.201.0
+
+No changes in this release.
+
+## 0.200.0
+
+No changes in this release.
+
+## 0.199.7
+
+No changes in this release.
+
+## 0.199.6
+
+No changes in this release.
+
+## 0.199.5
+
+No changes in this release.
+
+## 0.199.4
+
+No changes in this release.
+
+## 0.199.3
+
+No changes in this release.
+
+## 0.199.2
+
+No changes in this release.
+
+## 0.199.1
+
+No changes in this release.
+
+## 0.199.0
+
+No changes in this release.
+
+## 0.198.0
+
+No changes in this release.
+
+## 0.197.1
+
+No changes in this release.
+
+## 0.197.0
+
+No changes in this release.
+
+## 0.196.0
+
+No changes in this release.
+
+## 0.195.0
+
+No changes in this release.
+
+## 0.194.0
+
+No changes in this release.
+
+## 0.193.1
+
+No changes in this release.
+
+## 0.193.0
+
+No changes in this release.
+
+## 0.192.0
+
+No changes in this release.
+
+## 0.191.0
+
+No changes in this release.
+
+## 0.190.0
+
+No changes in this release.
+
+## 0.189.0
+
+No changes in this release.
+
+## 0.188.0
+
+No changes in this release.
+
+## 0.187.0
+
+No changes in this release.
+
+## 0.186.0
+
+No changes in this release.
+
+## 0.185.4
+
+No changes in this release.
+
+## 0.185.3
+
+No changes in this release.
+
+## 0.185.2
+
+No changes in this release.
+
+## 0.185.1
+
+No changes in this release.
+
+## 0.185.0
+
+No changes in this release.
+
+## 0.184.1
+
+No changes in this release.
+
+## 0.184.0
+
+No changes in this release.
+
+## 0.183.1
+
+No changes in this release.
+
+## 0.183.0
+
+No changes in this release.
+
+## 0.182.1
+
+No changes in this release.
+
+## 0.182.0
+
+### Minor Changes
+
+- d0d5bf5: Legacy persona creation, persona renames, team manifest validation and direct terminal launches now reject names that start with `-`, so choose a name that starts with a letter, digit or underscore instead.
+
+### Patch Changes
+
+- 9f63fee: Keep Windows consoles from opening during background extension installs, updates, and helper commands.
+
+## 0.181.0
+
+No changes in this release.
+
+## 0.180.0
+
+No changes in this release.
+
+## 0.179.0
+
+No changes in this release.
+
+## 0.178.0
+
+No changes in this release.
+
+## 0.177.0
+
+No changes in this release.
+
+## 0.176.6
+
+No changes in this release.
+
+## 0.176.5
+
+No changes in this release.
+
+## 0.176.4
+
+No changes in this release.
+
+## 0.176.3
+
+No changes in this release.
+
+## 0.176.2
+
+No changes in this release.
+
+## 0.176.1
+
+No changes in this release.
+
+## 0.176.0
+
+No changes in this release.
+
+## 0.175.3
+
+No changes in this release.
+
+## 0.175.2
+
+No changes in this release.
+
+## 0.175.1
+
+No changes in this release.
+
+## 0.175.0
+
+No changes in this release.
+
+## 0.174.4
+
+No changes in this release.
+
+## 0.174.3
+
+No changes in this release.
+
+## 0.174.2
+
+No changes in this release.
+
+## 0.174.1
+
+No changes in this release.
+
+## 0.174.0
+
+No changes in this release.
+
+## 0.173.0
+
+No changes in this release.
+
+## 0.172.2
+
+No changes in this release.
+
+## 0.172.1
+
+No changes in this release.
+
+## 0.172.0
+
+No changes in this release.
+
+## 0.171.5
+
+No changes in this release.
+
+## 0.171.4
+
+No changes in this release.
+
+## 0.171.3
+
+No changes in this release.
+
+## 0.171.2
+
+No changes in this release.
+
+## 0.171.1
+
+No changes in this release.
+
+## 0.171.0
+
+No changes in this release.
+
+## 0.170.0
+
+No changes in this release.
+
+## 0.169.0
+
+No changes in this release.
+
+## 0.168.0
+
+No changes in this release.
+
+## 0.167.0
+
+No changes in this release.
+
+## 0.166.3
+
+No changes in this release.
+
+## 0.166.2
+
+No changes in this release.
+
+## 0.166.1
+
+No changes in this release.
+
+## 0.166.0
+
+No changes in this release.
+
+## 0.165.4
+
+No changes in this release.
+
+## 0.165.3
+
+No changes in this release.
+
+## 0.165.2
+
+No changes in this release.
+
+## 0.165.1
+
+No changes in this release.
+
+## 0.165.0
+
+No changes in this release.
+
+## 0.164.18
+
+No changes in this release.
+
+## 0.164.17
+
+No changes in this release.
+
+## 0.164.16
+
+No changes in this release.
+
+## 0.164.15
+
+No changes in this release.
+
+## 0.164.14
+
+No changes in this release.
+
+## 0.164.13
+
+No changes in this release.
+
+## 0.164.12
+
+No changes in this release.
+
+## 0.164.11
+
+No changes in this release.
+
+## 0.164.10
+
+No changes in this release.
+
+## 0.164.9
+
+No changes in this release.
+
+## 0.164.8
+
+No changes in this release.
+
+## 0.164.7
+
+No changes in this release.
+
+## 0.164.6
+
+No changes in this release.
+
+## 0.164.5
+
+No changes in this release.
+
+## 0.164.4
+
+No changes in this release.
+
+## 0.164.3
+
+No changes in this release.
+
+## 0.164.2
+
+No changes in this release.
+
+## 0.164.1
+
+No changes in this release.
+
+## 0.164.0
+
+No changes in this release.
+
+## 0.163.5
+
+No changes in this release.
+
+## 0.163.4
+
+No changes in this release.
+
+## 0.163.3
+
+No changes in this release.
+
+## 0.163.2
+
+No changes in this release.
+
+## 0.163.1
+
+No changes in this release.
+
+## 0.163.0
+
+No changes in this release.
+
+## 0.162.0
+
+No changes in this release.
+
+## 0.161.1
+
+No changes in this release.
+
+## 0.161.0
+
+No changes in this release.
+
+## 0.160.8
+
+No changes in this release.
+
+## 0.160.7
+
+No changes in this release.
+
+## 0.160.6
+
+No changes in this release.
+
+## 0.160.5
+
+No changes in this release.
+
+## 0.160.4
+
+No changes in this release.
+
+## 0.160.3
+
+No changes in this release.
+
+## 0.160.2
+
+No changes in this release.
+
+## 0.160.1
+
+No changes in this release.
+
+## 0.160.0
+
+No changes in this release.
+
+## 0.159.1
+
+No changes in this release.
+
+## 0.159.0
+
+No changes in this release.
+
+## 0.158.1
+
+No changes in this release.
+
+## 0.158.0
+
+No changes in this release.
+
+## 0.157.9
+
+No changes in this release.
+
+## 0.157.8
+
+No changes in this release.
+
+## 0.157.7
+
+No changes in this release.
+
+## 0.157.6
+
+No changes in this release.
+
+## 0.157.5
+
+No changes in this release.
+
+## 0.157.4
+
+No changes in this release.
+
+## 0.157.3
+
+No changes in this release.
+
+## 0.157.2
+
+No changes in this release.
+
+## 0.157.1
+
+No changes in this release.
+
+## 0.157.0
+
+No changes in this release.
+
+## 0.156.0
+
+No changes in this release.
+
+## 0.155.2
+
+No changes in this release.
+
+## 0.155.1
+
+No changes in this release.
+
+## 0.155.0
+
+No changes in this release.
+
+## 0.154.0
+
+No changes in this release.
+
+## 0.153.1
+
+No changes in this release.
+
+## 0.153.0
+
+No changes in this release.
+
+## 0.152.0
+
+No changes in this release.
+
+## 0.151.3
+
+No changes in this release.
+
 ## 0.151.2
 
 No changes in this release.

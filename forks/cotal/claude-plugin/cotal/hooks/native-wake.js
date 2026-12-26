@@ -1,3 +1,7 @@
+import { startCommandReader } from './commands.js';
+import { endStreamSession } from './stream.js';
+import { release as releaseHold, resume as resumeHold } from './hold.js';
+
 const WAKE = /^Cotal: a new message for connection_id ([A-Za-z0-9_-]{1,128})\. Read it with cotal_inbox\.$/;
 const PREVIEW = /^Cotal preview for connection_id ([A-Za-z0-9_-]{1,128}): (\{.*\})$/;
 const INLINE = /^Cotal: inline messages for connection_id ([A-Za-z0-9_-]{1,128})\.$/;
@@ -5,6 +9,7 @@ const INLINE = /^Cotal: inline messages for connection_id ([A-Za-z0-9_-]{1,128})
 // (src/approval-notice.ts). Names are JSON strings; nothing else about the line is free text.
 const QUOTED = '"((?:[^"\\\\\\x00-\\x1f]|\\\\.){1,512})"';
 const APPROVED = new RegExp(`^Cotal: the person approved connection ${QUOTED}\\. Finish it: call cotal_connect with name ${QUOTED} and approval_id "([a-z2-7]{26})"\\.$`);
+const REFUSED = new RegExp(`^Cotal: the mesh refused connection ${QUOTED}\\. Read the refusal: call cotal_connect with name ${QUOTED} and approval_id "([a-z2-7]{26})"\\. Do not retry the connection automatically\\.$`);
 const DENIED = new RegExp(`^Cotal: the person denied connection ${QUOTED}\\. Nothing was connected\\. Do not ask again unless the person asks you to\\.$`);
 const EXPIRED = new RegExp(`^Cotal: the approval for connection ${QUOTED} expired before the person decided\\. Nothing was connected\\. Call cotal_connect with name ${QUOTED} again to ask again\\.$`);
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -24,7 +29,7 @@ let readerSession;
 let nativeBinding;
 
 function approvalLine(line) {
-  const match = APPROVED.exec(line) || DENIED.exec(line) || EXPIRED.exec(line);
+  const match = APPROVED.exec(line) || DENIED.exec(line) || EXPIRED.exec(line) || REFUSED.exec(line);
   if (!match) return false;
   try {
     const name = JSON.parse(`"${match[1]}"`);
@@ -41,7 +46,7 @@ async function relayNative($, event) {
   const fields = ['hook_event_name', 'session_id', 'transcript_path', 'cwd', 'source', 'notification_type', 'error', 'agent_id'];
   const frame = {};
   for (const key of fields) if (typeof event[key] === 'string') frame[key] = event[key];
-  const result = await $.process.run([record.argv[0], root + '/dist/monitor.cjs', '--native', '--native-event', JSON.stringify(frame)]);
+  const result = await $.process.run([record.node ?? record.argv[0], root + '/dist/monitor.cjs', '--native', '--native-event', JSON.stringify(frame)]);
   if (result.exitCode !== 0) throw new Error('Cotal native lifecycle binding was not confirmed');
 }
 
@@ -60,7 +65,7 @@ async function receipt($, frame, action, uuid) {
   const session = await $.session.id();
   if (frame.inline.session !== session) throw new Error('Cotal native session changed');
   const result = await $.process.run(
-    [record.argv[0], root + '/dist/monitor.cjs', '--native', '--session', session, '--native-delivery'],
+    [record.node ?? record.argv[0], root + '/dist/monitor.cjs', '--native', '--session', session, '--native-delivery'],
     { stdin: JSON.stringify({ route: frame.route, session, id: frame.id, receipt: frame.inline.receipt, action, ...(uuid ? { uuid } : {}) }), timeoutMs: 3000 },
   );
   if (result.exitCode !== 0) throw new Error('Cotal native receipt was not confirmed');
@@ -194,7 +199,7 @@ async function listen($) {
     if (reader && readerSession === session) return;
     await reader?.return();
     readerSession = session;
-    reader = $.process.spawn({ argv: [record.argv[0], root + '/dist/monitor.cjs', '--native', '--session', session] });
+    reader = $.process.spawn({ argv: [record.node ?? record.argv[0], root + '/dist/monitor.cjs', '--native', '--session', session] });
     let buffer = '';
     for await (const piece of reader) {
       if (piece.stream !== 'stdout') continue;
@@ -295,6 +300,8 @@ export function register(on) {
   on('session.start', async ($, e, next) => {
     const started = await next(e);
     void listen($);
+    // A reload of the hooks module keeps the hold's state but not its timers.
+    void resumeHold($).catch(() => {});
     return started;
   });
   on('prompt.submit', async ($, e, next) => {
@@ -312,22 +319,23 @@ export function register(on) {
     return next(e);
   });
   on('tool.call', async ($, e, next) => {
-    let input = e;
     if (e.agentId === undefined && /^mcp__(cotal|plugin_cotal_cotal)__cotal_connect$/.test(e.tool)) {
       const session = await $.session.id();
       try {
         const root = $.plugin.root;
         const record = JSON.parse(await $.fs.read(root + '/dist/cli.json'));
-        const binding = await $.process.run([record.argv[0], root + '/dist/monitor.cjs', '--native', '--native-binding', session]);
+        const binding = await $.process.run([record.node ?? record.argv[0], root + '/dist/monitor.cjs', '--native', '--native-binding', session]);
         if (binding.exitCode !== 0) return { deny: 'Cotal cannot read this conversation’s native command hooks. Check whether your organization permits the Cotal command hooks.' };
         nativeBinding = JSON.parse(binding.stdout);
         if (nativeBinding.session_id !== session) throw new Error('native session mismatch');
         await relayNative($, nativeBinding);
+        startCommandReader($);
         void listen($);
       } catch { return { deny: 'Cotal could not bind this native conversation to its local server. No identity was requested.' }; }
-      input = { ...e, context: session };
+      // The bound session is already on the local server. Leaving the tool input unchanged lets a
+      // host that rejects a hook-edited call admit the first connect.
     }
-    const result = await next(input);
+    const result = await next(e);
     if (e.agentId === undefined && !next.signal.aborted) await submit($, true);
     return result;
   });
@@ -352,6 +360,8 @@ export function register(on) {
     return completed;
   });
   on('session.end', async ($, e, next) => {
+    endStreamSession();
+    await releaseHold($);
     await reader?.return();
     reader = undefined;
     readerSession = undefined;

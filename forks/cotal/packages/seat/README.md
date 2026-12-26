@@ -54,6 +54,21 @@ primitives throw that it is missing. There is no `binding.gyp` in the package, s
 without a compiler installs the prebuilt natives; a missing native, an unsupported
 `linux-<arch>`, or a load failure throws rather than compiling in place.
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+`pnpm smoke:seat-platform` runs its assembly and pack checks in a temporary package copy,
+using header-only fixtures for all six native targets. It checks that refused and successful
+packs leave the caller's compiled output and native helpers unchanged. These fixtures verify
+package structure, not native loading, and never enter the caller's publish tree.
+
+`pnpm smoke:seat-installed-dist` requires a built tree with the qualified seat and workspace
+artifacts assembled by `scripts/seat-assemble-natives.mjs` and
+`scripts/workspace-assemble-natives.mjs`, as the CI smoke job does. It runs both native guards
+before packing. The fixture keeps the real binaries, compiles seat entrypoints from a copy without
+`dist`, and stops if any local closure member fails to pack. The installed checks compare all native
+binaries and workspace receipts with the assembled inputs and load the host seat binding.
+
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 The package.json has no `os` / `cpu` / libc fields. Manager depends on this package on every
 platform: off Linux it still loads, and custody adoption, reaping and `cotal seats` throw the named
 custody-transport error.
@@ -80,6 +95,12 @@ that returns without reaping, no longer leaves a custodian holding memory for a 
 will never come back. The bound is resolved by the launcher and carried in the launch payload,
 because the custodian's own environment is scrubbed.
 
+A seat launched with an assignment and `holdLifecycleUid` is held when its holder releases it at the
+current generation: the bound is not armed, `hold.json` (0600) beside the custody record shows the
+instance, lifecycle, generation and release time, and only the next claim from a controller whose
+`hello` names that assignment ends the hold. The file is for readers only. A holder that goes away
+without a release leaves the bound running, as for any other seat.
+
 Every custodian carries `--cotal-run <marker>` on its argv and `COTAL_RUN` in its environment.
 `COTAL_RUN` names the run when a caller sets one, otherwise the launching pid does.
 `censusCustodians(run?)` reads that marker back out of `/proc/<pid>/cmdline`, which is
@@ -91,5 +112,21 @@ and left on disk, with or without `drain`. On a host that publishes no boot iden
 can be tied to this boot, so every one is refused. A seat whose child still holds its recorded start
 identity is reported as `live-child` and never signalled. With `drain`, every other seat goes
 
-Generation CAS, the crash journal, N/N-1 protocol compatibility, and manager-worker activation
-are later milestones. This package currently speaks a single implicit controller.
+A custodian serves one controller at a time (protocol 2). `launchSeat` takes an optional
+`space` and `managerInstanceId`, both or neither, and writes them to the seat record. A controller
+says `hello` with the seat id, that space and that instance, and gets the current generation with
+no screen. It then sends `claim { gen }` with the next generation. The claim is refused while the
+current holder's process still runs and has not sent `release { gen }`. Once a claim is granted,
+every other socket gets a final `superseded` event and is closed, and every operation from a socket
+that does not hold the current generation is refused with `superseded`. A `hello` without a seat id
+(protocol 1) still gets every operation until the first claim, and is refused after it. A protocol 2
+socket that has not claimed within five seconds of its `hello` is closed.
+
+`adoptSeat` and `SeatClient` speak protocol 2 when the seat record carries an assignment: they say
+`hello` with it and claim the next generation before any other request. A `hello` reply without a
+generation comes from a protocol 1 custodian; the client then claims nothing, and `custody()` reports
+protocol 1, which a caller treats as not proven survivable. A refused claim or a `superseded` event
+ends the client at once: `onSuperseded` fires once, every later request is refused, and the client
+never claims again. `release()` sends `release` for the held generation and keeps the child running.
+
+The crash journal and manager-worker activation are later milestones.

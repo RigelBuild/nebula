@@ -1,39 +1,42 @@
 ---
-title: CLI authentication
-description: Static credentials, endpoint callers, account sessions, actor grants, and credential diagnosis.
+title: Authentication
+description: CLI reference for signing in and out, trusting project folders, managing actor grants, and minting or revoking credentials.
 kind: Reference
-audience: operators
+audience: developers and operators
 ---
 
-import { Callout } from 'fumadocs-ui/components/callout';
+Use these commands to sign in to Cotal Cloud or a self-hosted identity provider, trust local project folders, and manage space grants and credentials.
 
-Static minting requires local signing authority. Account sign-in and actor grants are separate, and diagnostic reports state which local claims they checked.
+## Session sign-in
 
+### `cotal login`
 
-## auth mint [#auth-mint]
+Sign in to Cotal Cloud or another identity provider using device approval.
 
 ```bash
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 cotal auth mint <name> [--profile agent|observer|admin] [--out <private-file>] [--json|--plain]
 cotal auth mint <name> --provision [--role <role>] [--space <space>] [--server <url>]
 cotal auth mint <name> [--expires-in <seconds> | --expires-at <unix-seconds> | --no-expiry]
 cotal auth mint <name> --identity <private-creds> [--new-incarnation] --out <private-file>
 cotal auth mint <name> --replace
 cotal auth mint <name> --endpoint <class> --out <private-file> [--channels <a,b>] [--expires-in <seconds>]
+=======
+cotal login [<name> | --cloud | --idp <auth base URL> | --migrate-from <old auth URL>] [--client-id <id>] [--no-browser] [--plain]
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 ```
 
-The fixed-profile forms use the existing native static credential profiles. No generic host
-profile is exposed.
-A space registered as open refuses `UNSUPPORTED`, since it authenticates no one and issues no
-credentials. Per-user-auth spaces refuse too; a cached login does not replace signing authority. The
-resolved root supplies the persona ACL, signer and default storage together. A root that cannot be
-resolved refuses with its next step, such as `cotal up`. Conflicting current-folder and
-selected-root accounts refuse before issuance.
+| Flag | Description |
+|---|---|
+| `--cloud` | Sign in to Cotal Cloud (`https://cotal.cloud`). |
+| `--idp <url>` | Sign in to a specific identity provider base URL such as `<origin>/api/auth`. |
+| `--client-id <id>` | Override the OAuth device-flow client ID. |
+| `--no-browser` | Print the verification URL and code without opening a browser window. |
+| `--migrate-from <url>` | Approve an endorsed origin migration for an existing account. |
 
-A label takes letters, digits and `_`, since `-` separates the parts of a principal's name. `--role`
-takes letters, digits, `_` and `-`. A label or role with any other character, or an empty one,
-refuses `USAGE_INVALID` without the command's help. The refusal names the character, the value and
-the characters allowed, and its Next names the value with each such character replaced by `_`.
+### `cotal logout`
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 `agent` is the default profile. Its channel ACLs and role come from the selected root's
 `<name>.md` persona file, when present. It does not fall back to `default.md` for a different name.
 Explicit `--allow-subscribe`, `--allow-publish` and `--role` override the file's grants. A persona
@@ -174,136 +177,66 @@ request acknowledgement.
 
 No credential bytes or environment-export recipe are printed. Endpoint describe/invoke consume
 this paired file under the same registered static root:
+=======
+Disconnect this computer's spaces, revoke the provider session, and clear the cached login.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 ```bash
-cotal ep describe ep:<class> --space <space> --creds /absolute/private/caller.creds
-cotal ep invoke ep:<class> <command> --space <space> --creds /absolute/private/caller.creds --args '<json>'
+cotal logout [--idp <auth base URL>] [--stop-agents] [--local] [--json|--plain]
 ```
 
-Keep the matching `<private-file>.issuance.json` beside the credential. The consumer checks both
-protected snapshots and validates the selected root's full static trust chain. The native JWT
-signature, matching user seed, current validity window, account and current delegated signing key
-are checked before connecting. A retained older signing key is not guessed from a different root.
-The caller coordinates and recorded commands must reproduce the signed publish/subscribe/response
-permissions and principal tags through the native builder. The unsigned local intent selects that
-comparison; it grants nothing and proves no submission, lifecycle currency or completion. Original
-responder/contract metadata remains an issuance observation, not an instance or future-code pin.
+| Flag | Description |
+|---|---|
+| `--idp <url>` | Sign out of one specific identity provider. |
+| `--stop-agents` | Stop running agents on this computer for this account's spaces without prompting. |
+| `--local` | Disconnect spaces and forget the cached login on this machine without contacting the provider. |
 
-The connection retains registered TLS and uses only that file. Its broker admission is separate
-from local checks. Invocation accepts only an included untargeted synchronous ephemeral method
-from the fresh digest-verified surface. A changed targeted, journaled or action shape refuses before
-publication. Instance pins, scatter, admin, agent targeting and goal-follow flags are unsupported
-for this caller mode. Calls do not repair a binding, switch authority or resubmit an unknown effect.
-`--server`, when supplied, must repeat the registered broker. Target/reference selection is
-read-only, including when a paired file is selected. Receipts retain the public caller binding;
-describe shows methods outside the file scope without granting them. Issuance next steps keep
-explicit file selection instead of switching back to the normal operator instrument.
+Sign-out leaves saved conversations at their space authorities. If a newer login replaces the cached session while `logout` runs, `logout` keeps it and reports `localLoginCleared: false`. `serverRevoked` then refers to the previous session. After an ordinary sign-out, the spaces enabled for this computer reconnect when you sign in again. After `--local`, enable a space again to resume hosting its Manager.
 
-Arbitrary raw files, issued-generation files and different native profiles are not interpreted as
-this standalone caller. User-auth issuance and managed static launch are not supported.
+## Project trust
 
+### `cotal trust`
 
-## Account login [#login]
+Trust a project folder so its `.cotal/` directory may declare MCP servers, spawn environment variable names, and persona launch options.
 
 ```bash
-cotal login --idp <auth base URL> [--client-id <id>] [--plain]
-cotal logout --idp <auth base URL> [--local]
+cotal trust <path> [--hex] [--json|--plain]
 ```
 
-Signs you in to a per-user-auth mesh's IdP (device code flow) and caches the session; run it
-once per machine. `--plain` presents the approval prompt and signed-in result without color.
-Device approval is still interactive and has no native noninteractive or JSON result in this
-client; `--no-input` refuses before starting a provider request. The IdP URL must use `https://`.
-Plain `http://` is accepted only on a loopback IP literal such as `127.0.0.1` or `::1`, for an IdP on this machine. `localhost` is refused because it
-is a name: a hosts entry would choose the IdP. It prints your IdP subject, the id the operator
-grants against. When the trusted
-`/token` response advertises a same-origin space catalog, login validates and records that account's
-spaces immediately, lists them under `Your spaces`, and names `cotal use <name>` to select one. A
-space registered from elsewhere that has not granted your account refuses with those discovered
-spaces as its remedy, because only that space's operator can grant you. On the root that holds the
-space's grant ledger, the refusal names the operator's `cotal actor grant` command instead. After a
-login, every command on that mesh works under your identity: each connect takes a fresh IdP
-proof, exchanges it locally for a short-lived bearer, and is authorized against the actor
-ledger at connect time. A provider that cannot be reached, or that stops answering, refuses with
-`DEPENDENCY_UNAVAILABLE` (exit 2) and caches no session. `logout` revokes the IdP session, clears
-its cache, and removes only that
-account's discovered registry entries. See
-[identity & auth](identity-and-auth.mdx).
+## Authority credentials
 
+### `cotal auth`
 
-## actor [#actor]
+Inspect cached accounts, manage actor grants in a space, mint or revoke static credentials, and export the account signer.
 
 ```bash
-# an upsert of the WHOLE row: name all three ACL flags, or pass --full for the wide defaults below
-cotal actor grant <actor> --sub <IdP subject> --scope a,b --allow-subscribe a,b --allow-publish a,b [--role <r>] [--label <l>] [--json|--plain]
-cotal actor grant <actor> --sub <IdP subject> --full [--scope a,b] [--allow-subscribe a,b] [--allow-publish a,b] [--role <r>] [--label <l>] [--json|--plain]
-cotal actor revoke <actor> (--sub <IdP subject> | --owner <u_…>) [--json|--plain]
-cotal actor label <actor> (--sub <IdP subject> | --owner <u_…>) <label> [--json|--plain]
-cotal actor list [--sub <IdP subject>] [--json|--plain]
+cotal auth [--space <s>] [--json|--plain]
+cotal auth grants [--sub <IdP subject>] [--space <s>] [--json|--plain]
+cotal auth grant <actor> --sub <subject> (--full | --scope <a,b> --allow-subscribe <a,b> --allow-publish <a,b>) [--role <r>] [--space <s>]
+cotal auth revoke <actor> --sub <subject> [--space <s>]
+cotal auth mint <name> [--profile agent|observer|admin] [--out <private-file>] [--space <s>]
+cotal auth mint <name> --endpoint <class> --out <private-file> [--channels <a,b>] [--space <s>]
+cotal auth revoke-credential <public-key | creds-file> [--space <s>] [--yes]
+cotal auth signer --out <private-file> [--force] [--space <s>]
+cotal auth handle inspect <private-file> [--space <s>] [--json|--plain]
+cotal auth redeem <private-handle-file> [--space <s>]
 ```
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--space <s>` | the resolved mesh | Space whose ledger to manage |
-| `--sub <subject>` | none | The IdP subject (shown by `cotal login`) the actor belongs to. With `list`, only that subject's rows are listed |
-| `--owner <u_…>` | none | The derived owner token (alternative to `--sub`) |
-| `--full` | off | Fill each ACL flag left off with its wide default; without it, `grant` refuses unless all three are named |
-| `--scope <a,b>` | `spawn,role:default` with `--full` | Capability scope (`''` = none; `spawn` = may run agents; `run` = may start workflow runs; `role:<r>` = may delegate role r; `admin` = cross-agent control; `supervise` = eligible for the closed remote manager-service view when the host enables it). Any other name is refused |
-| `--allow-subscribe <a,b>` | `>` (all channels) with `--full` | Channel read ACL; the user's envelope, their agents can never read beyond it |
-| `--allow-publish <a,b>` | `>` (all channels) with `--full` | Channel post ACL; also the envelope for their agents' posting |
-| `--role <r>` | none | Role (scopes the task-queue consumer) |
-| `--label <l>` | none | Display label for `actor list` (never the IdP subject) |
-| `--parent <owner.actor>` | none | Audit link to the spawning principal. An operator grant is the authority, so the link does not narrow the row |
-| `--json`, `-j`, `--plain` | off | Print one JSON document or line-oriented text, as `auth grants`, `auth grant` and `auth revoke` do |
+| Subcommand | Description |
+|---|---|
+| default (no subcommand) | List cached provider account metadata on this machine. Does not contact the provider or prove live space access. |
+| `grants` | List authoritative local actor grants for the selected space. Filter by `--sub <subject>`. |
+| `grant <actor>` | Store an actor grant for an identity provider subject. A scoped grant needs all three of `--scope`, `--allow-subscribe` and `--allow-publish`. `--full` instead takes the wide default for every flag you leave off: all channels and the scope `spawn,run,tags,role:default`. |
+| `revoke <actor>` | Retire and revoke an interactive actor grant. |
+| `mint <name>` | Issue a static credential for a fixed profile (`agent`, `observer`, `admin`) or an endpoint caller (`--endpoint <class>`). Write to a `0600` file with `--out`. |
+| `revoke-credential <key\|file>` | Revoke a static credential on a stopped local stack. The broker refuses it on the next `cotal up`. It writes only the space's account record, and waits for any revocation the delivery daemon is making in the same space. |
+| `signer --out <file>` | Export existing account signing material to a private `0600` file. |
+| `handle inspect <file>` | Read offline claims from a handle file. Add `--space <s>` to check against the space's static signer and revocation records. |
+| `redeem <file>` | Reserved for capability handle redemption. The command currently refuses with `UNSUPPORTED`. |
 
-The actor ledger is the single authorization source of a user-auth space: no row, no access.
-The ledger stores no IdP subject. `actor list --sub <subject>` and `auth grants --sub <subject>`
-derive the subject's owner as `grant --sub` does, with this root's owner secret and IdP pin, and list
-that owner's rows, interactive and managed-agent alike. The report is titled
-`Rows for <subject> (owner <u_…>)`, and JSON adds `subject` and `owner` to its result and names the
-owner in its target. A subject with no rows lists none. An empty `--sub` refuses `USAGE_INVALID`.
-`actor label <actor> <label>` sets only an interactive row's label. The label is outside the
-authorization digest, so the row keeps its lifecycle, grant time, capabilities and channels, and a
-bearer issued under it keeps working. The receipt names the earlier label, and JSON carries it as
-`previousLabel`. An actor with no row refuses `TARGET_NOT_FOUND`, and a managed agent's row refuses
-`UNSUPPORTED`. Neither writes anything.
-`cotal help actor` lists `grant`, `revoke`, `label` and `list`, and shell completion offers them.
-`actor list`, `grant` and `revoke` resolve their space and root as `auth grants`, `auth grant` and
-`auth revoke` do, and refuse the same way. With no space to resolve they refuse with a next step,
-such as `cotal up`, rather than assume one, and a root that does not hold the space's user-auth
-ledger refuses `list` rather than report no rows. On a static or open space the refusal says that
-actor grants apply only to a space started with `cotal up --user-auth`, and `grant` and `revoke`
-refuse that way before asking for `--sub`, `--owner` or the ACL flags.
-Otherwise a usage error refuses with exit 1 before any authority is read, and one refusal names every
-missing input: `--sub` or `--owner`, and for `grant` the ACL flags left off without `--full`. An
-input that is not valid refuses the same way, naming each field and why: the actor, `--owner`,
-`--role`, `--parent`, a channel pattern, or a `--scope` name other than `admin`, `run`, `spawn`,
-`supervise` and `role:<r>`. Nothing is written. A channel needs no creation, so a grant may name one
-that has no message or registry entry yet.
-`grant --full` is the **full** envelope (all channels; scope `spawn,role:default`, so it may spawn and may delegate the default role). A
-`grant` that leaves off `--scope`, `--allow-subscribe` or `--allow-publish` without `--full` is
-refused and writes nothing. A re-grant **replaces the whole row**, not the one field you name, so to add a capability spell
-every field out: the new scope plus the row's current read set, post set, role and label
-(`cotal actor list` and `cotal auth grants` show what a row holds: its capabilities, read and post
-sets, role, label and parent). Under `--full`, a field left off does not stay as it
-was: it reverts to the wide default in the table above. A re-grant retires the current interactive lifecycle through the running auth
-service before it rotates the row, so copied bearers cannot cross an authorization update. The
-receipt names the earlier grant as none, the same fields (titled `Actor grant stored unchanged`) or
-replaced, and says when its lifecycle was retired; JSON carries `previous` and
-`previousLifecycleRetired`. If that
-retirement cannot be confirmed, the row is left unchanged and the command fails with the recovery
-action. `revoke` uses the same retirement before deleting the row, which lets a later grant create a
-real successor instead of colliding with a live predecessor. `supervise` is separate from `spawn` and `admin`: it only makes a signed-in
-person eligible for the host-provided closed remote manager-service view; it does not grant
-management of another owner or a general host profile. `revoke` denies the next exchange and
-the next connect with no restart, and evicts the principal's live connections. It asks nothing and
-takes no `--yes`, because a later grant gives the actor access again under a new lifecycle. It reports
-`verified gone` only when the delivery daemon's eviction result names the principal and shows a
-complete scan with no connection left; any other result prints `live-connection eviction INCOMPLETE`
-with its counts, or with the reason the result was not accepted. Managed-agent rows
-(written by the spawn path) live in a disjoint row space this command never touches. See
-[identity & auth](identity-and-auth.mdx).
+### `cotal app-identity`
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 
 ## doctor [#doctor]
 
@@ -571,3 +504,6 @@ See the [current command contract](cli-auth.mdx#actor) for this behavior.
 ### Lifecycle retirement [#lifecycle-retirement]
 
 See the [current command contract](cli-auth.mdx#actor) for this behavior.
+=======
+Inspect or manage native conversation identities for connected apps.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de

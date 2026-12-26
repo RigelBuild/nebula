@@ -6,7 +6,7 @@
  *   - Product-written lifecycle/slot state via public spawn path (no hand-staged records)
  *   - Dynamic memberships written by the real stock delivery daemon (Plane 3) via public joinChannel
  *   - Genuine offline presence without reaping or alias theft
- *   - Manager restart while authorized child is live/offline: real runtime adoption with SAME child PID/start
+ *   - In-process PTY retains the live/offline child without publishing an adoptable custody reference
  *   - Stock delivery stoppage: lease absence observed, inventory incomplete, alias held, residue retained
  *   - Stock Delivery restart (Gen 2) + Manager restart (Gen 2): startup reconciliation purges retained rows (0 residue)
  *   - Foreign principal and successor rows preserved throughout
@@ -18,6 +18,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { connect } from "@nats-io/transport-node";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
@@ -31,6 +32,7 @@ import {
   mintMembershipObserverCreds,
   newIdentity,
   openMembersRegistry,
+  presenceBucket,
   principalKey,
   readMember,
   recordsBucket,
@@ -41,11 +43,11 @@ import {
 import { authDir, recordMesh, saveSpaceAuth } from "@cotal-ai/workspace";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { processStartToken } from "@cotal-ai/seat";
-import { CustodialPtyRuntime } from "../src/runtime/custodial-pty.js";
 
 const REPO = resolve(import.meta.dirname, "../../../");
 const TSX = join(REPO, "node_modules", ".bin", "tsx");
 const BIN = join(REPO, "bin", "cotal.ts");
+const BUILT_BIN = join(REPO, "bin", "dist", "cotal.js");
 const CORE_DIST = join(REPO, "packages", "core", "dist", "index.js");
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,9 +103,9 @@ const port = await freePort();
 const servers = `nats://127.0.0.1:${port}`;
 
 // Strictly isolated private directory trees (mode 0700)
-const root = mkdtempSync("/tmp/s-r-");
-const home = mkdtempSync("/tmp/s-h-");
-const xdg = mkdtempSync("/tmp/s-x-");
+const root = mkdtempSync(join(tmpdir(), "s-r-"));
+const home = mkdtempSync(join(tmpdir(), "s-h-"));
+const xdg = mkdtempSync(join(tmpdir(), "s-x-"));
 const stateHome = join(xdg, "state");
 const cacheHome = join(xdg, "cache");
 const seatRoot = join(root, "seats");
@@ -112,7 +114,7 @@ mkdirSync(stateHome, { recursive: true, mode: 0o700 });
 mkdirSync(cacheHome, { recursive: true, mode: 0o700 });
 mkdirSync(seatRoot, { recursive: true, mode: 0o700 });
 mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-const brokerStore = mkdtempSync("/tmp/s-b-");
+const brokerStore = mkdtempSync(join(tmpdir(), "s-b-"));
 const conf = join(root, `${SMOKE_BROKER_TOKEN}server.conf`);
 
 // Scrub ambient COTAL_* and routing from process.env before configuring fixture
@@ -163,6 +165,7 @@ const childScriptPath = join(root, "child-script.mjs");
 const childReadyFile = join(root, "child-ready");
 const childDynamicFile = join(root, "child-dynamic");
 const childOfflineFile = join(root, "child-offline");
+const childOnlineFile = join(root, "child-online");
 const childDisconnectFile = join(root, "child-disconnect");
 const childErrorFile = join(root, "child-error.log");
 const childPidFile = join(root, "child-pid");
@@ -185,7 +188,7 @@ try {
     consume: false,
     registerPresence: true,
     watchPresence: false,
-    card: { name: process.env.COTAL_NAME, owner: process.env.COTAL_OWNER || "local", actor: process.env.COTAL_ID || process.env.COTAL_ACTOR || process.env.COTAL_NAME, kind: "agent" },
+    card: { name: process.env.COTAL_NAME, owner: process.env.COTAL_OWNER || "local", actor: process.env.COTAL_ID || process.env.COTAL_ACTOR || process.env.COTAL_NAME, kind: "agent", meta: { "ai.cotal.manager.instance": process.env.COTAL_MANAGER_INSTANCE } },
   });
 
   ep.on("error", () => {});
@@ -213,6 +216,15 @@ try {
       fs.writeFileSync("${childDisconnectFile}", "disconnected");
     } catch (e) {
       fs.writeFileSync("${childErrorFile}", "sigusr2: " + (e?.stack || e?.message));
+    }
+  });
+
+  process.on("SIGCONT", async () => {
+    try {
+      await ep.setStatus("idle");
+      fs.writeFileSync("${childOnlineFile}", "online");
+    } catch (e) {
+      fs.writeFileSync("${childErrorFile}", "sigcont: " + (e?.stack || e?.message));
     }
   });
 
@@ -301,9 +313,9 @@ function spawnDaemon(name: string, gen: number, args: string[]): { proc: ChildPr
   return { proc, output: () => output };
 }
 
-const runCli = (args: string[]) => {
-  const r = spawnSync(TSX, [BIN, ...args], {
-    cwd: root, env: daemonEnv, encoding: "utf8",
+const runCli = (args: string[], built = false) => {
+  const r = spawnSync(built ? process.execPath : TSX, [built ? BUILT_BIN : BIN, ...args], {
+    cwd: root, env: daemonEnv, encoding: "utf8", timeout: 60_000,
   });
   return { code: r.status, out: r.stdout || "", err: r.stderr || "" };
 };
@@ -401,6 +413,36 @@ try {
   const initialChildStart = childPid ? processStartToken(childPid) : undefined;
   check("PROCESS: child start identity captured", initialChildStart !== undefined, { initialChildStart });
 
+  const repeatArgs = ["spawn", "worker", "--name", "worker", "--space", space, "--server", servers, "--agent", "scripted-sdk", "--detach", "--no-events"];
+  if (childPid === undefined) throw new Error("sleep fixture needs the owned worker PID");
+  const presence = await kvm.open(presenceBucket(space));
+  const workerRow = await presence.get(workerKey);
+  if (!workerRow) throw new Error(`no presence for managed worker ${workerKey}`);
+  const row = JSON.parse(new TextDecoder().decode(workerRow.value));
+  // Park only the owned worker so its regular heartbeat cannot overwrite the test row.
+  process.kill(childPid, "SIGSTOP");
+  try {
+    const sleepRow = () => presence.put(workerKey, JSON.stringify({ ...row, status: "asleep", ts: Date.now() }));
+    await sleepRow();
+    const sleepingSpawn = runCli([...repeatArgs, "--plain"], true);
+    check("ASLEEP: built spawn reports the occupied name and no launch",
+      sleepingSpawn.code === 0 && /^Name occupied\s*$/m.test(sleepingSpawn.out) &&
+        sleepingSpawn.out.includes("worker is asleep and still holds its name; nothing new was launched."), sleepingSpawn);
+    await sleepRow();
+    const sleepingJson = runCli([...repeatArgs, "--json"], true);
+    const receipt = sleepingJson.code === 0 ? JSON.parse(sleepingJson.out) : undefined;
+    check("ASLEEP: built spawn JSON keeps the existing no-op kind and offers no attach",
+      receipt?.outcome === "no-op" && receipt.result?.kind === "already-running" && receipt.result.name === "worker" &&
+        receipt.result.attach === null, sleepingJson);
+  } finally {
+    process.kill(childPid, "SIGCONT");
+  }
+  if (!await until(() => existsSync(childOnlineFile), 5_000)) throw new Error("sleep fixture worker did not resume");
+  rmSync(childOnlineFile);
+  const asleepSlot = slotKey ? await records.get(slotKey) : null;
+  check("ASLEEP: spawn leaves the original lifecycle in the durable slot",
+    !!asleepSlot && JSON.parse(new TextDecoder().decode(asleepSlot.value)).lifecycleUid === workerUid);
+
   if (childPid) {
     try { process.kill(childPid, "SIGUSR1"); } catch {}
     await until(() => existsSync(childOfflineFile), 5_000);
@@ -408,12 +450,16 @@ try {
   check("OFFLINE: child signaled to offline status", existsSync(childOfflineFile));
   check("OFFLINE: durable memberships retained while offline", await memberRow("general", workerUid!) && await memberRow("dynamic", workerUid!));
 
-  // A hard-pinned spawn of the offline agent's alias cannot steal it: its process still runs, so the
-  // spawn launches nothing and says so. The adoption cells below prove it is the same child.
-  const stealCli = runCli(["spawn", "worker", "--name", "worker", "--space", space, "--server", servers, "--agent", "scripted-sdk", "--detach", "--no-events"]);
-  check("OFFLINE: hard-pinned spawn cannot steal alias of offline agent (it says the agent already runs)",
-    stealCli.code === 0 && /worker is already running/.test(stealCli.err + stealCli.out), { out: stealCli.out, err: stealCli.err });
+  // The manager still runs the child while its presence is offline, so the CLI reports a no-op.
+  const repeatSpawn = runCli(repeatArgs);
+  check("OFFLINE: hard-pinned spawn reports the existing worker without launching another",
+    repeatSpawn.code === 0 && /worker is already running on .+; nothing new was launched\./.test(repeatSpawn.out),
+    repeatSpawn);
+  const slotAfter = slotKey ? await records.get(slotKey) : null;
+  check("OFFLINE: spawn leaves the original lifecycle in the durable slot",
+    !!slotAfter && JSON.parse(new TextDecoder().decode(slotAfter.value)).lifecycleUid === workerUid);
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   console.log("D2) runtime adoption on live/offline child -> verify same child PID/start and footprint");
   const runtime = new CustodialPtyRuntime({ root: seatRoot });
   const adoptedHandle = runtime.adopt(slotData.runtime);
@@ -421,6 +467,19 @@ try {
   check("ADOPT: adopted child process still alive in kernel", typeof childPid === "number" && isProcessAlive(childPid));
   check("ADOPT: child start identity unchanged after adoption", typeof childPid === "number" && processStartToken(childPid) === initialChildStart);
   adoptedHandle.release?.();
+=======
+  console.log("D2) in-process PTY retains the child without durable custody");
+  check("PTY: product-written slot has no adoptable runtime reference", slotData.runtime === undefined);
+  check("PTY: stock launch created no custodian records", readdirSync(seatRoot).length === 0);
+  check("PTY: original child process still alive in kernel", typeof childPid === "number" && isProcessAlive(childPid));
+  check("PTY: child PID and start identity unchanged after no-op spawn",
+    typeof childPid === "number" && existsSync(childPidFile) && Number(readFileSync(childPidFile, "utf8").trim()) === childPid &&
+    processStartToken(childPid) === initialChildStart);
+
+  // Public name-based stop resolves live presence, so return the fixture online after the offline checks.
+  if (childPid) process.kill(childPid, "SIGCONT");
+  check("ONLINE: child restored presence before public stop", await until(() => existsSync(childOnlineFile), 5_000));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   console.log("E) stop Stock Delivery Daemon (Gen 1) -> verify lease absence & incomplete inventory hold");
   deliveryGen1.proc.kill("SIGTERM");

@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync, tmpdir, delimiter, join, REPO, HOST_ENV, check, cotal, freshCfg, readJson, track, finishScenario } from "./harness.js";
+import { readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync, tmpdir, delimiter, join, REPO, HOST_ENV, check, cotal, freshCfg, readJson, rmSync, track, finishScenario } from "./harness.js";
 
 // An earlier seed run under a umask of 0002 left Cotal's config folder and its extension tree
 // group-writable, and the web seed's protected-path check refused them, failing `cotal update`.
@@ -16,9 +16,10 @@ try {
   writeFileSync(join(bin, "npm"), `#!/bin/sh\nif [ "$1" = view ]; then printf '"%s"\\n' '${version}'; exit 0; fi\nexec '${realpathSync(npmOnPath)}' "$@"\n`);
   chmodSync(join(bin, "npm"), 0o755);
   const env = { PATH: bin };
+  // Use a searchable parent for the refusal controls, even if the runner's TMPDIR is private.
+  const reachableCfg = () => track(mkdtempSync(join(process.platform === "linux" ? "/tmp" : tmpdir(), "cotal-seed-modes-config-")));
   /** A config folder whose extension tree an earlier seed created under a umask of 0002. */
-  const seededUnder0002 = (): { cfg: string; tree: string[] } => {
-    const cfg = track(freshCfg());
+  const seededUnder0002 = (cfg = track(freshCfg())): { cfg: string; tree: string[] } => {
     const tree = ["", "extensions", "extensions/node_modules", "extensions/node_modules/@cotal-ai"].map((path) => join(cfg, "cotal", path));
     const prior = process.umask(0o002);
     try { mkdirSync(tree.at(-1)!, { recursive: true }); } finally { process.umask(prior); }
@@ -37,7 +38,7 @@ try {
   }
 
   {
-    const { cfg, tree } = seededUnder0002();
+    const { cfg } = seededUnder0002(reachableCfg());
     // XDG_CONFIG_HOME itself is a folder the operator chose, not one Cotal manages.
     chmodSync(cfg, 0o775);
     const run = cotal(cfg, ["update"], env);
@@ -49,6 +50,55 @@ try {
     check("config modes: the refusal names that folder, with chmod g-w as its next step",
       run.stderr.includes(`the Cotal config folder is not protected against other local writers: ${physical} is group-writable`) && run.stderr.includes(`Next\n  chmod g-w ${physical}`),
       run.stderr);
+  }
+
+  {
+    const cfg = reachableCfg();
+    chmodSync(cfg, 0o775);
+    const run = cotal(cfg, ["ext", "seed"], env);
+    check("config modes: seed refusal names the folder and the command that fixes it",
+      run.status === 1 && run.stderr.includes(`${realpathSync(cfg)} is group-writable`) && run.stderr.includes(`↳ chmod g-w ${realpathSync(cfg)}, then run`) && !run.stderr.includes("\\u000a"), run.stderr);
+    const other = reachableCfg();
+    chmodSync(other, 0o775);
+    const refused = cotal(other, ["space", "create", "modes", "--json"], env);
+    const { error } = JSON.parse(refused.stdout) as { error: { code: string; remedy?: string } };
+    check("config modes: the command that seeds first keeps the refusal's permission code and next command",
+      refused.status === 2 && error.code === "PERMISSION_DENIED" && error.remedy?.startsWith(`chmod g-w ${realpathSync(other)}, then run`) === true, error);
+    check("config modes: seed refusal does not relax the unsafe ancestor", mode(cfg) === 0o775, mode(cfg));
+  }
+
+  {
+    // A write replaces the extensions folder by renaming, so one that is a link refuses before anything is staged.
+    const cfg = track(freshCfg()), real = track(freshCfg());
+    const extensions = join(cfg, "cotal", "extensions");
+    mkdirSync(join(cfg, "cotal"));
+    symlinkSync(real, extensions);
+    const linked = cotal(cfg, ["ext", "seed"], env);
+    check("linked extensions folder: the seed refuses, names it and writes nothing through it",
+      linked.status === 1 && linked.stderr.includes(`the extensions folder ${extensions} is a symbolic link`) && readdirSync(real).length === 0 &&
+        readdirSync(join(cfg, "cotal")).every((name) => !name.startsWith(".extensions")), linked.stderr);
+    writeFileSync(join(real, "extensions.json"), "{ damaged");
+    const damaged = cotal(cfg, ["ext", "seed", "--repair"], env);
+    check("linked extensions folder: a repair refuses before it moves the damaged inventory behind the link", damaged.status === 1 && damaged.stderr.includes("is a symbolic link") &&
+      /in place of the link, then run `[^`]*ext seed --repair`/.test(damaged.stderr) && readdirSync(real).join() === "extensions.json", { stderr: damaged.stderr, left: readdirSync(real) });
+    rmSync(join(real, "extensions.json"));
+    unlinkSync(extensions);
+    renameSync(real, extensions);
+    const repaired = cotal(cfg, ["ext", "seed", "--repair"], env);
+    check("linked extensions folder: with the folder in its place the repair it names succeeds", /in place of the link, then run `[^`]*ext seed --repair`/.test(linked.stderr) && repaired.status === 0, { linked: linked.stderr, repaired: repaired.stderr });
+  }
+
+  {
+    const cfg = track(freshCfg());
+    chmodSync(cfg, 0o775);
+    const idp = "https://example.test/api/auth";
+    const sessions = join(HOST_ENV.COTAL_HOME!, "idp-sessions.json");
+    writeFileSync(sessions, JSON.stringify({ ver: 1, sessions: { [idp]: { token: "logout-seed-token", expiresAt: Date.now() + 3_600_000 } } }), { mode: 0o600 });
+    const run = cotal(cfg, ["logout", "--idp", idp, "--local", "--plain"], env);
+    const left = existsSync(sessions) ? readFileSync(sessions, "utf8") : "";
+    check("config modes: logout skips the seed and clears the cached login when the config ancestor is group-writable",
+      run.status === 0 && !left.includes("logout-seed-token") && !run.stderr.includes("failed to seed") && !run.stderr.includes("not protected against other local writers"),
+      { status: run.status, stderr: run.stderr.slice(0, 600), left: left.slice(0, 200) });
   }
 
   {

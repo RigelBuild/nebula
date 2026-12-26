@@ -15,16 +15,25 @@
  * The manager runs this in a PTY; stdio is inherited so the gateway's output is what you attach to.
  */
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, cpSync, rmSync, existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { createHash } from "node:crypto";
 import { LAUNCH_MATERIAL_ENV, discardLaunchMaterial, loadAgentFile, peerLabel, readLaunchMaterial, writeLaunchMaterial } from "@cotal-ai/core";
 import { hasIdentity, configFromEnv, controlEndpoint, SUN_PATH_MAX_BYTES, briefing, type AgentConfig } from "@cotal-ai/connector-core";
 import { HERMES_BIN_ENV, hermesCommand, hermesUvCommand, spawnHermesGateway } from "./binary.js";
+=======
+import { LAUNCH_MATERIAL_ENV, discardLaunchArtifacts, discardLaunchMaterial, loadAgentFile, peerLabel, readLaunchMaterial, writeLaunchMaterial, hardenPrivate } from "@cotal-ai/core";
+import { hasIdentity, configFromEnv, controlEndpoint, controlFromEnv, eventPlaneArmed, SUN_PATH_MAX_BYTES, briefing, stackSkillsFromEnv, type AgentConfig } from "@cotal-ai/connector-core";
+import { hermesUvCommand, spawnHermesGateway } from "./binary.js";
+import { hermesEfforts } from "./models.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { startSidecar } from "./sidecar.js";
-import { HERMES_FORK_RECORD, hermesSeatHome, moveLegacyHermesFork } from "./seat-home.js";
+import { HERMES_FORK_RECORD, hermesSeatHome, isHermesForkRef, moveLegacyHermesFork } from "./seat-home.js";
+import { runWindowsGateway, windowsHostFromPreload, type WindowsHost } from "./windows-gateway.js";
 
 /** Hermes API range this connector is written against (keep in sync with pyproject.toml).
  *
@@ -62,7 +71,7 @@ const GATEWAY_DRAIN_MS = 1_500;
  *  uv cannot forward a SIGKILL, so killing the gateway means killing the tree. */
 function processTree(pid: number): number[] {
   const children = new Map<number, number[]>();
-  for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).split("\n")) {
+  for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", windowsHide: true }).split("\n")) {
     const [child, parent] = line.trim().split(/\s+/).map(Number);
     if (!child || parent === undefined) continue;
     children.set(parent, [...(children.get(parent) ?? []), child]);
@@ -72,6 +81,7 @@ function processTree(pid: number): number[] {
   return tree;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** The bridge socket's path id is unpredictable, unlike the control endpoint's: `id` folds in the
  *  launch's own control token alongside space/name/pid, so a same-uid process cannot compute the
  *  path from public identity the way the old `space`+`name` name let it. The token is what
@@ -86,6 +96,23 @@ export function bridgeSocketPath(space: string, name: string, token: string): st
   // token, so the name stays unguessable even in a shared directory. The `/tmp` form is 62 bytes.
   const inTmp = join(tmpdir(), `cotal-hermes-bridge-${id}.sock`);
   return Buffer.byteLength(inTmp) <= SUN_PATH_MAX_BYTES ? inTmp : `/tmp/cotal-hermes-bridge-${id}.sock`;
+=======
+/** The bridge socket sits beside the control socket, in that socket's private per-launch directory,
+ *  so another user can create no name for it. Its first frame carries a token derived from the
+ *  launch's control key (see `bridgeToken` in bridge.ts). */
+function bridgeSocketPath(controlPath: string): string {
+  if (process.platform === "win32") return `${controlPath}-hermes-bridge`;
+  const path = join(dirname(controlPath), `${basename(controlPath, ".sock")}.bridge.sock`);
+  const bytes = Buffer.byteLength(path);
+  if (bytes > SUN_PATH_MAX_BYTES) {
+    throw new Error(
+      `bridge socket path is ${bytes} bytes, over the ${SUN_PATH_MAX_BYTES}-byte sun_path limit on ` +
+        `${process.platform}, so it cannot be bound and the kernel would report only EINVAL: ${path}. ` +
+        `TMPDIR is ${Buffer.byteLength(tmpdir())} bytes (${tmpdir()}). Point TMPDIR at a shorter directory.`,
+    );
+  }
+  return path;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 function log(msg: string): void {
@@ -104,10 +131,16 @@ const yamlStr = (s: string): string => `"${s.replace(/\\/g, "\\\\").replace(/"/g
  * Build the isolated Hermes profile (HERMES_HOME) so the operator's ~/.hermes is never touched.
  * Drops the cotal plugin into the profile's plugins dir, enables it + the cotal platform, and
  * turns approvals off (an autonomous spawned gateway has no human at the TUI to approve commands).
+ * A launch with `askPermissions` keeps them manual instead, and the plugin puts each one behind
+ * the agent's prompt desk (plugin/cotal/approvals.py). With the event plane armed it turns on
+ * Hermes's streaming, which is how Hermes hands the adapter a reply while the model writes it
+ * (plugin/cotal/streams.py). It sets `terminal.cwd` to the launcher's folder, which the gateway
+ * inherits: Hermes runs its terminal and file tools there, and in the home folder without it.
+ * A launch's variant is the profile's reasoning effort ({@link launchEffort}).
  */
 export function setupProfile(
   home: string,
-  opts: { model: string | undefined; persona?: string; config: Pick<AgentConfig, "name" | "role" | "space" | "feedbackKey"> },
+  opts: { model: string | undefined; persona?: string; config: AgentConfig; effort?: string; skills?: readonly string[] },
 ): void {
   // A managed profile is a temporary directory and reads nothing from ~/.hermes, so the model the
   // operator configured there is not a model this gateway has. With none resolved here, hermes
@@ -136,15 +169,44 @@ export function setupProfile(
     "    cotal:",
     "      enabled: true",
     "approvals:",
-    "  mode: off",
+    `  mode: ${opts.config.askPermissions ? "manual" : "off"}`,
+    "terminal:",
+    `  cwd: ${yamlStr(process.cwd())}`,
   ];
-  lines.push(`model: ${yamlStr(opts.model)}`);
+  if (opts.effort) lines.push("agent:", `  reasoning_effort: ${yamlStr(opts.effort)}`);
+  // The skill folders the launch's stacks name. Hermes lists each skill's name and description from
+  // these folders and reads a body only when a turn uses it, so the stack costs the prompt nothing
+  // and nothing is copied into the person's own ~/.hermes, which this profile never reads.
+  if (opts.skills?.length)
+    lines.push("skills:", "  external_dirs:", ...opts.skills.map((dir) => `    - ${yamlStr(dir)}`));
+  if (eventPlaneArmed(opts.config))
+    lines.push("streaming:", "  enabled: true", "  transport: draft", '  cursor: ""', "  edit_interval: 0.25");
+  // Hermes resolves keyed custom providers from the managed profile's model block.
+  const custom = process.platform === "win32" && process.env.HERMES_INFERENCE_PROVIDER === "custom" && process.env.CUSTOM_BASE_URL;
+  if (custom) {
+    lines.push("model:", `  default: ${JSON.stringify(opts.model)}`, "  provider: custom", `  base_url: ${JSON.stringify(custom)}`);
+    if (process.env.CUSTOM_API_KEY) lines.push(`  api_key: ${JSON.stringify(process.env.CUSTOM_API_KEY)}`);
+  } else lines.push(`model: ${yamlStr(opts.model)}`);
   writeFileSync(join(home, "config.yaml"), lines.join("\n") + "\n");
 
   // Persona → SOUL.md (Hermes' identity file) — the one place a system prompt can be set, with the
   // shared briefing after it; gated on persona so we don't clobber the default SOUL.
   if (opts.persona)
     writeFileSync(join(home, "SOUL.md"), `${opts.persona.trim()}\n\n${briefing(opts.config, "hermes")}\n`);
+}
+
+/** The launch's variant (`COTAL_VARIANT`) as the reasoning effort the managed profile sets, or
+ *  undefined for Hermes's default. Hermes ignores an effort it does not know and runs the
+ *  provider's default, so a variant this Hermes does not take is refused rather than dropped. */
+export function launchEffort(adopt: string | undefined, efforts: () => string[] = hermesEfforts): string | undefined {
+  const effort = process.env.COTAL_VARIANT?.trim();
+  if (!effort) return undefined;
+  if (adopt)
+    throw new LaunchRefused(`${ADOPT_HOME_ENV} runs your own profile, whose config.yaml sets Hermes's reasoning effort and which this mode does not edit; set agent.reasoning_effort there instead of the variant ${JSON.stringify(effort)}`);
+  const known = efforts();
+  if (!known.includes(effort))
+    throw new LaunchRefused(`the variant ${JSON.stringify(effort)} is not a reasoning effort this Hermes takes (${known.join(", ")})`);
+  return effort;
 }
 
 /** A major.minor as a sortable pair, or null when the string is not one. Compared numerically,
@@ -245,6 +307,7 @@ export function assertHermesVersion(opts: {
   const env = opts.env ?? process.env;
   const execFileImpl = opts.execFileImpl ?? ((file, args, options) => execFileSync(file, args, options));
   let raw: string;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   if (env[HERMES_BIN_ENV]?.trim()) {
     // The operator's own Hermes is checked through the same command the gateway runs: its
     // `--version` first line is `Hermes Agent v<version> (<release>)`.
@@ -267,6 +330,17 @@ export function assertHermesVersion(opts: {
     } catch (e) {
       throw new Error(`could not resolve the hermes-agent version via uv — is uv installed and hermes-agent available? (${(e as Error).message})`);
     }
+=======
+  try {
+    const execFileImpl = opts.execFileImpl ?? ((file, args, options) => execFileSync(file, args, { ...options, windowsHide: true }));
+    raw = execFileImpl(
+      hermesUvCommand(opts.env),
+      ["run", "--project", opts.pkgDir ?? PKG_DIR, "--quiet", "python", "-c", "from importlib.metadata import version; print(version('hermes-agent'))"],
+      { encoding: "utf8" },
+    ).trim();
+  } catch (e) {
+    throw new Error(`could not resolve the hermes-agent version via uv — is uv installed and hermes-agent available? (${(e as Error).message})`);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
   const supported = `>=${HERMES_MIN},<${HERMES_MAX_EXCLUSIVE}`;
   const line = parseLine(raw);
@@ -282,7 +356,7 @@ export function assertHermesVersion(opts: {
 }
 
 /** What {@link forkHermesSession} returns: the seat's fork and where it came from. */
-export interface HermesFork {
+interface HermesFork {
   source: string;
   fork: string;
   title: string | null;
@@ -298,19 +372,77 @@ export interface HermesFork {
  * opened read-only, and the fork is a new session the way the gateway's `/branch` makes one. A
  * session that cannot be found or read is a {@link LaunchRefused} naming it.
  */
-export function forkHermesSession(opts: { sourceHome: string; source: string; seatHome: string; env?: NodeJS.ProcessEnv }): HermesFork {
+function forkHermesSession(opts: { sourceHome: string | undefined; source: string; seatHome: string; approved?: string; env?: NodeJS.ProcessEnv }): HermesFork {
   const env = opts.env ?? process.env;
-  mkdirSync(opts.seatHome, { recursive: true });
+  const retained = isHermesForkRef(opts.source);
+  const live = liveApproval(opts.approved);
+  if ((retained && (opts.sourceHome !== undefined || opts.approved !== undefined)) || (!retained && !live && !opts.sourceHome) || (live && opts.sourceHome !== undefined))
+    throw new LaunchRefused("the Hermes launcher received incompatible fork inputs");
+  const fork = retained ? ["fork-retained", opts.seatHome, opts.source, process.cwd()]
+    : live ? ["fork-snapshot", opts.source, opts.seatHome]
+    : [opts.approved === undefined ? "fork" : "fork-bound", opts.sourceHome!, opts.source, opts.seatHome];
+  if (!retained) mkdirSync(opts.seatHome, { recursive: true });
   // `-P` keeps the plugin directory off sys.path: its tools.py would shadow Hermes' own `tools`.
   const r = spawnSync(
     hermesUvCommand(env),
-    ["run", "--project", PKG_DIR, "--quiet", "python", "-P", join(PLUGIN_SRC, "resume.py"), "fork", opts.sourceHome, opts.source, opts.seatHome],
-    { encoding: "utf8", env: { ...env, HERMES_HOME: opts.seatHome } },
+    ["run", "--project", PKG_DIR, "--quiet", "python", "-P", join(PLUGIN_SRC, "resume.py"), ...fork],
+    { encoding: "utf8", env: { ...env, HERMES_HOME: opts.seatHome }, input: live ?? opts.approved, windowsHide: true },
   );
   if (r.error) throw new Error(`could not run the Hermes session fork via uv: ${r.error.message}`);
   if (r.status === 3) throw new LaunchRefused(r.stderr.trim());
   if (r.status !== 0) throw new Error(`the Hermes session fork failed (exit ${r.status ?? r.signal}): ${r.stderr.trim()}`);
   return JSON.parse(r.stdout.trim().split("\n").pop() ?? "") as HermesFork;
+}
+
+/** The approval of a running seat's export as resume.py's `fork-snapshot` reads it, with the export
+ *  read from the private file the launch wrote it to, or undefined for any other approval. */
+function liveApproval(approved: string | undefined): string | undefined {
+  if (approved === undefined) return undefined;
+  let parsed: Record<string, unknown>;
+  try { parsed = JSON.parse(approved) as Record<string, unknown>; } catch { throw new LaunchRefused("the Hermes launcher received an unreadable fork approval"); }
+  if (parsed.snapshot === undefined) return undefined;
+  if (typeof parsed.snapshot !== "string" || !isAbsolute(parsed.snapshot))
+    throw new LaunchRefused("the Hermes launcher received incompatible fork inputs");
+  let snapshot: string;
+  try { snapshot = readFileSync(parsed.snapshot, "utf8"); } catch { throw new LaunchRefused("the approved live Hermes session is gone; list the session again"); }
+  return JSON.stringify({ ...parsed, snapshot });
+}
+
+/** Files the launcher itself created, rather than those already tracked by `buildLaunch`. */
+const localArtifacts: string[] = [];
+
+function secureWindowsProfile(root: string | undefined, adopted: boolean): void {
+  if (adopted || process.env.COTAL_HERMES_RESUME?.trim() || !root)
+    throw new LaunchRefused("Hermes on Windows requires a foreground launch with a disposable managed profile");
+  hardenPrivate(root, "dir");
+}
+
+/** Create this launch's empty turn journal (plugin/cotal/journal.py) in the profile. Its name is
+ *  the event plane's thread id. */
+function createTurnJournal(home: string): string {
+  const dir = join(home, "cotal-events");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, `${randomUUID()}.jsonl`);
+  writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+  return path;
+}
+
+async function runWindowsLaunch(host: WindowsHost, env: NodeJS.ProcessEnv, root: string, gatewayTmp: string | undefined, inherited: string | undefined): Promise<void> {
+  for (const key of Object.keys(env)) if (/^temp$|^tmp$/i.test(key)) delete env[key];
+  env.TEMP = env.TMP = gatewayTmp;
+  await runWindowsGateway(PKG_DIR, env, root, host.startProcess,
+    (onShutdown) => {
+      const sidecar = startSidecar({ onShutdown, listenPipe: host.listenOwnerPipe }, { managedProfile: true });
+      // After this handoff only the verified drain may remove the profile.
+      localArtifacts.splice(localArtifacts.indexOf(root), 1);
+      return sidecar;
+    }, () => {
+      // The parent shares the console-close deadline. Reclaim after the job drains and the
+      // journal closes, without waiting for a network departure first.
+      try { discardLaunchArtifacts([root, ...localArtifacts]); }
+      finally { if (inherited) discardLaunchMaterial(inherited); }
+      log("removed the disposable Windows Hermes profile");
+    });
 }
 
 async function main(): Promise<void> {
@@ -319,6 +451,9 @@ async function main(): Promise<void> {
     log("no COTAL_NAME — not a managed session; staying off the mesh");
     process.exit(0);
   }
+  const windows = process.platform === "win32" ? windowsHostFromPreload() : undefined;
+  if (process.platform === "win32" && !windows)
+    throw new LaunchRefused("The Windows Hermes launcher needs its matching Cotal CLI. Update Cotal and retry the foreground launch.");
   const config = configFromEnv();
 
   const adopt = adoptedHome();
@@ -328,74 +463,80 @@ async function main(): Promise<void> {
   // Managed (default): a disposable profile under tmp, regenerated every launch and removed when the
   // seat stops, unless it holds a `--resume` fork. Adopted (opt-in): the operator's own profile, into
   // which only this connector's plugin directory is written, and which is never removed.
-  const managed = adopt ? undefined : hermesSeatHome(config.space, config.name);
+  const approved = process.env.COTAL_HERMES_RESUME_SOURCE;
+  delete process.env.COTAL_HERMES_RESUME_SOURCE;
+  const resume = process.env.COTAL_HERMES_RESUME?.trim();
+  const persistent = adopt ? undefined : hermesSeatHome(config.space, config.name);
+  const moved = approved === undefined && !isHermesForkRef(resume) && process.platform !== "win32" && persistent && moveLegacyHermesFork(config.space, config.name);
+  const disposableHome = process.env.COTAL_HERMES_SEAT_HOME;
+  const disposableRoot = disposableHome && dirname(dirname(disposableHome));
+  if (persistent && disposableRoot && (dirname(disposableRoot) !== tmpdir()
+    || !/^cotal-hermes-[A-Za-z0-9]{6}$/.test(basename(disposableRoot))
+    || disposableHome !== join(disposableRoot, "profiles", basename(persistent.home))))
+    throw new LaunchRefused("the disposable Hermes profile is not inside its launch temporary directory");
+  const managed = persistent && disposableRoot && disposableHome && (process.platform === "win32" || !existsSync(join(persistent.home, HERMES_FORK_RECORD)))
+    ? { root: disposableRoot, home: disposableHome }
+    : persistent;
   const home = adopt ?? managed!.home;
-  const moved = managed && moveLegacyHermesFork(config.space, config.name);
+  if (windows) {
+    secureWindowsProfile(disposableRoot || undefined, !!adopt);
+    localArtifacts.push(managed!.root);
+    // A synchronous version probe can take time on a cold install. Do not leave a key on disk
+    // during that probe if the terminal closes before the gateway's signal handlers are armed.
+    assertHermesVersion();
+  }
   if (moved) log(`moved this seat's --resume fork from ${moved} to ${home}`);
+  const effort = launchEffort(adopt);
   if (adopt) setupAdoptedProfile(home, { persona });
-  else setupProfile(home, { model: process.env.HERMES_MODEL, persona, config });
+  else setupProfile(home, { model: process.env.HERMES_MODEL, persona, config, effort, skills: stackSkillsFromEnv() });
 
   // `cotal spawn --resume`: fork before the seat joins the mesh, so a session that cannot be read is
   // refused while nothing has joined. A relaunch reuses the fork and does not read the source again.
-  const resume = process.env.COTAL_HERMES_RESUME?.trim();
   let fork: HermesFork | undefined;
   if (resume) {
     if (adopt) throw new LaunchRefused(`${ADOPT_HOME_ENV} runs the operator's own profile, which already holds session ${resume}; continue it there with Hermes' own /resume`);
     const sourceHome = process.env.COTAL_HERMES_RESUME_HOME?.trim();
-    if (!sourceHome) throw new Error("COTAL_HERMES_RESUME is set without COTAL_HERMES_RESUME_HOME");
     // The manager reads the fork's provenance where the launch named it, so a profile elsewhere (a
     // TMPDIR that differs from the manager's) would leave it unrecorded.
     if (process.env.COTAL_HERMES_RESUME_RECORD !== join(home, HERMES_FORK_RECORD))
       throw new Error(`the seat's Hermes profile ${home} is not where the launch records its fork (${process.env.COTAL_HERMES_RESUME_RECORD ?? "unset"})`);
     assertHermesVersion();
-    fork = forkHermesSession({ sourceHome, source: resume, seatHome: home });
+    fork = forkHermesSession({ sourceHome, source: resume, seatHome: home, ...(approved === undefined ? {} : { approved }) });
     log(`${fork.created ? "forked" : "continuing the fork of"} Hermes session ${fork.source}${fork.title ? ` ${JSON.stringify(fork.title)}` : ""} as ${fork.fork} (${fork.messages} messages, transcript sha256:${fork.transcriptSha256})`);
   }
 
+  // Fail loudly before we hand control to the gateway if the Hermes API line is wrong, and before the
+  // control endpoint is minted, since minting makes its socket directory.
+  if (!fork && !windows) assertHermesVersion();
+
   // Paths shared by the sidecar and the gateway child — set in our env so startSidecar reads
   // them, and forwarded verbatim to the child so the plugin connects to the same sockets/file.
-  const control = controlEndpoint(config.space, config.name);
-  const bridgeSock = bridgeSocketPath(config.space, config.name, control.token);
+  // A managed launch has already registered the control directory and material with its watcher.
+  // A standalone launcher owns anything it creates here until the gateway drains.
+  const suppliedControl = controlFromEnv();
+  const control = suppliedControl ?? controlEndpoint(config.space, config.name, localArtifacts);
+  const bridgeSock = bridgeSocketPath(control.path);
   const toolsFile = join(home, "cotal-tools.json");
-  // This launcher mints the control endpoint itself, so it has to hand the token onward to two
-  // readers: the in-process sidecar below, and the gateway child. It rides the launch-material file
-  // rather than an environment variable, so that the gateway's descendants do not INHERIT a
-  // control-plane bearer none of them asked for.
-  //
-  // Say what that does and does not buy, because the stronger sentence that used to be here was
-  // wrong. This connector keeps the material POINTER in the gateway's environment, because the
-  // gateway child is a later reader. So a descendant running as the same user can still open the
-  // file deliberately. What changes is that nothing receives the token by accident, which is the
-  // narrowed contract this whole change is honest about rather than a claim that the token is out of
-  // reach.
-  //
-  // MERGED onto the material this launcher was itself launched with, not written fresh over it: the
-  // sidecar re-parses the environment for its mesh config, and a control-only file would leave it
-  // reading a launch with no creds in it, which is open mode wearing the wrong hat. Merging keeps
-  // one carrier per launch, which is the invariant configFromEnv enforces.
+  // The sidecar and gateway both read the same private file. The gateway inherits the path, not
+  // the key, though another process running as this user can still open the file deliberately.
   const inherited = process.env[LAUNCH_MATERIAL_ENV]?.trim();
-  const material = writeLaunchMaterial({
-    ...(inherited ? readLaunchMaterial(inherited) : {}),
-    controlToken: control.token,
-  });
+  let material = inherited;
+  if (!suppliedControl || !material) {
+    material = writeLaunchMaterial({
+      ...(inherited ? readLaunchMaterial(inherited) : {}),
+      controlKey: control.token,
+      controlVersion: control.version,
+    });
+    localArtifacts.push(dirname(material));
+    if (inherited) discardLaunchMaterial(inherited);
+  }
   process.env[LAUNCH_MATERIAL_ENV] = material;
-  // The inherited copy has been folded into the merged one and has no reader left. Leaving it on
-  // disk would mean this connector, alone among the five, keeps TWO files holding the same
-  // credential for the life of the seat, which is a second copy nobody asked for and a longer
-  // exposure than the carrier's own contract describes. Best-effort: the merged file is already in
-  // place, so a failure to unlink is untidy rather than unsafe.
-  // Same discard the sessions use, so the superseded copy's private directory goes with it instead
-  // of being left behind empty, and so this connector cannot grow its own idea of what is safe to
-  // delete.
-  if (inherited) discardLaunchMaterial(inherited);
   process.env.COTAL_CONTROL_SOCKET = control.path;
   process.env.COTAL_BRIDGE_SOCKET = bridgeSock;
   process.env.COTAL_TOOLS_FILE = toolsFile;
-
-  const sidecar = startSidecar();
-
-  // Fail loudly before we hand control to the gateway if the Hermes API line is wrong.
-  if (!fork) assertHermesVersion();
+  const journal = eventPlaneArmed(config) ? createTurnJournal(home) : undefined;
+  if (journal) process.env.COTAL_HERMES_EVENTS = journal;
+  const unixSidecar = process.platform === "win32" ? undefined : startSidecar(undefined, { managedProfile: !adopt, adoptedProfile: !!adopt });
 
   // A managed gateway's temp files land inside the root a stop removes, not in the shared temp dir.
   const gatewayTmp = managed && join(managed.root, "tmp");
@@ -408,18 +549,33 @@ async function main(): Promise<void> {
     COTAL_CONTROL_SOCKET: control.path,
     COTAL_BRIDGE_SOCKET: bridgeSock,
     COTAL_TOOLS_FILE: toolsFile,
+    // The adapter writes session metadata only on the profile this launch wrote (plugin/cotal/native.py).
+    COTAL_HERMES_MANAGED: adopt ? "" : "1",
+    COTAL_HERMES_ADOPTED: adopt ? "1" : "",
     // The adapter branches each new mesh chat from this fork (plugin/cotal/resume.py seed_chat).
     ...(fork ? { COTAL_HERMES_FORK_SESSION: fork.fork } : {}),
   };
 
   log(`launching hermes gateway as ${peerLabel(config)} (HERMES_HOME=${home})`);
+  if (windows) {
+    await runWindowsLaunch(windows, childEnv, managed!.root, gatewayTmp, suppliedControl ? inherited : undefined);
+    return;
+  }
+  runUnixGateway(childEnv, unixSidecar!, { managed, home, journal, controlPath: control.path, material, inherited: !!(suppliedControl && inherited) });
+}
+
+function runUnixGateway(childEnv: NodeJS.ProcessEnv, sidecar: ReturnType<typeof startSidecar>, opts: {
+  managed?: { root: string; home: string }; home: string; journal?: string; controlPath: string; material: string; inherited: boolean;
+}): void {
+  const { managed, home, journal, controlPath, material, inherited } = opts;
   const child = spawnHermesGateway({ pkgDir: PKG_DIR, env: childEnv });
   const gatewayExit = new Promise<void>((done) => child.once("exit", () => done()));
 
-  // Remove the managed root, but only once the gateway can no longer write into it: let it drain,
-  // kill its tree if it is still up, and wait for its exit. Removing earlier would let a draining
-  // gateway recreate part of the directory after it was deleted.
-  const removeManaged = async (root: string): Promise<void> => {
+  // Let the gateway drain after SIGTERM, kill its tree if it is still up, and wait for its exit.
+  // Every graceful stop waits for this before it removes the managed root or its local artifacts:
+  // removing either earlier would let a draining gateway write into a directory after it was deleted,
+  // or dial a socket path whose directory is gone.
+  const drainGateway = async (): Promise<void> => {
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
       let timer: NodeJS.Timeout | undefined;
       const drained = await Promise.race([
@@ -428,7 +584,7 @@ async function main(): Promise<void> {
       ]);
       clearTimeout(timer);
       if (!drained) {
-        log(`gateway still running ${GATEWAY_DRAIN_MS}ms after SIGTERM; killing it before removing ${root}`);
+        log(`gateway still running ${GATEWAY_DRAIN_MS}ms after SIGTERM; killing it`);
         for (const pid of processTree(child.pid)) {
           try {
             process.kill(pid, "SIGKILL");
@@ -439,7 +595,6 @@ async function main(): Promise<void> {
         await gatewayExit;
       }
     }
-    rmSync(root, { recursive: true, force: true });
   };
 
   let shuttingDown = false;
@@ -456,9 +611,34 @@ async function main(): Promise<void> {
     const forked = managed && existsSync(join(home, HERMES_FORK_RECORD)) ? managed : undefined;
     if (forked) log(`keeping the managed profile ${forked.root}: it holds this seat's --resume fork`);
     const disposable = forked ? undefined : managed;
-    const [, removed] = await Promise.allSettled([sidecar.stop(), disposable && removeManaged(disposable.root)]);
-    if (removed.status === "rejected")
-      log(`could not remove the managed profile ${disposable!.root}, so it is left on disk: ${(removed.reason as Error).message}`);
+    const [, drained] = await Promise.allSettled([sidecar.stop(), drainGateway()]);
+    // Removal needs proof that the gateway is gone. Without it (the drain failed, say because `ps`
+    // did), the gateway may still be running and using both directories, so they stay and the log
+    // says where.
+    if (drained.status === "rejected") {
+      const left = [dirname(controlPath), dirname(material), ...(disposable ? [disposable.root] : [])].join(", ");
+      log(`could not prove the gateway exited (${String((drained.reason as Error).message).replace(/\s+/g, " ").trim()}), so ${left} is left on disk; remove it once the gateway has exited`);
+      if (inherited) await gatewayExit;
+      else process.exit(code);
+    }
+    // The journal is this launch's alone; an adopted or forked profile outlives it.
+    try {
+      if (journal) rmSync(journal, { force: true });
+    } catch (e) {
+      log(`could not remove the turn journal ${journal}, so it is left on disk: ${(e as Error).message}`);
+    }
+    if (disposable) {
+      try {
+        rmSync(disposable.root, { recursive: true, force: true });
+      } catch (e) {
+        log(`could not remove the managed profile ${disposable.root}, so it is left on disk: ${(e as Error).message}`);
+      }
+    }
+    try {
+      discardLaunchArtifacts(localArtifacts);
+    } catch (e) {
+      log(`could not remove the local launch artifacts, so they are left on disk: ${(e as Error).message}`);
+    }
     process.exit(code);
   };
 
@@ -474,6 +654,11 @@ async function main(): Promise<void> {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   main().catch((e) => {
     log(e instanceof LaunchRefused ? `refused: ${e.message}` : `fatal: ${(e as Error).stack ?? String(e)}`);
+    try {
+      discardLaunchArtifacts(localArtifacts);
+    } catch (err) {
+      log(`could not remove the local launch artifacts, so they are left on disk: ${(err as Error).message}`);
+    }
     process.exit(1);
   });
 }

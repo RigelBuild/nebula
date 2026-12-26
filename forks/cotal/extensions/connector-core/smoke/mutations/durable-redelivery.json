@@ -4,7 +4,7 @@
   ],
   "guard": "a JetStream redelivery of an item that is still pending re-announces it through the ordinary incoming path and commits the freshest ack handle, so a wake the host dropped comes back on its own",
   "command": "pnpm smoke:cross-path-dedup",
-  "progressPattern": "  ✓ ",
+  "progressPattern": "  \u2713 ",
   "completionMarker": "CROSS-PATH DEDUP SMOKE",
   "proveWith": "node scripts/mutation-proof.mjs --config extensions/connector-core/smoke/mutations/durable-redelivery.json",
   "why": [
@@ -33,16 +33,16 @@
   "mutations": [
     {
       "name": "R1 a durable redelivery of a still-pending item refreshes the ack handle without re-announcing it",
-      "file": "extensions/connector-core/src/agent.ts",
-      "find": "        if (this.inFlightIds.has(existing.item.recvKey)) this.keepOwned(existing.item.recvKey);\n        this.emit(\"incoming\", existing.item);",
-      "replace": "        if (this.inFlightIds.has(existing.item.recvKey)) this.keepOwned(existing.item.recvKey);",
+      "file": "extensions/connector-core/src/agent-inbox.ts",
+      "find": "        else if (existing.take && existing.takenCount !== existing.item.deliveryCount) this.regate(existing);\n        this.emit(\"incoming\", existing.item);",
+      "replace": "        else if (existing.take && existing.takenCount !== existing.item.deliveryCount) this.regate(existing);",
       "expectRed": "live-first/durable-second: the durable pending duplicate re-announces through incoming",
       "cell": "live-first/durable-second: the durable pending duplicate re-announces through incoming",
       "note": "Restores the swallow this branch had before the re-announce landed: the redelivery arrives, the ack handle is refreshed, and nothing tells the wake policy the message is still there. A session in that state sits idle with the message buffered and un-acked for as long as anything waits on it."
     },
     {
       "name": "R2 a durable redelivery re-announces but keeps the stale ack handle, so the commit lands on a handle the server has already replaced",
-      "file": "extensions/connector-core/src/agent.ts",
+      "file": "extensions/connector-core/src/agent-inbox.ts",
       "find": "        existing.ack = delivery.ack;",
       "replace": "",
       "expectRed": "live-first/durable-second: the DURABLE ack committed (upgraded from the live no-op)",

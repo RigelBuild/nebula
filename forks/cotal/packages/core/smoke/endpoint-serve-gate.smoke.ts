@@ -60,6 +60,8 @@ import {
   provisionEndpointGateOpen,
   endpointRegistrationBarrier,
   serveIssuanceGateKv,
+  recordSpecKey,
+  RECORD_KINDS,
   type EpServeLedgerRow,
 } from "../src/index.js";
 import type { KV } from "@nats-io/kv";
@@ -74,7 +76,6 @@ const rejects = async (n: string, fn: () => Promise<unknown>, code?: string) => 
   }
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const dec = new TextDecoder();
 
 const SPACE = "epservegate";
 const ENDPOINT = "throwaway";
@@ -294,8 +295,8 @@ try {
     await alignToSecond();
     const g1 = await mintCreds(auth, gwId, "goal-writer", { goalWriter: { endpoint: ENDPOINT } });
     const g2 = await mintCreds(auth, gwId, "goal-writer", { goalWriter: { endpoint: ENDPOINT } });
-    const s1 = await mintCreds(auth, swId, "session-ledger");
-    const s2 = await mintCreds(auth, swId, "session-ledger");
+    const s1 = await mintCreds(auth, swId, "session-ledger", { sessionLedger: { instanceId: IID } });
+    const s2 = await mintCreds(auth, swId, "session-ledger", { sessionLedger: { instanceId: IID } });
     const cg1 = credsClaims(g1), cg2 = credsClaims(g2), cs1 = credsClaims(s1), cs2 = credsClaims(s2);
     if (cg1.iat !== undefined && cg1.iat === cg2.iat && cg1.iat === cs1.iat && cg1.iat === cs2.iat && cg1.exp !== undefined)
       sameSecondSiblings = { g1, g2, s1, s2, exp: cg1.exp };
@@ -323,6 +324,203 @@ try {
     credentialIdOf(sameSecondSiblings.s1) !== credentialIdOf(sameSecondSiblings.s2)
     && rowsWithSiblings.filter((r) => r.holderPrincipal === principalKey(DEV_OWNER, swId.id).key && r.state === "active").length === 2);
 
+  console.log("F2. serve mint retry bounds and post-contention refusals on real KV");
+  for (const fault of ["exhausted", "boundary", "generation", "observe", "ambiguous"] as const) {
+    const instanceId = mintLifecycleUid();
+    await provisionEndpointGateOpen(kv, { endpoint: ENDPOINT, instanceId, principal: principalKey(DEV_OWNER, serveId.id).key });
+    const registration = await registerServingInstance(recordsKv, {
+      space: SPACE, spec: { endpoint: ENDPOINT, owner: DEV_OWNER, clusterDigests: [dc], protocol: { v: 1 } },
+      instanceId, registrant: { owner: DEV_OWNER }, authority, readClusterArtifact,
+      barrier: endpointRegistrationBarrier(kv, SPACE, { endpoint: ENDPOINT, instanceId, opId: mintLifecycleUid() }),
+    });
+    const native = serveIssuanceGateKv(kv, SPACE, { endpoint: ENDPOINT, instanceId });
+    const credentialId = mintLifecycleUid();
+    let commits = 0, stages = 0, revokes = 0;
+    const wrapped = {
+      ...native,
+      stage: async (row: EpServeLedgerRow) => { stages++; await native.stage(row); },
+      revoke: async (row: EpServeLedgerRow) => { revokes++; await native.revoke(row); },
+      observe: async () => {
+        if (fault === "observe" && commits > 0) throw new Error("injected observation failure");
+        return native.observe();
+      },
+      commit: async (pin: number) => {
+        commits++;
+        if (fault === "boundary" && commits === 64) return native.commit(pin);
+        if (fault === "ambiguous" && commits === 2) {
+          if (!await native.commit(pin)) throw new Error("ambiguous setup CAS lost");
+          throw new Error("injected lost acknowledgement after committed touch");
+        }
+        // A real competing mint touches identical bytes, making this mint's pin stale.
+        if (!await native.commit(pin)) throw new Error("competing touch unexpectedly lost");
+        if (fault === "generation") {
+          const barrier = endpointRegistrationBarrier(kv, SPACE, { endpoint: ENDPOINT, instanceId, opId: mintLifecycleUid() });
+          const before = (await barrier.observe())!;
+          const token = await barrier.freeze(before.revision);
+          if (token === null || !await barrier.reopen(token, { generation: before.generation + 1,
+            processEpoch: before.processEpoch, registrationRevision: before.registrationRevision,
+            nameAuthorityRevision: before.nameAuthorityRevision })) throw new Error("generation barrier setup failed");
+        }
+        return native.commit(pin);
+      },
+    };
+    const issue = () => finalizeServeIssuance(wrapped, registration.grant, {
+      credentialId, credentialKey: serveId.id, holderActor: serveId.id, sourceChain: ["root"], exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    if (fault === "boundary") await issue();
+    else await rejects(`${fault}: serve mint refuses after real gate contention`, issue, fault === "generation" ? "expired" : "unavailable");
+    const expectedCalls = fault === "boundary" || fault === "exhausted" ? 64 : fault === "ambiguous" ? 2 : 1;
+    c(`${fault}: bounded commits, one stage and refusal revocation`, commits === expectedCalls && stages === 1
+      && revokes === (fault === "boundary" ? 0 : 1), { commits, stages, revokes });
+    const key = epcredRowKey(ENDPOINT, instanceId, credentialId);
+    c(`${fault}: durable row matches release outcome`, parseLedgerRow((await kv.get(key))!.value, key).state
+      === (fault === "boundary" ? "active" : "revoked"));
+  }
+
+  console.log("F3. only the registration barrier names itself when a revocation fails");
+  {
+    const instanceId = mintLifecycleUid();
+    await provisionEndpointGateOpen(kv, { endpoint: "revokewords", instanceId, principal: PRINCIPAL });
+    const row = { ...mkServeRow(`sha256-${"e".repeat(64)}`), endpoint: "revokewords", lifecycleUid: instanceId };
+    await serveIssuanceGateKv(kv, SPACE, { endpoint: "revokewords", instanceId }).stage(row);
+    const key = epcredRowKey("revokewords", instanceId, row.credentialId);
+    const failing = (update: KV["update"]) => new Proxy(kv, {
+      get: (target, field) => field === "update" ? update : (target[field as keyof KV] as () => unknown).bind(target),
+    });
+    const silent = failing(async () => { throw new Error("no answer"); });
+    const outrun = failing(async (k, value, revision) => { await kv.put(k, (await kv.get(k))!.value); return kv.update(k, value, revision); });
+    const says = async (run: () => unknown) => {
+      try { await run(); return "it was revoked"; } catch (e) { return (e as Error).message; }
+    };
+    const barrier = (over: KV) => endpointRegistrationBarrier(over, SPACE, { endpoint: "revokewords", instanceId, opId: mintLifecycleUid() });
+    const [ambiguous, lost] = [`revoking the row ${key} is ambiguous`, `revoking the row ${key} kept losing its pin`];
+    const said = [await says(() => barrier(silent).revoke(row)), await says(() => markLedgerRowRevoked(silent, key)),
+      await says(() => barrier(outrun).revoke(row)), await says(() => markLedgerRowRevoked(outrun, key))];
+    c("a write without an answer: the barrier says it retries, another caller does not",
+      said[0] === `${ambiguous}; the barrier retries (SPEC 13.1): no answer` && said[1] === `${ambiguous} (SPEC 13.1): no answer`, said);
+    c("a lost pin: the barrier says to retry it, another caller does not",
+      said[2] === `${lost}; retry the barrier (SPEC 13.1)` && said[3] === `${lost} (SPEC 13.1)`, said);
+  }
+
+  console.log("G. bounded registration revocation drains every started write before eviction or refusal (#6279)");
+  for (const fault of ["none", "async", "sync"] as const) {
+    const endpoint = `batch${fault}`;
+    const instanceId = mintLifecycleUid();
+    const opId = mintLifecycleUid();
+    await provisionEndpointGateOpen(kv, { endpoint, instanceId, principal: PRINCIPAL });
+    const barrier = endpointRegistrationBarrier(kv, SPACE, { endpoint, instanceId, opId });
+    const registerArgs = {
+      space: SPACE,
+      spec: { endpoint, owner: DEV_OWNER, clusterDigests: [dc], protocol: { v: 1 as const } },
+      instanceId, registrant: { owner: DEV_OWNER },
+      authority: { authorize: () => ({ authorized: true, revision: 0 }) },
+      readClusterArtifact,
+    };
+    const initial = await registerServingInstance(recordsKv, { ...registerArgs, barrier });
+    const fence = serveIssuanceGateKv(kv, SPACE, { endpoint, instanceId });
+    for (let i = 0; i < 36; i++) {
+      await fence.stage({ ...mkServeRow(`sha256-${i.toString(16).padStart(64, "0")}`), endpoint, lifecycleUid: instanceId,
+        holderPrincipal: i === 35 ? `u_${"d".repeat(26)}.old` : PRINCIPAL });
+    }
+    const rows = await barrier.enumerate();
+    const alreadyRevoked = rows.find((row) => row.holderPrincipal !== PRINCIPAL)!;
+    await barrier.revoke(alreadyRevoked);
+    let inFlight = 0, peak = 0, started = 0, evictions = 0;
+    let evictionAfterRevocation = false;
+    const reported: Array<{ revoked: number; total: number; inFlight: number }> = [];
+    const revoke = (row: EpServeLedgerRow) => {
+      const index = started++;
+      if (fault === "sync" && index === 1) throw new Error("synchronous revoke refusal");
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      return (async () => {
+        try {
+          await wait(20);
+          if (fault === "async" && index === 1) throw new Error("asynchronous revoke refusal");
+          await barrier.revoke(row);
+        } finally { inFlight--; }
+      })();
+    };
+    let error: unknown;
+    try {
+      await registerServingInstance(recordsKv, { ...registerArgs, barrier: {
+        ...barrier, revoke,
+        onRevocationProgress: ({ revoked, total }) => { reported.push({ revoked, total, inFlight }); },
+        evict: async (holders) => {
+          evictions++;
+          evictionAfterRevocation = inFlight === 0
+            && (await barrier.enumerate()).every((row) => row.state === "revoked")
+            && holders.length === 2 && holders.includes(alreadyRevoked.holderPrincipal);
+          return holders.map(() => true);
+        },
+      } });
+    } catch (e) { error = e; }
+    const key = epgateKey(endpoint, instanceId);
+    const finalGate = parseEndpointGate((await kv.get(key))!.value, key);
+    const spec = await recordsKv.get(recordSpecKey(RECORD_KINDS.svc, [endpoint, instanceId]));
+    c(`${fault}: no started revoke remains in flight when registration settles`, inFlight === 0, { inFlight, peak, started });
+    c(`${fault}: independent revocations overlap within the 16-row bound`, peak > 1 && peak <= 16, { peak });
+    c(`${fault}: progress counts retained revocations and only fully settled successful batches`,
+      reported.every(row => row.total === 36 && row.inFlight === 0)
+        && reported.map(row => row.revoked).join(",") === (fault === "none" ? "1,17,33,36" : "1"), reported);
+    if (fault === "none") {
+      c("success: all active rows were revoked, already-revoked rows skipped, then every holder evicted",
+        error === undefined && started === 35 && evictions === 1 && evictionAfterRevocation,
+        { error, started, evictions, evictionAfterRevocation });
+      c("success: the spec advanced and the gate reopened at the successor epoch",
+        spec!.revision > initial.registrationRevision && finalGate.state === "open" && finalGate.processEpoch === 1);
+    } else {
+      c(`${fault}: revoke failure prevents eviction, spec publication and gate reopen`,
+        error instanceof EpEnvelopeError && error.code === "unavailable" && error.message.includes(`${fault === "sync" ? "synchronous" : "asynchronous"} revoke refusal`)
+          && started === 16 && evictions === 0 && spec!.revision === initial.registrationRevision && finalGate.state === "frozen",
+        { error, started, evictions, state: finalGate.state });
+      c(`${fault}: completed revocations remain durable, with later batches untouched`,
+        (await barrier.enumerate()).filter((row) => row.state === "revoked").length === 16);
+    }
+  }
+
+  console.log("G2. revoking a superseded family costs one request per row, and a row that moved is read again (#12710)");
+  {
+    const endpoint = "batchcost", instanceId = mintLifecycleUid(), rowCount = 36;
+    const family = `${epcredFamilyPrefix(endpoint, instanceId)}.`;
+    await provisionEndpointGateOpen(kv, { endpoint, instanceId, principal: PRINCIPAL });
+    const requests = { get: 0, update: 0 };
+    const counting = new Proxy(kv, { get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if ((prop === "get" || prop === "update") && typeof args[0] === "string" && args[0].startsWith(family)) requests[prop]++;
+        return value.apply(target, args) as unknown;
+      };
+    } });
+    const barrier = endpointRegistrationBarrier(counting, SPACE, { endpoint, instanceId, opId: mintLifecycleUid(), evict: (holders) => holders.map(() => true) });
+    const registerArgs = {
+      space: SPACE, spec: { endpoint, owner: DEV_OWNER, clusterDigests: [dc], protocol: { v: 1 as const } },
+      instanceId, registrant: { owner: DEV_OWNER },
+      authority: { authorize: () => ({ authorized: true, revision: 0 }) }, readClusterArtifact,
+    };
+    await registerServingInstance(recordsKv, { ...registerArgs, barrier });
+    const fence = serveIssuanceGateKv(kv, SPACE, { endpoint, instanceId });
+    for (let i = 0; i < rowCount; i++)
+      await fence.stage({ ...mkServeRow(`sha256-${i.toString(16).padStart(64, "0")}`), endpoint, lifecycleUid: instanceId });
+    // One row is rewritten between the family read and its revocation.
+    const movedKey = epcredRowKey(endpoint, instanceId, `sha256-${"7".padStart(64, "0")}`);
+    let movedExp = 0;
+    requests.get = requests.update = 0;
+    await registerServingInstance(recordsKv, { ...registerArgs, barrier: { ...barrier, enumerate: async () => {
+      const rows = await barrier.enumerate();
+      const entry = (await kv.get(movedKey))!, row = parseLedgerRow(entry.value, movedKey);
+      movedExp = row.exp! + 60;
+      await kv.update(movedKey, JSON.stringify({ ...row, exp: movedExp }), entry.revision);
+      return rows;
+    } } });
+    const seen = { ...requests };
+    c("each superseded row costs one update, and only the row that moved is read", seen.get === 1 && seen.update === rowCount + 1, seen);
+    const rows = await barrier.enumerate();
+    c("every row of the family is revoked", rows.length === rowCount && rows.every((row) => row.state === "revoked"), rows.length);
+    c("the row that moved keeps what was written to it", rows.find((row) => row.exp === movedExp) !== undefined && movedExp > 0, { movedExp });
+  }
+
   await nc.drain();
 } finally {
   broker.kill("SIGKILL");
@@ -335,35 +533,47 @@ try {
   const coreRoot = join(import.meta.dirname, "..");
   const repoRoot = join(coreRoot, "..", "..");
   const provisionSurfaces = [
-    join(coreRoot, "src/provision.ts"),
-    ...(existsSync(join(coreRoot, "dist/provision.js")) ? [join(coreRoot, "dist/provision.js")] : []),
+    join(coreRoot, "src/provision-jwt.ts"),
+    ...(existsSync(join(coreRoot, "dist/provision-jwt.js")) ? [join(coreRoot, "dist/provision-jwt.js")] : []),
   ].map((p) => readFileSync(p, "utf8"));
-  const serviceSurfaces = [
-    join(coreRoot, "src/endpoint-service.ts"),
-    ...(existsSync(join(coreRoot, "dist/endpoint-service.d.ts")) ? [join(coreRoot, "dist/endpoint-service.d.ts")] : []),
+  const declarationSurfaces = (name: string) => [
+    join(coreRoot, `src/${name}.ts`),
+    ...(existsSync(join(coreRoot, `dist/${name}.d.ts`)) ? [join(coreRoot, `dist/${name}.d.ts`)] : []),
   ].map((p) => readFileSync(p, "utf8"));
+  const grantSurfaces = declarationSurfaces("endpoint-service-grant");
+  const serviceSurfaces = [...declarationSurfaces("endpoint-service"), ...grantSurfaces];
   const managerSurfaces = [
     join(repoRoot, "implementations/manager/src/manager.ts"),
     ...(existsSync(join(repoRoot, "implementations/manager/dist/manager.js")) ? [join(repoRoot, "implementations/manager/dist/manager.js")] : []),
   ].map((p) => readFileSync(p, "utf8"));
+  const serveSurfaces = [
+    join(repoRoot, "implementations/manager/src/serve-plane.ts"),
+    ...(existsSync(join(repoRoot, "implementations/manager/dist/serve-plane.js")) ? [join(repoRoot, "implementations/manager/dist/serve-plane.js")] : []),
+  ].map((p) => readFileSync(p, "utf8"));
+  const goalWriterSurfaces = [
+    join(repoRoot, "implementations/manager/src/goal-writer.ts"),
+    ...(existsSync(join(repoRoot, "implementations/manager/dist/goal-writer.js")) ? [join(repoRoot, "implementations/manager/dist/goal-writer.js")] : []),
+  ].map((p) => readFileSync(p, "utf8"));
 
-  c("provision.ts and dist/provision.js omit the false fresh exp/iat per-issuance uniqueness claim and name the epoch-pinned grant and same-second active retry",
+  c("provision-jwt.ts and dist/provision-jwt.js omit the false fresh exp/iat per-issuance uniqueness claim and name the epoch-pinned grant and same-second active retry",
     provisionSurfaces.every((t) =>
       !t.includes("has distinct bytes (fresh exp/iat)")
       && t.includes("epoch-pinned serve grant (`endpointServe.epoch` in the permission rows)")
       && t.includes("a same-second renewal")
       && t.includes("re-stages the same active row")));
-  c("endpoint-service.ts and dist surfaces describe distinct JWTs (new epoch or later second) vs byte-identical same-second active retries",
+  c("endpoint-service and endpoint-service-grant source and dist surfaces describe distinct JWTs (new epoch or later second) vs byte-identical same-second active retries",
     serviceSurfaces.every((t) =>
       !t.includes("Because `credentialId` is a per-JWT digest, a re-mint is a new id, never an overwrite.")
-      && !t.includes("unique per JWT so a\n   *  standing renewal never overwrites the prior row.")
-      && t.includes("byte-identical same-second re-mint at one")));
+      && !t.includes("unique per JWT so a\n   *  standing renewal never overwrites the prior row."))
+      && grantSurfaces.every((t) => t.includes("byte-identical same-second re-mint at one")));
   c("manager.ts and dist/manager.js attribute goal-writer and session-ledger per-issuance uniqueness to the random issuance: tag in userTags",
-    managerSurfaces.every((t) =>
-      !t.includes("every renewal stages a distinct ledger")
-      && t.includes("`mintCreds` stamps a random `issuance:` tag on `goal-writer` (`userTags`)")
-      && t.includes("Because `mintCreds` stamps a random `issuance:` tag on")
-      && t.includes("`session-ledger` (`userTags`)")));
+    [...managerSurfaces, ...serveSurfaces, ...goalWriterSurfaces].every((t) =>
+      !t.includes("every renewal stages a distinct ledger"))
+      && goalWriterSurfaces.every((t) =>
+        t.includes("`mintCreds` stamps a random `issuance:` tag on `goal-writer` (`userTags`)"))
+      && serveSurfaces.every((t) =>
+        t.includes("Because `mintCreds` stamps a random `issuance:` tag on")
+        && t.includes("`session-ledger` (`userTags`)")));
 }
 
 console.log(`\n${fail === 0 ? "ENDPOINT-SERVE GATE SMOKE OK ✅" : "ENDPOINT-SERVE GATE SMOKE FAILED"}  (${ok} passed, ${fail} failed)`);

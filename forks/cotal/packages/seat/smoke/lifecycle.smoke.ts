@@ -2,9 +2,14 @@
  * Seat behavior cells plus worker-death survival and wait-exit close settlement.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { connect, createServer } from "node:net";
+=======
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { adoptSeatSync, bootToken, launchSeat, processStartToken, reapSeat, removeSeatCustody, sealSeatLaunch, seatId, SeatClient, type SeatRecord } from "../src/index.js";
@@ -346,12 +351,14 @@ try {
   }
 
   {
+    const prefix = "[cotal-fixture] diagnostic: ";
+    const diagnostic = prefix + "x".repeat(4351 - prefix.length) + "🙂";
     const rec = launchSeat({
       root,
       name: "fast-print",
       spec: {
         command: process.execPath,
-        args: ["-e", "process.stdout.write('FAST_MARK=1\\n'); process.exit(0)"],
+        args: ["-e", `process.stdout.write(${JSON.stringify(`${diagnostic} extra\nFAST_MARK=1\n`)}, () => process.exit(0))`],
         env: { PATH: process.env.PATH ?? "" },
       },
       cwd: process.cwd(),
@@ -375,6 +382,51 @@ try {
     await until(() => exited, 5_000);
     const seen = buf.replace(/\x1b\][^\x07]*\x07/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
     check("fast-exit print reaches onData before onExit", exited && seen.includes("FAST_MARK=1"), { exited, seen });
+    check("exit keeps a generic connector diagnostic up to the code point limit", h.exitInfo()?.diagnostic === `${diagnostic}…`);
+  }
+
+  {
+    // The child prints and exits while its custodian is not running, as on a busy machine, so the
+    // custodian's first read comes after the exit. One read of a Linux pty returns 4095 bytes at most.
+    // That cuts a four-byte character here, so a reader that decodes each part alone damages the text.
+    // The attach comes after the custodian reported the exit, so what arrives is what it kept.
+    const text = "\u{1f642}".repeat(2100), want = `${text}\r\nLATE_MARK=1\r\n`;
+    const rounds: Array<{ custodian: string; child: string; reported: boolean; length: number; whole: boolean; code?: number }> = [];
+    for (let round = 0; round < 8; round++) {
+      const go = join(root, `late-read-go-${round}`);
+      const rec = launchSeat({
+        root,
+        name: `late-read-${round}`,
+        spec: {
+          command: process.execPath,
+          args: ["-e", `const t = setInterval(() => { if (!require("node:fs").existsSync(${JSON.stringify(go)})) return; clearInterval(t); process.stdout.write(${JSON.stringify(`${text}\nLATE_MARK=1\n`)}, () => process.exit(3)); }, 10)`],
+          env: { PATH: process.env.PATH ?? "" },
+        },
+        cwd: process.cwd(),
+      });
+      const h = adoptSeatSync(rec);
+      handles.push(h);
+      await h.attach().backlog();
+      process.kill(rec.custodianPid, "SIGSTOP");
+      let custodian: string, child: string;
+      try {
+        await until(() => state(rec.custodianPid) === "T", 5_000);
+        custodian = state(rec.custodianPid);
+        writeFileSync(go, "");
+        await until(() => state(rec.childPid) === "Z", 5_000);
+        child = state(rec.childPid);
+      } finally {
+        process.kill(rec.custodianPid, "SIGCONT");
+      }
+      const reported = await until(() => h.status() === "exited", 5_000);
+      let buf = "";
+      h.attach().onData((b) => {
+        buf += b.toString("utf8");
+      });
+      await until(() => buf.length >= want.length, 5_000);
+      rounds.push({ custodian, child, reported, length: buf.length, whole: buf === want, code: h.exitInfo()?.code });
+    }
+    check("the custodian keeps all the output an exited child left in its terminal", rounds.every((r) => r.custodian === "T" && r.child === "Z" && r.reported && r.whole && r.code === 3), rounds);
   }
 
   {
@@ -896,6 +948,7 @@ assert.equal(typeof seat.processStatFields, "function");
 assert.equal(process.env.COTAL_RUN, "probe-3152-real");
 delete process.env.COTAL_RUN;
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const heldScript = "process.title = process.argv[1]; process.stdin.resume(); process.stdout.write('READY'); process.stdin.on('end', () => process.exit(0));";
 const spawnHeld = (title, env) => {
   const child = cp.spawn(process.execPath, ["-e", heldScript, title], { stdio: ["pipe", "pipe", "ignore"], env });
@@ -911,12 +964,26 @@ const spawnHeld = (title, env) => {
 };
 const { child: decoy, ready: decoyReady, exited: decoyExited } = spawnHeld("stat-decoy", { PATH: process.env.PATH ?? "", COTAL_RUN: "probe-3152-decoy" });
 const { child: real, ready: realReady, exited: realExited } = spawnHeld("x) y (z", { PATH: process.env.PATH ?? "" });
+=======
+const sleepBin = cp.execFileSync("sh", ["-c", "command -v sleep"], { encoding: "utf8" }).trim();
+const decoy = cp.spawn(sleepBin, ["300"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "", COTAL_RUN: "probe-3152-decoy" } });
+const real = cp.spawn(process.execPath, ["-e", "process.title = 'x) y (z'; setInterval(() => {}, 1000)"], { stdio: "ignore", env: { PATH: process.env.PATH ?? "" } });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 const P = real.pid;
 const Q = decoy.pid;
 
 try {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   await Promise.all([decoyReady, realReady]);
   assert.ok(P && Q);
+=======
+  for (let i = 0; i < 50; i++) {
+    try {
+      if (fs.readFileSync(\`/proc/\${P}/stat\`, "utf8").includes("(x) y (z)")) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 40));
+  }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const rawStat = fs.readFileSync(\`/proc/\${P}/stat\`, "utf8");
   assert.ok(rawStat.includes("(x) y (z)"), rawStat);
   const expectedToken = rawStat.slice(rawStat.lastIndexOf(") ") + 2).trim().split(/\\s+/)[19];

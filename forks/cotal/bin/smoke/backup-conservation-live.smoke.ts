@@ -20,7 +20,11 @@
  *
  * Run: pnpm smoke:backup-conservation:live   (needs `nats-server` on PATH; local-only, temp roots)
  */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import nodeAssert from "node:assert/strict";
+=======
+import strictAssert from "node:assert/strict";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,10 +56,18 @@ import {
   type SpaceAuth,
 } from "@cotal-ai/core";
 import { authDir, loadSoleSpaceAuth } from "@cotal-ai/workspace";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { assertSmokeSandboxDown, countedAssert, emitSentinel, freePort, recordSmokeSandbox } from "@cotal-ai/smoke-kit";
 const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
 const cells = counted.cells;
+=======
+import { assertSmokeSandboxDown, freePort, recordSmokeSandbox } from "@cotal-ai/smoke-kit";
+import { countedAssert, emitSentinel } from "./sentinel.mjs";
+
+const counted = countedAssert(strictAssert);
+const assert: typeof strictAssert = counted.assert as typeof strictAssert;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 const waitUntil = async (
   predicate: () => boolean | Promise<boolean>,
@@ -443,9 +455,9 @@ async function conservationScenario(): Promise<void> {
     } finally {
       await resumed.endpoint.stop();
     }
-    must("down", run("down"));
+    must("down", run("down", "--yes"));
   } finally {
-    run("down");
+    run("down", "--yes");
     rmSync(mesh.root, { recursive: true, force: true });
     rmSync(mesh.home, { recursive: true, force: true });
   }
@@ -520,11 +532,11 @@ async function restoredMeshWorksScenario(): Promise<void> {
       await member.endpoint.stop();
       await poster.stop();
     }
-    must("down", run("down"));
+    must("down", run("down", "--yes"));
     assert.ok(restored.restore, "a committed restore records its attempt");
     must("cleanup fallback", run("clean", "restore-fallback", "--attempt", restored.restore.attemptId, "--force"));
   } finally {
-    run("down");
+    run("down", "--yes");
     rmSync(mesh.root, { recursive: true, force: true });
     rmSync(mesh.home, { recursive: true, force: true });
   }
@@ -533,4 +545,8 @@ async function restoredMeshWorksScenario(): Promise<void> {
 await conservationScenario();
 await restoredMeshWorksScenario();
 console.log("backup conservation live smoke: ok (2 scenarios)");
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 emitSentinel({ passed: cells(), failed: 0 });
+=======
+emitSentinel({ passed: counted.cells(), failed: 0 });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de

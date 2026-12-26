@@ -3,6 +3,8 @@
  * Keeping one definition makes those suites validate the commands the manager actually serves.
  */
 
+import { AGENT_COMMAND_INPUT_SCHEMA } from "./agent-endpoint.js";
+
 /** Optional spawn strings must be nonblank when present. Omission can inherit a value;
  *  a blank string must not silently select that value. A fresh object per field is needed because
  *  the canonical serializer refuses a shared reference as circular. */
@@ -52,6 +54,18 @@ export const AGENT_ROW_SCHEMA = deepFreeze({
     // The connector's clause when the seat's startup showed that mesh traffic does not wake it while
     // idle (SPEC §13.6 item 6). Optional: absent when it does, or when the manager could not tell.
     startupNotice: { type: "string", minLength: 1, maxLength: 1024 },
+    startupDiagnostics: {
+      type: "object", additionalProperties: false,
+      required: ["connectorVersion", "commandReaderAttached"],
+      properties: {
+        connectorVersion: { type: "string", minLength: 1, maxLength: 64 },
+        startupOutcome: { type: "string", enum: ["pending", "confirmed", "ready", "failed", "exited"] },
+        promptMatched: { type: "boolean" },
+        commandReaderAttached: { type: "boolean" },
+        harnessVersion: { type: "string", minLength: 1, maxLength: 64 },
+        commandReaderReason: { type: "string", minLength: 1, maxLength: 1024 },
+      },
+    },
     // The roster's `activeAt` (SPEC §6): epoch ms of the seat's last harness-reported work progress.
     // Optional: absent when the connector reports none, and on rows from managers that predate it.
     activeAt: { type: "number" },
@@ -115,6 +129,17 @@ export const INSPECT_INPUT_SCHEMA = deepFreeze({
   properties: { name: { type: "string", minLength: 1 } },
 } as const);
 
+/** A persona's `endpoints` (SPEC 13.15): `[{ endpoint, commands, instanceId? }]`, on the inline
+ *  `spawn` persona and on `define-persona`. The shape is closed here; names, reserved commands and the
+ *  single-label rule are checked where the persona is read. */
+export const PERSONA_ENDPOINTS_SCHEMA = deepFreeze({
+  type: "array",
+  items: {
+    type: "object", additionalProperties: false, required: ["endpoint", "commands"],
+    properties: { endpoint: { type: "string" }, commands: { type: "array", items: { type: "string" } }, instanceId: { type: "string" } },
+  },
+} as const);
+
 /** `spawn` input: EXACTLY the ctl `start` op's coercion surface (manager.ts `opStart`, the
  *  fidelity oracle) — same fields, same types, nothing extra. Deep semantics (connector-specific
  *  launchOptions keys) stay in the SHARED handler/connector validation. */
@@ -131,6 +156,13 @@ export const SPAWN_INPUT_SCHEMA = deepFreeze({
     identity: nonBlank(),
     model: nonBlank(),
     variant: nonBlank(),
+    // Mode id to a toggle's boolean or a choice's option id. The manager refuses any the connector's
+    // catalog does not list for the launched model.
+    modes: {
+      type: "object", minProperties: 1, maxProperties: 32,
+      propertyNames: { minLength: 1, maxLength: 128 },
+      additionalProperties: { anyOf: [{ type: "boolean" }, { type: "string", minLength: 1, maxLength: 256 }] },
+    },
     launchOptions: { type: "object" },
     resume: nonBlank(),
     // #1499: the one-time claim `transcript-receive` issued for carried bytes of `resume`, and the
@@ -139,8 +171,16 @@ export const SPAWN_INPUT_SCHEMA = deepFreeze({
     resumeAgent: nonBlank(),
     continueSession: nonBlank(),
     events: { type: "boolean" },
+    eventPayloads: { type: "boolean" },
+    askPermissions: { type: "boolean" },
+    reasoningEvents: { type: "boolean" },
     cwd: nonBlank(),
     prompt: nonBlank(),
+    // A harness command or skill the new agent runs as its first turn: the `command` input of SPEC
+    // 13.22, which the agent queues under the id the acceptance names. Never sent as a prompt.
+    firstCommand: AGENT_COMMAND_INPUT_SCHEMA,
+    // The seat labels itself from its first message: the prompt above, else its owner's first DM or mention.
+    autoName: { type: "boolean" },
     // An inline persona: the helper's definition, carried here instead of read from the catalog.
     // Its `prompt` is the persona body; the `prompt` above stays the first-turn kickoff.
     persona: {
@@ -157,6 +197,7 @@ export const SPAWN_INPUT_SCHEMA = deepFreeze({
         allowSubscribe: { type: "array", items: { type: "string" } },
         allowPublish: { type: "array", items: { type: "string" } },
         capabilities: { type: "array", items: { type: "string" } },
+        endpoints: PERSONA_ENDPOINTS_SCHEMA,
         save: { type: "boolean" },
       },
     },
@@ -221,6 +262,12 @@ export const SPAWN_OUTPUT_SCHEMA = deepFreeze({
     goalId: { type: "string" },
     fingerprint: { type: "string" },
     readinessDeadlineMs: { type: "integer", minimum: 1 },
+    // Present when the spawn named a `firstCommand`: the id the agent queues it under, which
+    // `command-state` reads (SPEC 13.22).
+    firstCommand: {
+      type: "object", additionalProperties: false, required: ["id"],
+      properties: { id: { type: "string", pattern: "^[a-z2-7]{26}$" } },
+    },
     executor: {
       type: "object",
       additionalProperties: false,

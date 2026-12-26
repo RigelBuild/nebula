@@ -3,21 +3,25 @@
 #include <sys/file.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <limits.h>
-#include <stdlib.h>
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
 #include <sys/un.h>
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 #include <unistd.h>
 #else
 #include <sys/syscall.h>
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 #endif
 
 #ifndef __APPLE__
@@ -47,7 +51,8 @@ static napi_value Peercred(napi_env env, napi_callback_info info) {
   struct xucred cred;
   socklen_t len = sizeof(cred);
   if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERCRED, &cred, &len) != 0) {
-    napi_throw_error(env, NULL, strerror(errno));
+    const int err = errno;
+    napi_throw_error(env, err == ENOTCONN ? "ENOTCONN" : NULL, strerror(err));
     return NULL;
   }
   if (len != sizeof(cred) || cred.cr_version != XUCRED_VERSION || cred.cr_ngroups < 1) {
@@ -57,7 +62,8 @@ static napi_value Peercred(napi_env env, napi_callback_info info) {
   pid_t pid = 0;
   len = sizeof(pid);
   if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) != 0) {
-    napi_throw_error(env, NULL, strerror(errno));
+    const int err = errno;
+    napi_throw_error(env, err == ENOTCONN ? "ENOTCONN" : NULL, strerror(err));
     return NULL;
   }
   napi_create_object(env, &out);
@@ -236,9 +242,52 @@ static napi_value LaunchdJob(napi_env env, napi_callback_info info) {
     set_job_string(env, out, job, CFSTR("Program"), "program");
     set_job_arguments(env, out, job);
     set_job_string(env, out, job, CFSTR("WorkingDirectory"), "workingDirectory");
+    CFTypeRef pid_value = CFDictionaryGetValue(job, CFSTR("PID"));
+    int pid = 0;
+    if (pid_value != NULL && CFGetTypeID(pid_value) == CFNumberGetTypeID()
+        && CFNumberGetValue((CFNumberRef)pid_value, kCFNumberIntType, &pid) && pid > 0) {
+      napi_create_int32(env, pid, &v);
+      napi_set_named_property(env, out, "pid", v);
+    }
   }
   CFRelease(job);
   return out;
+}
+#endif
+
+#ifdef __linux__
+/* Replace the current native service image before it acquires a public lifetime. */
+static napi_value ExecCurrentProcess(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value input;
+  uint32_t count = 0;
+  if (napi_get_cb_info(env, info, &argc, &input, NULL, NULL) != napi_ok || argc != 1 ||
+      napi_get_array_length(env, input, &count) != napi_ok || count == 0 || count > 256) {
+    napi_throw_type_error(env, NULL, "expected an executable and argument vector");
+    return NULL;
+  }
+  char *args[257] = {0};
+  const char *failure = NULL;
+  for (uint32_t i = 0; i < count; i++) {
+    napi_value value;
+    size_t size;
+    if (napi_get_element(env, input, i, &value) != napi_ok ||
+        napi_get_value_string_utf8(env, value, NULL, 0, &size) != napi_ok || size > 65536) {
+      failure = "invalid native argument";
+      break;
+    }
+    args[i] = malloc(size + 1);
+    if (!args[i]) { failure = "could not allocate native argument"; break; }
+    if (napi_get_value_string_utf8(env, value, args[i], size + 1, NULL) != napi_ok || strlen(args[i]) != size) {
+      failure = "invalid native argument";
+      break;
+    }
+  }
+  if (!failure && args[0][0] != '/') failure = "native executable must be absolute";
+  if (!failure) { execv(args[0], args); failure = strerror(errno); }
+  for (uint32_t i = 0; i < count; i++) free(args[i]);
+  napi_throw_error(env, NULL, failure);
+  return NULL;
 }
 #endif
 
@@ -338,7 +387,14 @@ static napi_value PidfdExited(napi_env env, napi_callback_info info) {
 #endif
 static napi_value Init(napi_env env, napi_value exports) {
   Export(env, exports, "peercred", Peercred);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   Export(env, exports, "flockExclusiveNb", LockFd);
+=======
+  Export(env, exports, "flockExclusiveNb", FlockExclusiveNb);
+#ifdef __linux__
+  Export(env, exports, "execCurrentProcess", ExecCurrentProcess);
+#endif
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 #ifdef __APPLE__
   Export(env, exports, "processStartTime", ProcessStartTime);
   Export(env, exports, "userCacheDir", UserCacheDir);

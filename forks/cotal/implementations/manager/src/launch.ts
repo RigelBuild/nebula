@@ -121,6 +121,17 @@ export function launchSpecForRun(root: string, runId: string): MeshLaunchSpec {
   return spec;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+// Capabilities that actually grant anything in v1: `spawn` (the privileged control tier), and — on
+// user-auth meshes — `role:<r>` delegation tokens the provision filter passes into the agent's
+// ledger scope (the envelope walk still attenuates them against the spawner chain). `admin` is
+// deliberately NOT accepted from a manifest: a hand-editable file must not be what mints an
+// authority-root agent. An unknown capability is inert downstream, so reject it at the boundary
+// rather than carry a no-op grant. `artifacts` (A1, draft) grants the `artifacts` endpoint's request
+// rows and nothing else.
+const isKnownCapability = (c: string): boolean => c === "spawn" || c === "run" || c === "artifacts" || c === "tags" || /^role:[A-Za-z0-9_-]+$/.test(c);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** Re-enforce the v1 manifest's policy constraints at the manager boundary so a hand-edited/malicious
  *  launch spec can't smuggle in what the CLI schema would reject: concrete channels only (no wildcard
@@ -139,7 +150,12 @@ function validateLaunchPolicy(a: MeshLaunchAgent): void {
     }
   const missing = a.subscribe.filter((c) => !a.allowSubscribe.includes(c));
   if (missing.length) throw new Error(`${where}: subscribe [${missing.join(", ")}] not within allowSubscribe`);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   assertKnownAgentCapabilities(a.capabilities ?? [], where);
+=======
+  for (const cap of a.capabilities ?? [])
+    if (!isKnownCapability(cap)) throw new Error(`${where}: unknown capability "${cap}" (known: spawn, run, artifacts, tags, role:<r>)`);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 /** Materialize one resolved agent's persona to a transient file the connector reads, and return its
@@ -151,12 +167,10 @@ export function materializePersona(root: string, runId: string, a: MeshLaunchAge
   const dir = ensureDirNoSymlink(root, ".cotal", "run", runId, "agents");
   const path = resolve(dir, `${a.name}.md`);
   if (dirname(path) !== dir) throw new Error(`unsafe agent name "${a.name}" - persona path escapes ${dir}`);
-  const fm = ["---", `name: ${a.name}`];
-  if (a.role) fm.push(`role: ${scalar(a.role)}`);
-  if (a.model) fm.push(`model: ${scalar(a.model)}`);
-  if (a.variant) fm.push(`variant: ${scalar(a.variant)}`);
-  if (a.description) fm.push(`description: ${scalar(a.description)}`);
-  fm.push("---", "");
+  const { name, role, model, variant, description } = a;
+  const fm = stringifyYaml({ name, role, model, variant, description }, {
+    defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN", lineWidth: 0, doubleQuotedMinMultiLineLength: Infinity,
+  });
   const src = a.personaPath ?? "the manifest";
   const header = `<!-- Generated runtime artifact from a cotal mesh manifest (run ${runId}). Do NOT edit - regenerated on each launch and deleted by \`cotal down\`. Edit ${src} instead. This file is not a reusable persona and carries no access authority. -->`;
   const body = a.body ? `${a.body.trim()}\n` : "";
@@ -165,7 +179,7 @@ export function materializePersona(root: string, runId: string, a: MeshLaunchAge
   // made RE-launching an agent in the same run (a re-apply after a partial deploy failure, or a
   // re-pushed remote spec) fail EEXIST on a leftover from the first attempt.
   const tmp = resolve(dir, `.${a.name}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, `${fm.join("\n")}${header}\n\n${body}`, { mode: 0o600, flag: "wx" });
+  writeFileSync(tmp, `---\n${fm}---\n${header}\n\n${body}`, { mode: 0o600, flag: "wx" });
   renameSync(tmp, path);
   return path;
 }
@@ -305,12 +319,4 @@ export function writeContinuityAssignment(root: string, assignment: Omit<Continu
   const tmp = join(dir, `.${assignment.name}.${randomBytes(4).toString("hex")}.tmp`);
   writeFileSync(tmp, JSON.stringify({ version: 1, ...assignment }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   renameSync(tmp, path);
-}
-
-/** Quote a frontmatter scalar so the agent-file parser reads it back unchanged (it strips a matching
- *  outer quote pair). Plain tokens pass through; anything with structural chars is double-quoted. */
-function scalar(v: string): string {
-  if (v === v.trim() && !/^\[/.test(v) && !/[:#"'\r\n]/.test(v)) return v;
-  if (!v.includes('"') && !/[\r\n]/.test(v)) return `"${v}"`;
-  return JSON.stringify(v.replace(/[\r\n]+/g, " "));
 }

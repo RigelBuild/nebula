@@ -180,8 +180,8 @@ const goalCtx = await actionContext(nc, SPACE);
 const spawnAccepts = new Map<string, Record<string, unknown>>();
 const allocations: Array<{ goalId: string; name: string; owner: string; actor: string; uid: string; persona: string }> = [];
 const mappings = new Map<string, { lifecycleUid: string; mappingRevision: number }>();
-const putPresence = async (name: string, u: string, principal: string): Promise<void> => {
-  const row: Presence = { card: { id: principal, name, kind: "agent" }, lifecycleUid: u, status: "idle", ts: Date.now() };
+const putPresence = async (name: string, u: string, principal: string, sleep?: Presence["sleep"]): Promise<void> => {
+  const row: Presence = { card: { id: principal, name, kind: "agent" }, lifecycleUid: u, status: sleep === undefined ? "idle" : "asleep", ts: Date.now(), ...(sleep === undefined ? {} : { sleep }) };
   await presenceKv.put(principal, JSON.stringify(row));
 };
 let seat = 0;
@@ -461,6 +461,10 @@ const relayOf = (tok: unknown): { invoke?: (typeof turnInvokes)[number]; ask?: R
     pending?.external?.attempt === 1 && pending?.external?.askToken === pending?.requestId
       && typeof pending?.external?.deadlineAt === "number",
     JSON.stringify(pending?.external));
+  const spawned = allocations.map((a) => `${a.name}#${a.uid}`);
+  c("and with the agent it asks, as the handle the run spawned",
+    typeof pending?.external?.agent === "string" && spawned.filter((h) => h === pending.external!.agent).length === 1,
+    JSON.stringify({ bound: pending?.external?.agent, spawned }));
   const relay = relayOf(pending?.external?.askToken);
   c("the agent was TOLD: the attempt rode the turn relay under its own token, pinned to the spawned seat's incarnation",
     relay.count === 1 && relay.invoke?.target.lifecycleUid === allocations[0]?.uid && relay.run === "ak-1" && String(relay.step).includes("ask:size"),
@@ -487,11 +491,15 @@ const relayOf = (tok: unknown): { invoke?: (typeof turnInvokes)[number]; ask?: R
   c("the refusal names the field and the kind it wants, judged by the same check that refused it",
     typeof second?.external?.refused === "string" && second.external.refused.includes('"estimate" wants number'),
     second?.external?.refused);
+  if (typeof second?.external?.askToken === "string") {
+    for (let i = 0; i < 100 && relayOf(second.external.askToken).count === 0; i += 1) await wait(100);
+  }
   const relay2 = relayOf(second?.external?.askToken);
+  if (relay2.count === 0) console.log("  NOT REACHED: attempt 2 relay did not arrive within 10s");
   c("attempt 2 is relayed under its derived token, and the seat is told why its last answer was refused",
     relay2.count === 1 && relay2.ask?.attempt === 2 && relay2.ask?.attempts === 2
       && typeof relay2.ask?.refused === "string" && String(relay2.ask?.refused).includes('"estimate" wants number'),
-    JSON.stringify(relay2.ask));
+    relay2.count === 0 ? "NOT REACHED" : JSON.stringify(relay2.ask));
   await answerRun("ak-2", 2, { estimate: 7, tags: ["s"] });
   const out = await withDeadline(drv, 30_000, "the re-asked run");
   c("the conforming second answer completes the run", (out as { status?: string } | undefined)?.status === "completed", JSON.stringify(out));
@@ -684,7 +692,7 @@ const relayOf = (tok: unknown): { invoke?: (typeof turnInvokes)[number]; ask?: R
     external: { attempt: 2, askToken: second, deadlineAt: s.bound.deadlineAt },
   } as unknown as JournalEntry;
   c("the discharge ended within its deadline",
-    await withDeadline(h.discharge([entry]).then(() => true), 20_000, "the discharge") === true);
+    await withDeadline(h.discharge([entry], "discharge").then(() => true), 20_000, "the discharge") === true);
   const settled = await readCheckpointSettle(jsm, SPACE, { endpoint: EP, token: second });
   c("the discharge settled the CURRENT attempt's pause, so its timer cannot fire into the run",
     settled !== undefined, settled);
@@ -838,9 +846,50 @@ const relayOf = (tok: unknown): { invoke?: (typeof turnInvokes)[number]; ask?: R
     await withDeadline(parked2.then(() => true), 15_000, "the unaddressed pause") === true);
 }
 
+{
+  console.log("• 12 — fresh relays refuse a sleeping addressee without submitting a turn");
+  const h = mk("ak-12");
+  const seat = await spawnSeat(h, "12");
+  const alloc = allocations.find((a) => `${a.name}#${a.uid}` === seat.agent);
+  if (alloc === undefined) throw new Error(`no allocation for ${seat.agent}`);
+  const sleepAt = new Date("2026-11-29T10:00:00.000Z");
+  const sleep = () => putPresence(alloc.name, alloc.uid, `${alloc.owner}.${alloc.actor}`, { at: sleepAt.getTime() });
+  const notice = `${alloc.name} is asleep since ${sleepAt.toISOString()}. Ask the Manager that holds it to wake it.`;
+
+  await sleep();
+  const ask = stepCtx(token("sleepAsk"));
+  const asked = safe(h.ask({ agent: seat, schema: { estimate: "number" }, deadline: "1m" } as never, ask.ctx));
+  const refused = await withDeadline(asked, 3_000, "the fresh ask to a sleeper") as { code?: string; kind?: string; message?: string } | undefined;
+  const askPause = await readCheckpointStatus(kv, { endpoint: EP, token: token("sleepAsk") });
+  c("the fresh ask refuses sleep before its deadline without submitting a goal or arming a pause",
+    refused?.code === "L4030" && refused.kind === "ask" && refused.message === notice && askPause === undefined
+      && !turnInvokes.some(({ goalId }) => goalId === token("sleepAsk")), JSON.stringify(refused));
+  ask.cancel("the cell has what it came for");
+  await withDeadline(asked, 15_000, "ask cleanup");
+
+  await sleep();
+  const checkpoint = stepCtx(token("sleepEscalation"), undefined, 1, "checkpoint");
+  const said: string[] = [];
+  const realErr = console.error;
+  console.error = (...args: unknown[]) => { said.push(args.map(String).join(" ")); };
+  const escalation = safe(h.checkpoint({ prompt: "Ship it?", timeout: "1h", onExpiry: "proceed", to: alloc.name } as never, checkpoint.ctx));
+  const ref = { endpoint: EP, token: token("sleepEscalation") };
+  try {
+    for (let i = 0; i < 30 && (await readCheckpointStatus(kv, ref))?.value.state !== "waiting"; i += 1) await wait(100);
+    const armed = await readCheckpointStatus(kv, ref);
+    c("a sleeping escalation addressee receives no goal and the warning leaves the durable pause answerable",
+      armed?.value.state === "waiting" && said.some((line) => line.includes(notice) && line.includes("answerable from anywhere"))
+        && !turnInvokes.some(({ goalId }) => goalId === ref.token), JSON.stringify({ state: armed?.value.state, said }));
+  } finally {
+    console.error = realErr;
+    checkpoint.cancel("the cell has what it came for");
+    await withDeadline(escalation, 15_000, "escalation cleanup");
+  }
+}
+
 await Promise.allSettled(terminals);
 await serve.stop().catch(() => { /* teardown */ });
-const EXPECTED_CELLS = 53;
+const EXPECTED_CELLS = 56;
 const ran = ok + fail;
 console.log(`mesh-ask.smoke: ${ok} passed, ${fail} failed`);
 if (ran !== EXPECTED_CELLS) {

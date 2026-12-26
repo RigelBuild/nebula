@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect, type NatsConnection } from "@nats-io/transport-node";
+import { connect, headers, type MsgHdrs, type NatsConnection } from "@nats-io/transport-node";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import {
@@ -47,9 +47,12 @@ import {
   timerWriterDurable,
   armCheckpointTimer,
   readCheckpointSpec,
+  readCheckpointSettle,
   readCheckpointStatus,
   resumeCheckpoint,
   eptReqStreamName,
+  eptStreamName,
+  epfStreamName,
   eptSubject,
   chatSubject,
   admissionBucket,
@@ -113,7 +116,9 @@ const SERVERS = `nats://127.0.0.1:${PORT}`;
 const dir = mkdtempSync(join(tmpdir(), `${SMOKE_BROKER_TOKEN}rdauth-`));
 const auth = await createSpaceAuth(S);
 writeFileSync(join(dir, "server.conf"), serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: PORT, storeDir: join(dir, "js") }));
-const broker = spawn("nats-server", ["-c", join(dir, "server.conf")], { stdio: "ignore" });
+const broker = spawn("nats-server", ["-c", join(dir, "server.conf")], {
+  stdio: "ignore", env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))),
+});
 teardownOnSignal(broker);
 const conns: NatsConnection[] = [];
 const done = () => {
@@ -208,12 +213,13 @@ const lease = (takeoverId: string, fencingToken: number) => ({ holder: "manager"
 // An agent on the channel the program waits on, minted as `cotal spawn` would mint it.
 const ann = newIdentity();
 const annNc = await open(await mintCreds(auth, ann, "agent", { allowPublish: [CHANNEL], allowSubscribe: [CHANNEL], lifecycleUid: mintLifecycleUid() }));
-const say = async (text: string) => {
+const say = async (text: string, messageHeaders?: MsgHdrs) => {
   const msg: CotalMessage = {
     id: `m-${Date.now()}`, ts: Date.now(), space: S,
-    from: { id: ann.id, name: "ann" }, channel: CHANNEL, parts: [{ kind: "text", text }],
+    from: { id: `${DEV_OWNER}.${ann.id}`, name: "ann" }, channel: CHANNEL, parts: [{ kind: "text", text }],
   };
-  await jetstream(annNc).publish(chatSubject(S, DEV_OWNER, ann.id, CHANNEL), new TextEncoder().encode(JSON.stringify(msg)));
+  return await jetstream(annNc).publish(chatSubject(S, DEV_OWNER, ann.id, CHANNEL), new TextEncoder().encode(JSON.stringify(msg)),
+    messageHeaders === undefined ? undefined : { headers: messageHeaders });
 };
 
 const PROGRAM = `
@@ -347,12 +353,21 @@ const A = await driver(RUN_A, TK_A);
       await refused(() => host.open("foreign-request", CHANNEL)));
     c("the host refuses a channel different from the recorded wait channel",
       await refused(() => host.open(ctx.requestId, "private")));
+    const marked = headers();
+    marked.set("Nats-Time-Stamp", new Date().toISOString());
+    const prior = await say("marked wait fixture", marked);
     await say("mediated answer");
     const messages = await host.fetch(ctx.requestId);
     c("the host fetch returns a real message and an opaque receipt", messages.length === 1, messages.length);
     const message = messages[0]!;
+    c("the mediated wait exposes only the fresh post", message.sequence !== prior.seq
+      && new TextDecoder().decode(message.data).includes("mediated answer"));
     c("the host refuses a sequence before the wait has bound its match",
       await refused(() => host.messageAt(ctx.requestId, message.sequence)));
+    await ctx.bind({ waitChannel: CHANNEL, chatSeq: prior.seq });
+    const stale = await host.messageAt(ctx.requestId, prior.seq).then(() => "allowed", (error: Error) => error.message);
+    c("the host refuses a previously recorded marked match and explains how to restart",
+      stale.includes("Start a new run and have the sender post a fresh message."), stale);
     await ctx.bind({ waitChannel: CHANNEL, chatSeq: message.sequence });
     const saved = await host.messageAt(ctx.requestId, message.sequence);
     c("the host rereads the bound message without exposing a stream reader",
@@ -485,6 +500,70 @@ const A = await driver(RUN_A, TK_A);
   c("revocation is idempotent: a second revoke is not an error and does not rewrite the first", twice === "ok" && (await readRunAdmission(R.hostPlanes.jsm, S, EP, revokable)).revoked?.reason === "suite revoke", twice);
   const reAdmit = await withAdmitter(revokable, (kv) => createRunAdmission(kv, { version: 1, space: S, endpoint: EP, runId: revokable, instanceId: IID, caller: runDriverCaller(revokable), ceiling: suiteCeiling(revokable), provenance: { kind: "operator", by: "x", reason: "widen" }, admittedAt: Date.now() })).then(() => "written", (e) => (e as { code?: string }).code ?? short(e));
   c("an admission is immutable: a second record for the same run is a conflict, never a replacement", reAdmit === "conflict", reAdmit);
+  // The marker read is the linearization point before any channel bytes are returned (SPEC 14.8).
+  // A fetch already parked in the broker's long poll when the marker is written must not hand the
+  // run a message posted after it.
+  const inflight = "run-revoked-inflight";
+  const inTakeover = newTakeoverId();
+  const I = await driver(inflight, inTakeover);
+  // The ordering witness: each admission read the host makes, in order. The open and the read
+  // before the poll must find the run admitted, and the refusal must come from a third read, the
+  // one after the poll returned a message; a slow run refused by its pre-poll read proves nothing.
+  const inReads: string[] = [];
+  const witnessed = () => { const read = admissionOf(I.hostPlanes, inflight); return async () => {
+    const view = await read();
+    inReads.push(view.revoked === undefined ? "admitted" : "revoked");
+    return view;
+  }; };
+  const inHost = createRunWaitHost(I.hostPlanes, createRunScopeAuthority(I.hostPlanes, inflight, lease(inTakeover, 1)), witnessed());
+  let inflightOutcome = "";
+  I.handler.wait = async (_req, ctx) => {
+    await ctx.bind({ waitChannel: CHANNEL });
+    await inHost.open(ctx.requestId, CHANNEL);
+    const parked = inHost.fetch(ctx.requestId);
+    await wait(500);
+    await withAdmitter(inflight, (kv) => revokeRunAdmission(kv, EP, { version: 1, runId: inflight, reason: "suite revoke in flight", by: "operator", revokedAt: Date.now() }));
+    await say("posted after the marker");
+    inflightOutcome = await parked.then((got) => got.length === 0 ? "nothing" : `returned ${got.length} message(s)`,
+      (e) => (e as { code?: string }).code === "permission-denied" ? "revoked" : short(e));
+    await inHost.close(ctx.requestId);
+    return null;
+  };
+  await startRun(I.js, I.jsm, {
+    space: S, endpoint: EP, runId: inflight, source,
+    kv: runRecordView(I.kv, createRunRecordHost(I.hostPlanes, EP, inflight), S),
+    lease: lease(inTakeover, 1), handler: I.handler,
+  });
+  c("a wait in flight at the marker returns no bytes posted after it",
+    inflightOutcome === "revoked" && inReads.join(",") === "admitted,admitted,revoked", { inflightOutcome, inReads });
+  // The read after the poll refuses on its own failure too: an admission store that answers the
+  // open and the pre-poll read and then cannot be read hands the run nothing the poll brought.
+  const unreadable = "run-unreadable-after-poll";
+  const urTakeover = newTakeoverId();
+  const UR = await driver(unreadable, urTakeover);
+  let admissionReads = 0;
+  const failThird = () => { const read = admissionOf(UR.hostPlanes, unreadable); return async () => {
+    if (++admissionReads >= 3) throw new Error("admission store unreadable");
+    return await read();
+  }; };
+  const urHost = createRunWaitHost(UR.hostPlanes, createRunScopeAuthority(UR.hostPlanes, unreadable, lease(urTakeover, 1)), failThird());
+  let unreadableOutcome = "";
+  UR.handler.wait = async (_req, ctx) => {
+    await ctx.bind({ waitChannel: CHANNEL });
+    await urHost.open(ctx.requestId, CHANNEL);
+    const parked = urHost.fetch(ctx.requestId);
+    await wait(500);
+    await say("posted while the store is unreadable");
+    unreadableOutcome = await parked.then((got) => `returned ${got.length} message(s)`, (e) => (e as Error).message.includes("unreadable") ? "refused" : short(e));
+    await urHost.close(ctx.requestId);
+    return null;
+  };
+  await startRun(UR.js, UR.jsm, {
+    space: S, endpoint: EP, runId: unreadable, source,
+    kv: runRecordView(UR.kv, createRunRecordHost(UR.hostPlanes, EP, unreadable), S),
+    lease: lease(urTakeover, 1), handler: UR.handler,
+  });
+  c("an admission that cannot be read after the poll refuses the fetch and returns none of its bytes", unreadableOutcome === "refused" && admissionReads === 3, { unreadableOutcome, admissionReads });
 
   const vault = new WaitReceipts();
   let acknowledgements = 0;
@@ -523,7 +602,7 @@ const A = await driver(RUN_A, TK_A);
   };
   const discharge = H.handler.discharge.bind(H.handler);
   let observed = false;
-  H.handler.discharge = async (entries) => {
+  H.handler.discharge = async (entries, by) => {
     const owed = await authority.cleanupEntries();
     const loser = owed.find((entry) => entry.kind === "sleep" && entry.state === "settled");
     c("a settled race parent authorizes cleanup of its settled losing sleep", loser !== undefined, owed.map((e) => `${e.kind}:${e.state}`));
@@ -535,7 +614,7 @@ const A = await driver(RUN_A, TK_A);
     const mint = await authority.pause(loser.requestId, "mint").then(() => "allowed", (e) => e instanceof RunScopeDenied ? "denied" : short(e));
     c("cancellation cleanup cannot authorize another mint", mint === "denied", mint);
     c("adoption's rearm set excludes cancelled loser tokens", !(await authority.rearmTokens()).includes(loser.requestId));
-    await discharge(entries);
+    await discharge(entries, by);
   };
   const source = `await race({
     fast: async () => { await sleep("1s", { name: "fast" }); },
@@ -857,6 +936,10 @@ const A = await driver(RUN_A, TK_A);
   const copiedRead = await pauses.readSettle(sleep.requestId)
     .then(() => "allowed", (e) => e instanceof RunScopeDenied ? "denied" : short(e));
   c("copying a foreign token into the driver's own journal grants no host access", copiedRead === "denied", copiedRead);
+  const fact = await readCheckpointSettle(B.hostPlanes.jsm, S, { endpoint: EP, token: sleep.requestId });
+  const copiedPoll = await pauses.pollSettle(sleep.requestId)
+    .then(() => "allowed", (e) => e instanceof RunScopeDenied ? "denied" : short(e));
+  c("the settlement poll refuses to return a foreign run's existing fact", fact !== undefined && copiedPoll === "denied", copiedPoll);
 
 }
 
@@ -964,7 +1047,7 @@ const A = await driver(RUN_A, TK_A);
   `);
   const result = spawnSync(process.execPath, [
     "--import", import.meta.resolve("tsx"), entry,
-    "run", "start", "--local", "--server", SERVERS, "--space", S, "--creds", credsFile, "--file", programFile,
+    "run", "start", "--local", "--server", SERVERS, "--space", S, "--creds", credsFile, "--file", programFile, "--admit-read", "none", "--admit-publish", "none",
   ], { cwd: dir, env, encoding: "utf8", timeout: 30_000 });
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   c("a single-credential local CLI attempt reaches the named refusal", result.status === 1 && output.includes("single --creds"), output.slice(-1200));
@@ -1051,11 +1134,11 @@ const A = await driver(RUN_A, TK_A);
   }
 }
 
-// ── createRunEffectHost constructs EpfSettleWatcher over pauses.readSettle (#3344) ─────────────
+// The hosted settlement watcher shares the broker-backed polling loop.
 {
   const hostSrc = readFileSync(new URL("../src/run-effect-host.ts", import.meta.url), "utf8");
-  c("createRunEffectHost constructs EpfSettleWatcher over pauses.readSettle (#3344)",
-    hostSrc.includes("new EpfSettleWatcher((ref) => pauses.readSettle(ref.token))")
+  c("createRunEffectHost constructs EpfSettleWatcher over pauses.pollSettle",
+    hostSrc.includes("new EpfSettleWatcher((ref) => pauses.pollSettle(ref.token))")
       && !hostSrc.includes("awaitSettle") && !hostSrc.includes("2_000"));
   const authority = createRunScopeAuthority(A.hostPlanes, RUN_A, lease(TK_A, 1));
   const pauses = createRunPauseHost(A.hostPlanes, {
@@ -1072,6 +1155,38 @@ const A = await driver(RUN_A, TK_A);
     .then(() => "allowed", (e) => e instanceof RunScopeDenied ? "denied" : short(e));
   c("a pause-mediated EpfSettleWatcher enforces run-scope authority on settle reads (#3344)",
     deniedWatch === "denied", deniedWatch);
+}
+
+{
+  const runId = "run-idle-pause-polls";
+  const takeoverId = newTakeoverId();
+  const H = await driver(runId, takeoverId);
+  const { streams, consumers } = H.hostPlanes.jsm;
+  const getMessage = streams.getMessage.bind(streams);
+  const add = consumers.add.bind(consumers);
+  let fires = 0, settles = 0, replays = 0;
+  streams.getMessage = async (stream, query) => {
+    if ("last_by_subj" in query) {
+      if (stream === eptStreamName(S) && query.last_by_subj.endsWith(".fire")) fires++;
+      if (stream === epfStreamName(S) && query.last_by_subj.includes(".cp.")) settles++;
+    }
+    return getMessage(stream, query);
+  };
+  consumers.add = async (stream, ...args) => {
+    if (stream === wfjStreamName(S)) replays++;
+    return add(stream, ...args);
+  };
+  const driven = startRun(H.js, H.jsm, { space: S, endpoint: EP, runId,
+    source: 'await sleep("10s", { name: "idle" });', kv: H.kv, lease: lease(takeoverId, 1), handler: H.handler });
+  c("the hosted sleep starts both live pollers", await until(async () => fires > 0 && settles > 0, 5_000));
+  await wait(150);
+  const before = { fires, settles, replays };
+  const observed = await until(async () => fires > before.fires && settles > before.settles, 5_000);
+  c("each idle poll reads its plane without creating a journal consumer", observed && replays === before.replays,
+    { before, after: { fires, settles, replays } });
+  const out = await withDeadline(driven, 15_000, "the idle hosted sleep");
+  c("the same hosted sleep settles once when its timer fires", out?.status === "completed"
+    && out.result.journal.entries().filter(row => row.kind === "sleep" && row.state === "settled" && row.status === "ok").length === 1);
 }
 } catch (error) {
   fail++;

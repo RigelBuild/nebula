@@ -17,16 +17,17 @@
  * caller's retry started a second seat on the same work.
  *
  * An inline `persona` rides whole to the manager through a closed schema, and its `model` is audited
- * like the override. `cotal_persona` carries `capabilities` for the manager to bound.
+ * like the override. `cotal_persona` carries `capabilities` and `endpoints` for the manager to bound.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { MeshAgent, SPAWN_TIMEOUT_MS } from "../src/agent.js";
+import { MeshAgent } from "../src/agent.js";
+import { SPAWN_TIMEOUT_MS } from "../src/agent-supervision.js";
 import { cotalToolSpecs } from "../src/tool-specs.js";
 import { registerCotalTools } from "../src/tools.js";
 import type { AgentConfig } from "../src/config.js";
-import { describeEndpoint, EpEnvelopeError, EP_UNANSWERED } from "@cotal-ai/core";
+import { declaredChannelAccess, describeEndpoint, EpEnvelopeError, EP_UNANSWERED, type ChannelAccess } from "@cotal-ai/core";
 
 let failures = 0, checks = 0;
 function check(label: string, cond: boolean, extra?: unknown): void {
@@ -45,12 +46,22 @@ type InvokeEp = {
   ep: {
     invokeService: (endpoint: string, command: string, args?: Record<string, unknown>, opts?: { target?: unknown; deadlineMs?: number; instanceId?: string }) => Promise<unknown>;
     principal: { owner: string; actor: string };
+    channelAccess: () => ChannelAccess;
+    channelRoutingMode: () => "legacy";
   };
 };
+
+function fixtureChannelAccess(config: AgentConfig) {
+  return {
+    channelAccess: () => declaredChannelAccess(config.allowSubscribe, config.allowPublish, config.userAuth || config.creds ? "last-known" : "open"),
+    channelRoutingMode: () => "legacy" as const,
+  };
+}
 
 function record(agent: MeshAgent, inspectModel?: string): Recorded[] {
   const calls: Recorded[] = [];
   (agent as unknown as InvokeEp).ep = {
+    ...fixtureChannelAccess(agent.config),
     invokeService: (endpoint, command, args, opts) => {
       calls.push({ endpoint, command, args, opts });
       if (command === "inspect") {
@@ -61,7 +72,10 @@ function record(agent: MeshAgent, inspectModel?: string): Recorded[] {
     },
     principal: { owner: "local", actor: "caller" },
   };
-  (agent as unknown as { _connected: boolean })._connected = true;
+  // This suite grades spawn/audit composition. Owner resolution is exercised on the live broker
+  // by named-read-owner, so the constructed raw command boundary does not invent a presence roster.
+  (agent as unknown as { invokeEndpointRaw: typeof agent.ep.invokeService }).invokeEndpointRaw = agent.ep.invokeService.bind(agent.ep);
+  Object.assign(agent, { _connected: true, _transportConnected: true });
   return calls;
 }
 
@@ -159,10 +173,11 @@ const malformed = await Promise.all(["0s", "abc", "-2", "99999999999999999999d"]
 check("a deadline that is not a positive duration or -1 is refused and nothing is sent", malformed.every((m) => m.reply.isError === true && m.sent === undefined), malformed.map((m) => m.reply.text));
 const taskAgent = new MeshAgent(cfg);
 (taskAgent as unknown as InvokeEp).ep = {
+  ...fixtureChannelAccess(taskAgent.config),
   invokeService: (endpoint) => Promise.resolve({ reply: { ok: true, data: { name: "helper", mode: "pty", once: { goalId: "task-goal", deadlineAt: Date.UTC(2030, 0, 1) } } }, responder: { endpoint, instanceId: "i", epoch: 0 } }),
   principal: { owner: "local", actor: "caller" },
 };
-(taskAgent as unknown as { _connected: boolean })._connected = true;
+Object.assign(taskAgent, { _connected: true, _transportConnected: true });
 const taskReply = await spawnTool!.run(taskAgent, cfg, { name: "helper", prompt: "Do one thing.", once: true });
 check("a once spawn's result names its task goal, its deadline and how to read the outcome",
   /Its task is goal "task-goal", with a deadline of 2030-01-01T00:00:00.000Z/.test(taskReply.text) && /command="goal-result", args=\{"goalId":"task-goal"\}/.test(taskReply.text), taskReply.text);
@@ -198,7 +213,7 @@ const callsUser: Omit<Recorded, "endpoint">[] = [];
   callsUser.push({ command, args, opts });
   return { ok: true, data: command === "inspect" ? { name: args?.name, model: "sonnet" } : { name: args?.name, mode: "pty" } };
 };
-(u as unknown as { _connected: boolean })._connected = true;
+Object.assign(u, { _connected: true, _transportConnected: true });
 const recUserReply = await u.spawn("rev", "reviewer", { agent: "opencode", model: "sonnet" });
 const recUser = callsUser.find((call) => call.command === "spawn");
 check("user mode: spawn forwards harness and model at the command boundary",
@@ -214,12 +229,47 @@ const callsDisagreeing: Omit<Recorded, "endpoint">[] = [];
   callsDisagreeing.push({ command, args, opts });
   return { ok: true, data: { name: args?.name, mode: "pty" } };
 };
-(disagreeing as unknown as { _connected: boolean })._connected = true;
+Object.assign(disagreeing, { _connected: true, _transportConnected: true });
 const disagreementReply = await disagreeing.spawn("rev", undefined, { instance: explicit });
 check(
   "user mode: an explicit instance that differs from credential authority is refused before invoke",
-  disagreementReply.ok === false && /differs from this credential's instance authority/.test(disagreementReply.error ?? "") && callsDisagreeing.length === 0,
+  disagreementReply.ok === false && /differs from this credential's instance authority/.test(disagreementReply.error ?? "") &&
+    disagreementReply.error?.includes(`launching Manager (${authority})`) === true && /Cotal Cloud.*CLI on the target computer/.test(disagreementReply.error) && callsDisagreeing.length === 0,
   { reply: disagreementReply, calls: callsDisagreeing },
+);
+
+const otherCatalog = await disagreeing.listPersonas(explicit);
+check("a refused catalog pin identifies the launching Manager without invoking it",
+  !otherCatalog.ok && otherCatalog.error?.includes(`launching Manager (${authority})`) === true && callsDisagreeing.length === 0, otherCatalog);
+
+// A personal connection gets its Manager id from a participation lease, so no Manager launched it.
+const participantUid = "llllllllllllllllllllllllll";
+const participant = new MeshAgent({ ...cfg, turnRelay: false, lifecycleUid: participantUid, userAuth: { bearerCmd: ["not-executed"], sentinelCreds: "sentinel", owner: "u_x", actor: "cli" } } as AgentConfig);
+(participant as unknown as { ep: unknown }).ep = {
+  ...fixtureChannelAccess(participant.config), card: { name: cfg.name }, principal: { owner: "u_x", actor: "cli" },
+};
+participant.authorizeNativeTurnParticipation({ owner: "u_x", actor: "cli", lifecycleUid: participantUid, name: cfg.name, managerInstanceId: authority, expiresAt: Date.now() + 60_000 });
+const callsParticipant: Omit<Recorded, "endpoint">[] = [];
+(participant as unknown as { managerInvoke: (command: string, args?: Record<string, unknown>, opts?: Recorded["opts"]) => Promise<unknown> }).managerInvoke = async (command, args, opts) => {
+  callsParticipant.push({ command, args, opts });
+  return { ok: true, data: { name: args?.name, mode: "pty" } };
+};
+Object.assign(participant, { _connected: true, _transportConnected: true });
+const participantSpawn = await participant.spawn("rev", undefined, { instance: explicit });
+console.log(`participant spawn refusal: ${participantSpawn.error}`);
+check(
+  "a participant's refused spawn pin names its Manager without calling it the launcher",
+  participantSpawn.ok === false && /differs from this credential's instance authority/.test(participantSpawn.error ?? "") &&
+    participantSpawn.error?.includes(authority) === true && !/launching Manager/.test(participantSpawn.error) && callsParticipant.length === 0,
+  JSON.stringify({ reply: participantSpawn, calls: callsParticipant }),
+);
+const participantCatalog = await participant.listPersonas(explicit);
+console.log(`participant catalog refusal: ${participantCatalog.error}`);
+check(
+  "a participant's refused catalog pin names its Manager without calling it the launcher",
+  !participantCatalog.ok && /differs from this credential's instance authority/.test(participantCatalog.error ?? "") &&
+    participantCatalog.error?.includes(authority) === true && !/launching Manager/.test(participantCatalog.error) && callsParticipant.length === 0,
+  JSON.stringify({ reply: participantCatalog, calls: callsParticipant }),
 );
 
 // #972: a requested pin that inspect does not record is a refusal, not a successful default-model seat.
@@ -267,12 +317,14 @@ type Result = { text: string; isError?: boolean; structured?: Structured };
 /** `spawn` answers `spawned` from MANAGER; `inspect` throws `failure`. */
 function auditFails(agent: MeshAgent, failure: unknown, spawned: Record<string, unknown> = launched): MeshAgent {
   (agent as unknown as InvokeEp).ep = {
+    ...fixtureChannelAccess(agent.config),
     invokeService: (endpoint, command) => command === "inspect"
       ? Promise.reject(failure)
       : Promise.resolve({ reply: spawned, responder: { endpoint, instanceId: MANAGER, epoch: 0 } }),
     principal: { owner: "local", actor: "caller" },
   };
-  (agent as unknown as { _connected: boolean })._connected = true;
+  (agent as unknown as { invokeEndpointRaw: typeof agent.ep.invokeService }).invokeEndpointRaw = agent.ep.invokeService.bind(agent.ep);
+  Object.assign(agent, { _connected: true, _transportConnected: true });
   return agent;
 }
 const spawnWith = async (failure: unknown, spawned?: Record<string, unknown>) =>
@@ -290,9 +342,10 @@ check(
 
 const partial = await spawnWith(new Error("timeout"));
 check(
-  "cotal_spawn reports it as a partial outcome naming the seat, its id, manager and runtime, and the next step",
-  partial.isError !== true && !/Couldn't spawn/.test(partial.text) && /it joined the mesh/.test(partial.text) && partial.text.includes("(id u_x.rev, manager " + MANAGER + ", runtime orca)")
-    && partial.text.includes(`model pin "${PIN}" could not be audited (timeout)`) && /Do not spawn it again/.test(partial.text) && partial.text.includes("Next: `cotal ps --on " + MANAGER + "`"),
+  "cotal_spawn reports it as a partial outcome naming the seat, its id, manager, harness and runtime",
+  partial.isError !== true && !/Couldn't spawn/.test(partial.text) && /it joined the mesh/.test(partial.text) && partial.text.includes("(id u_x.rev, manager " + MANAGER + ", harness claude, runtime orca)")
+    && partial.text.includes(`model pin "${PIN}" could not be audited (timeout)`)
+    && partial.text.endsWith("It is running, so spawning it again would start a second agent. To check which model it runs, inspect it with cotal_invoke on the manager endpoint."),
   partial,
 );
 const st = partial.structured;
@@ -300,7 +353,7 @@ check(
   "the partial's structured payload carries the same facts and the whole message",
   st?.status === "partial" && st.name === "rev" && st.id === "u_x.rev" && st.manager === MANAGER && st.runtime === "orca" && st.joined === true
     && st.model?.requested === PIN && st.model.audited === false && st.model.reported === true && st.model.error === "timeout"
-    && st.next === `cotal ps --on ${MANAGER}` && st.message === partial.text,
+    && (st as any).next === undefined && st.message === partial.text,
   st,
 );
 
@@ -325,11 +378,24 @@ check(
   unanswered,
 );
 
+const denial = `permission-denied: the describe for manager was REFUSED BY THE BROKER, not unanswered: this caller's credential does not authorize publishing to "cotal.private.ep.inst.manager.${MANAGER}.describe.local.UDI3ASZOF3B5NBVJLT6WGN34JMDEOCMERF5ZLYGEJ4PQSN4V37E6V7QQ.d6s1ej9y6692wtfdndbe4yrg9a5x0uf.raw-denial" (the instance rail for ${MANAGER}: an instance-addressed call needs a credential minted with that instance, not a class-rail one).`;
+const denied = await spawnWith(new Error(denial));
+const safeDenial = "permission-denied: this caller may not read the helper's model pin";
+check(
+  "a broker denial says the caller may not read the model pin, without its principal or subject",
+  denied.isError !== true && denied.text.includes(`model pin "${PIN}" could not be audited (${safeDenial})`)
+    && !denied.text.includes("REFUSED BY THE BROKER") && !denied.text.includes("cotal.private")
+    && denied.structured?.model?.error === safeDenial && denied.structured.message === denied.text
+    && !JSON.stringify(denied.structured).includes("UDI3ASZOF3B5NBVJLT6WGN34JMDEOCMERF5ZLYGEJ4PQSN4V37E6V7QQ"),
+  denied,
+);
+
 const accepted = { name: "rev", owner: "u_x", actor: "rev", uid: "uuuuuuuuuuuuuuuuuuuuuuuuuu", goalId: "g", fingerprint: "f", executor: { lifecycleUid: MANAGER, epoch: 0 } };
 const booting = await spawnWith(new Error("timeout"), { id: "g", ok: false, error: { code: "uncertain", message: "rev did not join within its readiness window" }, data: accepted });
 check(
   "a launch still booting with its pin unaudited is the same partial, marked as not joined",
   booting.isError !== true && /has not joined the mesh within its readiness window/.test(booting.text) && booting.text.includes(`(id rev, manager ${MANAGER})`)
+    && booting.text.endsWith("An identical retry in this session while it is starting returns the same goal. To check on it, inspect it with cotal_invoke on the manager endpoint rather than spawning with different options.")
     && booting.structured?.joined === false && booting.structured.manager === MANAGER && !("runtime" in booting.structured),
   booting,
 );
@@ -383,7 +449,7 @@ const callsOutside = record(outside);
 const outsideReply = await outside.spawn("helper", undefined, { join: ["ops"] });
 check(
   "a join outside the caller's read ACL is refused before invoke",
-  outsideReply.ok === false && /join: "ops" is not within your read ACL/.test(outsideReply.error ?? "") && callsOutside.length === 0,
+  outsideReply.ok === false && /join: #ops: it's outside your read ACL/.test(outsideReply.error ?? "") && callsOutside.length === 0,
   outsideReply,
 );
 const wild = new MeshAgent(reader);
@@ -397,9 +463,13 @@ check("a wildcard join is refused before invoke", wildReply.ok === false && /con
 const personaShape = spawnTool?.schema.shape.persona as { safeParse: (value: unknown) => { success: boolean } } | undefined;
 check("cotal_spawn schema exposes the inline persona", personaShape !== undefined);
 check("the inline persona schema takes the documented record", personaShape?.safeParse({ prompt: "You review diffs.", role: "reviewer", allowPublish: [], capabilities: ["spawn"], save: true }).success === true);
+check("the inline persona schema takes endpoints and refuses an entry key it has no slot for",
+  personaShape?.safeParse({ prompt: "x", endpoints: [{ endpoint: "com.example.orders", commands: ["list"] }] }).success === true
+    && personaShape?.safeParse({ prompt: "x", endpoints: [{ endpoint: "com.example.orders", commands: ["list"], target: "self" }] }).success === false
+    && personaShape?.safeParse({ prompt: "x", endpoints: [{ endpoint: "com.example.orders", commands: [] }] }).success === false);
 check("the inline persona schema refuses a field it has no slot for", personaShape?.safeParse({ prompt: "x", config: "/etc/passwd" }).success === false && personaShape?.safeParse({ prompt: "x", owner: "u_x.someone" }).success === false);
 check("the inline persona schema refuses an empty body", personaShape?.safeParse({ prompt: "" }).success === false);
-const inline = { prompt: "You review diffs.", role: "reviewer", subscribe: ["general"], allowPublish: [], capabilities: ["spawn"] };
+const inline = { prompt: "You review diffs.", role: "reviewer", subscribe: ["general"], allowPublish: [], capabilities: ["spawn"], endpoints: [{ endpoint: "com.example.orders", commands: ["list"] }] };
 const inlineAgent = new MeshAgent(reader);
 const callsInline = record(inlineAgent);
 await spawnTool?.run(inlineAgent, reader, { name: "helper", persona: inline, prompt: "Review the diff." });
@@ -434,11 +504,20 @@ const personaTool = cotalToolSpecs(cfg).find((s) => s.name === "cotal_persona") 
   | { schema: { shape: Record<string, unknown> }; run: (agent: MeshAgent, config: AgentConfig, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }> }
   | undefined;
 check("cotal_persona schema exposes capabilities", personaTool !== undefined && "capabilities" in personaTool.schema.shape);
+const personaName = personaTool?.schema.shape.name as { safeParse: (name: string) => { success: boolean; error?: Error } } | undefined;
+const invalidPersonaName = personaName?.safeParse("-reviewer");
+check("cotal_persona refuses a leading hyphen and accepts a corrected name",
+  invalidPersonaName?.success === false && invalidPersonaName.error?.message.includes("starting with a letter, digit or _") === true &&
+  personaName?.safeParse("reviewer").success === true, invalidPersonaName);
 const definer = new MeshAgent(cfg);
 const callsDefine = record(definer);
 await personaTool?.run(definer, cfg, { name: "probe", prompt: "You probe.", capabilities: ["spawn"] });
 const recDefine = callsDefine.find((c) => c.command === "define-persona");
 check("cotal_persona forwards capabilities for the manager to bound", JSON.stringify(recDefine?.args?.capabilities) === JSON.stringify(["spawn"]), recDefine?.args);
+const callsDefineEp = record(definer);
+await personaTool?.run(definer, cfg, { name: "probe", prompt: "You probe.", endpoints: [{ endpoint: "com.example.orders", commands: ["list"] }] });
+const recDefineEp = callsDefineEp.find((c) => c.command === "define-persona");
+check("and endpoints the same way", JSON.stringify(recDefineEp?.args?.endpoints) === JSON.stringify([{ endpoint: "com.example.orders", commands: ["list"] }]), recDefineEp?.args);
 
 // #5490: the result of a started seat says where it is and the next move. It names only the join the
 // caller passed: the reply carries no channel list, and a persona may list channels the caller
@@ -446,10 +525,11 @@ check("cotal_persona forwards capabilities for the manager to bound", JSON.strin
 const startedWith = async (args: Record<string, unknown>, data: Record<string, unknown>) => {
   const agent = new MeshAgent(reader);
   (agent as unknown as InvokeEp).ep = {
+    ...fixtureChannelAccess(agent.config),
     invokeService: (endpoint) => Promise.resolve({ reply: { ok: true, data }, responder: { endpoint, instanceId: "i", epoch: 0 } }),
     principal: { owner: "local", actor: "caller" },
   };
-  (agent as unknown as { _connected: boolean })._connected = true;
+  Object.assign(agent, { _connected: true, _transportConnected: true });
   return spawnTool!.run(agent, reader, args);
 };
 const onChannel = await startedWith({ name: "helper", join: ["review"] }, { name: "helper", mode: "tmux" });
@@ -479,7 +559,27 @@ check(
   onceOn.text,
 );
 
-const EXPECTED_CHECKS = 79;
+// The result names the harness the manager started, so the spawner can confirm it got the one it
+// asked for, and learns which one the manager resolved when it asked for none.
+const asked = await startedWith({ name: "helper", agent: "opencode", join: ["review"] }, { name: "helper", agent: "opencode", mode: "tmux" });
+check(
+  "a spawn that asks for a harness names the harness it started",
+  asked.text === "Started helper on #review (harness opencode, tmux). Post the brief there, and mention it only when it must act. Despawn it when its job is done.",
+  asked.text,
+);
+const resolved = await startedWith({ name: "helper", join: ["review"] }, { name: "helper", agent: "claude", mode: "tmux" });
+check(
+  "a spawn that names no harness shows the one the manager resolved",
+  resolved.text === "Started helper on #review (harness claude, tmux). Post the brief there, and mention it only when it must act. Despawn it when its job is done.",
+  resolved.text,
+);
+check(
+  "a partial outcome names the harness in its text and its structured payload",
+  partial.text.includes(`(id u_x.rev, manager ${MANAGER}, harness claude, runtime orca)`) && (partial.structured as { agent?: string } | undefined)?.agent === "claude",
+  partial,
+);
+
+const EXPECTED_CHECKS = 89;
 if (checks !== EXPECTED_CHECKS) {
   failures++;
   console.log(`SUITE INCOMPLETE: ${checks} of ${EXPECTED_CHECKS} checks`);

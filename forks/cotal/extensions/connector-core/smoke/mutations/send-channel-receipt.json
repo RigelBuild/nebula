@@ -85,7 +85,7 @@
     },
     {
       "name": "N2 close matches are never suggested",
-      "file": "extensions/connector-core/src/agent.ts",
+      "file": "extensions/connector-core/src/agent-messaging.ts",
       "find": "    if (name !== channel && editDistanceAtMostOne(channel, name)) out.push(name);",
       "replace": "    if (false && name !== channel && editDistanceAtMostOne(channel, name)) out.push(name);",
       "expectRed": "send to a one-edit typo reports new and names the close match",
@@ -94,8 +94,8 @@
     },
     {
       "name": "N3 describeSendChannel always reports existing, so a typo looks like a known room",
-      "file": "extensions/connector-core/src/agent.ts",
-      "find": "    if (this.ep.getChannelConfig(channel)) return { known: true, hints: [] };",
+      "file": "extensions/connector-core/src/agent-messaging.ts",
+      "find": "    if (this.port.read.channelConfig(channel)) return { known: true, hints: [] };",
       "replace": "    if (true) return { known: true, hints: [] };",
       "expectRed": "cotal_send on a typo says new channel so the caller can TELL",
       "cell": "cotal_send on a typo says new channel so the caller can TELL",
@@ -103,7 +103,7 @@
     },
     {
       "name": "N4 #1229 assertKnownMentions refuses an absent name under a failed read with the old sentence",
-      "file": "extensions/connector-core/src/agent.ts",
+      "file": "extensions/connector-core/src/agent-messaging.ts",
       "find": "    if (!unknown.length) return;\n    if (!failure)\n      throw new Error(\n        `unknown mention${unknown.length > 1 ? \"s\" : \"\"}: ${unknown.map((u) => `@${u}`).join(\", \")} — no such peer observed in space \"${this.config.space}\"`,\n      );",
       "replace": "    if (!unknown.length) return;\n    throw new Error(\n      `unknown mention${unknown.length > 1 ? \"s\" : \"\"}: ${unknown.map((u) => `@${u}`).join(\", \")} — no such peer observed in space \"${this.config.space}\"`,\n    );",
       "expectRed": "1229:e send under a failed read refuses naming the read's error and the missing grant, not \"unknown mention\"",
@@ -113,7 +113,7 @@
     {
       "name": "N5 the authed default is the first concrete channel read, restoring the refused #announce default",
       "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "  return isAuthed(config) ? concrete.find((c) => channelInAllow(config.allowPublish, c)) : concrete[0];",
+      "find": "  return isAuthed(config) ? concrete.find((c) => channelInAllow(config.allowPublish, c, isolated)) : concrete[0];",
       "replace": "  return concrete[0];",
       "expectRed": "an omitted channel goes to the first channel the agent may post to",
       "cell": "an omitted channel goes to the first channel the agent may post to",
@@ -122,7 +122,7 @@
     {
       "name": "N6 no refusal before sending when the agent may post to none of the channels it reads",
       "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "          if (target === undefined) return err(`Couldn't send: ${sendNoDefaultRemedy(config, joined)}.`);\n",
+      "find": "          if (target === undefined) return err(`Couldn't send: ${sendNoDefaultRemedy(config, joined, isolated)}.`);\n",
       "replace": "",
       "expectRed": "with no channel it may post to, an omitted channel is refused before sending",
       "cell": "with no channel it may post to, an omitted channel is refused before sending",
@@ -390,13 +390,13 @@
       "note": "SPEC §4: a mention on a live channel keeps a durable copy for a mentioned target allowed to read it."
     },
     {
-      "name": "N34 the cotal_spawn description offers once on every harness",
-      "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "For a single job on a Claude Code, jcode, OpenCode or pi helper, pass once: true",
-      "replace": "For a single job, pass once: true",
-      "expectRed": "the cotal_spawn description names the harnesses once works on",
-      "cell": "the cotal_spawn description names the harnesses once works on",
-      "note": "The manager refuses once for a connector without supportsTurnRelay, such as Hermes or Codex."
+      "name": "N34 the cotal_spawn description restores the harness list for once",
+      "file": "extensions/connector-core/src/tool-specs-manager.ts",
+      "find": "For a single job, pass once: true",
+      "replace": "For a single job on a Claude Code, jcode, OpenCode or pi helper, pass once: true",
+      "expectRed": "the cotal_spawn description offers once without a harness list",
+      "cell": "the cotal_spawn description offers once without a harness list",
+      "note": "The manager refuses unsupported connectors before launch, so the description does not maintain a harness list."
     }
   ]
 }

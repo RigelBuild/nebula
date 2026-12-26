@@ -9,11 +9,13 @@
  * It also proves the freeze-holder liveness guard runs on every attempt, the holders a shared sweep
  * verified are persisted even when another holder in it is not, an interrupted sweep persists none,
  * a mismatched later freeze restarts from zero, failed cleanup cannot authorize that later freeze,
- * and the executor grant names one exact repair key.
+ * and the executor grant names one exact repair key. A repair with no broker revocation step refuses a
+ * cursor its own op left with keys for that step, and is not held back by one an earlier op left.
  *
  * Run: pnpm smoke:gate-reconcile-resume
  */
 import type { KV } from "@nats-io/kv";
+import { Bucket } from "@nats-io/kv/internal";
 import {
   DEV_OWNER,
   endpointRegistrationBarrier,
@@ -22,14 +24,17 @@ import {
   eprepairKey,
   loadEndpointRepairCursor,
   mintLifecycleUid,
+  newIdentity,
   parseEndpointGate,
   permissionsFor,
   principalKey,
   provisionEndpointGateOpen,
   repairCursorMatches,
+  saveEndpointRepairCursor,
   serveIssuanceGateKv,
 } from "@cotal-ai/core";
 import { GateReconcileRefused, reconcileEndpointGate } from "../src/reconcile-gate.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
 const casLoss = (message = "wrong last sequence") => Object.assign(new Error(message), { code: 10071 });
 const enc = new TextEncoder();
@@ -44,8 +49,62 @@ function memKv(): KV & {
   const store = new Map<string, Stored>();
   const writes: Array<{ key: string; value: string; revision: number }> = [];
   let sequence = 0;
-  const self = {
+  const self = Object.assign(Object.create(Bucket.prototype), {
     failDelete: 0,
+    bucket: "mem-kv",
+    stream: "KV_mem-kv",
+    _buildCC: (filter: string | string[]) => ({ filter_subject: Array.isArray(filter) ? filter[0] ?? ">" : filter }),
+    jmToWatchEntry: (m: { key: string; value: Uint8Array; revision: number; operation: "PUT" | "DEL" }) => ({
+      bucket: "mem-kv",
+      key: m.key,
+      value: m.value,
+      revision: m.revision,
+      operation: m.operation,
+      delta: 0,
+      created: new Date(),
+      length: m.value.byteLength,
+      rawKey: m.key,
+      isUpdate: false,
+      string: () => dec.decode(m.value),
+      json: () => JSON.parse(dec.decode(m.value)),
+    }),
+    jsm: {
+      consumers: {
+        delete: async () => true,
+      },
+    },
+    js: {
+      consumers: {
+        getPushConsumer: async (_stream: string, cc: { filter_subject?: string }) => {
+          const prefix = typeof cc.filter_subject === "string" ? cc.filter_subject.replace(/>$/, "") : "";
+          const matching = [...store.entries()].filter(([key]) => !prefix || key.startsWith(prefix));
+          return {
+            api: { add: async () => ({}) },
+            name: "mem-scan-consumer",
+            info: async () => ({ num_pending: matching.length }),
+            consume: async () => {
+              let idx = 0;
+              return {
+                stop: () => {},
+                close: async () => {},
+                [Symbol.asyncIterator]: async function* () {
+                  for (const [key, stored] of matching) {
+                    idx++;
+                    yield {
+                      key,
+                      value: stored.value,
+                      revision: stored.revision,
+                      operation: stored.operation,
+                      info: { pending: matching.length - idx },
+                    };
+                  }
+                },
+              };
+            },
+          };
+        },
+      },
+    },
     get: async (key: string) => store.get(key),
     create: async (key: string, value: Uint8Array) => {
       const current = store.get(key);
@@ -91,16 +150,11 @@ function memKv(): KV & {
     },
     dump: (key: string) => store.get(key),
     writes,
-  };
+  });
   return self as unknown as ReturnType<typeof memKv>;
 }
 
-let passed = 0;
-let failed = 0;
-const check = (name: string, condition: unknown, extra?: unknown) => {
-  if (condition) { passed++; console.log(`  ✓ ${name}`); }
-  else { failed++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 
 const SPACE = "resume1064";
 const ENDPOINT = "manager";
@@ -279,7 +333,33 @@ console.log("C. cursor binding and executor authority are exact");
   check("the executor has no wildcard or sibling repair-key grant", !publish.includes(foreign) && !publish.some((row: string) => row.includes("eprepair") && row.includes(">")), publish);
 }
 
-const EXPECTED = 23;
-check(`every cell ran (${EXPECTED} before the sentinel)`, passed + failed === EXPECTED, { passed, failed });
-console.log(`\nGATE-RECONCILE RESUME SMOKE ${failed === 0 ? "OK" : "FAILED"} (${passed} passed, ${failed} failed)`);
-if (failed) process.exitCode = 1;
+console.log("D. a repair with no broker step refuses a cursor its op keyed for that step");
+{
+  const kv = memKv();
+  const instanceId = mintLifecycleUid();
+  await provisionEndpointGateOpen(kv, { endpoint: ENDPOINT, instanceId, principal: freezeHolder });
+  await stage(kv, instanceId, holder1);
+  const opId = mintLifecycleUid();
+  const freezeToken = await freeze(kv, instanceId, opId);
+  const holders = [holder1, freezeHolder].sort();
+  const userKey = newIdentity().id;
+  const keyed = { v: 1 as const, opId, freezeToken, holders, verified: [], userKeys: [userKey], revokedKeys: [userKey], verifiedKeys: [] };
+  await saveEndpointRepairCursor(kv, ENDPOINT, instanceId, keyed, null);
+  const calls: string[] = [];
+  const refused = await attempt(kv, instanceId, async () => ({ state: "gone", detail: "freeze holder gone" }), async (p) => { calls.push(p); return true; });
+  check("a keyed cursor of this op refuses a repair that composes no broker step", !refused.ok && refused.condition === "broker-revocation-refused" &&
+    /recorded superseded keys for broker revocation/.test(refused.message), refused);
+  const kept = await loadEndpointRepairCursor(kv, ENDPOINT, instanceId);
+  check("the refusal evicts nothing, keeps the gate frozen and keeps the keyed cursor", calls.length === 0 && gateState(kv, instanceId) === "frozen" &&
+    JSON.stringify(kept?.cursor.userKeys) === JSON.stringify([userKey]), { calls, gate: gateState(kv, instanceId), kept });
+
+  // A keyed cursor an earlier op left (its gate reopened, its cleanup failed) binds that op only.
+  await saveEndpointRepairCursor(kv, ENDPOINT, instanceId, { ...keyed, opId: mintLifecycleUid() }, kept!.revision);
+  const later = await attempt(kv, instanceId, async () => ({ state: "gone", detail: "freeze holder gone" }), async () => true);
+  check("a keyed cursor of an earlier op does not hold back this op's repair", later.ok && gateState(kv, instanceId) === "open", later);
+}
+
+const EXPECTED = 26;
+check(`every cell ran (${EXPECTED} before the sentinel)`, passed() + failed() === EXPECTED, { passed: passed(), failed: failed() });
+console.log(`\nGATE-RECONCILE RESUME SMOKE ${failed() === 0 ? "OK" : "FAILED"} (${passed()} passed, ${failed()} failed)`);
+finish();

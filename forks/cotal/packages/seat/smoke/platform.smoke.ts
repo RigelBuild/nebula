@@ -4,9 +4,10 @@
  * No top-of-file skip. References #1297.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync, mkdirSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { unsupportedTransport } from "../src/protocol.js";
 import { nativeHelperPath, unsupportedNativeArch } from "../src/peercred.js";
@@ -26,6 +27,43 @@ const childEnv = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
   const env = { ...process.env, ...extra };
   for (const key of Object.keys(env)) if (key.startsWith("COTAL_")) delete env[key];
   return env;
+};
+
+// Header fixtures exercise packaging validation only; they are never loaded or published.
+const writeHostFixtures = (root: string): string[] => {
+  const args: string[] = [];
+  for (const platform of ["darwin", "win32"]) for (const arch of ["x64", "arm64"]) {
+    const path = join(root, "build", "Release", `${platform}-${arch}`, "peercred.node");
+    mkdirSync(dirname(path), { recursive: true });
+    const buf = Buffer.alloc(platform === "darwin" ? 32 : 88);
+    if (platform === "darwin") {
+      buf.writeUInt32LE(0xfeedfacf, 0);
+      buf.writeUInt32LE(arch === "x64" ? 0x01000007 : 0x0100000c, 4);
+      buf.writeUInt32LE(8, 12);
+    } else {
+      buf.write("MZ");
+      buf.writeUInt32LE(64, 60);
+      buf.write("PE\0\0", 64);
+      buf.writeUInt16LE(arch === "x64" ? 0x8664 : 0xaa64, 68);
+      buf.writeUInt16LE(0x2000, 86);
+    }
+    writeFileSync(path, buf);
+    args.push(`--${platform}-${arch}`, path);
+  }
+  return args;
+};
+const outputInventory = (root: string): string => {
+  const files: Array<[string, string]> = [];
+  const visit = (path: string, relative: string): void => {
+    if (!existsSync(path)) return;
+    for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const name = join(relative, entry.name);
+      if (entry.isDirectory()) visit(join(path, entry.name), name);
+      else files.push([name, createHash("sha256").update(readFileSync(join(path, entry.name))).digest("hex")]);
+    }
+  };
+  for (const name of ["dist", "build"]) visit(join(root, name), name);
+  return JSON.stringify(files);
 };
 
 const err = unsupportedTransport("darwin");
@@ -158,6 +196,111 @@ if (process.platform !== "linux") {
       return [`--${target.platform}-${target.arch}`, path];
     });
   {
+    // Run the unchanged Windows entrypoint with controlled executable failures, not a mocked spawn.
+    const tree = mkdtempSync(join(tmpdir(), "cotal-seat-sdk-"));
+    try {
+      const seat = join(tree, "seat");
+      const bin = join(tree, "bin");
+      mkdirSync(join(seat, "scripts"), { recursive: true });
+      mkdirSync(join(tree, "workspace", "native"), { recursive: true });
+      mkdirSync(bin);
+      copyFileSync(join(pkgRoot, "scripts", "build-native.mjs"), join(seat, "scripts", "build-native.mjs"));
+      const pin = JSON.parse(readFileSync(join(pkgRoot, "..", "workspace", "native", "node-sdk.json"), "utf8"));
+      pin.headers = createHash("sha256").update("headers").digest("hex");
+      writeFileSync(join(tree, "workspace", "native", "node-sdk.json"), JSON.stringify(pin));
+      const preload = join(tree, "windows.mjs");
+      const waits = join(tree, "waits");
+      // The retry wait is logged and skipped, so a row proves each wait without sleeping it.
+      writeFileSync(preload, `import { appendFileSync } from "node:fs";
+Object.defineProperty(process, "platform", { value: "win32" });
+const wait = Atomics.wait;
+Atomics.wait = (array, index, value, ms) => {
+  if (ms !== 2000) return wait(array, index, value, ms);
+  appendFileSync(${JSON.stringify(waits)}, ms + "\\n");
+  return "timed-out";
+};
+`);
+      const curl = join(bin, "curl.exe");
+      const cases = [
+        { name: "empty stderr", body: "exit 22", detail: 'status 22, signal null, stderr ""' },
+        { name: "nonempty stderr", body: "printf 'HTTP failure\\n' >&2\nexit 22", detail: 'status 22, signal null, stderr "HTTP failure"' },
+        { name: "signal", body: 'kill -TERM "$$"', detail: 'status null, signal SIGTERM, stderr ""' },
+        { name: "missing executable", detail: 'status null, signal null, stderr "", error spawnSync curl.exe ENOENT' },
+        {
+          name: "library download",
+          body: 'while [ "$1" != "--output" ]; do shift; done\nshift\ncase "$1" in *headers.tar.gz) printf headers > "$1";; *) exit 22;; esac',
+          detail: 'status 22, signal null, stderr ""',
+          path: `win-${process.arch}/node.lib`,
+        },
+      ];
+      for (const scenario of cases) {
+        if (scenario.body) {
+          writeFileSync(curl, `#!/bin/sh\n${scenario.body}\n`);
+          chmodSync(curl, 0o755);
+        } else {
+          rmSync(curl);
+        }
+        const compile = spawnSync(process.execPath, ["--import", preload, join(seat, "scripts", "build-native.mjs"), "--host"], {
+          cwd: seat,
+          encoding: "utf8",
+          env: childEnv({ PATH: bin, TEMP: tree, VCToolsVersion: "fixture" }),
+        });
+        const path = scenario.path ?? `node-v${pin.version}-headers.tar.gz`;
+        check(
+          `SDK download failure preserves ${scenario.name} diagnostics`,
+          compile.status === 1 && compile.stderr.includes(`Node SDK download failed for ${path}: ${scenario.detail}`),
+          { status: compile.status, stdout: compile.stdout, stderr: compile.stderr },
+        );
+      }
+      // Retries: the fake curl answers from a list, one exit per call, and logs each call's argv.
+      const calls = join(tree, "curl-calls");
+      const headersPath = `node-v${pin.version}-headers.tar.gz`;
+      const retries = [
+        { name: "timed out twice, then answered", exits: [28, 28, 0], calls: 4, waits: "2000,2000",
+          says: `Node SDK checksum mismatch for win-${process.arch}/node.lib` },
+        { name: "no connection three times", exits: [7, 7, 7], calls: 3, waits: "2000,2000",
+          says: `Node SDK download failed for ${headersPath}: status 7, signal null, stderr "", after 3 attempts` },
+        { name: "a server's answer", exits: [22], calls: 1, waits: "",
+          says: `Node SDK download failed for ${headersPath}: status 22, signal null, stderr "", after 1 attempt` },
+        { name: "a checksum mismatch", exits: [0], bytes: "other bytes", calls: 1, waits: "",
+          says: `Node SDK checksum mismatch for ${headersPath}` },
+      ];
+      for (const row of retries) {
+        rmSync(calls, { force: true });
+        rmSync(waits, { force: true });
+        writeFileSync(curl, `#!/bin/sh
+echo "$*" >> ${JSON.stringify(calls)}
+n=$(wc -l < ${JSON.stringify(calls)})
+set -- ${row.exits.join(" ")} 0 0 0 0
+shift $((n - 1))
+code=$1
+if [ "$code" = 0 ]; then
+  last=$(tail -n 1 ${JSON.stringify(calls)})
+  out=\${last#*--output }; out=\${out%% *}
+  case "$out" in *headers.tar.gz) printf ${JSON.stringify(row.bytes ?? "headers")} > "$out";; *) printf lib > "$out";; esac
+fi
+exit $code
+`);
+        chmodSync(curl, 0o755);
+        const compile = spawnSync(process.execPath, ["--import", preload, join(seat, "scripts", "build-native.mjs"), "--host"], {
+          cwd: seat,
+          encoding: "utf8",
+          env: childEnv({ PATH: `${bin}:/usr/bin:/bin`, TEMP: tree, VCToolsVersion: "fixture" }),
+        });
+        const argv = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
+        const waited = existsSync(waits) ? readFileSync(waits, "utf8").trim().split("\n").join(",") : "";
+        check(
+          `SDK download ${row.name}: ${row.calls} curl call(s), waits [${row.waits}]`,
+          compile.status === 1 && compile.stderr.includes(row.says) && argv.length === row.calls && waited === row.waits &&
+            argv.every((line) => line.includes("--connect-timeout 10 --max-time 60")),
+          { status: compile.status, stderr: compile.stderr, argv, waited },
+        );
+      }
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  }
+  {
     const blocked = mkdtempSync(join(tmpdir(), "cotal-seat-ncc-"));
     try {
       const bin = join(blocked, "bin");
@@ -166,15 +309,13 @@ if (process.platform !== "linux") {
         writeFileSync(join(bin, name), "#!/bin/sh\nexit 1\n");
         chmodSync(join(bin, name), 0o755);
       }
-      const helper = nativeHelperPath();
-      const saved = existsSync(helper) ? join(blocked, "peercred.node") : undefined;
-      if (saved) copyFileSync(helper, saved);
-      const compile = spawnSync(process.execPath, [join(pkgRoot, "scripts", "build-native.mjs")], {
-        cwd: pkgRoot,
+      const fixture = join(blocked, "source");
+      for (const dir of ["scripts", "native"]) cpSync(join(pkgRoot, dir), join(fixture, dir), { recursive: true });
+      const compile = spawnSync(process.execPath, [join(fixture, "scripts", "build-native.mjs")], {
+        cwd: fixture,
         encoding: "utf8",
         env: childEnv({ PATH: `${bin}:${process.env.PATH ?? ""}` }),
       });
-      if (saved) copyFileSync(saved, helper);
       check(
         "source compile without a C compiler fails with a diagnostic",
         compile.status !== 0 && /failed to compile the SO_PEERCRED helper/.test(`${compile.stdout}\n${compile.stderr}`),
@@ -202,15 +343,13 @@ if (process.platform !== "linux") {
         `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(argvLog)}\nexit 0\n`,
       );
       chmodSync(join(ccDir, "cc"), 0o755);
-      const helper = nativeHelperPath();
-      const saved = existsSync(helper) ? join(reloc, "peercred.node") : undefined;
-      if (saved) copyFileSync(helper, saved);
-      const compile = spawnSync(join(bin, "node"), [join(pkgRoot, "scripts", "build-native.mjs")], {
-        cwd: pkgRoot,
+      const fixture = join(reloc, "source");
+      for (const dir of ["scripts", "native"]) cpSync(join(pkgRoot, dir), join(fixture, dir), { recursive: true });
+      const compile = spawnSync(join(bin, "node"), [join(fixture, "scripts", "build-native.mjs")], {
+        cwd: fixture,
         encoding: "utf8",
         env: childEnv({ PATH: `${ccDir}:${process.env.PATH ?? ""}` }),
       });
-      if (saved) copyFileSync(saved, helper);
       const argv = existsSync(argvLog) ? readFileSync(argvLog, "utf8") : "";
       const expectedInclude = join(dirname(realpathSync(join(bin, "node"))), "..", "include", "node");
       check("relocated-node source compile invoked cc", existsSync(argvLog), {
@@ -279,6 +418,7 @@ if (process.platform !== "linux") {
         { status: oneArch.status, stdout: oneArch.stdout, stderr: oneArch.stderr },
       );
       writeElf("arm64", 183);
+      writeHostFixtures(tree);
       const both = spawnSync(
         process.execPath,
         [
@@ -289,7 +429,7 @@ if (process.platform !== "linux") {
         ],
         { encoding: "utf8" },
       );
-      check("assembled linux-x64 plus linux-arm64 is packable", both.status === 0, {
+      check("assembled Linux, macOS and Windows helpers are packable", both.status === 0, {
         status: both.status,
         stdout: both.stdout,
         stderr: both.stderr,
@@ -372,6 +512,22 @@ if (process.platform !== "linux") {
     }
   }
 
+  const sourcePkgRoot = pkgRoot;
+  const originalOutputs = outputInventory(sourcePkgRoot);
+  const cloneRoot = mkdtempSync(join(tmpdir(), "cotal-seat-platform-"));
+  try {
+  const repo = join(sourcePkgRoot, "..", "..");
+  const pkgRoot = join(cloneRoot, "packages", "seat");
+  cpSync(sourcePkgRoot, pkgRoot, {
+    recursive: true,
+    filter: (source) => !source.split(sep).includes("node_modules"),
+  });
+  // Reuse the installed toolchain, as the installed-distribution smoke does. Only the copy is packed.
+  for (const name of ["package.json", "pnpm-workspace.yaml", "tsconfig.base.json"]) copyFileSync(join(repo, name), join(cloneRoot, name));
+  symlinkSync(join(repo, "node_modules"), join(cloneRoot, "node_modules"), "dir");
+  symlinkSync(join(sourcePkgRoot, "node_modules"), join(pkgRoot, "node_modules"), "dir");
+  mkdirSync(join(cloneRoot, "scripts"));
+  copyFileSync(join(repo, "scripts", "seat-assemble-natives.mjs"), join(cloneRoot, "scripts", "seat-assemble-natives.mjs"));
   {
     // The host build's pty.node must hand back a pidfd: a prebuilt without the patch spawns fine
     // and only fails here.
@@ -426,7 +582,7 @@ if (process.platform !== "linux") {
       const arm64 = writeBuilderDir(sources, "arm64", 183);
       const assembled = spawnSync(
         process.execPath,
-        [join(pkgRoot, "..", "..", "scripts", "seat-assemble-natives.mjs"), "--x64", x64, "--arm64", arm64],
+        [join(pkgRoot, "..", "..", "scripts", "seat-assemble-natives.mjs"), "--x64", x64, "--arm64", arm64, ...writeHostFixtures(sources)],
         { encoding: "utf8" },
       );
       check(
@@ -478,6 +634,7 @@ if (process.platform !== "linux") {
       );
     }
 
+    rmSync(join(pkgRoot, "dist"), { recursive: true, force: true });
     const refuseDir = mkdtempSync(join(tmpdir(), "cotal-seat-pack-gated-"));
     const gated = spawnSync("pnpm", ["pack", "--pack-destination", refuseDir], { cwd: pkgRoot, encoding: "utf8" });
     check(
@@ -485,10 +642,12 @@ if (process.platform !== "linux") {
       gated.status !== 0,
       { status: gated.status, stdout: gated.stdout, stderr: gated.stderr },
     );
+    check("refused pack preserves the caller's compiled output and native helpers", outputInventory(sourcePkgRoot) === originalOutputs);
     rmSync(refuseDir, { recursive: true, force: true });
 
     const assembled = spawnSync(
       process.execPath,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       [
         join(pkgRoot, "..", "..", "scripts", "seat-assemble-natives.mjs"),
         "--x64",
@@ -496,6 +655,9 @@ if (process.platform !== "linux") {
         "--arm64",
         writeBuilderDir(packState, "arm64", 183),
       ],
+=======
+      [join(pkgRoot, "..", "..", "scripts", "seat-assemble-natives.mjs"), "--x64", writePackedElf("x64", 62), "--arm64", writePackedElf("arm64", 183), ...writeHostFixtures(packState)],
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       { encoding: "utf8" },
     );
     check(
@@ -503,7 +665,6 @@ if (process.platform !== "linux") {
       assembled.status === 0 && savedPack.every(({ dest }) => existsSync(dest)),
       { status: assembled.status, stdout: assembled.stdout, stderr: assembled.stderr },
     );
-    rmSync(join(pkgRoot, "dist"), { recursive: true, force: true });
     check("assembled package inventory starts with no dist directory", !existsSync(join(pkgRoot, "dist")));
     const succeedDir = mkdtempSync(join(tmpdir(), "cotal-seat-pack-assembled-"));
     const assembledPack = spawnSync("pnpm", ["pack", "--pack-destination", succeedDir], { cwd: pkgRoot, encoding: "utf8" });
@@ -522,6 +683,7 @@ if (process.platform !== "linux") {
           !files.includes("package/build/Release/peercred.node"),
         files.filter((f) => f.includes("peercred") || f.includes("build/")),
       );
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       check(
         "the tarball ships the vendored node-pty runtime and not its C++ source",
         files.includes("package/native/node-pty/lib/unixTerminal.js") &&
@@ -530,6 +692,10 @@ if (process.platform !== "linux") {
           !files.some((f) => f.startsWith("package/native/node-pty/src/") || f === "package/native/node-pty/pidfd.patch"),
         files.filter((f) => f.includes("native/")),
       );
+=======
+      check("the tarball ships all six platform and architecture helpers", ["linux", "darwin", "win32"].every((platform) =>
+        ["x64", "arm64"].every((arch) => files.includes(`package/build/Release/${platform}-${arch}/peercred.node`))), files);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       check("the tarball ships dist/index.js compiled by prepack", files.includes("package/dist/index.js"), files);
       check("the tarball ships dist/index.d.ts compiled by prepack", files.includes("package/dist/index.d.ts"), files);
     }
@@ -550,6 +716,10 @@ if (process.platform !== "linux") {
     }
     rmSync(packDir, { recursive: true, force: true });
     rmSync(packState, { recursive: true, force: true });
+  }
+  } finally {
+    rmSync(cloneRoot, { recursive: true, force: true });
+    check("assembly and pack leave the caller's compiled output and native helpers unchanged", outputInventory(sourcePkgRoot) === originalOutputs);
   }
   }
 }

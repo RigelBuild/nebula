@@ -17,7 +17,7 @@ export interface UserBundle {
    *  bundle without `endpoints.url`, so the type carries what the check proved. */
   userAuth: UserAuthInfo & { endpoints: NonNullable<UserAuthInfo["endpoints"]> & { url: string } };
   /** Closed registration policy. No other key or value is accepted. */
-  policy?: { events: "required" };
+  policy?: { events?: "required"; eventPayloads?: "withheld" };
   /** The sentinel creds blob. IN THE BUNDLE ONLY — registration lands it in a 0600 file under
    *  the entry's root and records the PATH; the registry document never carries the blob. */
   sentinelCreds: string;
@@ -68,11 +68,15 @@ export function checkBundleDocument(parsed: unknown): Check<UserBundle> {
     if (value === null || typeof value !== "object" || Array.isArray(value))
       return bad("✗ the user-auth bundle policy must be an object with exactly policy.events = \"required\"");
     const fields = Object.keys(value as Record<string, unknown>);
-    const extra = fields.find((key) => key !== "events");
+    const extra = fields.find((key) => key !== "events" && key !== "eventPayloads");
     if (extra) return bad(`✗ the user-auth bundle policy has unsupported field \"policy.${extra}\"`);
-    if ((value as { events?: unknown }).events !== "required")
-      return bad('✗ the user-auth bundle policy.events must be exactly "required"');
-    policy = { events: "required" };
+    const p = value as { events?: unknown; eventPayloads?: unknown };
+    if (p.events !== undefined && p.events !== "required")
+      return bad('✗ the user-auth bundle policy.events must be "required"');
+    if (p.eventPayloads !== undefined && p.eventPayloads !== "withheld")
+      return bad('✗ the user-auth bundle policy.eventPayloads must be "withheld"');
+    if (fields.length === 0) return bad("✗ the user-auth bundle policy is empty");
+    policy = { ...(p.events === "required" ? { events: "required" as const } : {}), ...(p.eventPayloads === "withheld" ? { eventPayloads: "withheld" as const } : {}) };
   }
   let userAuth: UserAuthInfo;
   try {
@@ -103,9 +107,9 @@ export function checkBundleDocument(parsed: unknown): Check<UserBundle> {
   return good({ space: doc.space, server: doc.server, tlsRequired: doc.tlsRequired, userAuth: pinned, ...(policy ? { policy } : {}), sentinelCreds: doc.sentinelCreds });
 }
 
-/** Budget for the exchange trust probe — same posture as the mode probe above: run once, at
- *  registration, where patience is cheaper than a wrong record. */
-const EXCHANGE_PROBE_TIMEOUT_MS = 5_000;
+const PINNED_FETCH_TIMEOUT_MS = 5_000;
+// One-time registration can span a rolling restart. Policy refreshes still use the short deadline.
+const REGISTRATION_FETCH_TIMEOUT_MS = 20_000;
 
 /** A pinned fetch that the policy itself refused: a target that is not https (and not a loopback
  *  http literal), or an answer that is a redirect. A transport failure is not one of these: it
@@ -157,11 +161,21 @@ export async function pinnedFetchProbe(target: string): Promise<{ refused: boole
  * the box), which is also what keeps the suites honest without a TLS fixture. Everything else
  * must be `https:`.
  */
-export async function pinnedFetch(target: string, what: string): Promise<Response> {
+export function pinnedFetch(target: string, what: string, signal?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(PINNED_FETCH_TIMEOUT_MS);
+  return fetchPinned(target, what, signal ? AbortSignal.any([signal, timeout]) : timeout);
+}
+
+/** A single read during registration, never a retry or a policy refresh. */
+export function pinnedRegistrationFetch(target: string, what: string): Promise<Response> {
+  return fetchPinned(target, what, AbortSignal.timeout(REGISTRATION_FETCH_TIMEOUT_MS));
+}
+
+async function fetchPinned(target: string, what: string, signal: AbortSignal): Promise<Response> {
   const u = new URL(target);
   const bad = assertPinnedFetchUrl(u, what);
   if (bad) throw new PinnedFetchRefused(bad);
-  const res = await fetch(u, { redirect: "manual", signal: AbortSignal.timeout(EXCHANGE_PROBE_TIMEOUT_MS) });
+  const res = await fetch(u, { redirect: "manual", signal });
   if (res.status >= 300 && res.status < 400)
     throw new PinnedFetchRefused(
       `${what} answered ${res.status} (a redirect to ${JSON.stringify(res.headers.get("location") ?? "")}) - a redirect can move a pinned fetch onto plaintext or onto another host, so it is refused rather than followed; publish the document at the pinned URL itself`,

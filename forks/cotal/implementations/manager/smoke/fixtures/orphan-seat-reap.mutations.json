@@ -12,11 +12,19 @@
   "mutations": [
     {
       "name": "retire the lifecycle without reaping the orphan process",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       "file": "implementations/manager/src/manager.ts",
       "find": "      if (released === undefined) await this.reapOrphanSeat(a, cur.row.runtime);\n",
       "replace": "      if (released === undefined) void 0;\n",
       "expectRed": "successor reaps the orphan by the row's reference and RETAINS it (unprovable, refused, release remedy)",
       "cell": "successor reaps the orphan by the row's reference and RETAINS it (unprovable, refused, release remedy)"
+=======
+      "file": "implementations/manager/src/managed-static-lifecycle.ts",
+      "find": "      await this.deps.reapOrphanSeat(a);\n      await cleanup();",
+      "replace": "      await cleanup();",
+      "expectRed": "successor reaps the orphan seat process before retiring the lifecycle",
+      "cell": "successor reaps the orphan seat process before retiring the lifecycle"
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     }
   ]
 }

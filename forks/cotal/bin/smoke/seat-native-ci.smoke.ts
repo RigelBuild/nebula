@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CI = join(ROOT, ".github", "workflows", "ci.yml");
@@ -23,17 +24,7 @@ const CHANGESETS = join(ROOT, ".github", "workflows", "changesets.yml.disabled")
 
 const BUILDERS = ["seat-native-linux-x64", "seat-native-linux-arm64"] as const;
 
-let pass = 0;
-let fail = 0;
-function check(name: string, cond: boolean, extra?: unknown): void {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-}
+const { check, finish, passed, failed } = createSuite();
 
 function jobs(text: string): Map<string, string> {
   const lines = text.split("\n");
@@ -188,6 +179,7 @@ check("cold candidate requests, downloads and assembles both macOS native artifa
   && ["workspace-native-darwin-x64", "workspace-native-darwin-arm64"].every((name) => downloaded(candidate).includes(name))
   && ["WORKSPACE_NATIVE_DARWIN_X64", "WORKSPACE_NATIVE_DARWIN_ARM64"].every((name) => candidate.includes(name)));
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 console.log("\nC. Disabled Changesets version and snapshot paths");
 check("changesets.yml declares job version", version.length > 0);
 hasBoth(needsList(version), "changesets.yml version needs both native linux builders");
@@ -199,6 +191,29 @@ hasBoth(downloaded(snapshot), "changesets.yml snapshot downloads both native lin
 check("changesets.yml snapshot runs the shared assembler", /scripts\/seat-assemble-natives\.mjs/.test(snapshot));
 check("Changesets snapshot job reaches the release preflight before its recursive publish", snapshot.indexOf("preflight-npm-publish.mjs") >= 0 && snapshot.indexOf("preflight-npm-publish.mjs") < snapshot.indexOf("pnpm publish -r"));
 check("changesets.yml snapshot job is bound to the npm-publish Environment", /^\s+environment:\s*npm-publish\s*$/m.test(snapshot));
+=======
+console.log("\nC. Standard packed publication");
+check("release packing needs both native build jobs", ["native", "workspace-native"].every((name) => needsList(releasePack).includes(name)));
+check("release native matrix builds x64 and arm64 on native Linux", /arch: x64\s+runner: ubuntu-latest/.test(releaseNative) && /arch: arm64\s+runner: ubuntu-24.04-arm/.test(releaseNative));
+check("release packing assembles both native families before packing", ["seat-assemble-natives.mjs", "workspace-assemble-natives.mjs"].every((name) => releasePack.indexOf(name) >= 0 && releasePack.indexOf(name) < releasePack.indexOf("changesets/action/pack@")));
+const nativeRun = "run-id: ${{ needs.version-pr.outputs.native-run || github.run_id }}";
+const verifyNative = 'node scripts/native-artifact-source.mjs verify "$NATIVE_SOURCE" HEAD';
+check("release packing downloads current or selected native artifacts", /pattern: '\*-native-\*'/.test(releasePack) && releasePack.includes(nativeRun));
+check("release packing verifies the selected native source before downloading it",
+  releasePack.includes("NATIVE_SOURCE: ${{ needs.version-pr.outputs.native-source }}")
+    && releasePack.indexOf(verifyNative) >= 0 && releasePack.indexOf(verifyNative) < releasePack.indexOf(nativeRun));
+check("release packing builds and assembles both macOS bindings", /^\s+darwin: true\s*$/m.test(csJobs.get("workspace-native") ?? "")
+  && ["WORKSPACE_NATIVE_DARWIN_X64", "WORKSPACE_NATIVE_DARWIN_ARM64"].every((name) => releasePack.includes(name)));
+check("publication uses the maintained Changesets publisher", /uses: changesets\/action\/publish@/.test(publish) && ciPublish === "pnpm changeset publish");
+const release = csJobs.get("release") ?? "";
+check("publication consumes the pack this workflow's push run on main made from the same tree",
+  /gh run list --workflow changesets\.yml --event push --branch main --commit "\$parent"/.test(release)
+    && /git rev-parse 'HEAD\^\{tree\}'/.test(releasePack) && /jq -r \.tree "\$candidate"\)" = "\$tree"/.test(release)
+    && /^\s+needs: release\s*$/m.test(publish) && /run-id: \$\{\{ needs\.release\.outputs\.run \}\}/.test(publish)
+    && /pack-dir-artifact-id:.*steps\.packed\.outputs\.artifact-id/.test(publish));
+check("only publication receives npm identity", /^\s+environment:\s*npm-publish\s*$/m.test(publish) && /id-token: write/.test(publish) && !/id-token:/.test(releasePack));
+check("publication does not invoke custom qualification or publication wrappers", !/release-qualification|publish-cold-candidate|direct-release|select-release-natives/.test(csText));
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 console.log("\nD. Desktop host artifacts");
 const hostTargets = ["darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"];
@@ -257,6 +272,7 @@ try {
   check("a truncated host artifact refuses packaging", validate().status !== 0);
 } finally { rmSync(fixture, { recursive: true, force: true }); }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 console.log("\nD. Native builders ship pty.node, and ARM loads it");
 shipsBothNatives("ci.yml", ciJobs);
 shipsBothNatives("changesets.yml", csJobs);
@@ -276,3 +292,9 @@ check(
 console.log(`\n${fail === 0 ? "SEAT NATIVE CI SMOKE OK" : "SEAT NATIVE CI SMOKE FAILED"}  (${pass} passed, ${fail} failed)`);
 console.log(`SUITE COMPLETE: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
+=======
+console.log(`\n${failed() === 0 ? "SEAT NATIVE CI SMOKE OK" : "SEAT NATIVE CI SMOKE FAILED"}  (${passed()} passed, ${failed()} failed)`);
+console.log(`SUITE COMPLETE: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de

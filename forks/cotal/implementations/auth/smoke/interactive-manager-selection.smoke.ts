@@ -17,11 +17,12 @@ import { authDir, assertUserAuthInfo, isCommandFailure, isConnectRefusal, loadMa
 import { cotalAuthProvider, deriveOwnerForIdpSubject, grantActor, grantManagedActor, loadAuthServiceInfo,
   loadOwnerSecret, newActorToken, runAuthService, saveIdpSession } from "@cotal-ai/auth";
 import { Manager } from "@cotal-ai/manager";
-import { formatSentinel, killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { formatSentinel, killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
 import { noLiveManager } from "../../cli/src/lib/manager-choice.js";
 import { pickFreePort } from "./_free-port.js";
 import { askManager } from "@cotal-ai/workspace/control";
 import { cliControl } from "../../cli/src/lib/control.js";
+privateUserHome();
 
 if (process.argv[2] === "auth-service") {
   const primary = process.argv[3] === "primary";
@@ -178,7 +179,9 @@ try {
   check("local primary does not add admin to spawn/run scope", reader.status === 200 && JSON.stringify(readerClaims.act.scope) === JSON.stringify(["spawn", "run"]));
   const perms = permissionsFor("manager-caller", space, { owner, actor: "reader", connId: newIdentity().id, lifecycleUid: readerClaims.act.lifecycleUid },
     { capabilities: ["spawn", "run"], managerInstanceId: local.instanceId, lifecycleUid: readerClaims.act.lifecycleUid }) as { pub: { allow: string[] } };
-  check("shipped policy still grants no ps or slots to spawn/run", !perms.pub.allow.some(row => /\.(ps|slots)\./.test(row)));
+  const psRows = perms.pub.allow.filter(row => /\.ps\./.test(row));
+  check("shipped policy grants spawn/run ps only on the pinned instance and no slots",
+    psRows.length > 0 && psRows.every(row => row.includes(`.inst.manager.${local.instanceId}.ps.`)) && !perms.pub.allow.some(row => /\.slots\./.test(row)));
   stage = "local-refusal";
   const identityPath = join(root, ".cotal", spaceSegment(space), "manager-instance.json");
   renameSync(identityPath, identityPath + ".held");

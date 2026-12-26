@@ -49,20 +49,25 @@
  *
  * What is still NOT graded here: cells 4 and 5 prove the pin ROUTES (an absent instance is refused
  * or deadlines rather than falling through), not that a pinned `spawn`/`stop`/`attach` completes against a real
- * instance; those mutate, and a live-mutation cell is a different fixture. And this suite does not
+ * instance; those mutate, and a live-mutation cell is a different fixture. Cell 16 completes one pinned
+ * spawn, to grade its goal follow rather than its routing. And this suite does not
  * grade the class-queue split itself (SPEC 13.2 behaviour, not this seam).
  *
  * Cell 11 starts a manager with no agent application installed and grades the refusal a pinned and
  * an unpinned `spawn --detach` meet there: the code, the manager and host it names, and its Next.
  * Cell 12 adds a second manager whose catalog lacks a persona the first one has, and grades the
  * refusal of a spawn pinned to it: the manager, host and file it names, and the manager its Next pins.
- * Cell 13 invokes an endpoint nothing serves with `--timeout 1000` and grades that the refusal comes
- * within that deadline, with the same code and `--json` keys, a message naming that `--timeout` and a
+ * Cell 13 invokes an endpoint nothing serves with `--timeout 1000` and grades the describe request's
+ * deadline, with the same code and `--json` keys, a message naming that `--timeout` and a
  * Next offering a longer one, and that the same invoke without the flag keeps its message and Next.
  * Cell 14 invokes the manager with a `--timeout` its contract read outruns and grades the failure
  * that names the flag and the read, with a Next naming a longer `--timeout`.
  * Cell 15 sweeps `--timeout` until a contract read returns after the deadline and the call fails
  * before it publishes, and grades that this failure's Next names a longer `--timeout` as well.
+ * Cell 16 completes one pinned `spawn --detach --json` on a manager whose serve connection drops
+ * right after the follow's describe is answered and redials 1.5s later, the same process and epoch
+ * throughout. It grades that the launch reports its outcome from that instance rather than an
+ * unknown outcome on the first goal-result read that had no responder (#6438).
  *
  * Mutation-proof target `cli-on-mint`: drop the instance from the mint (in
  * `packages/workspace/src/connect.ts`, force `pinned` to `undefined`) and cell 3's
@@ -72,7 +77,8 @@
  */
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, connect as tcpConnect, type AddressInfo, type Socket } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -80,7 +86,8 @@ import {
 } from "@cotal-ai/core";
 import { authDir, saveExtensionsManifest, saveSpaceAuth, recordMesh } from "@cotal-ai/workspace";
 import { Manager } from "../src/manager.js";
-import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
+import { openTelemetryIntake } from "../../cli/smoke/_telemetry-intake.js";
 const TSX = join(import.meta.dirname, "..", "..", "..", "node_modules", ".bin", "tsx");
 const repoRoot = join(import.meta.dirname, "..", "..", "..");
 
@@ -113,6 +120,8 @@ const home = join(dir, "home");
 // Private, as cotal creates its own home: the local-record store refuses a group- or world-readable one.
 mkdirSync(home, { recursive: true, mode: 0o700 });
 process.env.COTAL_HOME = home;
+process.env.DO_NOT_TRACK = "1"; // Fixture CLI calls must not create a telemetry identity or send events.
+privateUserHome(); // The cells that turn telemetry on write its settings here; `COTAL_HOME` does not move them.
 const mkRoot = (tag: string): string => {
   const r = join(dir, tag);
   mkdirSync(join(r, ".cotal", "agents"), { recursive: true });
@@ -128,10 +137,10 @@ const BIN = join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts");
 /** How the child ENDED rides in the result: a launch failure, a signal death, or this suite's own
  *  timeout each produce output that would otherwise be graded as if the command had spoken. */
 type Run = { status: number | null; out: string; stdout: string; timedOut: boolean; signal: NodeJS.Signals | null; launchError?: string };
-function cotal(args: string[], cwd: string, timeoutMs = 90_000): Promise<Run> {
+function cotal(args: string[], cwd: string, timeoutMs = 90_000, stdin: number | "ignore" = "ignore", extraEnv?: NodeJS.ProcessEnv): Promise<Run> {
   return new Promise((res) => {
     const child = spawn(TSX, [BIN, ...args], {
-      cwd, env: { ...process.env, COTAL_HOME: home, XDG_CONFIG_HOME: join(home, "xdg"), COTAL_SKIP_CONNECTOR_SEED: "1" }, stdio: ["ignore", "pipe", "pipe"],
+      cwd, env: { ...process.env, COTAL_HOME: home, XDG_CONFIG_HOME: join(home, "xdg"), COTAL_SKIP_CONNECTOR_SEED: "1", ...extraEnv }, stdio: [stdin, "pipe", "pipe"],
     });
     let out = "", stdout = "", timedOut = false, settled = false;
     let status: number | null = null, signal: NodeJS.Signals | null = null;
@@ -164,7 +173,7 @@ const strip = (s: string): string => s.replace(/\x1b\[[0-9;]*m/g, "");
 type PsEnvelope = {
   outcome: string; completeness: string; target: { scope?: string; managerInstanceId?: string | null } | null;
   result: { items: { name?: string }[]; managers: { instanceId: string; state: string; reportedHost?: string }[] } | null;
-  warnings: { code: string; target: { managerInstanceId?: string } }[]; error?: { code: string };
+  warnings: { code: string; target: { managerInstanceId?: string } }[]; error?: { code: string; message: string };
 };
 /** stdout as the one envelope `--json` promises, or undefined when it is anything else. */
 function envelopeOf(r: Run): PsEnvelope | undefined {
@@ -173,9 +182,101 @@ function envelopeOf(r: Run): PsEnvelope | undefined {
   try { return JSON.parse(lines[0]!) as PsEnvelope; } catch { return undefined; }
 }
 
+async function checkEndpointCallerDial(root: string): Promise<void> {
+  const sockets = new Set<Socket>();
+  let accepted = 0, allow = Infinity;
+  const listener = createServer(client => {
+    sockets.add(client);
+    client.on("error", () => client.destroy());
+    client.once("close", () => sockets.delete(client));
+    if (++accepted > allow) { client.resume(); return; }
+    const upstream = tcpConnect(PORT, "127.0.0.1");
+    upstream.once("error", () => client.destroy());
+    upstream.once("close", () => client.destroy());
+    client.once("close", () => upstream.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  try {
+    const server = `nats://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+    for (const verb of ["describe", "invoke"]) {
+      const args = ["endpoint", verb, "manager", ...(verb === "invoke" ? ["status"] : []), "--space", space, "--server", server, "--json"];
+      accepted = 0;
+      allow = Infinity;
+      const healthy = await cotal(args, root);
+      mustHaveRun(healthy, `healthy endpoint ${verb} through the relay`);
+      if (healthy.status !== 0 || accepted < 2) throw new Error(`endpoint ${verb} did not reach the live peer through its preflights`);
+      allow = accepted - 1;
+      accepted = 0;
+      const held = await cotal(args, root);
+      mustHaveRun(held, `endpoint ${verb} with only the caller handshake held`);
+      const doc = JSON.parse(held.stdout) as { outcome: string; target: { space?: string }; result: unknown; error?: { code: string; message: string; cause?: { code?: string; outcome?: string } } };
+      check(`endpoint ${verb} names the broker dial timeout without claiming a request was sent`,
+        accepted === allow + 1 && held.status === 2 && doc.outcome === "refused" && doc.target?.space === space && doc.result === null &&
+        doc.error?.code === "TARGET_UNAVAILABLE" && doc.error.message === "the endpoint caller's broker connection timed out" &&
+        doc.error.cause?.code === "connect-timeout" && doc.error.cause.outcome === "not-executed", { accepted, allow, status: held.status });
+    }
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+  }
+}
+
+async function checkRelativeDirectoryRefusals(root: string, instance: string): Promise<void> {
+  const relative = "../relative-directory-probe";
+  const remedy = "pass an absolute path on the manager host";
+  for (const [command, arg] of [["resolve-cwd", "cwd"], ["list-dir", "path"]] as const) {
+    const args = ["endpoint", "invoke", "manager", command, "--space", space, "--on", instance, "--args", JSON.stringify({ [arg]: relative })];
+    const plain = await cotal([...args, "--plain"], root);
+    mustHaveRun(plain, `${command} relative path in plain mode`);
+    check(`${command} refuses a relative path with a fixed Next and no argument echo`,
+      plain.status === 2 && /^Next\n\s+(.+)$/m.exec(plain.out)?.[1] === remedy && !plain.out.includes(relative), plain);
+    const json = await cotal([...args, "--json"], root);
+    mustHaveRun(json, `${command} relative path in JSON mode`);
+    const env = JSON.parse(json.stdout);
+    check(`${command} confirms the relative path did not execute and retains the answering instance`,
+      json.status === 2 && env.outcome === "refused" && env.error?.code === "LIFECYCLE_BLOCKED" && env.error.remedy === remedy
+      && env.error.cause?.code === "failed-precondition" && env.error.cause.outcome === "not-executed"
+      && env.error.cause.detail?.responder?.instanceId === instance && !json.out.includes(relative), json);
+  }
+}
+
 type MgrPriv = { managerInstanceId: string };
+
+async function checkInvokeSpawnRefusal(root: string, managerRoot: string, instance: string): Promise<void> {
+  const args = ["endpoint", "invoke", "manager", "spawn", "--space", space, "--on", instance];
+  const spawnArgs = [...args, "--args", JSON.stringify({ name: "nowhere", agent: "opencode" })];
+  const reason = `no persona "nowhere" in the catalog of manager ${instance} on host ${hostname()}: ${join(managerRoot, ".cotal", "agents", "nowhere.md")} not found; create it there`;
+  for (const format of [[], ["--plain"]]) {
+    const run = await cotal([...spawnArgs, ...format], root);
+    mustHaveRun(run, "native spawn refusal in human output");
+    check(`endpoint invoke ${format[0] ?? "rich"} shows the Manager's reason and create step`,
+      run.status === 2 && strip(run.out).replace(/\s+/g, " ").includes(reason), run);
+  }
+  const json = await cotal([...spawnArgs, "--json"], root);
+  mustHaveRun(json, "native spawn refusal in JSON");
+  const env = JSON.parse(json.stdout);
+  check("endpoint invoke JSON keeps the refusal outcome and puts the Manager's reason in error.message",
+    json.status === 2 && env.outcome === "refused" && env.error?.code === "LIFECYCLE_BLOCKED" && env.error.message === reason
+    && env.error.cause?.code === "failed-precondition" && env.error.cause.outcome === "not-executed"
+    && env.error.cause.detail?.responder?.instanceId === instance, json);
+
+  const privateValues = [`u_${"a".repeat(26)}`, randomUUID(), "eyJfixture.credential.signature"];
+  const config = join(managerRoot, ...privateValues, "missing.md");
+  for (const format of ["--plain", "--json"]) {
+    const run = await cotal([...args, "--args", JSON.stringify({ name: "nowhere", config }), format], root);
+    mustHaveRun(run, "native refusal with private values in its diagnostic");
+    check(`endpoint invoke ${format} keeps the reason but omits credentials and IDs from it`,
+      run.status === 2 && run.out.includes("agent file not found:") && run.out.includes("missing.md")
+      && privateValues.every((value) => !run.out.includes(value)), { status: run.status });
+  }
+}
+
 let m1: InstanceType<typeof Manager> | undefined;
 let m2: InstanceType<typeof Manager> | undefined;
+let m3: InstanceType<typeof Manager> | undefined;
+const relaySockets = new Set<Socket>();
+const relay = createServer();
 
 try {
   let up = false;
@@ -198,6 +299,7 @@ try {
   // would satisfy "answered by the instance it names". Assert the split exists FIRST.
   console.log("1. the mesh really is multi-manager (without this, a pin proves nothing)");
   check("two managers registered DISTINCT instance ids", IID1 !== IID2, { IID1, IID2 });
+  await checkRelativeDirectoryRefusals(root1, IID1);
 
   const unpinned = await cotal(["ps", "--space", space], root1);
   mustHaveRun(unpinned, "the unpinned `ps`");
@@ -228,6 +330,21 @@ try {
     [IID1, IID2].every((iid) => unpinnedOut.includes(`manager ${iid} · reports host ${hostname()}`)) &&
       census?.result?.managers.every((m) => m.reportedHost === hostname()) === true,
     { host: hostname(), out: unpinnedOut.slice(-400), managers: census?.result?.managers });
+
+  const directStatus = await cotal(["endpoint", "invoke", "manager", "status", "--space", space, "--json"], root1);
+  const deniedScatter = await cotal(["endpoint", "invoke", "ep:manager", "status", "--all", "--space", space, "--json"], root1);
+  const allowedScatter = await cotal(["endpoint", "invoke", "manager", "ps", "--all", "--space", space, "--json"], root1);
+  const direct = JSON.parse(directStatus.stdout);
+  const denied = JSON.parse(deniedScatter.stdout);
+  const allowed = JSON.parse(allowedScatter.stdout);
+  check("a direct status answers but a status scatter without its grant is refused before sending",
+    directStatus.status === 0 && [IID1, IID2].includes(direct.result?.responder?.instanceId) &&
+    deniedScatter.status === 2 && denied.outcome === "refused" && denied.error?.code === "PERMISSION_DENIED" &&
+    denied.error.message.includes("no class scatter grant for manager status") && denied.result === null,
+    { direct: directStatus.status, denied });
+  check("a granted class scatter still returns both attributed replies",
+    allowedScatter.status === 0 && allowed.result?.coverageComplete === true &&
+    JSON.stringify(allowed.result.replies.map((row: { instanceId: string }) => row.instanceId).sort()) === JSON.stringify([IID1, IID2].sort()), allowed);
 
   // An unpinned `models` goes to the one manager the class queue picks. It names the other as not
   // asked, and an empty catalog list says the answering manager has no application installed.
@@ -266,10 +383,17 @@ try {
     bogus.status !== 0 && /not a valid lifecycle token/i.test(strip(bogus.out)),
     { status: bogus.status, tail: strip(bogus.out).slice(-300) });
 
+  const describePinRefusal = (out: string): boolean =>
+    out.includes("--on needs the full instance ID of the selected endpoint.")
+    && ["cotal", "pnpm cotal"].some((cli) =>
+      out.includes(`For the native Manager, use \`${cli} ps --space ${space}\`.`)
+      && out.includes(`Retry with \`${cli} endpoint describe manager --space ${space} --on <instance>\`.`))
+    && !/not a valid lifecycle token|no managed agent|no describe reply|did not answer/i.test(out);
+
   const bogusDescribe = await cotal(["describe", "manager", "--on", "4ik6rb0e", "--space", space], root1);
   mustHaveRun(bogusDescribe, "`describe manager --on <malformed>`");
   check("a malformed instance id on describe is REFUSED, not silently widened (#554)",
-    bogusDescribe.status !== 0 && /not a valid lifecycle token/i.test(strip(bogusDescribe.out)),
+    bogusDescribe.status === 1 && describePinRefusal(strip(bogusDescribe.out)),
     { status: bogusDescribe.status, tail: strip(bogusDescribe.out).slice(-300) });
 
   // A roster PRINCIPAL id (`local.U…`) is the mismatch #423 reports: an operator pins by the id
@@ -286,8 +410,8 @@ try {
     mustHaveRun(r, `\`${site.what}\``);
     const out = strip(r.out);
     check(site.what,
-      r.status !== 0
-        && /--on wants the manager INSTANCE id as `cotal ps` prints it/.test(out)
+      site.argv[0] === "describe" ? r.status === 1 && describePinRefusal(out) : r.status !== 0
+        && out.includes(`--on wants the manager INSTANCE id as \`cotal ps --space ${space}\` prints it`)
         && /not the roster's principal id/.test(out)
         && /is a principal id/.test(out)
         && !/no describe reply|did not answer/i.test(out),
@@ -330,13 +454,32 @@ try {
   // answered, not the queue winner (#554). Exit 0 alone is satisfied by the class queue; the
   // equality of the report's "Answering instance" field is the claim.
   for (const [label, iid] of [["IID1", IID1], ["IID2", IID2]] as const) {
-    const r = await cotal(["describe", "manager", "--on", iid, "--space", space], root1);
-    mustHaveRun(r, `\`describe manager --on ${label}\``);
+    const r = await cotal(["endpoint", "describe", "manager", "--space", space, "--on", iid], root1);
+    mustHaveRun(r, `\`endpoint describe manager --space ${space} --on ${label}\``);
     const out = strip(r.out);
     check(`describe --on ${label} SUCCEEDS and its attribution line names ${label}: the pinned instance answered, not the queue winner (#554)`,
       r.status === 0 && new RegExp(`^ +Answering instance: +${iid}$`, "m").test(out),
       { status: r.status, tail: out.slice(-300) });
   }
+  {
+    const missingAttach = await cotal(["attach", `no-such-agent-${randomUUID().slice(0, 6)}`, "--on", IID1, "--space", space], root1);
+    mustHaveRun(missingAttach, "`attach <missing> --on IID1`");
+    const out = strip(missingAttach.out);
+    check("attach <missing> --on <live-instance> refuses as TARGET_NOT_FOUND (exit 2), not OPERATION_UNKNOWN (#7612)",
+      missingAttach.status === 2 && /Outcome:\s+refused/.test(out) && /Code:\s+TARGET_NOT_FOUND/.test(out) && out.includes(`Manager:     ${IID1}`) && out.includes(`run \`cotal ps --on ${IID1} --space ${space}\``),
+      { status: missingAttach.status, tail: out.slice(-400) });
+  }
+  {
+    const refreshDescribe = await cotal(["endpoint", "describe", "manager", "--refresh", "--on", IID1, "--json", "--space", space], root1);
+    mustHaveRun(refreshDescribe, "`endpoint describe manager --refresh --on IID1 --json`");
+    let parsed: { outcome?: string; result?: { kind?: string; contractSource?: string; responder?: { instanceId?: string } } } | undefined;
+    try { parsed = JSON.parse(refreshDescribe.stdout); } catch { parsed = undefined; }
+    check("endpoint describe manager --refresh exits 0 and returns fresh-native-resolution (#7600)",
+      refreshDescribe.status === 0 && parsed?.outcome === "ok" && parsed.result?.kind === "endpoint-contract" &&
+        parsed.result.contractSource === "fresh-native-resolution" && parsed.result.responder?.instanceId === IID1,
+      { status: refreshDescribe.status, stdout: refreshDescribe.stdout.slice(0, 400) });
+  }
+  await checkEndpointCallerDial(root1);
 
   // ---- 4. THE PIN ROUTES: IT DOES NOT FALL THROUGH TO THE CLASS QUEUE -------------------------
   // THE DISCRIMINATOR, and the reason cell 3's two green exits are not vacuous. A `--on` that were
@@ -432,6 +575,11 @@ try {
       { status: r.status, tail: out.slice(-400) });
     check(`...and ${site.what}'s headline names the instance, not an unreachable mesh`,
       !/no manager reachable/i.test(out), out.slice(-300));
+    if (site.what === "describe") {
+      check("a pinned describe names the unanswered instance and recommends the live inventory",
+        r.status === 2 && out.includes(`pinned instance ${absent} of manager did not answer its contract read`) &&
+        out.includes(`cotal endpoint list --live --space ${space}`) && !out.includes("start the service"), out);
+    }
     // The launch and attach blocks name the space as a field; only the refusal's heading names the mesh.
     if (site.what === "spawn --detach" || site.what === "attach")
       check(`...and ${site.what} names the mesh once, in the refusal's heading`,
@@ -459,7 +607,8 @@ try {
     mustHaveRun(r, `\`${site.what} --on ""\``);
     const out = strip(r.out);
     check(`${site.what} --on "" is REFUSED at the flag (exit non-zero, the up-front text, not the mint's token error, not a seat miss)`,
-      r.status !== 0 && emptyRefused.test(out) && !/not a valid lifecycle token/i.test(out) && !/no managed agent/i.test(out),
+      site.what === "describe" ? r.status === 1 && describePinRefusal(out)
+        : r.status !== 0 && emptyRefused.test(out) && !/not a valid lifecycle token/i.test(out) && !/no managed agent/i.test(out),
       { status: r.status, tail: out.slice(-300) });
   }
 
@@ -476,6 +625,24 @@ try {
   check("persona create --on writes this root's catalog file with no owner, and its JSON says local files changed",
     createdJson.status === 0 && created?.outcome === "ok" && created.result?.localFilesChanged === true && created.result.perCallCaller === true && existsSync(remoteRev) && !/^owner:/m.test(readFileSync(remoteRev, "utf8")),
     { status: createdJson.status, stdout: createdJson.stdout.slice(-600) });
+  const savedPersona = readFileSync(remoteRev, "utf8");
+  const repeatedJson = await cotal(["persona", "create", "remote-rev", "--prompt", "Second private prompt", "--subscribe", "", "--on", IID2, "--space", space, "--json"], root2);
+  mustHaveRun(repeatedJson, "repeated `persona create --on --json`");
+  let repeated: { outcome?: string; error?: { code?: string; message?: string; remedy?: string; cause?: { code?: string; outcome?: string } } } | undefined;
+  try { repeated = JSON.parse(repeatedJson.stdout); } catch { repeated = undefined; }
+  check("a repeated static create is a known ownership refusal with a local edit remedy, not an unknown write",
+    repeatedJson.status === 2 && repeated?.outcome === "refused" && repeated.error?.code === "PERMISSION_DENIED" &&
+      repeated.error.cause?.code === "permission-denied" && repeated.error.cause.outcome === "not-executed" &&
+      repeated.error.message?.includes("operator-owned") === true && repeated.error.remedy?.includes("cotal persona edit remote-rev") === true &&
+      repeated.error.remedy.includes("manager's host") && !repeatedJson.out.includes("Second private prompt"),
+    { status: repeatedJson.status, stdout: repeatedJson.stdout });
+  const repeatedText = await cotal(["persona", "create", "remote-rev", "--prompt", "Second private prompt", "--subscribe", "", "--on", IID2, "--space", space], root2);
+  mustHaveRun(repeatedText, "repeated `persona create --on`");
+  check("the text refusal explains ownership and names the edit on the manager's host without printing the prompt",
+    repeatedText.status === 2 && /operator-owned/.test(strip(repeatedText.out)) &&
+      strip(repeatedText.out).includes("cotal persona edit remote-rev") && strip(repeatedText.out).includes("manager's host") &&
+      !repeatedText.out.includes("Second private prompt"), { status: repeatedText.status, out: strip(repeatedText.out) });
+  check("both refused creates leave the original persona bytes unchanged", readFileSync(remoteRev, "utf8") === savedPersona);
   const createdText = await cotal(["persona", "create", "remote-rev2", "--prompt", "review", "--subscribe", "", "--on", IID2, "--space", space], root2);
   mustHaveRun(createdText, "`persona create --on`");
   const receipt = strip(createdText.out);
@@ -483,6 +650,21 @@ try {
     createdText.status === 0 && /Local files:\s+\S*remote-rev2\.md, written by the manager in this root's catalog/.test(receipt) &&
       /cotal p show remote-rev2\s/.test(receipt) && !receipt.includes("cotal p show remote-rev2 --on") && receipt.includes(`cotal spawn remote-rev2 --on ${IID2}`),
     { status: createdText.status, out: receipt.slice(-900) });
+  const card = join(dir, "reviewer-card.md");
+  writeFileSync(card, "---\nname: stdin-reviewer\nrole: reviewer\nsubscribe: []\n---\nReview changes carefully.\n");
+  const stdin = openSync(card, "r");
+  let createdStdin: Run;
+  try {
+    createdStdin = await cotal(["persona", "create", "stdin-reviewer", "--file", "-", "--on", IID2, "--space", space, "--plain"], root2, undefined, stdin);
+  } finally { closeSync(stdin); }
+  mustHaveRun(createdStdin, "`persona create --file - --on` with redirected stdin");
+  const stdinPersona = join(root2, ".cotal", "agents", "stdin-reviewer.md");
+  const stdinReceipt = strip(createdStdin.out);
+  const savedFromStdin = existsSync(stdinPersona) ? readFileSync(stdinPersona, "utf8") : "";
+  check("persona create --file - sends the card from stdin to the exact manager with its role and body",
+    createdStdin.status === 0 && stdinReceipt.includes("Persona saved on manager") && new RegExp(`Answering manager:\\s+${IID2}`).test(stdinReceipt) &&
+      /^role: reviewer$/m.test(savedFromStdin) && /^Review changes carefully\.$/m.test(savedFromStdin),
+    { status: createdStdin.status, out: stdinReceipt.slice(-900) });
   const shownRemote = await cotal(["persona", "show", "remote-rev", "--on", IID2, "--space", space], root2);
   mustHaveRun(shownRemote, "`persona show --on` by a later caller");
   check("a later show --on is refused not-found and names the local show for the file in this root",
@@ -528,23 +710,28 @@ try {
   const mixedManager = new VariantManager({ space, servers: SERVERS, runtime: "pty", workspaceRoot: root3 });
   m2 = mixedManager;
   await mixedManager.start();
+  const mixedManagerId = (mixedManager as unknown as MgrPriv).managerInstanceId;
   const seatA = await m1.startAgent({ name: "census-a", agent: "ps-census-stub", cwd: repoRoot, events: false });
   const seatB = await mixedManager.startAgent({ name: "census-b", agent: "ps-census-stub", cwd: repoRoot, events: false });
   check("both real managers started a seat", seatA.ok === true && seatB.ok === true, { seatA, seatB });
   const observed = new Set<string>();
-  for (let attempt = 0; attempt < 20 && observed.size < 2; attempt++) {
+  const invalidAttempts: { attempt: number; status: number | null; out: string }[] = [];
+  let attempts = 0;
+  for (; attempts < 20 && observed.size < 2; attempts++) {
     const result = await cotal(["ps", "--space", space], root1);
     mustHaveRun(result, "mixed-contract ps");
     const out = strip(result.out);
     const listed = out.includes("census-a") ? "census-a" : out.includes("census-b") ? "census-b" : "none";
     observed.add(listed);
-    check(`partial census attempt ${attempt + 1} refuses success, keeps one row, and reports the two digest pairs once`,
-      result.status !== 0 && listed !== "none" && !out.includes(listed === "census-a" ? "census-b" : "census-a") &&
+    const valid = result.status !== 0 && listed !== "none" && !out.includes(listed === "census-a" ? "census-b" : "census-a") &&
       /Incomplete manager census/.test(out) && /Managers in this space serve different ps contracts/.test(out) &&
-      !/SPEC 13\.7/.test(out) && (out.match(/requested input\/output sha256:[a-f0-9]{64} \/ sha256:[a-f0-9]{64}; served input\/output sha256:[a-f0-9]{64} \/ sha256:[a-f0-9]{64}/g) ?? []).length === 1,
-      { status: result.status, out });
+      !/SPEC 13\.7/.test(out) && (out.match(/requested input\/output sha256:[a-f0-9]{64} \/ sha256:[a-f0-9]{64}; served input\/output sha256:[a-f0-9]{64} \/ sha256:[a-f0-9]{64}/g) ?? []).length === 1;
+    if (!valid) invalidAttempts.push({ attempt: attempts + 1, status: result.status, out });
   }
-  check("both describe orderings were observed", observed.has("census-a") && observed.has("census-b"), [...observed]);
+  console.log(`  mixed-contract ps attempts: ${attempts}`);
+  check("both describe orderings refuse success, keep one row, and report the two digest pairs once",
+    observed.has("census-a") && observed.has("census-b") && invalidAttempts.length === 0,
+    { observed: [...observed], invalidAttempts });
   // The same census as one document: the rows that were read, a warning naming the instance whose
   // contract differs, and a partial outcome that exits 4 instead of a complete-looking list.
   const partialJson = await cotal(["ps", "--json", "--space", space], root1);
@@ -575,8 +762,8 @@ try {
     outcome: string; completeness: string; warnings: { code: string; target: { agent?: string } }[]; error?: { code: string };
     result: { items: { agent: string; supported: boolean; models: { id: string }[]; unavailable?: string; error?: string }[] } | null;
   };
-  const modelsJson = async (agent?: string): Promise<{ run: Run; env: ModelsEnvelope | undefined }> => {
-    const run = await cotal(["models", ...(agent ? ["--harness", agent] : []), "--json", "--space", space], root1);
+  const modelsJson = async (agent?: string, extraEnv?: NodeJS.ProcessEnv): Promise<{ run: Run; env: ModelsEnvelope | undefined }> => {
+    const run = await cotal(["models", ...(agent ? ["--harness", agent] : []), "--json", "--space", space], root1, undefined, undefined, extraEnv);
     mustHaveRun(run, `\`models${agent ? ` --harness ${agent}` : ""} --json\``);
     let env: ModelsEnvelope | undefined;
     try { env = JSON.parse(run.stdout) as ModelsEnvelope; } catch { env = undefined; }
@@ -597,7 +784,20 @@ try {
   check("the one catalog --harness names could not be read: failed, exit 5, with the connector's reason",
     broken.run.status === 5 && broken.env?.outcome === "failed" && broken.env.error?.code === "OPERATION_FAILED" && /fixture catalog could not be read/.test(broken.run.stdout),
     { status: broken.run.status, stdout: broken.run.stdout.slice(-600) });
-  const every = await modelsJson();
+  const intake = await openTelemetryIntake();
+  const every = await modelsJson(undefined, {
+    DO_NOT_TRACK: undefined,
+    COTAL_TELEMETRY: "regular",
+    COTAL_TELEMETRY_URL: intake.url,
+  }).finally(async () => {
+    await intake.waitForCommand(0, body => body.command === "models");
+    await new Promise<void>((resolve) => intake.server.close(() => resolve()));
+  });
+  const event = intake.received.find((body) => body.event === "command" && body.command === "models");
+  check("partial model telemetry reports the failed step without the catalog details",
+    event?.exitCode === 4 && event.outcome === "error" && event.errorCode === "OPERATION_PARTIAL" &&
+      event.errorMessage === "one or more model catalogs could not be read" && event.errorStack === null &&
+      ![root1, space, "models-broken", "fixture catalog could not be read"].some((value) => JSON.stringify(event).includes(value)), event);
   const rowOf = (agent: string) => every.env?.result?.items.find((row) => row.agent === agent);
   check("every catalog with one unreadable is partial, exit 4, with MODEL_CATALOG_UNREADABLE naming only that one",
     every.run.status === 4 && every.env?.outcome === "partial" && every.env.completeness === "partial" &&
@@ -605,8 +805,26 @@ try {
       rowOf("models-unlisted")?.supported === false &&
       every.env.warnings.filter((w) => w.code === "MODEL_CATALOG_UNREADABLE").map((w) => w.target.agent).join() === "models-broken",
     { status: every.run.status, stdout: every.run.stdout.slice(-900) });
-  const unlistedHuman = await cotal(["models", "--harness", "models-unlisted", "--space", space], root1);
+  const partialPlain = await cotal(["models", "--plain", "--space", space, "--server", SERVERS], root1);
+  const answer = /Answering manager: +(\S+)/.exec(partialPlain.stdout)?.[1];
+  const other = /Not asked: +(\S+)/.exec(partialPlain.stdout)?.[1];
+  check("a partial plain catalog keeps its presentation on both manager follow-ups", partialPlain.status === 4 &&
+    (answer === IID1 || answer === mixedManagerId) && other === (answer === IID1 ? mixedManagerId : IID1) &&
+    partialPlain.stdout.includes(`cotal models --space ${space} --plain --server ${SERVERS} --on ${other}`) &&
+    partialPlain.stdout.includes(`cotal models --space ${space} --plain -H <application> --refresh --server ${SERVERS} --on ${answer}`), strip(partialPlain.stdout).slice(-900));
+  check("the plain launch-defaults command reads the catalog's space", partialPlain.stdout.includes(`cotal cfg --space ${space} --plain`), strip(partialPlain.stdout).slice(-900));
+  const unlistedHuman = await cotal(["models", "--harness", "models-unlisted", "--refresh", "--space", space, "--server", SERVERS], root1);
   mustHaveRun(unlistedHuman, "`models --harness models-unlisted`");
+  const otherManager = /Not asked: +(\S+)/.exec(strip(unlistedHuman.out))?.[1];
+  check("the other-manager command keeps the selected catalog, refresh request and broker",
+    otherManager !== undefined && strip(unlistedHuman.out).includes(`cotal models --space ${space} --harness models-unlisted --refresh --server ${SERVERS} --on ${otherManager}`),
+    { status: unlistedHuman.status, out: strip(unlistedHuman.out) });
+  const answeringManager = /Answering manager: +(\S+)/.exec(strip(unlistedHuman.out))?.[1];
+  check("refresh on the answering manager keeps the application and explicit broker",
+    (answeringManager === IID1 || answeringManager === mixedManagerId) && strip(unlistedHuman.out).includes(`cotal models --space ${space} --harness models-unlisted --refresh --server ${SERVERS} --on ${answeringManager}`),
+    { status: unlistedHuman.status, liveManagerIds: [IID1, mixedManagerId], out: strip(unlistedHuman.out) });
+  check("a read of all catalogs leaves the application as a placeholder for the refresh",
+    modelsOut.includes(`cotal models --space ${space} -H <application> --refresh --on ${asked}`), modelsOut.slice(-900));
   check("the report gives the reason the install lists no catalog and no failure",
     unlistedHuman.status === 0 && strip(unlistedHuman.out).includes("this fixture install lists no catalog; pass --model") && !/could not be read/.test(strip(unlistedHuman.out)),
     { status: unlistedHuman.status, out: strip(unlistedHuman.out).slice(-400) });
@@ -626,6 +844,9 @@ try {
   });
   m1 = new Manager({ space, servers: SERVERS, runtime: "pty", workspaceRoot: mkRoot("ws4"), installedExtensions: true });
   await m1.start();
+  const unreadable = await modelsJson("models-unloadable");
+  check("naming a connector whose package cannot load fails with its load reason", unreadable.run.status === 5 && unreadable.env?.outcome === "failed" &&
+    unreadable.env.error?.code === "OPERATION_FAILED" && /not installed at/.test(unreadable.run.stdout), { status: unreadable.run.status });
   const installed = await modelsJson();
   const installedRow = (agent: string) => installed.env?.result?.items.find((row) => row.agent === agent);
   check("an installed connector that cannot load is partial, exit 4, with MODEL_CATALOG_UNREADABLE naming only that one",
@@ -650,6 +871,10 @@ try {
   m1 = new Manager({ space, servers: SERVERS, runtime: "pty", workspaceRoot: root5, installedExtensions: true });
   await m1.start();
   const IID5 = (m1 as unknown as MgrPriv).managerInstanceId;
+  const absentCatalog = await cotal(["models", "--on", IID5, "--harness", "claude", "--space", space, "--json"], root1);
+  const catalogError = envelopeOf(absentCatalog)?.error;
+  check("a model lookup names the Manager missing the connector and where to install it", absentCatalog.status === 2 && catalogError?.code === "TARGET_NOT_FOUND" &&
+    catalogError.message.includes(`On the machine running Manager ${IID5}:`) && catalogError.message.includes("cotal ext add @cotal-ai/connector-claude-code"), catalogError);
   const onHost = `manager ${IID5} on host ${hostname()}`;
   const addThere = "add it where that manager runs, such as `cotal ext add @cotal-ai/connector-claude-code`, then restart that manager";
   const pinnedApp = await cotal(["spawn", "bare", "--detach", "--on", IID5, "--harness", "claude", "--space", space], root1);
@@ -666,6 +891,25 @@ try {
   check("...and its --json refusal carries the same code, manager and Next",
     pinnedAppJson.status === 2 && pinnedAppEnv?.error?.code === "DEPENDENCY_UNAVAILABLE" && pinnedAppEnv.error.message?.includes(onHost) === true && pinnedAppEnv.error.remedy?.startsWith(addThere) === true,
     { status: pinnedAppJson.status, stdout: pinnedAppJson.stdout.slice(-900) });
+  const connectorIntake = await openTelemetryIntake();
+  try {
+    for (const [harness, packageName, custom] of [["claude", "@cotal-ai/connector-claude-code", false], ["fixture-missing-connector", "<npm-package>", true]] as const) {
+      const beforeEvent = connectorIntake.received.length;
+      const refused = await cotal(["spawn", "bare", "--detach", "--on", IID5, "--harness", harness, "--space", space, "--json"], root1, 90_000, "ignore", {
+        DO_NOT_TRACK: undefined, COTAL_TELEMETRY: "regular", COTAL_TELEMETRY_URL: connectorIntake.url,
+      });
+      mustHaveRun(refused, "a pinned spawn with a missing connector and loopback telemetry");
+      const error = (JSON.parse(refused.stdout) as { error?: { code?: string; message?: string; remedy?: string; cause?: { outcome?: string } } }).error;
+      await connectorIntake.waitForCommand(beforeEvent);
+      const event = connectorIntake.received.slice(beforeEvent).find(row => row.event === "command" && row.command === "spawn");
+      check(`a missing ${custom ? "custom" : "official"} connector keeps the local refusal and recovery`, refused.status === 2 && error?.code === "DEPENDENCY_UNAVAILABLE" &&
+        error.cause?.outcome === "not-executed" && error.message?.includes(onHost) === true && error.message.includes("nothing was launched") &&
+        error.remedy?.includes(packageName) === true && error.remedy.includes("check the harness name") === custom);
+      check(`a missing ${custom ? "custom" : "official"} connector reports fixed telemetry without identifying details`, event?.exitCode === 2 &&
+        event.outcome === "refused" && event.errorCode === "DEPENDENCY_UNAVAILABLE" && event.errorMessage === "the selected manager did not have the requested connector" &&
+        event.errorStack === null && ![IID5, harness].some(value => JSON.stringify(event).includes(value)));
+    }
+  } finally { await new Promise<void>(resolve => connectorIntake.server.close(() => resolve())); }
   const unpinnedApp = await cotal(["spawn", "bare", "--detach", "--harness", "claude", "--space", space], root1);
   mustHaveRun(unpinnedApp, "an unpinned spawn with no agent application");
   const unpinnedAppOut = strip(unpinnedApp.out);
@@ -700,43 +944,54 @@ try {
     nowhere.status === 2 && nowhereOut.includes(`no persona "nowhere" in the catalog of manager ${IID6} on host ${hostname()}`) &&
       nowhereOut.includes("nothing was launched; create that file on the manager's host, then run the spawn again") && !nowhereOut.includes("--config"),
     { status: nowhere.status, out: nowhereOut.slice(-900) });
+  await checkInvokeSpawnRefusal(root1, root6, IID6);
 
   // `--timeout` is one deadline for the call, the contract read included. Nothing serves `nosuch`, so
   // its contract read is never answered and the refusal comes when the flag's 1000ms run out. The
-  // resolver used to wait a fixed 10s here whatever the flag said. The 5s bound leaves room for load.
+  // Observe the request budget directly. Subprocess startup and broker setup are outside it.
   // A served endpoint whose describe is slower than the flag meets the same silence, so the refusal
   // names the flag and offers a longer one. Without the flag it keeps its message and Next.
   console.log("\n13. invoke --timeout bounds the contract read of an endpoint nothing serves");
   const unservedMessage = "no instance of nosuch answered its contract read within the 1000ms --timeout, so nothing is serving it, none could be reached, or the deadline was too short";
-  const unservedRemedy = `start the service that serves nosuch, then run the command again, or rerun it with a longer --timeout such as \`cotal invoke nosuch ping --timeout 10000\`; \`cotal service --space ${space}\` lists this space's services`;
-  let startedAt = performance.now();
-  const unserved = await cotal(["invoke", "nosuch", "ping", "--timeout", "1000", "--space", space], root1);
-  const unservedMs = Math.round(performance.now() - startedAt);
+  const timeoutRemedy = "rerun the original command with `--timeout 10000`, keeping all other arguments and flags unchanged";
+  const observedUnserved = async (json: boolean) => {
+    const trace = join(dir, json ? "unserved-json.json" : "unserved-text.json");
+    const observer = new URL("./fixtures/invoke-describe-observation.mjs", import.meta.url).href;
+    const started = performance.now();
+    const run = await cotal(["invoke", "nosuch", "ping", "--timeout", "1000", "--space", space, ...(json ? ["--json"] : [])], root1, 90_000, "ignore",
+      { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${observer}`].filter(Boolean).join(" "), SMOKE_INVOKE_DESCRIBE_TRACE: trace });
+    const observation = existsSync(trace) ? JSON.parse(readFileSync(trace, "utf8")) as { deadlineMs: number; atMs: number; closeMs?: number; exitMs: number } : undefined;
+    const elapsedMs = Math.round(performance.now() - started);
+    const timing = { elapsedMs, startupAndSetupMs: observation && Math.round(observation.atMs),
+      describeToCloseMs: observation?.closeMs === undefined ? undefined : Math.round(observation.closeMs - observation.atMs),
+      closeToExitMs: observation?.closeMs === undefined ? undefined : Math.round(observation.exitMs - observation.closeMs) };
+    console.log(`  invoke timeout timing (${json ? "JSON" : "text"}): ${JSON.stringify(timing)}`);
+    return { run, observation, timing };
+  };
+  const { run: unserved, observation: textDescribe, timing: textTiming } = await observedUnserved(false);
   mustHaveRun(unserved, "an invoke of an endpoint nothing serves");
   const unservedOut = strip(unserved.out);
   const nextOf = (out: string): string => /^Next\n\s+(.+)$/m.exec(out)?.[1] ?? "";
   const unservedNext = nextOf(unservedOut);
-  check("invoke nosuch ping --timeout 1000 is refused TARGET_UNAVAILABLE, exit 2, within 5s, naming the 1000ms --timeout",
-    unserved.status === 2 && unservedMs < 5000 && /Code:\s+TARGET_UNAVAILABLE/.test(unservedOut) && unservedOut.includes(unservedMessage),
-    { status: unserved.status, elapsedMs: unservedMs, out: unservedOut.slice(-900) });
+  check("invoke nosuch ping sends a 1000ms describe budget and refuses TARGET_UNAVAILABLE, exit 2, naming --timeout",
+    unserved.status === 2 && textDescribe?.deadlineMs === 1000 && /Code:\s+TARGET_UNAVAILABLE/.test(unservedOut) && unservedOut.includes(unservedMessage),
+    { status: unserved.status, ...textTiming, deadlineMs: textDescribe?.deadlineMs, out: unservedOut.slice(-900) });
   check("...and its Next says to start the service that serves nosuch or rerun with a longer --timeout",
     unservedNext.includes("start the service that serves nosuch") && unservedNext.includes("--timeout"),
     { next: unservedNext });
-  startedAt = performance.now();
-  const unservedJson = await cotal(["invoke", "nosuch", "ping", "--timeout", "1000", "--space", space, "--json"], root1);
-  const unservedJsonMs = Math.round(performance.now() - startedAt);
+  const { run: unservedJson, observation: jsonDescribe, timing: jsonTiming } = await observedUnserved(true);
   mustHaveRun(unservedJson, "an invoke --json of an endpoint nothing serves");
   let unservedEnv: { target?: { requestId?: unknown } } | undefined;
   try { unservedEnv = JSON.parse(unservedJson.stdout); } catch { unservedEnv = undefined; }
   const expectedEnv = {
     schemaVersion: 1, command: "invoke", target: { space, endpoint: "nosuch", command: "ping", requestedInstanceId: null, requestId: "<id>", accepted: null },
     outcome: "refused", completeness: "not-checked", result: null, warnings: [],
-    error: { code: "TARGET_UNAVAILABLE", message: unservedMessage, remedy: unservedRemedy, cause: { code: "deadline-exceeded" } },
+    error: { code: "TARGET_UNAVAILABLE", message: unservedMessage, remedy: `start the service that serves nosuch, then run the command again, or ${timeoutRemedy}. \`cotal service --space ${space} --json\` lists this space's services`, cause: { code: "deadline-exceeded" } },
   };
-  check("...and its --json envelope keeps its shape, within 5s",
-    unservedJson.status === 2 && unservedJsonMs < 5000 && typeof unservedEnv?.target?.requestId === "string" &&
+  check("...and --json keeps the same describe budget and refusal envelope",
+    unservedJson.status === 2 && jsonDescribe?.deadlineMs === 1000 && typeof unservedEnv?.target?.requestId === "string" &&
       JSON.stringify({ ...unservedEnv, target: { ...unservedEnv.target, requestId: "<id>" } }) === JSON.stringify(expectedEnv),
-    { status: unservedJson.status, elapsedMs: unservedJsonMs, stdout: unservedJson.stdout.slice(-900) });
+    { status: unservedJson.status, ...jsonTiming, deadlineMs: jsonDescribe?.deadlineMs, stdout: unservedJson.stdout.slice(-900) });
   const flagless = await cotal(["invoke", "nosuch", "ping", "--space", space], root1);
   mustHaveRun(flagless, "an invoke without --timeout of an endpoint nothing serves");
   const flaglessOut = strip(flagless.out);
@@ -746,11 +1001,29 @@ try {
       nextOf(flaglessOut) === `start the service that serves nosuch, then run the command again; \`cotal service --space ${space}\` lists this space's services`,
     { status: flagless.status, out: flaglessOut.slice(-900) });
 
+  const resolveCwd = ["endpoint", "invoke", "manager", "resolve-cwd", "--space", space, "--server", SERVERS, "--args", JSON.stringify({ cwd: root1 })];
+  const resolveCwdShort = await cotal([...resolveCwd, "--timeout", "1"], root1);
+  mustHaveRun(resolveCwdShort, "resolve-cwd with a 1ms timeout");
+  const resolveCwdOut = strip(resolveCwdShort.out);
+  const resolveCwdNext = nextOf(resolveCwdOut);
+  // A 1ms budget ends before the describe is answered (cell 13's refusal, exit 2) or after it (cell
+  // 14's and 15's failure, exit 5), depending on the machine. Both give the same retry advice.
+  const resolveCwdTimedOut = resolveCwdShort.status === 2 ? /Code:\s+TARGET_UNAVAILABLE/.test(resolveCwdOut) : resolveCwdShort.status === 5 && /Code:\s+OPERATION_FAILED/.test(resolveCwdOut);
+  check("a timed-out resolve-cwd says to keep the original arguments and target flags without printing the argument body",
+    resolveCwdTimedOut &&
+      resolveCwdNext.includes(timeoutRemedy) &&
+      !resolveCwdNext.includes("cotal endpoint invoke") && !resolveCwdOut.includes(root1),
+    { status: resolveCwdShort.status, next: resolveCwdNext });
+  const resolveCwdRetry = await cotal([...resolveCwd, "--timeout", "10000"], root1);
+  mustHaveRun(resolveCwdRetry, "resolve-cwd with only the timeout changed");
+  check("resolve-cwd succeeds when only its timeout changes",
+    resolveCwdRetry.status === 0 && strip(resolveCwdRetry.out).includes(`"cwd": ${JSON.stringify(realpathSync(root1))}`),
+    { status: resolveCwdRetry.status, out: strip(resolveCwdRetry.out).slice(-900) });
+
   // The manager serves, so a contract read that runs out of `--timeout` after its describe was
   // answered is the flag's deadline, not a missing service. A budget that short can also end before
   // the describe is answered, which is cell 13's refusal, so the budget starts at 1ms and doubles
-  // until the describe was answered. `invoke` and `endpoint invoke` share this path and name
-  // themselves in the Next.
+  // until the describe was answered. `invoke` and `endpoint invoke` share the retry advice.
   console.log("\n14. invoke --timeout says it ran out during the contract read of an endpoint that is served");
   const ranOut = async (argv: string[]): Promise<{ ms: number; run: Run }> => {
     for (let ms = 1; ; ms *= 2) {
@@ -764,7 +1037,7 @@ try {
   check("invoke manager ps whose contract read outruns --timeout fails OPERATION_FAILED, exit 5, naming the flag, the read and a longer --timeout",
     short.run.status === 5 && /Code:\s+OPERATION_FAILED/.test(shortOut) &&
       shortOut.includes(`the ${short.ms}ms --timeout ran out during the endpoint contract read; no command was published`) &&
-      /^Next\n\s+rerun it with a longer --timeout and the same other flags, such as `cotal invoke manager ps --timeout 10000`$/m.test(shortOut),
+      nextOf(shortOut) === timeoutRemedy,
     { timeoutMs: short.ms, status: short.run.status, out: shortOut.slice(-900) });
   const shortJson = await ranOut(["endpoint", "invoke", "manager", "ps", "--json"]);
   let shortEnv: { target?: { requestId?: unknown } } | undefined;
@@ -772,7 +1045,7 @@ try {
   const expectedShortEnv = {
     schemaVersion: 1, command: "endpoint", target: { space, endpoint: "manager", command: "ps", requestedInstanceId: null, requestId: "<id>", accepted: null },
     outcome: "failed", completeness: "not-checked", result: null, warnings: [],
-    error: { code: "OPERATION_FAILED", message: `the ${shortJson.ms}ms --timeout ran out during the endpoint contract read; no command was published`, remedy: "rerun it with a longer --timeout and the same other flags, such as `cotal endpoint invoke manager ps --timeout 10000`", cause: { code: "deadline-exceeded" } },
+    error: { code: "OPERATION_FAILED", message: `the ${shortJson.ms}ms --timeout ran out during the endpoint contract read; no command was published`, remedy: timeoutRemedy, cause: { code: "deadline-exceeded" } },
   };
   check("...and endpoint invoke --json carries that failure, its Next as the remedy and the native deadline-exceeded cause",
     shortJson.run.status === 5 && typeof shortEnv?.target?.requestId === "string" &&
@@ -799,21 +1072,97 @@ try {
   const lateOut = strip(late.run.out);
   check("invoke manager ps whose --timeout runs out before the publish fails OPERATION_FAILED, exit 5, and its Next names a longer --timeout",
     late.run.status === 5 && /Code:\s+OPERATION_FAILED/.test(lateOut) && lateOut.includes(published(late.ms)) &&
-      /^Next\n\s+rerun it with a longer --timeout and the same other flags, such as `cotal invoke manager ps --timeout 10000`$/m.test(lateOut),
+      nextOf(lateOut) === timeoutRemedy,
     { timeoutMs: late.ms, status: late.run.status, out: lateOut.slice(-900) });
   const lateJson = await beforePublish(["endpoint", "invoke", "manager", "ps", "--json"]);
   let lateEnv: { error?: unknown } | undefined;
   try { lateEnv = JSON.parse(lateJson.run.stdout); } catch { lateEnv = undefined; }
   check("...and endpoint invoke --json carries that failure with the longer --timeout as its remedy",
-    lateJson.run.status === 5 && JSON.stringify(lateEnv?.error) === JSON.stringify({ code: "OPERATION_FAILED", message: published(lateJson.ms), remedy: "rerun it with a longer --timeout and the same other flags, such as `cotal endpoint invoke manager ps --timeout 10000`" }),
+    lateJson.run.status === 5 && JSON.stringify(lateEnv?.error) === JSON.stringify({ code: "OPERATION_FAILED", message: published(lateJson.ms), remedy: timeoutRemedy }),
     { timeoutMs: lateJson.ms, status: lateJson.run.status, stdout: lateJson.run.stdout.slice(-900) });
 
-  console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: ${pass} passed, ${fail} failed`);
+  // A pinned spawn follows its accepted goal by reading `goal-result` from the accepting instance.
+  // That instance can serve nothing for a moment while it stays the same process and epoch, when its
+  // serve connection reconnects in place. A read the broker answers with no responder did not run, so
+  // the follow reads again and the launch reports its real outcome. A relay carries only this
+  // manager's connections. It drops the serve connection right after that connection answers the
+  // follow's describe (the first describe answer after a spawn acceptance), then holds that
+  // connection's redial handshake for 1.5s. The CLI dials the broker directly.
+  console.log("\n16. a pinned spawn reports its outcome when the accepting manager serves nothing for a moment after acceptance");
+  let relayArmed = false, relayCut = false, relayHeld = 0;
+  let cutJwt: string | undefined;
+  relay.on("connection", (client) => {
+    const upstream = tcpConnect(PORT, "127.0.0.1");
+    relaySockets.add(client).add(upstream);
+    let jwt: string | undefined, held: Buffer[] | undefined, seen = "", accepted = false;
+    const drop = () => { client.destroy(); upstream.destroy(); };
+    client.on("data", (chunk: Buffer) => {
+      if (held) { held.push(chunk); return; }
+      const text = chunk.toString("latin1");
+      jwt ??= /"jwt":"([^"]+)"/.exec(text)?.[1];
+      if (jwt !== undefined && jwt === cutJwt && relayHeld === 0) {
+        relayHeld++;
+        held = [chunk];
+        setTimeout(() => { for (const c of held!.splice(0)) upstream.write(c); held = undefined; }, 1500);
+        return;
+      }
+      upstream.write(chunk);
+      if (!relayArmed || relayCut) return;
+      seen = (seen + text).slice(-262_144);
+      const reply = /\.ep(?:\.v1)?\.reply\.manager\./;
+      if (!accepted) {
+        const at = seen.indexOf('"goalId"');
+        if (at >= 0 && reply.test(seen)) { accepted = true; seen = seen.slice(at); }
+      } else if (reply.test(seen) && seen.includes('"descriptor"')) {
+        relayCut = true;
+        cutJwt = jwt;
+        upstream.end(drop);
+      }
+    });
+    upstream.on("data", (c: Buffer) => { client.write(c); });
+    for (const s of [client, upstream]) {
+      s.on("error", drop);
+      s.on("close", () => { relaySockets.delete(s); drop(); });
+    }
+  });
+  const relayPort = await freePort();
+  await new Promise<void>((done) => relay.listen(relayPort, "127.0.0.1", done));
+  const root7 = mkRoot("ws7");
+  writeFileSync(join(root7, ".cotal", "agents", "gap.md"), "---\nname: gap\nrole: worker\n---\n");
+  m3 = new Manager({ space, servers: `nats://127.0.0.1:${relayPort}`, runtime: "pty", workspaceRoot: root7 });
+  await m3.start();
+  const IID7 = (m3 as unknown as MgrPriv).managerInstanceId;
+  const epoch7 = () => (m3 as unknown as { servePlane: { serviceServe?: { grant: { epoch: number } }; } }).servePlane.serviceServe?.grant.epoch;
+  const epochBefore = epoch7();
+  relayArmed = true;
+  const gap = await cotal(["spawn", "gap", "--detach", "--on", IID7, "--harness", "ps-census-stub", "--no-events", "--space", space, "--json"], root1);
+  relayArmed = false;
+  mustHaveRun(gap, "the pinned spawn across a serve-connection gap");
+  if (!relayCut || relayHeld !== 1) {
+    process.exitCode = 1;
+    throw new Error(`FIXTURE FAILURE, not a product defect: the relay did not drop and hold the serve connection after acceptance (cut=${relayCut}, held=${relayHeld})\n${gap.stdout.slice(-800)}`);
+  }
+  let gapEnv: { outcome?: string; target?: { managerInstanceId?: string; managerEpoch?: number }; result?: { name?: string; readiness?: string; managerInstanceId?: string }; error?: unknown } | undefined;
+  try { gapEnv = JSON.parse(gap.stdout); } catch { gapEnv = undefined; }
+  check("a pinned spawn whose manager had no serve subscription right after acceptance still reports ok, joined, from that instance and epoch",
+    gap.status === 0 && gapEnv?.outcome === "ok" && gapEnv.result?.name === "gap" && gapEnv.result.readiness === "joined" &&
+      gapEnv.result.managerInstanceId === IID7 && gapEnv.target?.managerEpoch === epochBefore && epoch7() === epochBefore,
+    { status: gap.status, stdout: gap.stdout.slice(-1200) });
+
 } finally {
   await m1?.stop({ withAgents: true }).catch(() => {});
   await m2?.stop({ withAgents: true }).catch(() => {});
+  await m3?.stop({ withAgents: true }).catch(() => {});
+  for (const s of relaySockets) s.destroy();
+  relay.close();
   srv.kill("SIGKILL");
   rmSync(dir, { recursive: true, force: true });
   releaseBroker(); // last: ownership is held until this teardown has actually finished
 }
+const EXPECTED_CELLS = 110;
+if (pass + fail !== EXPECTED_CELLS) {
+  console.log(`SUITE INCOMPLETE — ran ${pass + fail} of ${EXPECTED_CELLS} cells; a partial run is not a pass`);
+  fail += 1;
+}
+console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

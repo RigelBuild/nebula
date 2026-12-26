@@ -5,8 +5,15 @@ import { argsAsStringForTest, dropPidfdForTest, NoChildStarted, spawnPinned, typ
 import Headless from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { discardSeatArtifacts } from "./artifacts.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { peerCredentials, tryLockFd } from "./peercred.js";
+=======
+import { ControllerFence, assignmentOf } from "./controller-fence.js";
+import { SeatHold, holdLifecycleOf, holdPath } from "./hold.js";
+import { peerCredentials } from "./peercred.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { preferSeatForOomKill } from "./oom.js";
+import { keepPtyRest } from "./pty-rest.js";
 import {
   CONFIRM_TIMEOUT_MS,
   DEFAULT_COLS,
@@ -55,11 +62,29 @@ export interface CustodianLaunch {
   artifacts?: string[];
   /** The launcher's temp dir, which every entry of `artifacts` must sit directly under. */
   artifactRoot?: string;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   /** The layer 3 seat cgroup the launcher moves this process into. No child is spawned outside it. */
   cgroup?: string;
   /** The only uid whose connections this custodian serves: the launcher's. With a distinct agent uid
    *  it is not this process's uid, so the agent cannot drive its own seat. */
   adopterUid: number;
+=======
+  /** The space and Manager instance this seat serves, both or neither (see `SeatAssignment`). */
+  space?: string;
+  managerInstanceId?: string;
+  /** The seat's lifecycle, given only to a seat its holder's release holds for the next claim with
+   *  no time bound (see `SeatHold`). Needs the assignment. */
+  holdLifecycleUid?: string;
+}
+
+/** Remove `path`, which may already be gone. */
+function removeIfPresent(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 /** The stdin payload `launchSeat` writes: a launch plus the seam `setCustodianTestSeam` set. */
@@ -97,6 +122,7 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
   if (process.platform !== "linux") {
     throw new Error(`custody transport unsupported on ${process.platform}`);
   }
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const startedAt = Date.now();
   const holdAt = async (at: "before-fs" | "after-pin" | "unpinned"): Promise<void> => {
     const hold = seam?.holds?.find((h) => h.at === at);
@@ -117,6 +143,14 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
       /* the seat directory may already be gone */
     }
   };
+=======
+  const assignment = assignmentOf(launch);
+  const holdLifecycle = holdLifecycleOf(launch.holdLifecycleUid, assignment !== undefined);
+
+  mkdirSync(dirname(launch.socket), { recursive: true, mode: 0o700 });
+  removeIfPresent(launch.socket);
+
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   // Removes the launch's files, logging rather than throwing: a refused path must not take down the
   // custodian of a live seat.
   const discardArtifacts = (artifacts: readonly string[] | undefined): void => {
@@ -339,11 +373,18 @@ async function serveSeat(
     controllers.clear();
     waiters.clear();
     dataSubs.clear();
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     try {
       unlinkSync(launch.socket);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
+=======
+    removeIfPresent(launch.socket);
+    hold?.settle();
+    // The custody record is retained on disk until verified reaping can consume it;
+    // reapSeat proves kernel process identities and removes the record directory.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     process.exit(0);
   };
 
@@ -358,7 +399,7 @@ async function serveSeat(
    * reader of its PTY; the settle that follows its exit is the ordinary one.
    */
   const armUnattended = (): void => {
-    if (settling || !ready || unattendedTimer || controllers.size > 0) return;
+    if (settling || !ready || unattendedTimer || controllers.size > 0 || fence.held) return;
     unattendedTimer = setTimeout(() => {
       unattendedTimer = undefined;
       if (settling || controllers.size > 0) return;
@@ -468,6 +509,7 @@ async function serveSeat(
     }
     if (confirmGate?.push(d)) proc.write("\r");
   });
+  keepPtyRest(proc, note);
   proc.onExit(({ exitCode, signal }) => {
     markExited({ code: exitCode, ...(signal === undefined ? {} : { signal }) });
   });
@@ -544,7 +586,12 @@ async function serveSeat(
     // reboot on disk, so without this a survivor could match an innocent process on the next boot.
     ...(bootId === undefined ? {} : { bootId }),
     ...(launch.artifacts?.length ? { artifacts: launch.artifacts, artifactRoot: launch.artifactRoot } : {}),
+    ...assignment,
   };
+  const hold = holdLifecycle && assignment ? new SeatHold(holdPath(launch.recordPath), holdLifecycle, assignment.managerInstanceId, note) : undefined;
+  const fence = new ControllerFence(launch.id, launch.token, assignment, {
+    clients, controllers, dataSubs, waiters, attended: disarmUnattended, unattended: armUnattended,
+  }, hold);
 
   server = createServer((sock) => {
     const reader = new FrameReader();
@@ -613,18 +660,14 @@ async function serveSeat(
       sock.destroy();
       return;
     }
-    if (req.op !== "hello" && !session.authed()) {
-      send(sock, { id: req.id, ok: false, error: "not authenticated" });
+    const refusal = fence.admit(sock, req, session.authed());
+    if (refusal) {
+      send(sock, { id: req.id, ok: false, error: refusal });
       sock.destroy();
       return;
     }
     switch (req.op) {
       case "hello": {
-        if (req.token !== launch.token) {
-          send(sock, { id: req.id, ok: false, error: "capability token mismatch" });
-          sock.destroy();
-          return;
-        }
         session.setAuthed(true);
         seenClient = true;
         // Join the controller set BEFORE anything below can settle. `markExited` runs the settle,
@@ -647,8 +690,16 @@ async function serveSeat(
           rows,
           status: alive ? "running" : "exited",
           ...(exit ? { exit } : {}),
+          ...fence.greeted(sock, req),
         });
         if (!alive) send(sock, { event: "exit", ...(exit ? { exit } : {}) });
+        return;
+      }
+      case "claim":
+      case "release": {
+        if (req.op === "claim") fence.claim(sock, req.gen);
+        else fence.release(sock);
+        send(sock, req.op === "claim" ? { id: req.id, ok: true, op: "claim", gen: req.gen } : { id: req.id, ok: true, op: "release", gen: req.gen, held: fence.held });
         return;
       }
       case "snapshot": {
@@ -703,6 +754,8 @@ async function serveSeat(
         send(sock, { id: req.id, ok: true, op: "stop" });
         return;
       }
+      // The person's socket is ended with the answer, so the settle that follows the child's exit is not held open by it.
+      case "stop-held": hold?.markStopped(); stopChild("graceful"); send(sock, { id: req.id, ok: true, op: "stop-held" }); sock.end(); return;
       case "wait-exit": {
         markGone();
         if (!alive) {

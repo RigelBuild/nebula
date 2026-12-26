@@ -3,7 +3,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { discardSeatArtifacts } from "./artifacts.js";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { assertSeatId, bootToken, exitPath, fencePath, isSeatId, processStartToken, readRecord, readSeatFileNoFollow, recordPath, socketPath, type SeatRecord } from "./record.js";
+=======
+import { bootToken, exitPath, isSeatId, processStartToken, processStatFields, readRecord, recordPath, type SeatRecord } from "./record.js";
+import { readHoldDisplay } from "./hold.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { RUN_MARKER_FLAG } from "./launcher.js";
 import { CONFIRM_TIMEOUT_MS, GRACE_MS, unsupportedTransport, type SeatExit } from "./protocol.js";
 import { SeatClient } from "./client.js";
@@ -142,9 +147,51 @@ export function censusCustodians(run?: string): CustodianSighting[] {
   return out;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** Reap one seat. Only a contained seat cgroup can give `reaped`: a record's pids and start tokens
  *  are agent-writable, so they can neither aim a send nor prove an exit. */
 export async function reapSeat(root: string, id: string, opts: SeatReapOpts = {}): Promise<SeatReapEvidence> {
+=======
+/** Why `rec`'s pids cannot be tied to the processes it recorded, or undefined when they can. A
+ *  start token counts ticks since ITS OWN boot, so it only tells two processes apart within one boot,
+ *  and a record may have outlived a reboot on disk. A record with no start identity or no boot
+ *  identity proves nothing about whatever holds those pid numbers now, and neither does any record
+ *  while this host's own `boot` is unknown, so such a record is neither signalled nor reported as
+ *  running or gone. */
+export function unprovedIdentity(id: string, rec: SeatRecord, boot: string | undefined): string | undefined {
+  if (rec.custodianStart === undefined)
+    return `seat ${id} record carries no process start identity; refusing to signal pid ${rec.custodianPid}/${rec.childPid} (a bare pid may belong to an unrelated process)`;
+  if (rec.bootId === undefined)
+    return `seat ${id} record carries no boot identity; refusing to signal pid ${rec.custodianPid}/${rec.childPid} (its start tokens cannot be compared across a reboot)`;
+  if (boot === undefined)
+    return `seat ${id}: this host publishes no boot identity; refusing to compare start tokens for pid ${rec.custodianPid}/${rec.childPid} (record boot ${rec.bootId} cannot be tied to this boot)`;
+  return undefined;
+}
+
+/** Whether `rec` was written on an earlier boot than `boot`, this host's. No process outlives a
+ *  reboot, so every process it names is gone, and whatever holds those pid numbers now is one of this
+ *  boot's and is never signalled. */
+export function fromEarlierBoot(rec: SeatRecord, boot: string): boolean {
+  return rec.bootId !== boot;
+}
+
+/**
+ * Reap one custodied seat: a crashed manager's orphan, a lingering custodian, or a cleanly exited seat
+ * whose custodian unlinked its on-disk record.
+ *
+ * When the record exists on disk, it is verified against the live kernel state. When the on-disk record
+ * is absent, `opts.pinnedRecord` allows the launching/adopting runtime to supply its authoritative pinned
+ * start identities to execute the same kernel identity and group checks. An unknown reference with neither
+ * on-disk file nor pinned record returns `absent` (failing closed as RuntimeReapUnproven).
+ *
+ * Signals the custodian and the child only while their current start identity matches the record. The
+ * child's descendants are not in the record, so its process group is signalled by pgid and then swept by
+ * membership alone, and the record's contents are trusted as written; docs/security-boundaries.mdx lists both as
+ * accepted residuals. Verifies the custodian, the child and the child's whole process group gone, then
+ * removes the custody record directory.
+ */
+export async function reapSeat(root: string, id: string, opts: { graceMs?: number; pinnedRecord?: SeatRecord } = {}): Promise<SeatReapEvidence> {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   if (process.platform !== "linux") throw unsupportedTransport();
   const cg = opts.cgroup;
   if (cg !== undefined && existsSync(assertSeatCgroup(cg, id).path) && seatCgroupContained(cg)) {
@@ -346,7 +393,13 @@ function unprovedIdentity(id: string, rec: SeatRecord, boot: string | undefined)
  *  no boot identity, or the reap did not prove the seat gone; the record stays on disk. */
 export interface SeatInventoryEntry {
   id: string;
-  state: "live-child" | "childless" | "drained" | "refused";
+  /** `held`: a live child its custodian keeps for the next claim, shown from hold.json; never drained.
+   *  `ended`: a held seat a person ended, whose authority awaits retirement by its Manager's next start. */
+  state: "live-child" | "held" | "ended" | "childless" | "drained" | "refused";
+  /** On a held or ended row only: the Manager instance, lifecycle and release time the hold names. */
+  instanceId?: string;
+  lifecycleUid?: string;
+  releasedAt?: string;
   name?: string;
   custodianPid?: number;
   childPid?: number;
@@ -390,7 +443,18 @@ export async function drainSeats(root: string, opts: { drain?: boolean; graceMs?
     // No process outlives a reboot, so a record from an earlier boot names only gone processes.
     const earlierBoot = rec.bootId !== boot;
     if (!earlierBoot && rec.childStart !== undefined && identityVerdict(rec.childPid, rec.childStart) === "live") {
-      out.push({ ...seen, state: "live-child", detail: `child ${rec.childPid} is running; kept` });
+      const hold = readHoldDisplay(recordPath(root, id));
+      out.push(hold && !hold.ended
+        ? { ...seen, state: "held", instanceId: hold.instanceId, lifecycleUid: hold.lifecycleUid, releasedAt: hold.releasedAt, detail: `held for the next start of Manager ${hold.instanceId} since ${hold.releasedAt}; lifecycle ${hold.lifecycleUid}` }
+        : { ...seen, state: "live-child", detail: `child ${rec.childPid} is running; kept` });
+      continue;
+    }
+    // A held seat a person ended keeps its record for its Manager's next start, which retires its
+    // authority and reaps it. A drain leaves it to that start.
+    const ended = earlierBoot ? undefined : readHoldDisplay(recordPath(root, id));
+    if (ended?.ended) {
+      out.push({ ...seen, state: "ended", instanceId: ended.instanceId, lifecycleUid: ended.lifecycleUid, releasedAt: ended.releasedAt,
+        detail: `ended; its authority awaits retirement by the next start of Manager ${ended.instanceId}` });
       continue;
     }
     if (!opts.drain) {

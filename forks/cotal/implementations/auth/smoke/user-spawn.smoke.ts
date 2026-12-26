@@ -26,9 +26,14 @@
  * COTAL_HOME + the workspace root are sandboxed to temp dirs; kills ONLY the pids it starts (NEVER
  * pkill nats-server). Needs nats-server on PATH. Run: pnpm smoke:user-spawn:live  (pnpm build first —
  * the pty-launched agent child imports @cotal-ai/core from dist).
+ * Set COTAL_SMOKE_RETAIN_FIXTURES=1 to keep the private fixture directories after processes stop.
  */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import type { Presence } from "@cotal-ai/core";
+=======
+import { openTelemetryIntake, SMOKE_BROKER_TOKEN, smokeTelemetryOff, teardownOnSignal } from "@cotal-ai/smoke-kit";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 // ---------- SELF-DISPATCH (must be the FIRST thing that runs) ----------
 // The manager builds the agent's bearer argv from `process.argv[1]` — which, in this in-process smoke,
@@ -88,6 +93,12 @@ type PresenceStatus = import("@cotal-ai/core").PresenceStatus;
 type PsRow = { name: string; id: string; mesh: PresenceStatus | "absent"; pid?: number; authHealth?: "auth-renewal-failed" | "auth-unknown" | "auth-stale" };
 const psList = (m: object, ownerFilter?: string): PsRow[] =>
   (m as unknown as { list: (o?: string) => PsRow[] }).list(ownerFilter);
+type ResumeAgent = import("../../manager/dist/index.js").ManagerResumeAgent;
+const retainedSeat = (m: object) => m as {
+  agents: Map<string, unknown>;
+  resumeEntryOf: (seat: unknown) => ResumeAgent;
+  validateRetainedAuthority: (entry: ResumeAgent) => Promise<unknown>;
+};
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 
@@ -110,15 +121,19 @@ type AddressInfo = import("node:net").AddressInfo;
 
 const {
   CotalEndpoint, createSpaceAuth, isReachable, mintCreds, newIdentity, serverConfig,
-  setupSpaceStreams, principalKey, registry, spaceWildcard, clearChannel, mintLifecycleUid, eventChannel,
+  setupSpaceStreams, principalKey, registry, clearChannel, mintLifecycleUid, eventChannel,
   resolveService, invokeCommand, standaloneConnectOpts, EpEnvelopeError, epAuthBucket,
-  mintMembershipObserverCreds, observePlaneLivenessWithCreds, sessionsBucket, sessionLedgerKey, mintSessionId,
+  recordsBucket, lifecycleHeadKey,
+  mintMembershipObserverCreds, observePlaneLivenessWithCreds, sessionsBucket, sessionLedgerKeyAt, mintSessionId,
 } = await import("@cotal-ai/core");
 const { connect: rawConnect } = await import("@nats-io/transport-node");
 const { Kvm } = await import("@nats-io/kv");
+const { openAuthorityClient } = await import("../src/authority-client.js");
+const { credRowKey, parseLedgerRow } = await import("../src/credential-ledger.js");
 const { createHash } = await import("node:crypto");
 const { decodeJwt } = await import("jose");
-const { agentCredsDir, authDir, userAuthStateDir, saveSpaceAuth, recordMesh, assertUserAuthInfo, workspaceSecretStore, agentLifecycleSecretFilePaths } = await import("@cotal-ai/workspace");
+const { agentCredsDir, authDir, userAuthStateDir, saveSpaceAuth, recordMesh, assertUserAuthInfo, workspaceSecretStore,
+  agentLifecycleSecretFilePaths, loadManagerInstanceIdentity } = await import("@cotal-ai/workspace");
 const {
   cotalAuthProvider, establishIdpSession, fetchIdpJwt, grantActor, loadCalloutAuth, loadAuthServiceInfo,
   actorLedgerDir, managedActorLedgerDir, ledgerRowFilename, deriveOwnerForIdpSubject, loadOwnerSecret, loadPinnedIdp, loadIssuer, loadIdpSession,
@@ -172,24 +187,32 @@ const SELF = process.argv[1]; // this smoke file — the bearer/auth-service re-
 const CLI_BIN = join(import.meta.dirname, "..", "..", "..", "bin", "cotal.ts");
 const TSX = join(import.meta.dirname, "..", "..", "..", "node_modules", ".bin", "tsx");
 // The real binary must see the fixture's registry and login state, but never the operator's home,
-// Cotal state, or seeded extension registry.
+// Cotal state, or seeded extension registry. It sends no telemetry, whatever the runner exports.
 const cliEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))),
   HOME: cliHome,
   COTAL_HOME: home,
   XDG_CONFIG_HOME: cliConfig,
   COTAL_SKIP_CONNECTOR_SEED: "1",
+  ...smokeTelemetryOff,
 };
-function cotal(args: string[], timeoutMs = 20_000): Promise<{ status: number | null; out: string; timedOut: boolean; launchError?: string }> {
+function cotal(args: string[], timeoutMs = 20_000, env: NodeJS.ProcessEnv = cliEnv): Promise<{ status: number | null; out: string; stdout: string; stderr: string; timedOut: boolean; launchError?: string }> {
   return new Promise((resolve) => {
-    const child = spawn(TSX, [CLI_BIN, ...args], { cwd: root, env: cliEnv, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(TSX, [CLI_BIN, ...args], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let out = "";
+    let stdout = "";
+    let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
-    child.stdout.on("data", (data: Buffer) => { out += data.toString(); });
-    child.stderr.on("data", (data: Buffer) => { out += data.toString(); });
-    child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, out, timedOut, launchError: error.message }); });
-    child.on("close", (status) => { clearTimeout(timer); resolve({ status, out, timedOut }); });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+      }
+    }, timeoutMs);
+    child.stdout.on("data", (data: Buffer) => { out += data.toString(); stdout += data.toString(); });
+    child.stderr.on("data", (data: Buffer) => { out += data.toString(); stderr += data.toString(); });
+    child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, out, stdout, stderr, timedOut, launchError: error.message }); });
+    child.on("close", (status) => { clearTimeout(timer); resolve({ status, out, stdout, stderr, timedOut }); });
   });
 }
 /** Run the real binary until `ready` appears in its output (or it exits, or the deadline), then
@@ -233,7 +256,20 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyo
 process.env.NODE_EXTRA_CA_CERTS = cert;
 const { createServer: createHttpsServer } = await import("node:https");
 const { request: httpRequest } = await import("node:http");
+let failNextBearerFor: string | undefined;
 const exchangeProxy = createHttpsServer({ cert: readFileSync(cert), key: readFileSync(key) }, (req, res) => {
+  if (failNextBearerFor && req.url === "/exchange") {
+    let body = "";
+    req.on("data", (data: Buffer) => { body += data.toString(); });
+    req.on("end", () => {
+      const actor = (JSON.parse(body) as { actor?: string }).actor;
+      if (actor !== failNextBearerFor) throw new Error("unexpected exchange during enrollment retry cell");
+      failNextBearerFor = undefined;
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "fixture temporary exchange outage" }));
+    });
+    return;
+  }
   const upstream = httpRequest({ host: "127.0.0.1", port: publicPort, path: req.url, method: req.method, headers: req.headers }, (reply) => {
     res.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(res);
   });
@@ -558,12 +594,28 @@ try {
     alphaEnv.includes("COTAL_EVENTS=1") && alphaEnv.includes("COTAL_EVENTS_REQUIRED=1"), alphaEnv.filter((v) => v.startsWith("COTAL_EVENTS")));
   check("required policy adds the child's own event channel to its managed grant",
     alphaRow.allowPublish?.includes(alphaEvent) === true, alphaRow.allowPublish);
+  writeFileSync(join(root, ".cotal", "agents", "retained_scope.md"),
+    "---\nname: retained_scope\ncapabilities: [spawn, custom]\n---\nRetained scope fixture.\n");
+  const retainedSpawn = await manager.startAgent({ name: "retained_scope", agent: "e2e", owner: OWNER });
+  const heldSeat = retainedSeat(manager);
+  const seat = heldSeat.agents.get("retained_scope");
+  if (!retainedSpawn.ok || !seat) throw new Error(`retained scope fixture did not start: ${retainedSpawn.error}`);
+  const inventory = heldSeat.resumeEntryOf(seat);
+  const scopeRow = JSON.parse(readFileSync(rowFile("managed", OWNER, "retained_scope"), "utf8")) as { scope: string[] };
+  check("local user-mode provisioning records the granted scope and retains the persona capabilities",
+    scopeRow.scope.join(",") === "spawn" && inventory.launch.capabilities?.join(",") === "spawn,custom");
+  const validate = (entry: ResumeAgent) => heldSeat.validateRetainedAuthority(entry).then(() => undefined, (error: Error) => error.message);
+  const retainedError = await validate(inventory);
+  check("the local retained authority accepts the same effective scope", retainedError === undefined, retainedError);
+  const changedScope = await validate({ ...inventory, launch: { ...inventory.launch, capabilities: ["run", "custom"] } });
+  check("the local retained authority refuses a genuinely different inventory scope",
+    /no longer matches the inventory/.test(changedScope ?? ""), changedScope);
   const optedOutRequired = await manager.startAgent({ name: "beta", agent: "e2e", owner: OWNER, events: false });
   check("required user-auth policy refuses events false by space name before provisioning",
     optedOutRequired.ok === false && (optedOutRequired.error ?? "").includes(SPACE) && /--no-events/.test(optedOutRequired.error ?? "") && !existsSync(rowFile("managed", OWNER, "beta")), optedOutRequired);
   // The remaining sections exercise explicit opt-outs and unrelated authorization paths. They predate
   // the required-policy scenario above, so return this in-process fixture to unrestricted behavior.
-  (manager as unknown as { eventsRequired: boolean }).eventsRequired = false;
+  (manager as unknown as { config: { eventsRequired: boolean } }).config.eventsRequired = false;
   const alphaToken = readFileSync(incFiles("alpha").actorToken, "utf8").trim(); // capture for D + F
   // Witness the presence join on the OPERATOR's OWN user bearer (login → exchange → connect), polling the roster.
   const opCreds = await cotalAuthProvider.userCredentials({ store, dir, space: SPACE, actor: "cli" });
@@ -575,8 +627,25 @@ try {
   });
   observer.on("error", () => {});
   await observer.start();
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const seen = await untilObserver((roster) => roster.some((p) => p.card.id === alphaPrincipal && p.card.name === "alpha"));
   check("observer (operator user bearer) sees alpha join as the owner.actor principal", seen, lastObserverRoster.map((p) => p.card.id));
+=======
+  const seen = await until(() => observer!.getRoster().some((p) => p.card.id === alphaPrincipal && p.card.name === "alpha"));
+  check("observer (operator user bearer) sees alpha join as the owner.actor principal", seen, observer.getRoster().map((p) => p.card.id));
+  const foregroundExpiryCheck = "expired foreground root refuses the same name and the named replacement joins";
+  try {
+    const { foregroundRootExpiry } = await import("./_foreground-root-expiry.js");
+    grantActor(dir, { ...cliRow0, allowPublish: [...cliRow0.allowPublish, eventChannel({ owner: OWNER, actor: "cli" })] });
+    try {
+      await foregroundRootExpiry({ root, dir, space: SPACE, server: SERVER, owner: OWNER, auth,
+        env: { ...cliEnv, NODE_EXTRA_CA_CERTS: cert }, observer, childProgram: CHILD });
+    } finally { grantActor(dir, cliRow0); }
+    check(foregroundExpiryCheck, true);
+  } catch (error) {
+    check(foregroundExpiryCheck, false, error);
+  }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
   // ---- B1b. THE SECOND SPAWN OF THE SAME NAME (the arm nothing covered) ----------------------
   // Every other spawn in this suite uses a DISTINCT name — alpha, iota, kappa. That is exactly why
@@ -677,7 +746,8 @@ try {
   // the gate this branch exists to close. So the coverage below cannot silently fall behind the set
   // of values a row can carry, and the list is derived from it rather than written out twice.
   type PresenceStatus = import("@cotal-ai/core").PresenceStatus;
-  const STATUS_COVERAGE: Record<PresenceStatus, string> = {
+  // Add an asleep row here when the keeper can publish one on an authenticated mesh.
+  const STATUS_COVERAGE: Record<Exclude<PresenceStatus, "asleep">, string> = {
     idle: "alpha, the default a joined seat starts in",
     working: "kappa, signalled",
     waiting: "kappa, signalled",
@@ -748,13 +818,11 @@ try {
     quietListed && projection.length > 0 && projection.every((r) => r.mesh === r.expected),
     JSON.stringify(projection),
   );
-  // The closure this cell claims: every member of the union was observed on a row, plus the sentinel
-  // for a row with no roster entry at all, and the values are distinct. No constant satisfies that,
-  // and neither does a rewrite of any single status, whichever member it targets.
+  // The fixture observes every process-written status and the sentinel for a row with no roster entry.
   const observed = new Set([...Object.values(carried), meshOf("iota")]);
   const uncovered = Object.keys(STATUS_COVERAGE).filter((st) => !observed.has(st));
   check(
-    "the fixture carries every status the union can hold plus the absent sentinel, so no rewrite of any single status can hide in a value no row exercises",
+    "the fixture carries every status a connected process can publish plus the absent sentinel",
     uncovered.length === 0 && observed.has("absent") && observed.size === Object.keys(STATUS_COVERAGE).length + 1,
     JSON.stringify({ observed: [...observed], uncovered }),
   );
@@ -850,13 +918,14 @@ try {
 
   // ---------- B1g. the shipped generic endpoint CLI under a USER bearer ----------
   // This uses the real composition-root binary and the same spawn-scoped login as B1e. The user
-  // holds `spawn`, not `manager.read` or `manager.admin`: describe and inspect must work over its
-  // bearer, while enumeration and admin maintenance remain broker-denied. The missing `--name`
-  // request proves the generic targeted resolver uses the authorized name-keyed inspect path, not
+  // holds `spawn`, not `manager.read` or `manager.admin`. The CLI reaches the manager through a
+  // pinned manager-caller view, which carries `ps` for a spawn holder, so describe, inspect and ps
+  // work while admin maintenance stays broker-denied. B1e's raw bearer is still refused `ps`. The
+  // missing `--name` request proves the generic targeted resolver uses the authorized name-keyed inspect path, not
   // manager-wide ps, without creating a session or changing a managed seat.
   console.log("B1g) the shipped generic endpoint CLI rides the user bearer without widening it");
-  const cliResult = async (args: string[], timeoutMs?: number) => {
-    const result = await cotal(args, timeoutMs);
+  const cliResult = async (args: string[], timeoutMs?: number, env?: NodeJS.ProcessEnv) => {
+    const result = await cotal(args, timeoutMs, env);
     return { ...result, plain: result.out.replace(/\x1b\[[0-9;]*m/g, "") };
   };
   const described = await cliResult(["describe", "manager", "--space", SPACE]);
@@ -896,7 +965,9 @@ try {
       } catch (e) { return `refused: ${(e as Error).message}`; }
     };
     const grantNc = await rawConnect({ servers: SERVER, ...standaloneConnectOpts({ bearer: opCreds.bearer, sentinelCreds: opCreds.sentinelCreds, tls: false }), maxReconnectAttempts: 0 });
-    const ledgerNc = await rawConnect({ servers: SERVER, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "session-ledger"), tls: false }), maxReconnectAttempts: 0 });
+    // Opened once the attach has issued the grant: a ledger credential is pinned to the instance
+    // serving the session, which is the instance the grant names.
+    let ledgerNc: Awaited<ReturnType<typeof rawConnect>> | undefined;
     try {
       const claims0 = JSON.parse(Buffer.from(opCreds.bearer.split(".")[1], "base64url").toString("utf8")) as { sub: string; act: { actor: string; lifecycleUid: string } };
       const svc = await resolveService(grantNc, SPACE, "manager", { owner: claims0.sub, actor: claims0.act.actor, uid: claims0.act.lifecycleUid }, { deadlineMs: 10_000 });
@@ -924,11 +995,12 @@ try {
         tampered.status === 401 && tampered.body.token === undefined && /not the one this session was redeemed with/.test(tampered.body.error ?? ""), { status: tampered.status, error: tampered.body.error });
 
       // An expired session: the real row, re-filed under a fresh id with an expiry in the past.
+      ledgerNc = await rawConnect({ servers: SERVER, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "session-ledger", { sessionLedger: { instanceId: grant.serving.instanceId } }), tls: false }), maxReconnectAttempts: 0 });
       const kv = await new Kvm(ledgerNc).open(sessionsBucket(SPACE));
-      const live = JSON.parse(new TextDecoder().decode((await kv.get(sessionLedgerKey(grant.sessionId)))!.value)) as { exp: number; grantSig: string };
+      const live = JSON.parse(new TextDecoder().decode((await kv.get(sessionLedgerKeyAt(grant.serving.instanceId, grant.sessionId)))!.value)) as { exp: number; grantSig: string };
       const expiredId = mintSessionId();
       const expiredExp = Date.now() - 60_000;
-      await kv.create(sessionLedgerKey(expiredId), JSON.stringify({ ...live, sessionId: expiredId, exp: expiredExp }));
+      await kv.create(sessionLedgerKeyAt(grant.serving.instanceId, expiredId), JSON.stringify({ ...live, sessionId: expiredId, exp: expiredExp }));
       const expiredEx = await exchangeSession(idpToken, { ...grant, sessionId: expiredId, sig: live.grantSig });
       check("#2312: an expired session is refused at the exchange (401, the reason names the expiry)",
         expiredEx.status === 401 && expiredEx.body.token === undefined && /expired at/.test(expiredEx.body.error ?? ""), { status: expiredEx.status, error: expiredEx.body.error });
@@ -952,36 +1024,43 @@ try {
         /refused: .*authorization violation/i.test(expiredDial), expiredDial);
     } finally {
       await grantNc.drain().catch(() => grantNc.close());
-      await ledgerNc.drain().catch(() => ledgerNc.close());
+      if (ledgerNc) await ledgerNc.drain().catch(() => ledgerNc!.close());
     }
   }
   const missing = await cliResult(["invoke", "manager", "attach", "--name", "missing", "--space", SPACE]);
-  // The manager answers the attach target's inspection with not-found; a denied ps scan would be a
-  // PERMISSION_DENIED that no instance answered.
-  check("a nonexistent generic --name target is refused by its inspect resolution, not the denied manager ps scan",
+  // The manager answers the attach target's inspection with not-found.
+  check("a nonexistent generic --name target is refused by its inspect resolution, not a manager ps scan",
     !missing.timedOut && missing.status === 2 && /Code:\s+TARGET_NOT_FOUND/.test(missing.plain) && /Native command:\s+attach/.test(missing.plain) &&
       /Native code:\s+not-found/.test(missing.plain) && /Answering instance:/.test(missing.plain), missing);
   // The broker refuses the publish, so the call is not executed and no manager instance answers it.
   const brokerDenied = (r: { plain: string; status: number | null; timedOut: boolean }) =>
     !r.timedOut && r.status === 2 && /Code:\s+PERMISSION_DENIED/.test(r.plain) && /Native code:\s+permission-denied/.test(r.plain) &&
       /Native outcome:\s+not-executed/.test(r.plain) && !/Answering instance:/.test(r.plain);
-  const deniedRead = await cliResult(["invoke", "manager", "ps", "--space", SPACE]);
-  check("the shipped CLI leaves manager.read denied to a spawn-scoped user bearer", brokerDenied(deniedRead), deniedRead);
+  const ownPs = await cliResult(["invoke", "manager", "ps", "--space", SPACE]);
+  check("the shipped CLI's spawn-scoped manager view lists its own agents with ps",
+    !ownPs.timedOut && ownPs.status === 0 && /Answering instance:/.test(ownPs.plain) && /"name": "alpha"/.test(ownPs.plain), ownPs);
   const deniedAdmin = await cliResult(["invoke", "manager", "purge", "--args", "{}", "--space", SPACE]);
   check("the shipped CLI leaves manager.admin denied to a spawn-scoped user bearer", brokerDenied(deniedAdmin), deniedAdmin);
-  // `who` asks the same denied manager.read for the managed column. The roster is still this bearer's
-  // to read, so the denial labels that column rather than failing or partialling the run.
-  const deniedWho = await cliResult(["who", "--json", "--space", SPACE]);
-  const deniedWhoEnvelope = (() => { try { return JSON.parse(deniedWho.out.split("\n").find((line) => line.startsWith('{"schemaVersion"')) ?? "") as { outcome: string; completeness: string; result: { managers: string; items: { name: string; managed: boolean | null }[] } | null; warnings: { code: string }[] }; } catch { return undefined; } })();
-  check("who labels the census this bearer may not ask as denied, with every agent's managed unknown",
-    deniedWhoEnvelope?.result?.managers === "denied" && deniedWhoEnvelope.warnings.some((w) => w.code === "MANAGERS_DENIED") && deniedWhoEnvelope.result.items.some((row) => row.name === "alpha") && deniedWhoEnvelope.result.items.every((row) => row.managed === null), deniedWho);
+  // `who` asks the same ps for the managed column. The manager answers for this owner's seats only,
+  // so the column is labelled partial while the run itself stays complete.
+  const ownWho = await cliResult(["who", "--json", "--space", SPACE]);
+  const ownWhoEnvelope = (() => { try { return JSON.parse(ownWho.out.split("\n").find((line) => line.startsWith('{"schemaVersion"')) ?? "") as { outcome: string; completeness: string; result: { managers: string; items: { name: string; managed: boolean | null }[] } | null; warnings: { code: string }[] }; } catch { return undefined; } })();
+  check("who labels the manager's answer as covering this user's own seats, with alpha managed",
+    ownWhoEnvelope?.result?.managers === "partial" && ownWhoEnvelope.warnings.some((w) => w.code === "MANAGED_SCOPE") && ownWhoEnvelope.result.items.some((row) => row.name === "alpha" && row.managed === true), ownWho);
   check("that label is not a part left unread: who exits 0, ok and complete",
-    !deniedWho.timedOut && deniedWho.status === 0 && deniedWhoEnvelope?.outcome === "ok" && deniedWhoEnvelope.completeness === "complete", deniedWho);
+    !ownWho.timedOut && ownWho.status === 0 && ownWhoEnvelope?.outcome === "ok" && ownWhoEnvelope.completeness === "complete", ownWho);
 
   // The same narrow bearer has no admin grant and no human delivery ACL mirror. History must
   // use its real channel grant, include its own send and refuse a channel outside that grant.
   grantActor(dir, { ...cliRow0, scope: [] });
   try {
+  const attachArgs = ["attach", "--name", "alpha", "--no-reconnect", "--space", SPACE];
+  const narrowAttach = await cliResult(attachArgs, 12_000);
+  check("a person's sign-in still attaches to its own seat without spawn scope, and the smoke deadline closes the CLI's pipes",
+    narrowAttach.timedOut && /attached to alpha/.test(narrowAttach.plain), narrowAttach);
+  const deniedAttach = await cliResult([...attachArgs, "--on", mintLifecycleUid()]);
+  check("the shipped attach CLI exits with PERMISSION_DENIED when the auth service refuses its manager pin",
+    !deniedAttach.timedOut && deniedAttach.status === 2 && /Code:\s+PERMISSION_DENIED/.test(deniedAttach.plain) && !/attached to alpha/.test(deniedAttach.plain), deniedAttach);
   const nativeText = `narrow native history ${Date.now()}`;
   const postedHistory = await cliResult(["send", "-c", "general", nativeText, "--space", SPACE]);
   check("narrow user sends its own history fixture message", postedHistory.status === 0 && !postedHistory.timedOut, postedHistory);
@@ -999,6 +1078,45 @@ try {
   check("native narrow user history refuses a channel outside its grant without content",
     deniedHistory.status === 2 && parseHistory(deniedHistory)?.error?.code === "PERMISSION_DENIED" && parseHistory(deniedHistory)?.result === null,
     deniedHistory);
+  // `channel members` reads membership on the admin view and `channel set` writes on the
+  // channel-writer view. This sign-in holds neither. Each refusal is classified like any other, and
+  // its telemetry event names the code.
+  const sink = await openTelemetryIntake();
+  try {
+    const telemetryEnv = { ...cliEnv, DO_NOT_TRACK: undefined, COTAL_TELEMETRY: "regular", COTAL_TELEMETRY_URL: sink.url };
+    const refusedView = async (args: string[]) => {
+      const after = sink.received.length;
+      const result = await cliResult(args, undefined, telemetryEnv);
+      await sink.waitForCommand(after, (body) => body.command === "channel");
+      return { result, event: sink.received.slice(after).find((body) => body.event === "command" && body.command === "channel") };
+    };
+    for (const [label, args] of [
+      ["channel members without the admin view", ["channel", "members", "general", "--json", "--space", SPACE]],
+      ["channel set without the channel-writer view", ["channel", "set", "general", "--desc", "narrow", "--json", "--space", SPACE]],
+    ] as const) {
+      const { result, event } = await refusedView([...args]);
+      check(`${label} is refused PERMISSION_DENIED, not a bare exit 1`,
+        !result.timedOut && result.status === 2 && parseHistory(result)?.error?.code === "PERMISSION_DENIED", result);
+      check(`…and the telemetry event for ${label} carries that code`, event?.outcome === "refused" && event.errorCode === "PERMISSION_DENIED", event);
+      // The refusal names the owner and prints the whole re-grant line for the operator. Neither is telemetry.
+      check(`…and that event carries neither the owner nor the re-grant line`,
+        event !== undefined && !JSON.stringify(event).includes(OWNER) && !JSON.stringify(event).includes("actor grant"), event);
+    }
+  } finally {
+    sink.server.close();
+  }
+  // Without --json the refusal is the standard failure report on stderr, and stdout stays empty. The
+  // exit code is the same 2, because a command with a JSON output exits by its outcome either way.
+  for (const [label, flags] of [["--plain", ["--plain"]], ["human output", []]] as const) {
+    const result = await cliResult(["channel", "members", "general", ...flags, "--space", SPACE], undefined, { ...cliEnv, NO_COLOR: "1" });
+    const report = result.stderr.replace(/\x1b\[[0-9;]*m/g, "");
+    const lines = report.split("\n");
+    check(`channel members ${label} without the admin view exits 2 with the failure report on stderr only`,
+      !result.timedOut && result.status === 2 && result.stdout === "" &&
+      report.replace(/\s+/g, " ").includes('the exchange for actor "cli" (view "admin") was refused') &&
+      lines.some((line) => /\bCode\b/.test(line) && line.includes("PERMISSION_DENIED")) &&
+      lines.some((line) => /\bSpace\b/.test(line) && line.includes(SPACE)), result);
+  }
   } finally {
     grantActor(dir, cliRow0); // subsequent manager tests still need the original spawn grant
   }
@@ -1125,7 +1243,7 @@ try {
   await oracle.start();
   await oracle.startPlane3(() => undefined, {
     planeConnLiveness: (query) => observePlaneLivenessWithCreds({
-      servers: SERVER, observerCreds: oracleObserverCreds, accountId: auth.account.pub,
+      servers: SERVER, tls: false, observerCreds: oracleObserverCreds, accountId: auth.account.pub,
       query: query as import("@cotal-ai/core").PlaneLivenessQuery,
     }),
   });
@@ -1222,7 +1340,11 @@ try {
   // While the delivery daemon is absent, the manager's membership inventory challenge cannot
   // reach a responder. Lack of daemon NEVER proves empty storage: retirement stays held,
   // the name remains reserved pending retirement, and a same-name spawn is refused.
-  const mRetiring = (manager as unknown as { retiring: Map<string, { opId: string; target: { lifecycleUid: string }; lastError?: string }> }).retiring;
+  const mRetiring = (manager as unknown as {
+    retirement: {
+      retiring: Map<string, { opId: string; target: { lifecycleUid: string }; lastError?: string }>;
+    };
+  }).retirement.retiring;
   for (let i = 0; i < 50 && (!mRetiring.has("delta") || !mRetiring.get("delta")?.lastError); i++) await wait(100);
   check("absent delivery daemon holds retirement: delta is held in retiring with incomplete inventory",
     mRetiring.has("delta") && /membership inventory incomplete/i.test(mRetiring.get("delta")?.lastError ?? ""),
@@ -1245,7 +1367,11 @@ try {
   // still be in flight here. A re-drive joins an in-flight teardown of the same lifecycle instead of
   // starting another, so re-driving now would only rejoin the one whose inventory found no responder.
   // Let it settle first; the re-drive below then reads the inventory from the daemon that now serves.
-  const teardowns = (manager as unknown as { deprovisioningFlight: Map<string, Promise<void>> }).deprovisioningFlight;
+  const teardowns = (manager as unknown as {
+    retirement: {
+      deprovisioningFlight: Map<string, Promise<void>>;
+    };
+  }).retirement.deprovisioningFlight;
   await teardowns.get(JSON.stringify(["delta", deltaUid]))?.catch(() => {});
   await manager.startAgent({ name: "delta", agent: "e2e", events: false }).catch(() => {});
 
@@ -1399,13 +1525,13 @@ try {
   const narrowedAttach = await epTargeted(auditor, "attach", "alpha");
   check("narrowing the auditor's scope bites its cross-owner reach on the next exchange", narrowedAttach.ok === false, narrowedAttach);
 
-  // ---------- D2. a spawn-scoped view reads status, counting only its own owner's seats ----------
+  // ---------- D2. a spawn-scoped view reads status and ps, seeing only its own owner's seats ----------
   // The auth service offers this co-located Manager to every owner, so OWNER_B's manager-caller view
-  // reaches the Manager that runs OWNER's seats. Its spawn scope lets it read the launch options, and
-  // the count it reads is OWNER_B's seats, as its `ps` would list them. Admin reach counts every seat.
-  console.log("D2) a spawn-scoped view of the shared Manager counts only its own owner's seats");
+  // reaches the Manager that runs OWNER's seats. This is the one place the Manager's owner filter is
+  // observable: the spawn view's status count and `ps` list are OWNER_B's seats. Admin reach sees every seat.
+  console.log("D2) a spawn-scoped view of the shared Manager sees only its own owner's seats");
   {
-    const viewStatus = async (actor: string, scope: string[]): Promise<number | string> => {
+    const viewReads = async (actor: string, scope: string[]): Promise<{ status: number | string; ps: string[] | string }> => {
       const g = await cotalAuthProvider.grantAgent({ custody: { kind: "foreground" }, store, dir, space: SPACE, owner: OWNER_B, actor, scope, allowSubscribe: [], allowPublish: [], lifecycleUid: mintLifecycleUid() });
       const info = loadAuthServiceInfo(dir)!;
       const res = await fetch(`${info.url}/exchange`, {
@@ -1413,25 +1539,37 @@ try {
         body: JSON.stringify({ owner: OWNER_B, actor, actorToken: g.actorToken, view: "manager-caller" }),
       });
       const ex = await res.json() as { token?: string; error?: string };
-      if (!res.ok || !ex.token) return `exchange HTTP ${res.status} ${ex.error ?? ""}`;
+      if (!res.ok || !ex.token) return { status: `exchange HTTP ${res.status} ${ex.error ?? ""}`, ps: "no view" };
       const { lifecycleUid: uid, managerInstanceId } = (decodeJwt(ex.token) as { act: { lifecycleUid: string; managerInstanceId: string } }).act;
       const nc = await rawConnect({ servers: SERVER, ...standaloneConnectOpts({ bearer: ex.token, sentinelCreds: g.sentinelCreds, tls: false }), maxReconnectAttempts: 0 });
+      const read = async <T>(command: string, pick: (data: unknown) => T): Promise<T | string> => {
+        try {
+          const svc = await resolveService(nc, SPACE, "manager", { owner: OWNER_B, actor, uid }, { instanceId: managerInstanceId, deadlineMs: 10_000 });
+          const r = await invokeCommand(nc, SPACE, svc, command, undefined, { deadlineMs: 10_000 });
+          return r.reply.ok ? pick(r.reply.data) : `refused ${r.reply.error?.code}`;
+        } catch (e) {
+          return `refused ${(e as Error).message.slice(0, 200)}`;
+        }
+      };
       try {
-        const svc = await resolveService(nc, SPACE, "manager", { owner: OWNER_B, actor, uid }, { instanceId: managerInstanceId, deadlineMs: 10_000 });
-        const r = await invokeCommand(nc, SPACE, svc, "status", undefined, { deadlineMs: 10_000 });
-        return r.reply.ok ? (r.reply.data as { agentCount: number }).agentCount : `refused ${r.reply.error?.code}`;
-      } catch (e) {
-        return `refused ${(e as Error).message.slice(0, 200)}`;
+        return {
+          status: await read("status", (data) => (data as { agentCount: number }).agentCount),
+          ps: await read("ps", (data) => (data as { name: string }[]).map((row) => row.name).sort()),
+        };
       } finally {
         await nc.close();
       }
     };
-    const total = psList(manager!).length, own = psList(manager!, OWNER_B).length;
-    check("D2 fixture: the shared Manager runs a seat of another owner", total > own, { total, own });
-    const spawnCount = await viewStatus("launchview", ["spawn"]);
-    check("a spawn-scoped view of the shared Manager reads status and counts only its own owner's seats", spawnCount === own, { spawnCount, own, total });
-    const adminCount = await viewStatus("launchadmin", ["spawn", "admin"]);
-    check("...and an admin-scoped view of the same owner counts every seat", adminCount === total, { adminCount, total });
+    const names = (rows: PsRow[]) => rows.map((row) => row.name).sort();
+    const all = names(psList(manager!)), own = names(psList(manager!, OWNER_B));
+    check("D2 fixture: the shared Manager runs a seat of another owner", all.length > own.length && all.includes("alpha") && !own.includes("alpha"), { all, own });
+    const spawnView = await viewReads("launchview", ["spawn"]);
+    check("a spawn-scoped view of the shared Manager reads status and counts only its own owner's seats", spawnView.status === own.length, { spawnView, own, all });
+    check("...and its ps answers with only its own owner's seats", Array.isArray(spawnView.ps) && JSON.stringify(spawnView.ps) === JSON.stringify(own), { ps: spawnView.ps, own });
+    check("...so another owner's seat stays out of its ps", Array.isArray(spawnView.ps) && !spawnView.ps.includes("alpha"), spawnView.ps);
+    const adminView = await viewReads("launchadmin", ["spawn", "admin"]);
+    check("...and an admin-scoped view of the same owner counts every seat", adminView.status === all.length, { adminView, all });
+    check("...and lists every seat in its ps", Array.isArray(adminView.ps) && JSON.stringify(adminView.ps) === JSON.stringify(all), { ps: adminView.ps, all });
   }
 
   // ---------- E. the event plane, at the real door, under BOTH rules ----------
@@ -1549,9 +1687,9 @@ try {
   // around them: the static half named a profile that ignores `--allow-subscribe`, and this half
   // named a bare `cotal actor grant`. A bare grant is not a narrow one. `runActor` fills every
   // omitted flag from `csv(values.x, dflt)` with the WIDE default (`>` read, `>` post,
-  // `spawn,role:default` scope), and it says so in its own comment, so an operator following this
+  // `spawn,run,tags,role:default` scope), and it says so in its own comment, so an operator following this
   // refusal to the letter in order to grant a READER would have written a row that reads and posts
-  // everywhere and can spawn. That is a worse outcome than the spawn the refusal blocked, and it
+  // everywhere and can spawn and start workflows. That is a worse outcome than the spawn the refusal blocked, and it
   // arrives carrying the manager's authority.
   //
   // Two cells, because the text and the effect are different claims. The first is that the command
@@ -1572,11 +1710,11 @@ try {
   // A THIRD claim, and the one no cell read until now: the RATIONALE. The two cells above grade the
   // printed command and the row it writes; both stay green while the sentence explaining WHY every
   // field must be spelled out understates how wide the default is. It said `spawn` scope when
-  // `runActor` omitting `--scope` writes `spawn,role:default` - dropping a DELEGATION capability
+  // `runActor` omitting `--scope` writes `spawn,run,tags,role:default` - dropping a DELEGATION capability
   // from a sentence whose only job is calibration. An operator auditing a past omitted-scope grant
   // by that sentence concludes it "only got spawn" and closes a question that is open.
-  check("the user-mesh remedy states the omitted-scope default in FULL, both capabilities, and not the narrower one",
-    /spawn,role:default/.test(remedyText) && !/`spawn` scope/.test(remedyText), remedyText);
+  check("the user-mesh remedy states the omitted-scope default in FULL, including workflow and role delegation",
+    /spawn,run,tags,role:default/.test(remedyText) && !/`spawn` scope/.test(remedyText), remedyText);
   const READER = "evtreader";
   grantActor(dir, {
     owner: ownerFlag ?? "",
@@ -1618,14 +1756,46 @@ try {
   const svc = loadAuthServiceInfo(dir)!;
   const freshIdpJwt = async () =>
     fetchIdpJwt(base, (await establishIdpSession({ dir: home, idpUrl: base, clientId: CLIENT_ID, onPrompt: (p) => approve(p.userCode) })).session.token);
-  const humanViewEx = async (view: string, ttlSec?: number) => {
+  const humanViewEx = async (view: string | undefined, ttlSec?: number, managerInstanceId?: string) => {
     const res = await fetch(`${svc.url}/exchange`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${svc.cap}` },
-      body: JSON.stringify({ idpToken: await freshIdpJwt(), actor: "cli", view, ...(ttlSec ? { ttlSec } : {}) }),
+      body: JSON.stringify({ idpToken: await freshIdpJwt(), actor: "cli", ...(view ? { view } : {}), ...(ttlSec ? { ttlSec } : {}),
+        ...(managerInstanceId ? { managerInstanceId } : {}) }),
     });
     return { status: res.status, body: (await res.json().catch(() => ({}))) as { token?: string; error?: string } };
   };
+  // Root-renewal fixture state is prepared through the real authority store. The exchange itself
+  // stays the ordinary HTTP + IdP path above; shipped source has no clock or test seam.
+  const renewalAdmin = await openAuthorityClient({ server: SERVER, space: SPACE,
+    dataAccount: { pub: auth.account.pub, signingSeed: auth.account.signingSeed! }, label: "user-spawn-renewal-fixture",
+    grants: id => ({ publish: [">"], subscribe: [`_INBOX_${id}.>`] }), log: () => {} });
+  try {
+    const roots = await new Kvm(renewalAdmin.nc).open(epAuthBucket(SPACE));
+    const heads = await new Kvm(renewalAdmin.nc).open(recordsBucket(SPACE));
+    const base = await humanViewEx(undefined);
+    if (base.status !== 200 || !base.body.token) throw new Error(`renewal precondition exchange failed: ${base.status}`);
+    const baseAct = decodeJwt(base.body.token).act as { lifecycleUid: string; credentialId: string };
+    const rootKey = credRowKey(baseAct.lifecycleUid, baseAct.credentialId), entry = await roots.get(rootKey);
+    if (!entry) throw new Error(`renewal fixture has no root row ${rootKey}`);
+    const row = parseLedgerRow(entry.value, rootKey);
+    await roots.update(rootKey, JSON.stringify({ ...row, exp: Date.now() - 1 }), entry.revision);
+    const headKey = lifecycleHeadKey(OWNER, "cli"), headBefore = await heads.get(headKey), rootBefore = await roots.get(rootKey), gateBefore = await roots.get(`gate.${baseAct.lifecycleUid}`);
+    const refusedView = await humanViewEx("admin");
+    check("root renewal: a view refused before root issuance does not renew an expired root",
+      refusedView.status === 401 && (await heads.get(headKey))?.revision === headBefore?.revision
+        && (await roots.get(rootKey))?.revision === rootBefore?.revision && (await roots.get(`gate.${baseAct.lifecycleUid}`))?.revision === gateBefore?.revision,
+      { status: refusedView.status, error: refusedView.body.error });
+    const managerInstanceId = loadManagerInstanceIdentity(root, SPACE)?.instanceId;
+    if (!managerInstanceId) throw new Error("renewal control-view fixture has no running manager identity");
+    const recovered = await humanViewEx("manager-caller", undefined, managerInstanceId);
+    const recoveredAct = decodeJwt(recovered.body.token ?? "").act as { lifecycleUid?: string; credentialId?: string };
+    const recoveredManager = decodeJwt(recovered.body.token ?? "").act as { view?: string; managerInstanceId?: string };
+    check("root renewal: the first signed-in exchange may be the app's manager control view and recovers at the same lifecycle",
+      recovered.status === 200 && recoveredAct.lifecycleUid === baseAct.lifecycleUid && recoveredAct.credentialId !== baseAct.credentialId
+        && recoveredManager.view === "manager-caller" && recoveredManager.managerInstanceId === managerInstanceId,
+      { status: recovered.status, error: recovered.body.error, act: recoveredManager });
+  } finally { await renewalAdmin.close(); }
   // cli's scope is still [spawn] here — every admin-gated view must refuse naming the gate.
   const deniedView = await humanViewEx("admin");
   check('an admin-view exchange under scope [spawn] refuses 401 naming scope "admin"', deniedView.status === 401 && /needs scope "admin"/.test(deniedView.body.error ?? ""), deniedView);
@@ -1681,6 +1851,9 @@ try {
   // alias's ONE lifecycle (see cliRow0).
   const cliUid = cliRow0.lifecycleUid;
   grantActor(dir, { owner: OWNER, actor: "cli", scope: ["spawn", "admin"], allowSubscribe: ["general"], allowPublish: ["general"], label: "smoke operator", lifecycleUid: cliUid });
+  const renewedAdminView = await humanViewEx("admin");
+  check("root renewal: an elevated view after recovery carries the current renewed root", renewedAdminView.status === 200
+    && typeof renewedAdminView.body.token === "string");
   let viewMints = 0;
   const mintAdminView = async (): Promise<string> => {
     viewMints++;
@@ -1731,7 +1904,9 @@ try {
   await writer.multicast("me too", { channel: "viewtest" });
   const purgeView = await humanViewEx("channel-purger");
   check("the channel-purger view mints under scope admin", purgeView.status === 200 && !!purgeView.body.token, purgeView);
-  const purged = await clearChannel({ servers: SERVER, space: SPACE, channel: "viewtest", bearer: purgeView.body.token!, sentinelCreds: sentinel });
+  const session = await humanViewEx(undefined);
+  check("the signed-in session exchange mints the bearer a purge discovers the Auth service with", session.status === 200 && !!session.body.token, session);
+  const purged = await clearChannel({ servers: SERVER, space: SPACE, channel: "viewtest", bearer: purgeView.body.token!, sentinelCreds: sentinel, labelDiscoveryBearer: session.body.token! });
   check("clearChannel purges over the purger-view bearer (standalone user-mode connect)", purged.purged >= 2, purged);
   // deployer view: spawn-gated (no admin needed — but cli has both), control rides the ep manager endpoint (owner mode).
   const depView = await humanViewEx("deployer");
@@ -1853,7 +2028,7 @@ try {
   };
   const participantRoot = join(root, "participant");
   mkdirSync(join(participantRoot, ".cotal", "agents"), { recursive: true });
-  for (const n of ["omega", "omicron", "foreign", "adminprobe", "downgrade"])
+  for (const n of ["omega", "omicron", "foreign", "adminprobe", "downgrade", "retryenroll", "retrybearer", "retryunsent"])
     writeFileSync(join(participantRoot, ".cotal", "agents", `${n}.md`), `---\nname: ${n}\nsubscribe: [general]\nallowPublish: [general]\n---\n${n} persona.\n`);
   const state = remote.loadOrCreateRemoteManagerIdentity(participantRoot, SPACE);
   const actors = remoteManagerActors(state.instanceId);
@@ -1868,6 +2043,10 @@ try {
   const activated = await authorityCall<import("@cotal-ai/core").RemoteManagerAuthorityMaterial>(remote.remoteManagerAuthorityRequest(state, "cli", "activate", {
     registrationProof: remoteManagerRegistrationProof(OWNER, state, contractArtifacts), contractArtifacts }));
   const proof = remote.currentRegistrationProof(activated);
+  let lostEnrollmentReply = true;
+  const enrollmentRequests: import("@cotal-ai/core").RemoteManagedAgentEnrollmentRequest[] = [];
+  let refuseEnrollmentReplay = true;
+  let unsentEnrollment = true;
   participant = new Manager({ space: SPACE, servers: SERVER, runtime: "pty", workspaceRoot: participantRoot, eventsRequired: true,
     remoteAuthority: { owner: OWNER, actors, instanceId: state.instanceId, lifecycleUid: state.lifecycleUid, identities: state.identities,
       supervisorCreds, executorCreds, serveGrant: registered.serveGrant,
@@ -1878,8 +2057,24 @@ try {
       renewExecutor: async () => remote.materialCredential(await authorityCall(remote.remoteManagerAuthorityRequest(state, "cli", "renew", { registrationProof: proof })), "executor", state.identities.executor),
       authorizeAdmin: async (caller) => { const r = remote.remoteManagerAdminAuthorizationRequest(state, "cli", proof, registered.processEpoch, caller);
         return remote.remoteManagerAdminAuthorized(await authorityCall(r), r, OWNER); },
-      enrollManagedAgent: async ({ target }) => { const r = remote.remoteManagedAgentEnrollmentRequest(state, "cli", proof, registered.processEpoch, target);
-        return remote.remoteManagedAgentEnrollmentMaterial(await authorityCall(r), r); },
+      enrollManagedAgent: async ({ target, spawn, requestId }) => {
+        const r = remote.remoteManagedAgentEnrollmentRequest(state, "cli", proof, registered.processEpoch, target, spawn, requestId);
+        enrollmentRequests.push(r);
+        if (target.actor === "retryunsent" && unsentEnrollment) {
+          unsentEnrollment = false;
+          throw new Error("fixture enrollment failed before host dispatch");
+        }
+        if (target.actor === "retryenroll" && !lostEnrollmentReply && refuseEnrollmentReplay) {
+          refuseEnrollmentReplay = false;
+          throw new EpEnvelopeError("permission-denied", "fixture replay temporarily refused", undefined, "not-executed");
+        }
+        const result = await authorityCall<import("@cotal-ai/core").RemoteManagedAgentEnrollmentResult>(r);
+        if (target.actor === "retryenroll" && lostEnrollmentReply) {
+          lostEnrollmentReply = false;
+          throw new Error("fixture lost committed enrollment reply");
+        }
+        return remote.remoteManagedAgentEnrollmentMaterial(result, r);
+      },
       scanGoalIndex: async () => { const r = remote.remoteManagerGoalIndexScanRequest(state, "cli", proof, registered.processEpoch);
         return remote.remoteManagerGoalIndexEntries(await authorityCall(r), r, OWNER); },
       mintSessionServing: async () => { throw new Error("unused fixture session serving"); },
@@ -1901,6 +2096,44 @@ try {
   ownerCaller.on("error", () => {});
   await ownerCaller.start();
   ctlEps.push(ownerCaller);
+  // An unknown outcome can precede host dispatch as well as follow a committed grant. A later
+  // typed spawn keeps the enrollment identity but supplies its current observed authorization.
+  for (const name of ["retryunsent", "retryenroll", "retrybearer"]) {
+    if (name === "retrybearer") failNextBearerFor = name;
+    const launch = () => ownerCaller.invokeService("manager", "spawn", { name, agent: "e2e" },
+      { deadlineMs: 20_000, follow: true }).catch((e: Error) => ({ reply: { ok: false, error: { message: e.message } } }));
+    const failed = await launch();
+    const rowBefore = existsSync(rowFile("managed", OWNER, name))
+      ? JSON.parse(readFileSync(rowFile("managed", OWNER, name), "utf8")) as { lifecycleUid: string; tokenHash: string }
+      : undefined;
+    check(`${name}: a failed preflight reports its own retained enrollment and retry remedy`,
+      failed.reply.ok === false && /held by this manager's earlier enrollment/.test(failed.reply.error?.message ?? "")
+      && !psList(participant).some((a) => a.name === name) && (name === "retryunsent" ? rowBefore === undefined : rowBefore !== undefined),
+      failed.reply.error?.message);
+    if (name === "retryenroll") {
+      const before = enrollmentRequests.length;
+      const changed = await ownerCaller.invokeService("manager", "spawn", { name, agent: "e2e", allowPublish: [] },
+        { deadlineMs: 20_000, follow: true }).catch((e: Error) => ({ reply: { ok: false, error: { message: e.message } } }));
+      check("pending enrollment refuses changed persona authority without reaching the host",
+        changed.reply.ok === false && /earlier enrollment with different launch authority/.test(changed.reply.error?.message ?? "")
+        && enrollmentRequests.length === before, changed.reply.error?.message);
+      const refusedReplay = await launch();
+      check("a refused replay preserves the earlier unknown enrollment and its recovery message",
+        refusedReplay.reply.ok === false && /held by this manager's earlier enrollment/.test(refusedReplay.reply.error?.message ?? ""),
+        refusedReplay.reply.error?.message);
+    }
+    const retried = await launch();
+    const requests = enrollmentRequests.filter((r) => r.target.actor === name);
+    const rowAfter = JSON.parse(readFileSync(rowFile("managed", OWNER, name), "utf8")) as { lifecycleUid: string; tokenHash: string };
+    check(`${name}: the retry keeps the enrollment identity with fresh served-spawn authorization`,
+      retried.reply.ok === true && requests.length === (name === "retryenroll" ? 3 : 2) && requests.every((r) => r.requestId === requests[0]!.requestId)
+      && requests.every((r) => JSON.stringify(r.target) === JSON.stringify(requests[0]!.target))
+      && requests.every((r) => typeof r.spawn?.served === "string" && r.spawn.runId === requests[0]!.spawn?.runId)
+      && new Set(requests.map((r) => r.spawn!.served)).size === requests.length
+      && rowAfter.tokenHash === requests[0]!.target.tokenHash
+      && (rowBefore === undefined || rowAfter.lifecycleUid === rowBefore.lifecycleUid),
+      { ok: retried.reply.ok, error: retried.reply.error?.message });
+  }
   for (const [name, explicit] of [["omega", false], ["omicron", true]] as const) {
     const result = await ownerCaller.invokeService("manager", "spawn", { name, agent: "e2e", ...(explicit ? { events: true } : {}) },
       { deadlineMs: 20_000, follow: true }).catch((e: Error) => ({ reply: { ok: false, error: { message: e.message } } }));
@@ -1946,7 +2179,7 @@ try {
   check("cell 4: admin explicit plane remains served with the own-channel grant",
     adminResult.reply.ok === true && adminRow?.allowPublish?.includes(eventChannel({ owner: OWNER, actor: "adminprobe" })) === true,
     { ok: adminResult.reply.ok, error: adminResult.reply.error?.message });
-  (participant as unknown as { eventsRequired: boolean }).eventsRequired = false;
+  (participant as unknown as { config: { eventsRequired: boolean } }).config.eventsRequired = false;
   // Observe the options entering the real provisioning method, not a stubbed success reply.
   // A u_-owner foreign caller is refused later by enrollment, so its notice never reaches the wire.
   const actualStart = participant.startAgent.bind(participant);
@@ -1955,7 +2188,7 @@ try {
   const downgraded = await participantAccept(foreignCaller, { name: "downgrade", agent: "e2e" });
   check("cell 5: non-owner silent caller keeps disarmed options and downgrade notice before enrollment's owner refusal",
     downgradeOptions?.events === false && /event plane not armed/.test(downgradeOptions.eventsNotice ?? "")
-    && downgraded.ok === false && /not the spawning owner/.test(downgraded.error ?? ""), downgraded);
+    && downgraded.ok === false && /a helper is enrolled only for a spawn asked for by a caller of the manager's own owner/.test(downgraded.error ?? ""), downgraded);
   await participant.stop({ withAgents: true });
   participant = undefined;
   // A count, because several cells above only run when the spawn before them succeeded: a regression
@@ -1972,7 +2205,14 @@ try {
   // 50/133 -> 57/140: seven owner-equal event-plane admission and grant cells.
   // Main adds three shared-Manager status cells; the redesign adds five focused CLI cells.
   // These combined expectations still require an actual integrated run.
-  const EXPECTED = endpointCliFocus ? 62 : 148;
+  // 148 -> 151: D2's spawn and admin views also read ps.
+  // Eight hosted-enrollment checks include uncommitted attempts, changed authority and refused replay.
+  // 76/165 -> 80/169: B1g's four channel view refusal cells. Measured in focus mode, inferred for the full run.
+  // 80/169 -> 82/171: their two telemetry privacy cells.
+  // 82/171 -> 84/173: the --plain and human-output reports of that refusal.
+  // 84/173 -> 84/174: the signed-in session exchange that the channel purge discovers the Auth service with.
+  // 174 -> 177: ordinary renewal, refused-view no-movement, and renewed elevated-view coverage.
+  const EXPECTED = endpointCliFocus ? 84 : 177;
   check(`every cell ran - ${EXPECTED} expected`, cells === EXPECTED + 1, `${cells} cells reported`);
 
   console.log(`\n${endpointCliFocus ? "USER-ENDPOINT CLI SMOKE" : "USER-SPAWN SMOKE"} ${fail === 0 ? "OK ✅" : "FAILED ❌"}  (${pass} passed, ${fail} failed)`);
@@ -1998,7 +2238,11 @@ try {
   broker?.kill("SIGKILL");
   idpSrv.close();
   exchangeProxy.close();
-  rmSync(home, { recursive: true, force: true });
-  rmSync(root, { recursive: true, force: true });
+  if (process.env.COTAL_SMOKE_RETAIN_FIXTURES === "1") {
+    console.log(`user-spawn retained fixtures: ${home}, ${root}`);
+  } else {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 process.exit(process.exitCode ?? 0);

@@ -103,7 +103,7 @@
   "mutations": [
     {
       "name": "K1 the finished response is never measured, only estimated",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "  while (text.length > budget && shown.length) {",
       "replace": "  while (false && text.length > budget && shown.length) {",
       "expectRed": "the head line and the held-note are inside the budget, not outside it",
@@ -112,7 +112,7 @@
     },
     {
       "name": "K2 clear the whole scope up front, the order the defect was written in",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          if (!keeps()) agent.drainInboxDeliveries(shown.map((i) => i.recvKey));",
       "replace": "          if (!keeps()) agent.drainInbox(undefined, inboxScope);",
       "expectRed": "what did not fit was NOT consumed: the buffer still holds the rest",
@@ -130,7 +130,7 @@
     },
     {
       "name": "K4 peek clears what it shows",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          if (!keeps()) agent.drainInboxDeliveries(shown.map((i) => i.recvKey));",
       "replace": "          agent.drainInboxDeliveries(shown.map((i) => i.recvKey));",
       "expectRed": "peek clears nothing at all",
@@ -139,7 +139,7 @@
     },
     {
       "name": "K5 the response stops saying what it is holding back",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "  if (!held.length || tier === \"none\") return \"\";",
       "replace": "  if (held.length >= 0) return \"\";",
       "expectRed": "...and it says what it is holding back",
@@ -148,7 +148,7 @@
     },
     {
       "name": "K6 the focus drain acks every id in the reply, recall included",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          agent.drainInboxDeliveries(all.filter((i) => bufferedIds.has(i.recvKey)).map((i) => i.recvKey));",
       "replace": "          agent.drainInboxDeliveries(all.map((i) => i.recvKey || i.id));",
       "expectRed": "focus: a recall id was NOT marked handled",
@@ -157,7 +157,7 @@
     },
     {
       "name": "K7 the focus drain stops honouring peek",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "        if (!keeps()) {\n          agent.drainInboxDeliveries(all.filter((i) => bufferedIds.has(i.recvKey)).map((i) => i.recvKey));",
       "replace": "        if (true) {\n          agent.drainInboxDeliveries(all.filter((i) => bufferedIds.has(i.recvKey)).map((i) => i.recvKey));",
       "cell": "focus + peek: the buffered lane is NOT cleared",
@@ -166,7 +166,7 @@
     },
     {
       "name": "K8 one message too large for any response blocks the queue behind it",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "      if (strict) strictGap = true;\n      continue;",
       "replace": "      if (strict) strictGap = true;\n      break;",
       "cell": "ordinary mail is delivered past an item that can never fit",
@@ -175,7 +175,7 @@
     },
     {
       "name": "K9 nothing is ever classified as too large to deliver",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "      .filter((i) => opts.head([i]).length + 1 + itemCost(i) + (warning ? warning.length + 2 : 0) > budget)",
       "replace": "      .filter((i) => opts.head([i]).length + 1 + itemCost(i) + (warning ? warning.length + 2 : 0) > budget * 10)",
       "cell": "...and the reply is the first part of it, naming the sender",
@@ -184,7 +184,7 @@
     },
     {
       "name": "K11 the note names every oversized message instead of a few",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "      .slice(0, NAMED_STUCK)",
       "replace": "      .slice(0, stuck.length)",
       "cell": "twelve undeliverable messages do not produce twelve lines of metadata",
@@ -193,7 +193,7 @@
     },
     {
       "name": "K12 the stuck note borrows the waiting note's promise",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "buffered and uncleared, and once no smaller mail is waiting, each call delivers the next part of one of them; a message is cleared only after its last part goes out.`,",
       "replace": "buffered and uncleared. Call cotal_inbox again for the next batch.`,",
       "cell": "...and it says they come in parts rather than promising them in the next batch",
@@ -202,7 +202,7 @@
     },
     {
       "name": "K14 the recall warning names every dropped channel",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "  const named = channels.slice(0, NAMED_DROPPED).map((c) => `#${attributionSafe(c).slice(0, 40)}`).join(\", \");",
       "replace": "  const named = channels.map((c) => `#${attributionSafe(c).slice(0, 40)}`).join(\", \");",
       "cell": "...and the warning is bounded rather than naming all eighty channels",
@@ -211,7 +211,7 @@
     },
     {
       "name": "K15 the held note gives a peeking caller the destructive read's promise",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    const next = peek\n      ? \"A peek clears nothing, so calling again returns this same window; read without peek to take it and see the next.\"\n      : \"Call cotal_inbox again for the next batch.\";",
       "replace": "    const next = \"Call cotal_inbox again for the next batch.\";",
       "cell": "a peek that holds mail does not promise a next batch it cannot deliver",
@@ -220,16 +220,16 @@
     },
     {
       "name": "K16 focus recall is re-served from the same frontier every call",
-      "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "            if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
-      "replace": "            clocked.push(i);",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
+      "find": "      if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
+      "replace": "      clocked.push(i);",
       "cell": "an oversized recall item with nothing else to show is read in parts, then cleared",
       "expectRed": "an oversized recall item with nothing else to show is read in parts, then cleared",
       "note": "Reproduced by the second lens on a live broker: recall is re-derived from an unchanged frontier, so windowing its prefix returned the same fifteen of thirty messages three times while every reply promised a next batch. The window created that starvation, so the cursor is part of this change rather than a later one. The oversized recall cell reddens first: with the mark ignored, a recall item read through its last part is offered again from its first part, which is the same re-serving on one item. The walking cell asserts it across thirty."
     },
     {
       "name": "K17 the fresh filter compares timestamps only, so a tie is skipped",
-      "file": "extensions/connector-core/src/agent.ts",
+      "file": "extensions/connector-core/src/agent-inbox-model.ts",
       "find": "  return a.ts !== b.ts ? a.ts > b.ts : a.id > b.id;",
       "replace": "  return a.ts > b.ts;",
       "cell": "a recall twin sharing a millisecond with a delivered item is not filtered out for good",
@@ -238,7 +238,7 @@
     },
     {
       "name": "K18 the mark keeps the time and drops the id that breaks its ties",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          if (last) agent.noteRecalled({ ts: last.ts, id: last.recvKey });",
       "replace": "          if (last) agent.noteRecalled({ ts: last.ts, id: \"\" });",
       "cell": "...and the twin already delivered is not re-served to pay for it",
@@ -247,7 +247,7 @@
     },
     {
       "name": "K19 the ordered lane steps over its own gap to fit later items",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    if (strict && strictGap) continue;",
       "replace": "    if (false && strict && strictGap) continue;",
       "cell": "a same-millisecond pair too large to share one window still reaches the caller, both halves",
@@ -256,7 +256,7 @@
     },
     {
       "name": "K21 the ordered lane steps over a message nothing can carry whole",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "      if (strict) strictGap = true;",
       "replace": "      if (strict && !stuck.has(i.recvKey)) strictGap = true;",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -265,7 +265,7 @@
     },
     {
       "name": "K22 a sender's clock is allowed to order the walk again",
-      "file": "extensions/connector-core/src/agent.ts",
+      "file": "extensions/connector-core/src/recall-walk.ts",
       "find": "    return item.ts > Date.now();",
       "replace": "    return false;",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -274,7 +274,7 @@
     },
     {
       "name": "K23 an item stamped ahead of the clock moves the mark after all",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          const shownClocked = shownRecall.filter((i) => !aheadIds.has(i.recvKey));",
       "replace": "          const shownClocked = shownRecall;",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -283,7 +283,7 @@
     },
     {
       "name": "K24 the ahead lane hands over without recording what it handed over",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "          for (const i of shownRecall) if (aheadIds.has(i.recvKey)) agent.noteRecalledAhead(i.recvKey);",
       "replace": "",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -292,16 +292,16 @@
     },
     {
       "name": "K25 the ahead lane hands over more than it can remember",
-      "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "          if (aheadRoom <= 0) aheadWithheld.push(i);",
-      "replace": "          if (false) aheadWithheld.push(i);",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
+      "find": "    if (aheadRoom <= 0) aheadWithheld.push(i);",
+      "replace": "    if (false) aheadWithheld.push(i);",
       "cell": "...and what it will not take responsibility for, it names instead of dropping quietly",
       "expectRed": "...and what it will not take responsibility for, it names instead of dropping quietly",
       "note": "The memory that makes the ahead lane exact is bounded, because it is exactly what a flood of forged stamps would grow. Past the bound the reply must SAY the messages are not being handed over: show them without a place to record them and they come back on every call forever, silently, which is the failure the bound exists to avoid."
     },
     {
       "name": "K26 the trim gives back the last message rather than shortening the note",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    if (shown.length === 1) {",
       "replace": "    if (false) {",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -310,7 +310,7 @@
     },
     {
       "name": "K27 the note yields the window while other messages are still riding in the response",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    if (shown.length === 1) {\n      const yielded = fit(shown, held);",
       "replace": "    if (shown.length >= 1) {\n      const yielded = fit(shown, held);",
       "cell": "...and that case really did exercise all three: it cleared mail, held mail, and warned",
@@ -319,7 +319,7 @@
     },
     {
       "name": "K28 the note gives up its names but never gives up existing",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "const NOTE_TIERS: readonly NoteTier[] = [\"full\", \"compact\", \"none\"];",
       "replace": "const NOTE_TIERS: readonly NoteTier[] = [\"full\", \"compact\"];",
       "cell": "every scenario in the cursor's input universe makes total progress with no duplicates",
@@ -328,9 +328,9 @@
     },
     {
       "name": "K29 an item that decays out of the ahead lane is handed over a second time",
-      "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "            if (agent.recallAheadSeen(i.recvKey)) continue;\n            if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
-      "replace": "            if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
+      "find": "      if (agent.recallAheadSeen(i.recvKey)) continue;\n      if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
+      "replace": "      if (afterRecallMark({ ts: i.ts, id: i.recvKey }, agent.recallCursor)) clocked.push(i);",
       "cell": "...and crossing into the clocked lane does not hand it over a second time",
       "expectRed": "...and crossing into the clocked lane does not hand it over a second time",
       "note": "Found by the first lens attacking the seventh fix from the other side. The mark never moves for an item handed over while it was ahead of the clock, so when the clock passes that stamp the item arrives in the clocked lane above the mark and is offered again. The lanes are kept honest with each other by the same record that makes the ahead lane exactly-once. Its cell is the only one in this suite that WAITS for real time, because the crossing cannot be staged by stamping the clock."
@@ -374,15 +374,15 @@
     {
       "name": "K34 the future-stamp note names senders as they name themselves",
       "file": "extensions/connector-core/src/tool-specs.ts",
-      "find": "  const senders = [...new Set(items.map((i) => attributionSafe(i.fromName).slice(0, 40)))];",
-      "replace": "  const senders = [...new Set(items.map((i) => i.fromName.slice(0, 40)))];",
+      "find": "  const senders = [...new Set(items.map((i) => attributionSafe((i.fromName.trim() ? i.fromName : i.fromId.trim() ? i.fromId : \"(unnamed)\")).slice(0, 40)))];",
+      "replace": "  const senders = [...new Set(items.map((i) => (i.fromName.trim() ? i.fromName : i.fromId.trim() ? i.fromId : \"(unnamed)\").slice(0, 40)))];",
       "cell": "the note naming withheld senders cannot be split into a forged line by one of them",
       "expectRed": "the note naming withheld senders cannot be split into a forged line by one of them",
       "note": "Measured by the third lens: a withheld sender calling itself `Ada]` plus a newline split the warning in two and put a forged attribution at column zero. A note is not a lesser surface than a message line; it is the part of the reply a caller most reads as the tool speaking."
     },
     {
       "name": "K35 the recall warning names channels as they arrived",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "  const named = channels.slice(0, NAMED_DROPPED).map((c) => `#${attributionSafe(c).slice(0, 40)}`).join(\", \");",
       "replace": "  const named = channels.slice(0, NAMED_DROPPED).map((c) => `#${c.slice(0, 40)}`).join(\", \");",
       "cell": "...and neither can the recall warning, by a channel it names",
@@ -400,16 +400,16 @@
     },
     {
       "name": "K37 the recall mark outlives the frontier it was walking",
-      "file": "extensions/connector-core/src/agent.ts",
-      "find": "  private resetRecallWalk(): void {\n    this._recallCursor = { ts: 0, id: \"\" };\n    this.aheadDelivered.clear();",
-      "replace": "  private resetRecallWalk(): void {\n    if (this._recallCursor.ts < 0) this.aheadDelivered.clear();",
+      "file": "extensions/connector-core/src/recall-walk.ts",
+      "find": "  reset(): void {\n    this._cursor = { ts: 0, id: \"\" };\n    this.aheadDelivered.clear();",
+      "replace": "  reset(): void {\n    if (this._cursor.ts < 0) this.aheadDelivered.clear();",
       "cell": "...and leaving focus forgets where that walk had read",
       "expectRed": "...and leaving focus forgets where that walk had read",
       "note": "The mark describes a position in ONE walk over ONE frontier, and focus drops the frontier on the way out and captures a new one on the way in. Measured by the third lens on a single incarnation: a mark left from an earlier episode filtered a new episode's messages out of recall whenever they were stamped behind it, which a lagging or a chosen clock produces. The focus watermark was already cleared here; the mark that walks it was not."
     },
     {
       "name": "K38 an oversized message is cleared with its first part",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    if (part.done) {\n      opts.last(item);",
       "replace": "    if (true) {\n      opts.last(item);",
       "cell": "...and is NOT consumed by its first part: still buffered, never acked",
@@ -418,7 +418,7 @@
     },
     {
       "name": "K39 the read position of an oversized message never moves",
-      "file": "extensions/connector-core/src/tool-specs.ts",
+      "file": "extensions/connector-core/src/tool-specs-inbox.ts",
       "find": "    } else cursor.set(item.recvKey, part.end);",
       "replace": "    } else void part.end;",
       "cell": "...and the next call delivers the rest, inside the window, and only then clears it",

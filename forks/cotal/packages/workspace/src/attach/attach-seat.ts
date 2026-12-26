@@ -1,15 +1,18 @@
-import { dialerFor, mintCreds, newIdentity, oneLine, openSessionRail, standaloneConnectOpts, type SessionGrant, type SpaceAuth } from "@cotal-ai/core";
-import type { NatsConnection } from "@nats-io/transport-node";
+import { dialerFor, drainAndClose, mintCreds, newIdentity, oneLine, openSessionRail, standaloneConnectOpts, type SessionGrant, type SpaceAuth } from "@cotal-ai/core";
+import { AuthorizationError, type NatsConnection } from "@nats-io/transport-node";
 import { divergentCwdAnchor } from "../auth-paths.js";
 import { ConnectRefusal, userSessionAuth } from "../connect.js";
 import { resolveControlTarget, resolveSeatControlTarget } from "../control-target.js";
 import { askManager, managerFailure, type ControlClient, type ManagerPin } from "../control/manager.js";
 import { locateSeat, seatMissRefusal, seatNotFoundMessage } from "../control/seat.js";
+import { presenceSeat } from "../control/seat-presence.js";
+import { shellPath } from "../local-record-source.js";
 import { isWorkspaceTargetError } from "../mesh-target.js";
-import { CommandFailure, recordOperationSpace } from "../output.js";
+import { CommandFailure, isCommandFailure, recordOperationSpace } from "../output.js";
 import { renderReport } from "../present.js";
 import { renderWorkspaceError } from "../render.js";
-import { attachClient, detachKey, holdTerminal, isDetachPress, isTransportEnd, meshSessionTransport, writeNotice, type AttachNotice, type TerminalHold } from "./attach-client.js";
+import { codeSpan } from "../text-wrap.js";
+import { attachClient, detachKey, holdTerminal, isDetachPress, isTransportEnd, meshSessionTransport, writeNotice, type AttachNotice, type TerminalHold, type TerminalTransport } from "./attach-client.js";
 
 /** Re-establishment backoff, in order; the last value is the cap and repeats forever. A seat that
  *  exists is worth waiting for — the operator asked to be attached to it, and the alternative is
@@ -40,17 +43,8 @@ export const withDeadline = async (work: Promise<boolean>, ms: number): Promise<
 const flushed = (nc: NatsConnection): Promise<boolean> =>
   withDeadline(nc.flush().then(() => true, () => false), LINK_DEADLINE_MS);
 
-/** Give a connection back, bounded. Draining is another flush, so a link that has already missed
- *  its deadline is closed outright instead of being asked to drain through the same dead socket.
- *  A drain that REJECTS has closed nothing either: it gives up inside that same flush, before the
- *  close it would have done, so a rejection means close it here or leak the socket. */
-const closeLink = async (nc: NatsConnection): Promise<void> => {
-  const drained = await withDeadline(nc.drain().then(() => true, () => false), LINK_DEADLINE_MS);
-  // The close gets the same deadline as everything else on this path. Tearing a socket down is
-  // local work and should not be able to wait at all, but "should not" is what the drain above was
-  // supposed to be too, and a bound that covers every wait but one is a bound with a footnote.
-  if (!drained) await withDeadline(nc.close().then(() => true, () => true), LINK_DEADLINE_MS);
-};
+/** Give the link its existing grace period, ending early if the broker closes it. */
+const closeLink = (nc: NatsConnection): Promise<void> => drainAndClose(nc, LINK_DEADLINE_MS);
 
 /** A session that ran at least this long counts as one that WORKED, whether or not the seat spoke.
  *  Below it, a link that comes up for the control round trip and dies again is a flap, and resetting
@@ -199,9 +193,34 @@ async function establishAttachSession(
   const t = seat ?? await resolveControlTarget(v, "control-caller-admin", on, first ? {} : { onRefusal: "throw" });
   recordOperationSpace(t.space);
   const reach = t.auth.bearer ? "owner" : "any";
+  // The loop reuses this target. Keep the first selection even when the manager was pinned;
+  // a fresh selection on reconnect could attach another incarnation under the same alias.
+  // Picker and spawn targets already carry their own immutable principal/lifecycle fence.
+  if (!t.auth.bearer && !v.expectedSeat && !v.expectedTarget) {
+    try { v.expectedSeat = presenceSeat(await v.control.roster({ space: t.space, server: t.server }), v.name, { instanceId: on }).expectedSeat; }
+    catch (error) {
+      if (!isCommandFailure(error) || error.code !== "TARGET_NOT_FOUND") throw error;
+      const info = await askManager(v.control, t.space, t.server, "status", { name: v.name }, t.auth, reach, undefined, { instanceId: on });
+      if (!info.ok) {
+        if (!first) return { ok: false, kind: attachRefusal(info.code, info.details), message: info.error ?? "error", fromManager: true, code: info.code };
+        const manager = info.managerInstanceId ?? on;
+        if (info.code === "not-found") {
+          const roster = ["cotal ps", ...(on === undefined ? [] : ["--on", shellPath(on)]), ...(v.space === undefined ? [] : ["--space", shellPath(v.space)]), ...(v.server === undefined ? [] : ["--server", shellPath(v.server)])].join(" ");
+          throw new CommandFailure("refused", "TARGET_NOT_FOUND", `no managed agent "${oneLine(v.name)}" on manager ${manager ?? "instance"}`, {
+            target: { space: t.space, agent: v.name, managerInstanceId: manager ?? null },
+            native: { code: info.code, detail: { phase: "target-resolution", actionSubmitted: false } },
+            remedy: `run ${codeSpan(roster)} to see the agents the manager runs`,
+          });
+        }
+        throw managerFailure({ ...info, preSubmitRefusal: true }, "terminal attach", { space: t.space, agent: v.name, managerInstanceId: manager ?? null });
+      }
+      const row = info.data as { id: string; lifecycleUid: string };
+      v.expectedTarget = { id: row.id, lifecycleUid: row.lifecycleUid };
+    }
+  }
   // A refusal's report names the mesh in its heading, so this block names it once, in a field.
   if (first) console.error(renderReport({ sections: [{ title: "Attach", blocks: [{ kind: "fields", rows: [["Space", t.space], ["Agent", v.name], ["Manager", on ?? t.auth.managerInstanceId ?? "native selection"]] }] }] }, "rich", process.stderr));
-  const reply = await askManager(v.control, t.space, t.server, "attach", { name: v.name }, t.auth, reach, undefined, { instanceId: on, expectedTarget: v.expectedTarget });
+  const reply = await askManager(v.control, t.space, t.server, "attach", { name: v.name }, t.auth, reach, undefined, { instanceId: on, expectedTarget: v.expectedTarget, expectedSeat: v.expectedSeat });
   if (!reply.ok) {
     // The one refusal no attach can work around: this seat's runtime streams no terminal. It is
     // said once, with the runtime's own guidance for watching the agent where it really runs, and
@@ -216,7 +235,7 @@ async function establishAttachSession(
       });
     if (first && (reply.preSubmitRefusal || reply.nativeOutcome === "not-executed"))
       throw managerFailure(reply, "terminal attach", { space: t.space, agent: v.name, managerInstanceId: reply.managerInstanceId ?? on ?? null });
-    return { ok: false, kind: attachRefusal(reply.code, reply.details), message: reply.error ?? "error", fromManager: true, code: reply.code, ...(noTerminal ? { noTerminal: true } : {}) };
+    return { ok: false, kind: reply.selectedSeatChanged ? "gone" : attachRefusal(reply.code, reply.details), message: reply.error ?? "error", fromManager: true, code: reply.code, ...(noTerminal ? { noTerminal: true } : {}) };
   }
   // P2 item 6: the reply is the holder-bound §13.6 session GRANT (no ws:// URL). Redeem it over the
   // mesh. A static-auth mesh mints a per-session, rails-only caller cred from the resolved root's
@@ -675,7 +694,8 @@ async function runAttachLoop(
     }
     saidWhy = "";
     const from = est.resumedFrom ? ` (resumed from ${est.resumedFrom.host}:${est.resumedFrom.source})` : "";
-    notice({ tone: "status", text: first ? `attached to ${vv.name}${from} - ${key.label} to detach` : "[cotal: reconnected]" });
+    const detachHint = process.stdin.isTTY ? ` - ${key.label} to detach` : "";
+    notice({ tone: "status", text: first ? `attached to ${vv.name}${from}${detachHint}` : "[cotal: reconnected]" });
     first = false;
     let outcome;
     const startedAt = Date.now();
@@ -719,6 +739,8 @@ async function runAttachLoop(
     // lasted is the other half of the same question.
     if (outcome.carried || Date.now() - startedAt >= SESSION_WORKED_MS) attempt = 0;
     if (!reconnect) {
+      if (est.link.mode === "session-bearer" && outcome.reason === "connection-closed" && outcome.error instanceof AuthorizationError)
+        throw new Error(`the terminal session connection ended: ${outcome.error.message}`, { cause: outcome.error });
       // One-shot: a faulted session still throws, so `--no-reconnect` exits the way it does today.
       if (outcome.error) throw outcome.error;
       return await done({ kind: "ended", reason: outcome.reason });
@@ -749,8 +771,9 @@ export type AttachVerdict = { kind: "ended"; reason: string } | { kind: "gone" }
 
 /** What an attach needs to know: the mesh coordinates the control commands take, plus the seat.
  *  `expectedTarget` pins the incarnation a picker chose; `asSeat` attaches with the launching seat's
- *  own caller instead of an operator identity. */
-export type AttachTarget = { space?: string; server?: string; creds?: string; name: string; expectedTarget?: ManagerPin["expectedTarget"]; asSeat?: boolean };
+ *  own caller instead of an operator identity. `expectedSeat` retains a presence selection across
+ *  the per-instance instrument mint and every reconnect. */
+export type AttachTarget = { space?: string; server?: string; creds?: string; name: string; expectedTarget?: ManagerPin["expectedTarget"]; expectedSeat?: ManagerPin["expectedSeat"]; asSeat?: boolean };
 
 /** What only the caller of an attach knows. `onRefusal` chooses what an unresolvable mesh or an
  *  absent seat does on the first attempt: `exit` prints and exits as a command does, `throw` returns
@@ -764,6 +787,49 @@ export interface AttachCaller {
   readonly verb: string;
   readonly noTerminalRemedy?: (seat: { space: string; name: string }) => string;
   readonly notice?: (notice: AttachNotice) => void;
+}
+
+/** A live session to a seat's terminal, for a caller that draws the terminal itself. `close` hands
+ *  the session back to the manager and closes its connection. */
+export type TerminalSession = { transport: TerminalTransport; close: () => Promise<void> };
+
+/**
+ * One attach session for a caller that draws the seat's terminal itself, such as a pane inside a
+ * TUI. The seat is located and pinned as {@link attachSeat} pins it, and `expectedTarget` fences the
+ * run the caller chose, so a namesake can never answer. Nothing touches this process's terminal and
+ * nothing reconnects: the transport's end is the session's end, and the reconnecting path's short
+ * ping finds a dead link within seconds. Every refusal comes back as a message.
+ */
+export async function openTerminalSession(
+  v: AttachTarget,
+  caller: Pick<AttachCaller, "control"> & { notice: (notice: AttachNotice) => void },
+): Promise<{ ok: true; session: TerminalSession } | { ok: false; message: string }> {
+  let est: Established;
+  try {
+    const loc = await locateSeat(caller.control, v, v.name, { onRefusal: "throw" });
+    if (loc.kind === "absent") return { ok: false, message: seatNotFoundMessage(loc, v.name) };
+    if (loc.kind === "several") return { ok: false, message: seatMissRefusal(v.name, "attach", loc) };
+    const pin = loc.kind === "pin" ? loc : undefined;
+    est = await establishAttachSession({ ...v, ...(pin ? { expectedSeat: pin.expectedSeat } : {}), ...caller, onRefusal: "throw", verb: "attach" }, pin?.instanceId, true, true);
+  } catch (e) {
+    return { ok: false, message: thrownEstablishment(e).message };
+  }
+  if (!est.ok) return { ok: false, message: est.message };
+  const { nc } = est;
+  const transport = meshSessionTransport(nc, est.grant);
+  return {
+    ok: true,
+    session: {
+      transport,
+      close: async () => {
+        if (!nc.isClosed()) {
+          transport.close();
+          await flushed(nc);
+        }
+        await closeLink(nc);
+      },
+    },
+  };
 }
 
 /**
@@ -784,7 +850,10 @@ export async function attachSeat(
     const loc = await locateSeat(caller.control, v, v.name, { onRefusal: "throw" });
     if (loc.kind === "absent") return { kind: "failed", message: seatNotFoundMessage(loc, v.name) };
     if (loc.kind === "several") return { kind: "failed", message: seatMissRefusal(v.name, caller.verb, loc) };
-    if (loc.kind === "pin") on = loc.instanceId;
+    if (loc.kind === "pin") {
+      on = loc.instanceId;
+      v = { ...v, expectedSeat: loc.expectedSeat };
+    }
   }
   const detach = detachKey();
   const hold = holdTerminal();

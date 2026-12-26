@@ -14,9 +14,10 @@
  * Run: pnpm smoke:opencode-launch-claim   (POSIX; needs the connector built)
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { OPENCODE_BOOT_TIMEOUT_MS, OPENCODE_READINESS_TIMEOUT_MS } from "../src/startup.js";
 import { emitSentinel, skipSuite } from "@cotal-ai/smoke-kit";
 
 if (process.platform === "win32") skipSuite("launch-claim drives a POSIX stub opencode");
@@ -34,19 +35,26 @@ const root = mkdtempSync(join(tmpdir(), "cotal-oc-claim-"));
 const stub = join(root, "opencode");
 writeFileSync(stub, `#!/bin/sh
 case "$1" in
-  --version) sleep 1; echo "1.2.3" ;;
-  serve) echo "[cotal-session] stub-session"; trap 'kill $! 2>/dev/null; exit 0' TERM; sleep 600 & wait ;;
+  --version) sleep 1; echo "\${STUB_VERSION:-1.2.3}" ;;
+  serve)
+    echo "first-run dependency preparation"
+    if [ "$STUB_FAIL" = 1 ]; then echo "dependency install refused" >&2; exit 7; fi
+    if [ "$STUB_CLEAN_EXIT" = 1 ]; then echo "serve stopped early"; exit 0; fi
+    if [ -n "$STUB_REFUSE" ]; then echo "[cotal-connector] plugin loaded" >&2; echo "[cotal-connector] $STUB_REFUSE" >&2; exit 1; fi
+    if [ -n "$STUB_DELAY" ]; then trap 'kill $! 2>/dev/null; exit 0' TERM; sleep "$STUB_DELAY" & wait; fi
+    echo "[cotal-session] stub-session"; trap 'kill $! 2>/dev/null; exit 0' TERM; sleep 600 & wait ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o700 });
 const serveJs = new URL("../dist/serve.js", import.meta.url).pathname;
 const agentHome = join(root, ".cotal", "opencode", "probe");
+const bootDir = join(root, ".cotal", "opencode-boot");
 const launchers: ChildProcess[] = [];
 
 interface Launch { child: ChildProcess; out: () => string; exited: Promise<number | null> }
-function launch(): Launch {
+function launch(extra: Record<string, string> = {}): Launch {
   const child = spawn(process.execPath, [serveJs], {
-    env: { PATH: process.env.PATH, HOME: root, COTAL_NAME: "probe", COTAL_OPENCODE_HOME: root, COTAL_OPENCODE_BIN: stub, COTAL_SERVE_HEADLESS: "1" },
+    env: { PATH: process.env.PATH, HOME: root, COTAL_NAME: "probe", COTAL_OPENCODE_HOME: root, COTAL_OPENCODE_BIN: stub, COTAL_SERVE_HEADLESS: "1", ...extra },
     stdio: ["ignore", "pipe", "pipe"],
   });
   launchers.push(child);
@@ -77,6 +85,87 @@ async function stop(l: Launch): Promise<void> {
 }
 
 try {
+  await check("unsupported OpenCode names the executable that answered the version probe", async () => {
+    const shadowDir = join(root, "shadow");
+    const oldBinDir = join(root, "old-bin");
+    mkdirSync(shadowDir);
+    mkdirSync(oldBinDir);
+    const shadow = join(shadowDir, "opencode");
+    const oldBin = join(oldBinDir, "opencode");
+    writeFileSync(shadow, "not an executable\n", { mode: 0o644 });
+    writeFileSync(oldBin, '#!/bin/sh\n[ "$1" = --version ] || exit 99\nprintf "0.0.1\\n"\n', { mode: 0o700 });
+    const result = spawnSync(process.execPath, [serveJs], {
+      env: { PATH: [shadowDir, oldBinDir, process.env.PATH].join(delimiter), HOME: root, COTAL_OPENCODE_HOME: root },
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    const { status, stderr } = result;
+    expect(status === 1 && stderr.includes(`unsupported OpenCode version "0.0.1" from ${oldBin};`) &&
+      stderr.includes(`Install a supported OpenCode in place of ${oldBin},`) && !stderr.includes(shadow), result);
+  });
+
+  await check("a failed boot keeps the server's output in the private boot log, and the launcher's own output carries none of it", async () => {
+    const failedBoot = launch({ STUB_FAIL: "1" });
+    const code = await failedBoot.exited;
+    const logs = readdirSync(bootDir).filter((f) => /^probe\.[0-9a-f]{32}\.log$/.test(f));
+    expect(code === 7 && logs.length === 1, { code, logs, out: failedBoot.out() });
+    const log = readFileSync(join(bootDir, logs[0]), "utf8");
+    expect(log.includes("first-run dependency preparation") && log.includes("dependency install refused"), { log });
+    expect((statSync(join(bootDir, logs[0])).mode & 0o777) === 0o600, { mode: statSync(join(bootDir, logs[0])).mode });
+    expect((statSync(bootDir).mode & 0o077) === 0, { dirMode: statSync(bootDir).mode });
+    expect(failedBoot.out().includes(`boot log: ${join(bootDir, logs[0])}`) && !failedBoot.out().includes("dependency install refused")
+      && !failedBoot.out().includes("first-run dependency preparation"), { out: failedBoot.out() });
+  });
+
+  await check("OpenCode 2 without the idle opt-out refuses before starting a server", async () => {
+    const refused = launch({ STUB_VERSION: "opencode v2.0.20" });
+    const code = await refused.exited;
+    expect(code === 1 && refused.out().includes("use OpenCode 2.1.2 or later") &&
+      !refused.out().includes("OpenCode boot log:") && liveServes() === 0, { code, out: refused.out() });
+  });
+
+  await check("a serve that exits 0 before the session handshake fails the launch", async () => {
+    // #8124: the launcher forwarded the serve's 0, so the spawn reported success for a seat that never joined.
+    const early = launch({ STUB_CLEAN_EXIT: "1" });
+    const code = await early.exited;
+    const last = early.out().split("\n").filter((line) => line.trim()).at(-1) ?? "";
+    expect(code === 1 && last.includes("OpenCode exited before its Cotal session was ready (code 0)") && last.endsWith("Read the boot log for the server's output.")
+      && !early.out().includes("serve stopped early"), { code, last });
+  });
+
+  await check("a boot the plugin refused names the boot log, which holds the reason, and repeats no line of the server's output", async () => {
+    // Any line on the server's pipes can be the native process's, whatever prefix it carries, so the
+    // final row points at the private boot log instead of quoting it.
+    const reason = "Cannot start events for owner.probe: the broker retains events for this principal. Reuse the previous state root or launch with a new principal.";
+    const refused = launch({ STUB_REFUSE: reason });
+    const code = await refused.exited;
+    const last = refused.out().split("\n").filter((line) => line.trim()).at(-1) ?? "";
+    const logs = readdirSync(bootDir).map((f) => readFileSync(join(bootDir, f), "utf8")).join("\n");
+    expect(code === 1 && last.endsWith("Read the boot log for the server's output.") && !refused.out().includes(reason) && logs.includes(reason), { code, last });
+  });
+
+  await check("a first run exceeding the old 60-second abort still announces its session", async () => {
+    expect(OPENCODE_BOOT_TIMEOUT_MS === 120_000 && OPENCODE_READINESS_TIMEOUT_MS === 125_000, { boot: OPENCODE_BOOT_TIMEOUT_MS, readiness: OPENCODE_READINESS_TIMEOUT_MS });
+    const slow = launch({ STUB_DELAY: "65" });
+    const up = await until(() => /\[cotal-serve\]/.test(slow.out()) || slow.child.exitCode !== null, 80_000);
+    const ready = /\[cotal-serve\]/.test(slow.out());
+    await stop(slow);
+    expect(up && ready, { up, ready, out: slow.out() });
+  });
+
+  await check("boot timeout is a complete bounded diagnostic and retains output across retries", async () => {
+    const before = readdirSync(bootDir).filter((f) => /^probe\.[0-9a-f]{32}\.log$/.test(f));
+    const hung = launch({ STUB_DELAY: "300" });
+    const exited = await until(() => hung.child.exitCode !== null, 130_000);
+    const diagnostic = hung.out().split("\n").find((line) => line.startsWith("[cotal-connector]"));
+    const after = readdirSync(bootDir).filter((f) => /^probe\.[0-9a-f]{32}\.log$/.test(f));
+    expect(exited && hung.child.exitCode === 1, { exited, code: hung.child.exitCode, out: hung.out() });
+    expect(Boolean(diagnostic && [...diagnostic].length <= 240 && diagnostic.endsWith("then launch again.")), { diagnostic });
+    expect(after.length === before.length + 1 && before.every((f) => after.includes(f)), { before, after });
+    const latest = after.find((f) => !before.includes(f))!;
+    expect(readFileSync(join(bootDir, latest), "utf8").includes(diagnostic!), { latest, diagnostic });
+  });
+
   await check("two launches of one name started together: one is refused, one serve runs", async () => {
     const a = launch(), b = launch();
     const settled = await until(() => (a.child.exitCode !== null) !== (b.child.exitCode !== null) && /\[cotal-serve\]/.test(a.out() + b.out()), 8_000);
@@ -120,4 +209,4 @@ try {
 
 console.log(`\nopencode-launch-claim.smoke: ${passed} passed, ${failed} failed`);
 emitSentinel({ passed, failed });
-if (failed > 0 || passed !== 3) process.exitCode = 1;
+if (failed > 0 || passed !== 10) process.exitCode = 1;

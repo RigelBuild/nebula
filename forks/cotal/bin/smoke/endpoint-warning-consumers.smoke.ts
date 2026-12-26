@@ -20,14 +20,21 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const compact = (text: string): string => text.replace(/\s+/g, "");
 const occurrences = (text: string, needle: string): number => text.split(needle).length - 1;
 const BUNDLED_MESH_AGENT_ARTIFACTS = [
+  "extensions/connector-claude-code/dist/mcp-worker.cjs",
   "extensions/connector-claude-code/dist/mcp.cjs",
-  "extensions/connector-codex/dist/host.js",
+  "extensions/connector-claude-code/dist/structured-host.cjs",
+  "extensions/connector-codex/dist/host-worker.js",
+  "extensions/connector-codex/dist/personal.js",
   "extensions/connector-hermes/dist/launch.js",
   "extensions/connector-hermes/plugin/cotal/_sidecar/standalone.cjs",
   "extensions/connector-jcode/dist/host.js",
   "extensions/connector-opencode/dist/plugin/index.js",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   "extensions/pi/dist/index.js",
   "extensions/omp/dist/standalone.js",
+=======
+  "extensions/pi/dist/extension.js",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   "extensions/pi/dist/standalone.js",
 ] as const;
 
@@ -51,11 +58,33 @@ const sites: Site[] = [
     limit: "orientation.smoke drives this registration and checks both the operator log and connectionIssue",
   },
   {
+    cell: "registry host reader surfaces endpoint warnings through its log callback",
+    consumer: "auth registry host reader",
+    disposition: "surface",
+    source: "implementations/auth/src/registry-host.ts",
+    dist: "implementations/auth/dist/registry-host.js",
+    sourceNeedle: 'reader.on("warning", (error: Error) => log(`registry reader: ${error.message}`));',
+    distNeedle: 'reader.on("warning",(error)=>log(`registryreader:${error.message}`));',
+    proof: "structural",
+    limit: "the shipped registration is proven; the log callback is not executed by this suite",
+  },
+  {
+    cell: "registry host serve endpoint surfaces endpoint warnings through its log callback",
+    consumer: "auth registry host serve endpoint",
+    disposition: "surface",
+    source: "implementations/auth/src/registry-host.ts",
+    dist: "implementations/auth/dist/registry-host.js",
+    sourceNeedle: 'serverEndpoint.on("warning", (error: Error) => log(`registry serve: ${error.message}`));',
+    distNeedle: 'serverEndpoint.on("warning",(error)=>log(`registryserve:${error.message}`));',
+    proof: "structural",
+    limit: "the shipped registration is proven; the log callback is not executed by this suite",
+  },
+  {
     cell: "manager surfaces endpoint warnings through its supervisor diagnostic",
     consumer: "manager supervisor",
     disposition: "surface",
-    source: "implementations/manager/src/manager.ts",
-    dist: "implementations/manager/dist/manager.js",
+    source: "implementations/manager/src/boot.ts",
+    dist: "implementations/manager/dist/boot.js",
     sourceNeedle: 'this.ep.on("warning", reportEndpoint);',
     distNeedle: 'this.ep.on("warning",reportEndpoint);',
     proof: "structural",
@@ -71,6 +100,17 @@ const sites: Site[] = [
     distNeedle: 'ep.on("warning",(e)=>console.error(c.yellow(lifecycle?`! native dashboard endpoint reported a warning (${errorClassForLog(e)}); diagnostic body omitted`:"! "+e.message)));',
     proof: "structural",
     limit: "the shipped registration is proven; the colored stderr handler, including the service preset's redacted line, is not executed by this suite",
+  },
+  {
+    cell: "web operator poster surfaces endpoint warnings through operator stderr",
+    consumer: "web dashboard operator poster",
+    disposition: "surface",
+    source: "implementations/web/src/web-post.ts",
+    dist: "implementations/web/dist/web-post.js",
+    sourceNeedle: 'e.on("warning", (err: Error) => console.error(c.yellow("! operator: " + err.message)));',
+    distNeedle: 'e.on("warning",(err)=>console.error(c.yellow("! operator: "+err.message)));',
+    proof: "structural",
+    limit: "the shipped registration is proven; the colored operator stderr handler is not executed by this suite",
   },
   {
     cell: "feedback intake surfaces endpoint warnings through daemon stderr",
@@ -95,17 +135,6 @@ const sites: Site[] = [
     limit: "the shipped registration is proven; individual send/endpoints/personas commands are not spawned",
   },
   {
-    cell: "transient stream probe deliberately ignores recoverable side-channel warnings",
-    consumer: "CLI transient stream probe",
-    disposition: "ignore",
-    source: "implementations/cli/src/lib/transient.ts",
-    dist: "implementations/cli/dist/lib/transient.js",
-    sourceNeedle: 'probe.on("warning", () => {});',
-    distNeedle: 'probe.on("warning",()=>{});',
-    proof: "structural",
-    limit: "the explicit ignore is proven; the awaited stream-info result owns the probe verdict",
-  },
-  {
     cell: "broker store probe deliberately ignores recoverable side-channel warnings",
     consumer: "CLI broker stored-bytes probe",
     disposition: "ignore",
@@ -128,6 +157,7 @@ const sites: Site[] = [
     limit: "the shipped registration is proven; a long user-mode deploy is not launched by this suite",
   },
   {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     cell: "short-lived CLI provisioner deliberately ignores recoverable side-channel warnings",
     consumer: "CLI withProvisioner helper (join, spawn, mint, app-identity)",
     disposition: "ignore",
@@ -139,6 +169,8 @@ const sites: Site[] = [
     limit: "the explicit ignore is proven; awaited provisioning calls own the verdict",
   },
   {
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     cell: "join session surfaces recoverable warnings through prompt-safe output",
     consumer: "CLI join session",
     disposition: "surface",
@@ -153,8 +185,8 @@ const sites: Site[] = [
     cell: "status snapshot deliberately ignores recoverable side-channel warnings",
     consumer: "CLI status snapshot",
     disposition: "ignore",
-    source: "implementations/cli/src/commands/status.ts",
-    dist: "implementations/cli/dist/commands/status.js",
+    source: "implementations/cli/src/commands/status-meshes.ts",
+    dist: "implementations/cli/dist/commands/status-meshes.js",
     sourceNeedle: 'ep.on("warning", ignoreSnapshotWarning);',
     distNeedle: 'ep.on("warning",ignoreSnapshotWarning);',
     proof: "structural",
@@ -175,8 +207,8 @@ const sites: Site[] = [
     cell: "status component probe deliberately ignores recoverable side-channel warnings",
     consumer: "CLI status component probe",
     disposition: "ignore",
-    source: "implementations/cli/src/commands/status.ts",
-    dist: "implementations/cli/dist/commands/status.js",
+    source: "implementations/cli/src/commands/status-health.ts",
+    dist: "implementations/cli/dist/commands/status-health.js",
     sourceNeedle: 'ep.on("warning", ignoreComponentWarning);',
     distNeedle: 'ep.on("warning",ignoreComponentWarning);',
     proof: "structural",
@@ -194,6 +226,20 @@ const sites: Site[] = [
     limit: "the explicit ignore is proven; the advisory roster settle is not run",
   },
   {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+    cell: "short-lived CLI provisioner deliberately ignores recoverable side-channel warnings",
+    consumer: "CLI withProvisioner helper (join, spawn, mint, app-identity)",
+    disposition: "ignore",
+    source: "implementations/cli/src/lib/provisioner.ts",
+    dist: "implementations/cli/dist/lib/provisioner.js",
+    sourceNeedle: 'ep.on("warning", () => {});',
+    distNeedle: 'ep.on("warning",()=>{});',
+    proof: "structural",
+    limit: "the explicit ignore is proven; the awaited provisioning calls own the verdict",
+  },
+  {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     cell: "MeshView consumes endpoint warnings into its shared operator model",
     consumer: "workspace MeshView",
     disposition: "surface",
@@ -280,11 +326,12 @@ assert.ok(sites.some((site) => site.proof === "behavioral"), "the census names i
 // These are esbuild bundles built with `--minify-whitespace`, which also drops the parentheses
 // around a single arrow parameter, so the registration reads `e=>` here and `(e) =>` in the tsc
 // output the rows above name. Both spellings are the same registration; each side is matched
-// against what its own builder emits.
+// against what its own builder emits. A bundler renames the parameter when another binding in
+// the bundle already uses its name (`e3=>`), so the name is matched, not spelled.
 for (const path of BUNDLED_MESH_AGENT_ARTIFACTS) {
   const body = compact(readFileSync(join(root, path), "utf8"));
   assert.equal(
-    occurrences(body, 'this.ep.on("warning",e=>this.handleEndpointWarning(e));'),
+    body.match(/this\.ep\.on\("warning",(\w+)=>this\.handleEndpointWarning\(\1\)\);/g)?.length ?? 0,
     1,
     `${path} carries the MeshAgent warning registration in the actual customer-loaded bundle`,
   );

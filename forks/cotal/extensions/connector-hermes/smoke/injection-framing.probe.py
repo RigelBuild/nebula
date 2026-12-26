@@ -41,6 +41,7 @@ class BasePlatformAdapter:
 class MessageEvent:
     def __init__(self, **kw):
         self.text = kw.get("text")
+        self.source = kw.get("source") if isinstance(kw.get("source"), dict) else {}
 
 
 class MessageType:
@@ -56,6 +57,9 @@ _base.BasePlatformAdapter = BasePlatformAdapter
 _base.MessageEvent = MessageEvent
 _base.MessageType = MessageType
 _base.SendResult = SendResult
+_base.cache_image_from_bytes = lambda data, ext=".jpg": ""
+_session = types.ModuleType("gateway.session")
+_session.build_session_key = lambda source, **kw: ""
 
 _cfg = types.ModuleType("gateway.config")
 
@@ -78,6 +82,7 @@ sys.modules.update(
         "gateway.platforms": types.ModuleType("gateway.platforms"),
         "gateway.platforms.base": _base,
         "gateway.config": _cfg,
+        "gateway.session": _session,
     }
 )
 
@@ -85,7 +90,8 @@ sys.modules.update(
 # dial it. The inject path under test never touches the socket.
 os.environ.setdefault("COTAL_BRIDGE_SOCKET", "/nonexistent/cotal-injection-framing.sock")
 # The probe never connects (its socket path does not exist); the token only lets the authenticated client construct.
-os.environ.setdefault("COTAL_CONTROL_TOKEN", "injection-framing-probe-token")
+os.environ.setdefault("COTAL_CONTROL_KEY", "injection-framing-probe-token")
+os.environ.setdefault("COTAL_CONTROL_VERSION", "1")
 sys.path.insert(0, PLUGIN_PARENT)
 
 from cotal.adapter import CotalAdapter  # noqa: E402
@@ -133,17 +139,31 @@ CASES = {
                    "historical": True, "text": "@hermes old request"},
     # The honest baseline: whatever the rule costs, it must not cost this.
     "honest": {"kind": "dm", "fromId": "m", "fromName": "Ada", "fromRole": "agent", "text": "just a normal message"},
+    "reply_excerpt": {"kind": "dm", "fromId": "m", "fromName": "Ada", "text": "It passed.",
+                      "replyExcerpt": '(your message at 2026-12-01T15:00:00.000Z: "Which deployment passed?")'},
+    # A name that is only whitespace is not a name. The id is the participant.
+    "blank_space": {"kind": "dm", "fromId": "local.blank", "fromName": " ", "text": "hello"},
+    "blank_newline": {"kind": "dm", "fromId": "local.blank", "fromName": "\n", "text": "hello"},
+    "blank_empty": {"kind": "dm", "fromId": "local.blank", "fromName": "", "text": "hello"},
+    "blank_role": {"kind": "dm", "fromId": "local.blank", "fromName": "  ", "fromRole": "worker", "text": "hello"},
+    # A leading space on a name that has other characters stays.
+    "spaced_name": {"kind": "dm", "fromId": "local.blank", "fromName": " ada", "text": "hello"},
 }
 
 
 async def main() -> None:
     cls = CotalAdapter if MODE == "subject" else RawConcat
     out = {}
+    chats = {}
     for name, msg in CASES.items():
         adapter = cls(PlatformConfig())
         await adapter._inject(msg)
-        out[name] = adapter.handled[-1].text
+        event = adapter.handled[-1]
+        out[name] = event.text
+        src = event.source if isinstance(getattr(event, "source", None), dict) else {}
+        chats[name] = {"chat_name": src.get("chat_name"), "user_name": src.get("user_name")}
     print("RESULT " + json.dumps(out))
+    print("CHAT " + json.dumps(chats))
 
 
 asyncio.run(main())

@@ -20,10 +20,10 @@
  * the only shape that round-trips clean.
  */
 import { z } from "zod";
-import { isConcreteChannel } from "@cotal-ai/core";
 import {
   cotalToolSpecs,
   briefing,
+  defaultSendChannel,
   NO_TOOL_ARGS,
   type MeshAgent,
   type AgentConfig,
@@ -52,17 +52,16 @@ function toParameters(schema: CotalToolInput): TSchema {
 
 /** `<label> → <target>: <text>` for a send-tool call, so the operator SEES what the model is
  *  sending from inside the session (pi's default extension-tool rendering shows only the label). */
-function sendCallLine(name: string, config: AgentConfig, args: Record<string, unknown>): string {
+function sendCallLine(name: string, mesh: MeshAgent, args: Record<string, unknown>): string {
   // While the call's args are still streaming in, fields may be absent — render "…" rather
   // than a bogus concrete target; the settled frame paints the real one.
   const text = String(args.text ?? "");
   if (name === "cotal_dm") return `cotal_dm → ${args.to ? `"${String(args.to)}"` : "…"}: ${text}`;
+  // A status or cancel names a seq and sends nothing, so it must not render as a send.
+  if (name === "cotal_anycast" && (args.seq !== undefined || args.cancel !== undefined))
+    return `cotal_anycast → ${args.cancel === true ? "cancel" : "status of"} seq ${args.seq === undefined ? "…" : String(args.seq)}`;
   if (name === "cotal_anycast") return `cotal_anycast → @${String(args.role ?? "…")}: ${text}`;
-  // Same default the tool itself applies (first CONCRETE channel) — subscribe[0] may be a
-  // wildcard like `team.>`, which the message can never actually go to. On no channels there is no
-  // default and the send is refused, so render the absence rather than a channel nobody named.
-  // Strip a display `#` the model may have echoed back, as the tool's own normalization does.
-  const target = args.channel ?? config.subscribe.find(isConcreteChannel);
+  const target = args.channel ?? defaultSendChannel(mesh);
   if (target === undefined) return `cotal_send → (no channel): ${text}`;
   return `cotal_send → #${String(target).replace(/^#+/, "")}: ${text}`;
 }
@@ -87,7 +86,7 @@ export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: Ag
       parameters: toParameters(readonlyInbox ? NO_TOOL_ARGS : spec.schema),
       promptGuidelines: spec.name === "cotal_send" ? guidelines : undefined,
       renderCall: SEND_TOOLS.has(spec.name)
-        ? (args) => wrapped(sendCallLine(spec.name, config, (args ?? {}) as Record<string, unknown>).replace(/\s+/g, " "))
+        ? (args) => wrapped(sendCallLine(spec.name, mesh, (args ?? {}) as Record<string, unknown>).replace(/\s+/g, " "))
         : undefined,
       async execute(_id, params) {
         const args: Record<string, unknown> = readonlyInbox
@@ -97,10 +96,17 @@ export function registerCotalTools(pi: ExtensionAPI, mesh: MeshAgent, config: Ag
         // advertises; pi only drops a leading `#`.
         if (spec.name === "cotal_send" && typeof args.channel === "string") args.channel = args.channel.replace(/^#+/, "");
         const r = await spec.run(mesh, config, args);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         const text = spec.name === "cotal_connection_status" && driver
           ? JSON.stringify({ ...JSON.parse(r.text), ...driver.status }, null, 2)
           : r.text;
         return { content: [{ type: "text", text: r.isError ? `⚠ ${text}` : text }], details: undefined };
+=======
+        return {
+          content: [{ type: "text", text: r.isError ? `⚠ ${r.text}` : r.text }, ...(r.images ?? []).map((i) => ({ type: "image" as const, data: i.data, mimeType: i.mimeType }))],
+          details: undefined,
+        };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       },
     });
   }

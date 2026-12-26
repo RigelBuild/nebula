@@ -54,11 +54,12 @@ export interface AgentCard {
  * - `idle`: connected, no active task
  * - `waiting`: blocked — awaiting input, approval, or a peer
  * - `working`: actively executing a task / in a turn
+ * - `asleep`: addressable under the same lifecycle, but not running
  * - `offline`: disconnected or heartbeat lapsed (derived by observers, not self-set while live)
  */
-export type PresenceStatus = "idle" | "waiting" | "working" | "offline";
+export type PresenceStatus = "idle" | "waiting" | "working" | "asleep" | "offline";
 
-/** Closed, provider-neutral categories a connector may relay from its harness's native signal. */
+/** Closed, provider-neutral categories for a reported presence condition. */
 export type PresenceConditionCode =
   | "rate_limit"
   | "overloaded"
@@ -74,12 +75,12 @@ export type PresenceConditionCode =
   | "input"
   | "failed";
 
-/** A condition the harness reported. Connectors relay it and never infer one from absence. */
+/** A condition reported by the harness or the seat's own exchange. Never inferred from absence. */
 export interface PresenceCondition {
   code: PresenceConditionCode;
   /** The harness's native value, preserved verbatim. */
   source?: string;
-  /** Free-text detail reported by the harness. */
+  /** Free-text detail describing the reported condition. */
   message?: string;
   /** Epoch ms when this condition began. */
   since?: number;
@@ -127,6 +128,8 @@ export interface Presence {
    *  Advisory observability, never authority (authority is the ledger/broker grants). */
   lifecycleUid?: string;
   status: PresenceStatus;
+  /** Start of the current sleep, in epoch milliseconds. Present only on an asleep record. */
+  sleep?: { at: number };
   /** The process that publishes this record, with its observed start. Status, activity, heartbeats
    *  and reconnects inside the process leave it unchanged; a new process publishes a new one. An
    *  offline record keeps it to name the process that went away, so it dates a running duration
@@ -157,8 +160,92 @@ export interface Presence {
    *  concrete channel names. Advisory: lets a peer see "locally muted #deploys → DM to reach me". NOT
    *  access control — the broker still authorizes and delivers; this is a receive-side presentation. */
   channelModes?: Record<string, ChannelMode>;
+  /** The prompts this process serves on its `agent` endpoint (SPEC §6, §13.22). Present, with zero,
+   *  exactly while the endpoint is served and the broker accepted its subscription. Advisory: it
+   *  carries no prompt content and no authority. */
+  prompts?: PresencePrompts;
+  /** The `agent` endpoint commands this process serves now (SPEC §6, §13.22). Present, with its four
+   *  required flags, under the same gate as `prompts`. It follows what the connector runs at the
+   *  moment, so it can change within a lifecycle. Advisory: it carries no authority. */
+  agentEndpoint?: PresenceAgentEndpoint;
+  /** What this process's read-back store holds (SPEC §6, §13.22): the items still waiting and a
+   *  counter that moves on every change `sent` would show. Present under the same gate as `prompts`,
+   *  and only while the process serves `sent`. Advisory: it carries no item and no authority. */
+  sent?: PresenceSent;
+  /** The agent's settings counter (SPEC §6, §13.22): it moves on every change `options` would show, so a
+   *  reader reads again. Present under the same gate as `prompts`, and only while the process serves
+   *  `options`. Advisory: it carries no setting and no authority. */
+  options?: PresenceOptions;
+  /** The agent's native controls counter (SPEC §6, §13.22): it moves on every change `native-controls`
+   *  or `native-action-state` would show that the agent can detect, so a reader reads again. Present
+   *  under the same gate as `prompts`, and only while the process serves `native-controls`. Advisory:
+   *  it carries no row, no state and no authority. */
+  nativeControls?: PresenceNativeControls;
   /** Epoch ms of the last heartbeat. */
   ts: number;
+}
+
+/** How many prompts a process holds `open` or `sent`, and a counter that goes up by one each time a
+ *  prompt opens or changes state. The counter restarts with the process, so it means something only
+ *  together with `runtime.id`. */
+export interface PresencePrompts {
+  open: number;
+  seq: number;
+}
+
+/** Which `agent` endpoint commands a process serves now. `interrupt` stops its turn, `turn` starts one
+ *  on its owner's words, `images` takes images with such a turn, `usage` reports the harness's
+ *  context and cost, `setModel` switches the model the harness runs, `sent` reads back what the
+ *  owner sent it, `steer` hands the owner's words to the turn it is running, `sessionSteer` hands
+ *  them once to its harness session, `options` reads the harness's settings, `setOption` changes one, `nativeControls` reads the harness's native controls
+ *  and the state of an action, `nativeActions` acts on one, and `turnNow` stops the running turn
+ *  and gives a new or already queued owner turn priority. False means that call answers
+ *  `unimplemented`, or `supported: false` for `usage`.
+ *  A process older than a flag omits it, which reads as false. */
+export interface PresenceAgentEndpoint {
+  interrupt: boolean;
+  turn: boolean;
+  images: boolean;
+  usage: boolean;
+  setModel?: boolean;
+  sent?: boolean;
+  steer?: boolean;
+  /** True while the connector serves `session-steer`, after its harness version check passed and the
+   *  native session is attached. Never true together with `steer`. */
+  sessionSteer?: boolean;
+  turnNow?: boolean;
+  /** Where the words of a `steer` or a `session-steer` can reach the running turn on this seat.
+   *  Present only while `steer` or `sessionSteer` is true and the connector can say; a reader that
+   *  does not know the word reads it as absent. */
+  steerReach?: "next-request" | "tool-boundary";
+  /** How the words show in the harness's own record: the owner's own message, or a note. Present only
+   *  while `steer` or `sessionSteer` is true and the connector can say. */
+  steerAs?: "user" | "note";
+  options?: boolean;
+  setOption?: boolean;
+  nativeControls?: boolean;
+  nativeActions?: boolean;
+}
+
+/** The native controls counter: it moves on every detectable change to the native views or to an
+ *  action's state, and restarts with the runtime, so it means something only together with
+ *  `runtime.id`. */
+export interface PresenceNativeControls {
+  seq: number;
+}
+
+/** The settings counter: it moves on every change `options` would show, and restarts with the
+ *  runtime, so it means something only together with `runtime.id`. */
+export interface PresenceOptions {
+  seq: number;
+}
+
+/** How many items a process's read-back store holds `queued`, the launch's first command included,
+ *  and the store's `seq`, which moves on every change `sent` or `queue` would show. The counter
+ *  restarts with the store, so it means something only together with `runtime.id`. */
+export interface PresenceSent {
+  waiting: number;
+  seq: number;
 }
 
 /**
@@ -362,6 +449,40 @@ export interface MembershipSnapshot {
   members: MembershipEntry[];
 }
 
+/** What a tool call does, as a client groups it: ACP's tool kinds (SPEC 13.19). */
+export type ToolViewKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode" | "other";
+
+/** A file a tool call reads or changes, with the line it starts at when the call names one. */
+export interface ToolViewLocation {
+  /** At most 4096 code points, never empty. */
+  path: string;
+  /** 1-based. */
+  line?: number;
+}
+
+/** One file edit a tool call makes, as the call's own arguments state it. `oldText` is null for a
+ *  file the call writes whole, and `newText` is empty for one it deletes. */
+export interface ToolViewDiff {
+  /** At most 4096 code points, never empty. */
+  path: string;
+  oldText: string | null;
+  newText: string;
+}
+
+/**
+ * How one tool call reads to a person (SPEC 13.19): `cotal.view` on that call's `TOOL_CALL_ARGS`
+ * event on the payload rail. A connector builds it from the call's own arguments only. Closed: no
+ * other key is allowed at any level. A title is at most 256 code points, a view names at most 64
+ * locations and carries at most 64 diffs, and the whole view is at most 1 MiB as JSON.
+ */
+export interface ToolView {
+  kind: ToolViewKind;
+  /** One line for the call, never empty. */
+  title: string;
+  locations?: ToolViewLocation[];
+  diffs?: ToolViewDiff[];
+}
+
 /** Reverse-DNS extension part kind, e.g. `com.acme.snapshot`.
  * @pattern ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ */
 export type ExtensionPartKind = `${string}.${string}`;
@@ -461,8 +582,15 @@ export type CotalMessage =
  *  rows are dropped). */
 export type HistoryMessage = CotalMessage;
 
+/** The answer of `CotalEndpoint.dmHistoryOf`. `denied` is the broker refusing this credential the DM
+ *  backlog, which only an `admin` credential may read, so it is never shown as an empty history. */
+export type DmHistoryRead =
+  | { readonly state: "read"; readonly items: HistoryMessage[] }
+  | { readonly state: "denied"; readonly reason: string };
+
 export type PresenceEvent =
   | { type: "join"; presence: Presence }
+  /** Includes a first-seen sleeper, so the receiving roster can insert the full row. */
   | { type: "update"; presence: Presence }
   | { type: "offline"; presence: Presence };
 
@@ -479,6 +607,12 @@ export interface MessageMeta {
    *  never the payload. */
   kind: "channel" | "dm" | "anycast";
 }
+
+/** Data part key used by delivery for a bodyless plugin channel mention. */
+export const PLUGIN_MENTION_POINTER_KEY = "cotalPluginMention";
+
+/** A bodyless reference to one post on the plugin history rail. */
+export type PluginMentionPointer = { channel: string; message: string; seq: number };
 
 /**
  * Delivery control handed to "message" listeners alongside each {@link CotalMessage}.
@@ -501,7 +635,20 @@ export interface Delivery {
    *  consumer once `ackWaitMs` passes without an ack or a `working()` call, which restarts that wait
    *  (JetStream's in-progress ack). `deliveryCount` is 1 on the first delivery. */
   redelivery?: { deliveryCount: number; ackWaitMs: number; working(): void };
+  /** Present on a role request delivered on an auth mesh: record this reader's take of THIS copy
+   *  with the delivery daemon before the request is shown (SPEC §8.1). Showing a request whose take
+   *  did not succeed breaks its sender's cancel. */
+  take?: () => Promise<AnycastTakeOutcome>;
 }
+
+/** The outcome of a holder's take of one role request (SPEC §8.1). A `drop` refusal means the copy
+ *  must never be shown: the sender cancelled it, another holder took a later delivery of it, it left
+ *  the queue, or it is not the request the copy claims. Any other refusal means the take could not
+ *  be decided now, and the copy is held and asked about again. */
+export type AnycastTakeOutcome =
+  | { taken: true }
+  | { taken: false; drop: true; reason: "cancelled" | "taken" | "gone" | "mismatch"; detail: string }
+  | { taken: false; drop: false; reason: "daemon-busy" | "daemon-down" | "daemon-outdated" | "credential-outdated"; detail: string };
 
 /** Control-plane request/reply (e.g. CLI → manager). */
 export interface ControlRequest {

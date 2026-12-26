@@ -1,9 +1,8 @@
 import { Bucket, KvWatchInclude } from "@nats-io/kv/internal";
 import type { KV, KvEntry, KvWatchEntry } from "@nats-io/kv";
-import { JetStreamApiError, type ConsumerAPI, type ConsumerInfo, type MsgRequest, type NextMsgRequest } from "@nats-io/jetstream";
+import { DeliverPolicy, JetStreamApiError, type ConsumerAPI, type ConsumerInfo, type MsgRequest, type NextMsgRequest } from "@nats-io/jetstream";
 import type { NatsConnection } from "@nats-io/nats-core";
-import { isPublishPermissionDenied } from "./endpoint.js";
-import { openPublishDenialWatch } from "./endpoint-publish-denial.js";
+import { isPublishPermissionDenied, openPublishDenialWatch } from "./endpoint-publish-denial.js";
 import { isConsumerNotFound } from "./jetstream-missing.js";
 
 /**
@@ -56,7 +55,9 @@ import { isConsumerNotFound } from "./jetstream-missing.js";
  *     principal as having no row, and a durable join was refused as "not provisioned".
  *   - COMPLETE means a delivered message reported nothing behind it. An idle heartbeat is NOT
  *     accepted as completion, unlike `history()`, whose "a heartbeat means we got all the keys"
- *     shortcut is how a stalled pass returns a short list wearing a clean end.
+ *     shortcut is how a stalled pass returns a short list wearing a clean end. When nothing arrives
+ *     for a while, the broker is asked: an entry can expire before it is delivered, and then no
+ *     message reports that. Nothing pending, and everything delivered has arrived, is COMPLETE too.
  *
  * Anything else raises {@link IncompleteKvScan}. Treat it as retryable: it says this read did not
  * finish, never that data was lost.
@@ -84,7 +85,8 @@ import { isConsumerNotFound } from "./jetstream-missing.js";
  *
  * Same broker authority as the `keys()` + `get()` pair it replaces: one ordered/push consumer over
  * `$KV.<bucket>.>`, differing only in `deliver_policy`. Values are not new authority — the existing
- * `keys()` consumer grant could already request bodies. No ACL widening anywhere.
+ * `keys()` consumer grant could already request bodies. The question after a silence is a
+ * CONSUMER.INFO of the scan's own consumer, which every profile that may create one holds too.
  */
 
 /** Thrown when a pass ends without reaching its terminal message. The caller decides whether to
@@ -110,6 +112,9 @@ export interface LiveKvEntriesOptions {
    *  stall or a sequence gap and deletes the predecessor itself, with no hook before the send, so a
    *  caller that must recognise that refused delete (#691) learns the consumer's name here. */
   onConsumer?: (info: ConsumerInfo) => void;
+  /** Runs after each delivered message, with the number received so far and the number the consumer held
+   *  at its start. Rows written during the pass are delivered too, so `received` can pass `expected`. */
+  onProgress?: (progress: { received: number; expected: number }) => void;
 }
 
 /**
@@ -152,7 +157,17 @@ export async function liveKvEntries(
   } else {
     opts = options;
   }
+  const { entries } = await scanKvEntries(kv, filter, opts);
+  return entries.filter((e) => e.operation !== "DEL" && e.operation !== "PURGE");
+}
 
+/** How long a scan hears nothing before it asks the broker whether anything is left. */
+const QUIET_SCAN_MS = 2_000;
+/** How long a scan hears nothing before it gives up, once the broker has refused that question. */
+const REFUSED_SCAN_MS = 10_000;
+
+/** Complete ordered KV pass including deletion markers, optionally starting at a stream revision. */
+export async function scanKvEntries(kv: KV, filter?: string | string[], opts?: LiveKvEntriesOptions, from?: number): Promise<{ entries: KvEntry[]; lastDelivered: number }> {
   if (opts?.signal?.aborted) {
     throw opts.signal.reason ?? new Error("scan aborted");
   }
@@ -175,6 +190,7 @@ export async function liveKvEntries(
     );
   const bucket: Bucket = kv;
   const cc = bucket._buildCC(filter ?? ">", KvWatchInclude.AllHistory, { headers_only: false });
+  if (from !== undefined) { cc.deliver_policy = DeliverPolicy.StartSequence; cc.opt_start_seq = from; }
   // Only this temporary scan's cursor is volatile. The backing KV records keep their storage;
   // an interrupted pass still has to prove completeness or throw before returning any result.
   cc.mem_storage = true;
@@ -206,6 +222,7 @@ export async function liveKvEntries(
   // the broker for no reason.
   const latest = new Map<string, KvWatchEntry>();
   let received = 0;
+  let lastDelivered = 0;
   let sawTerminal = false;
   let bucketName = bucket.bucket;
   let expected = 0;
@@ -230,21 +247,46 @@ export async function liveKvEntries(
         iter.stop(opts?.signal?.reason ?? new Error("scan aborted"));
       };
       opts?.signal?.addEventListener("abort", onAbort, { once: true });
+      if (opts?.signal?.aborted) onAbort();
+
+      // An entry with a lifetime of its own can end before it is delivered, and then no message says that nothing is
+      // left behind it. So after a silence the broker is asked. Nothing pending, and everything that this consumer was
+      // delivered has arrived here, proves the same.
+      let heard = { consumer: "", sequence: 0 }, heardAt = Date.now(), asking = false, refused = false;
+      const quiet = setInterval(() => {
+        const silence = Date.now() - heardAt;
+        // Without an answer nothing proves that the pass is whole, so it ends as an incomplete one.
+        if (refused && silence >= REFUSED_SCAN_MS) iter.stop();
+        if (refused || asking || silence < QUIET_SCAN_MS) return;
+        asking = true;
+        oc.info().then((info) => {
+          asking = false;
+          if (info.num_pending !== 0 || info.delivered.consumer_seq !== (heard.consumer === info.name ? heard.sequence : 0)) return;
+          sawTerminal = true;
+          iter.stop();
+        }, (e: unknown) => { asking = false; refused = isPublishPermissionDenied(e); }); // Any other failure: asked again.
+      }, QUIET_SCAN_MS);
 
       try {
         for await (const m of iter) {
-          if (opts?.signal?.aborted) break;
+          // The native consumer queues its stop behind buffered messages. Keep reading until
+          // that stop settles, without applying the buffered messages after cancellation.
+          if (opts?.signal?.aborted) continue;
+          heard = { consumer: m.info.consumer, sequence: m.info.deliverySequence };
+          heardAt = Date.now();
           const e = bucket.jmToWatchEntry(m, false);
-          received++;
+          received++; opts?.onProgress?.({ received, expected });
+          lastDelivered = e.revision;
           bucketName = e.bucket;
           const prior = latest.get(e.key);
           if (prior === undefined || e.revision >= prior.revision) latest.set(e.key, e);
-          // The ONLY completion signal accepted: a delivered message that says nothing is left behind
-          // it. Unlike `history()`, an idle heartbeat is NOT treated as "we got everything" — that
-          // shortcut is precisely how a stalled pass returns a short list wearing a clean end.
+          // The completion signal: a delivered message that says nothing is left behind it. Unlike
+          // `history()`, an idle heartbeat is NOT treated as "we got everything" — that shortcut is
+          // precisely how a stalled pass returns a short list wearing a clean end.
           if (m.info.pending === 0) { sawTerminal = true; break; }
         }
       } finally {
+        clearInterval(quiet);
         opts?.signal?.removeEventListener("abort", onAbort);
         await iter.close();
       }
@@ -285,15 +327,13 @@ export async function liveKvEntries(
   }
   // No original scan error was caught or replaced; only a successful empty result waits for
   // cleanup and this final abort check before it can be returned.
-  if (expected === 0) return [];
+  if (expected === 0) return { entries: [], lastDelivered };
   // Fell out without the terminal message: the connection dropped, the consumer was removed, or the
   // stream stalled past the heartbeat. Whatever the cause, this is a PARTIAL view and saying so is
   // the whole point. Filtered and unfiltered obey the same rule, including zero-received.
   if (!sawTerminal) throw new IncompleteKvScan(bucketName, received, expected);
 
-  const out: KvEntry[] = [];
-  for (const e of latest.values()) if (e.operation !== "DEL" && e.operation !== "PURGE") out.push(e);
-  return out;
+  return { entries: [...latest.values()], lastDelivered };
 }
 
 /**
@@ -357,28 +397,33 @@ export async function walkKvLatest(kv: KV, filter: string): Promise<KvEntry[]> {
 const DIRECT_BATCH = 1024;
 
 /**
- * The last entry of every key in `kv`, DEL and PURGE markers included, read WITHOUT a consumer.
+ * The last entry of every key `filter` matches, DEL and PURGE markers included, read WITHOUT a
+ * consumer. `filter` defaults to `>`, the whole bucket. A wildcard names one subject family, and
+ * keys it does not match are not read.
  *
- * Batched Direct Gets walk the bucket's subjects in sequence order (`next_by_subj` over the whole
- * bucket), {@link DIRECT_BATCH} messages a request, so a bucket of K keys costs ceil(K / 1024) round
- * trips and K messages. It exists for readers that must leave nothing on the broker: a watch's or a
+ * Batched Direct Gets walk the matching subjects in sequence order (`next_by_subj`),
+ * {@link DIRECT_BATCH} messages a request, so K matching keys cost ceil(K / 1024) round trips and
+ * K messages. It exists for readers that must leave nothing on the broker: a watch's or a
  * scan's consumer outlives its reader by the five-minute inactive threshold nats.js gives it whenever
  * the reader's profile holds no CONSUMER.DELETE (#691), and one per read piles up until the broker
  * refuses new consumers on the bucket (#4091). `multi_last` would answer in one request but refuses a
  * bucket of more than 1024 keys ("too many results", measured on nats-server 2.15.1).
  *
  * A key rewritten during the walk only moves to a higher sequence, so the walk still reaches it, and
- * the greatest revision per key wins, as in {@link walkKvLatest}. Each message reports how many are
- * still behind it; the walk ends at 0 or when the broker has nothing at or after the cursor, and a
+ * the greatest revision per key wins, as in {@link walkKvLatest}. Each message's `Nats-Num-Pending`
+ * counts messages that still match this batch's `next_by_subj`, not later messages of any subject
+ * (ADR-31, Response headers: "the number of messages left in the stream matching the batch
+ * parameters"). The walk ends at 0 or when the broker has nothing at or after the cursor, and a
  * page that ends with neither throws {@link IncompleteKvScan} instead of returning a short list.
  *
  * Each completed page releases its native reply subscription immediately, without waiting for the
  * native five-second timeout. The callback is the client's supported cleanup-owning read path.
  *
  * A credential that may not publish the Direct Get request fails with the broker's
- * `PermissionViolationError` as soon as the broker reports it.
+ * `PermissionViolationError` as soon as the broker reports it. A read whose connection closes
+ * before its page is answered fails at the close: the close cancels the page's native timeout.
  */
-export async function lastKvEntries(kv: KV): Promise<KvEntry[]> {
+export async function lastKvEntries(kv: KV, filter = ">"): Promise<KvEntry[]> {
   if (!(kv instanceof Bucket))
     throw new Error(`lastKvEntries needs the @nats-io/kv Bucket implementation to address its backing stream (got ${kv?.constructor?.name ?? typeof kv})`);
   const bucket: Bucket = kv;
@@ -403,16 +448,16 @@ export async function lastKvEntries(kv: KV): Promise<KvEntry[]> {
           // path keeps each completed reply subscription until the five-second timeout.
           await new Promise<void>((resolve, reject) => {
             bucket.jsm.direct.getBatch(bucket.stream, {
-              seq, batch: DIRECT_BATCH, next_by_subj: `${bucket.prefix}.>`,
+              seq, batch: DIRECT_BATCH, next_by_subj: `${bucket.prefix}.${filter}`,
               callback: (done, sm) => {
                 if (done) {
                   done.err ? reject(done.err) : resolve();
                   return;
                 }
                 try {
-                  const e = bucket.smToEntry(sm);
-                  const prior = latest.get(e.key);
-                  if (prior === undefined || e.revision >= prior.revision) latest.set(e.key, e);
+                  const entry = bucket.smToEntry(sm);
+                  const prior = latest.get(entry.key);
+                  if (prior === undefined || entry.revision >= prior.revision) latest.set(entry.key, entry);
                   last = sm.seq;
                   pending = sm.pending;
                 } catch (e) {
@@ -433,8 +478,9 @@ export async function lastKvEntries(kv: KV): Promise<KvEntry[]> {
       }
       return [...latest.values()];
     })();
-    read.catch(() => { /* the race reports this read's failure; after a denial, its stopped iterator is not a second one */ });
-    return await Promise.race([read, watch.denied.catch((err: Error) => { page?.stop(err); throw err; })]);
+    read.catch(() => { /* the race reports this read's failure; after a denial or a close, its stopped iterator is not a second one */ });
+    const end = (err: Error): never => { page?.stop(err); throw err; };
+    return await Promise.race([read, watch.denied.catch(end), watch.closed.catch(end)]);
   } finally {
     watch.release();
   }

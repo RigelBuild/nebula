@@ -1,5 +1,884 @@
 # @cotal-ai/seat
 
+## 0.234.0
+
+No changes in this release.
+
+## 0.233.0
+
+No changes in this release.
+
+## 0.232.1
+
+No changes in this release.
+
+## 0.232.0
+
+No changes in this release.
+
+## 0.231.0
+
+No changes in this release.
+
+## 0.230.0
+
+No changes in this release.
+
+## 0.229.1
+
+### Patch Changes
+
+- 6b2d7bc: An attach to a seat whose program has already exited now gets the saved output before the exit is reported, also on a busy computer. Two attaches that start at the same moment each get their own output, and an attach that is ended early gets nothing more.
+- 66d4bb2: An attach to an agent's terminal no longer shows the oldest saved output again on top of the current screen. When an agent had printed a lot, that also cost live output and showed a false "bytes dropped" notice.
+
+## 0.229.0
+
+### Patch Changes
+
+- e6a4673: On Linux with Node 22, an agent program that printed more than 4 KB and exited at once could lose the end of its output, which is usually the error message. The Linux seat custodian now keeps that output.
+
+## 0.228.1
+
+No changes in this release.
+
+## 0.228.0
+
+No changes in this release.
+
+## 0.227.1
+
+No changes in this release.
+
+## 0.227.0
+
+No changes in this release.
+
+## 0.226.0
+
+No changes in this release.
+
+## 0.225.0
+
+No changes in this release.
+
+## 0.224.7
+
+No changes in this release.
+
+## 0.224.6
+
+No changes in this release.
+
+## 0.224.5
+
+No changes in this release.
+
+## 0.224.4
+
+No changes in this release.
+
+## 0.224.3
+
+No changes in this release.
+
+## 0.224.2
+
+No changes in this release.
+
+## 0.224.1
+
+No changes in this release.
+
+## 0.224.0
+
+No changes in this release.
+
+## 0.223.1
+
+No changes in this release.
+
+## 0.223.0
+
+No changes in this release.
+
+## 0.222.0
+
+### Patch Changes
+
+- fea3f61: Building Cotal from source on macOS or Windows now retries the Node download when nodejs.org doesn't answer. The native builds try up to three times, two seconds apart. An error answer or a wrong checksum still stops the build at once.
+
+## 0.221.0
+
+No changes in this release.
+
+## 0.220.0
+
+No changes in this release.
+
+## 0.219.1
+
+No changes in this release.
+
+## 0.219.0
+
+No changes in this release.
+
+## 0.218.0
+
+No changes in this release.
+
+## 0.217.0
+
+No changes in this release.
+
+## 0.216.0
+
+No changes in this release.
+
+## 0.215.0
+
+No changes in this release.
+
+## 0.214.0
+
+No changes in this release.
+
+## 0.213.2
+
+No changes in this release.
+
+## 0.213.1
+
+No changes in this release.
+
+## 0.213.0
+
+No changes in this release.
+
+## 0.212.0
+
+No changes in this release.
+
+## 0.211.3
+
+No changes in this release.
+
+## 0.211.2
+
+No changes in this release.
+
+## 0.211.1
+
+No changes in this release.
+
+## 0.211.0
+
+No changes in this release.
+
+## 0.210.0
+
+No changes in this release.
+
+## 0.209.0
+
+No changes in this release.
+
+## 0.208.0
+
+No changes in this release.
+
+## 0.207.0
+
+### Minor Changes
+
+- 1f4d102: On Linux, agents that a background-service Manager hands over when it stops on its own now keep running until the next Manager of the same instance takes them back, instead of stopping ten minutes later. A Manager that crashes or is killed still leaves its agents to stop after ten minutes.
+- 1f4d102: A Manager's normal stop now confirms, for each agent kept running under its custodian, whether the custodian holds it for the next Manager, and reports the counts when it exits.
+
+### Patch Changes
+
+- 1f4d102: On Linux, `cotal manager seats --stop-held <seat-id>` ends one agent that a background-service Manager handed to its custodian. A Manager that starts after an owner revoked or retired an agent's lifecycle ends that agent at start.
+  
+  `--stop-held` asks for confirmation, or takes `--yes`. It ends the agent's process only and leaves its credentials and authority for that Manager's next start to retire. Until then `cotal manager seats` lists the agent as ended, and its JSON rows carry `instanceId`, `lifecycleUid` and `releasedAt`. `cotal doctor auth` lists held and ended agents and says when it cannot read the custody store.
+- 84257aa: A stopped background service reports how many agents a custodian holds for it, and Remove asks before it removes a service that holds any.
+  
+  The count comes from a bounded, read-only look at the custody store, and it reads unknown, never a lower number, when anything cannot be read or the count passes 120.
+
+## 0.206.0
+
+### Minor Changes
+
+- f17d698: A Manager the machine daemon runs as its own service unit on Linux starts its terminal agents under custodians outside its own process. Each agent runs under a custodian in a systemd user scope of its own. An agent that cannot be held that way runs in the Manager's process as before, and `cotal manager seats` and `cotal doctor auth` now list every agent a Manager's next stop ends. `@cotal-ai/workspace/control` exports `seatsOutsideCustodyLines` and `readLocalManagerStatuses`, and `launchSeat` in `@cotal-ai/seat` takes a `wrapper` for the program that starts the custodian.
+
+## 0.205.2
+
+No changes in this release.
+
+## 0.205.1
+
+No changes in this release.
+
+## 0.205.0
+
+No changes in this release.
+
+## 0.204.0
+
+No changes in this release.
+
+## 0.203.6
+
+No changes in this release.
+
+## 0.203.5
+
+No changes in this release.
+
+## 0.203.4
+
+### Patch Changes
+
+- 9e47591: A seat keeps its current controller when the previous controller's process status cannot be verified.
+
+## 0.203.3
+
+No changes in this release.
+
+## 0.203.2
+
+No changes in this release.
+
+## 0.203.1
+
+No changes in this release.
+
+## 0.203.0
+
+### Minor Changes
+
+- 818f7d0: The Manager's connection to a custodial seat now claims the seat under protocol 2, so a Manager that lost a seat to its successor stops using it at once instead of writing to it. When the seat record names a space and Manager instance, `adoptSeat` says `hello` with them, claims the next generation before any other request, and sends `release` on a clean stop. A custodian that answers without a generation is protocol 1: nothing is claimed and `custody()` reports protocol 1. A refused claim or a `superseded` event fires `onSuperseded` once and refuses every later request, with no second claim. A custodian now closes a protocol 2 connection that has not claimed within five seconds of its `hello`. `CustodialPtyRuntime` takes an optional assignment and passes it to the launch.
+- 818f7d0: A seat custodian now accepts one controller at a time, so a stopped Manager can no longer send input to an agent after another Manager has taken it over. A controller names the seat, its space and its Manager instance in `hello`, then claims the next generation with `claim`, and gives it up with `release`. A claim is refused while the current holder's process still runs. Once a claim is granted, every other connection is closed with a `superseded` event, and any request from a connection that does not hold the current generation is refused. `launchSeat` takes an optional `space` and `managerInstanceId` and writes them to the seat record. A Manager that speaks protocol 1 keeps working until the first claim. `PROTOCOL_VERSION` is now 2.
+
+## 0.202.8
+
+No changes in this release.
+
+## 0.202.7
+
+No changes in this release.
+
+## 0.202.6
+
+No changes in this release.
+
+## 0.202.5
+
+No changes in this release.
+
+## 0.202.4
+
+No changes in this release.
+
+## 0.202.3
+
+No changes in this release.
+
+## 0.202.2
+
+No changes in this release.
+
+## 0.202.1
+
+No changes in this release.
+
+## 0.202.0
+
+No changes in this release.
+
+## 0.201.1
+
+No changes in this release.
+
+## 0.201.0
+
+No changes in this release.
+
+## 0.200.0
+
+No changes in this release.
+
+## 0.199.7
+
+No changes in this release.
+
+## 0.199.6
+
+No changes in this release.
+
+## 0.199.5
+
+No changes in this release.
+
+## 0.199.4
+
+No changes in this release.
+
+## 0.199.3
+
+No changes in this release.
+
+## 0.199.2
+
+No changes in this release.
+
+## 0.199.1
+
+No changes in this release.
+
+## 0.199.0
+
+No changes in this release.
+
+## 0.198.0
+
+No changes in this release.
+
+## 0.197.1
+
+No changes in this release.
+
+## 0.197.0
+
+No changes in this release.
+
+## 0.196.0
+
+### Patch Changes
+
+- 5b11c07: Linux background service updates keep local status watches and machine endpoint connections open. The service keeps those connections while systemd replaces its worker. An update from 0.192.0 or 0.193.1 keeps the machine registration and re-establishes the connections once.
+- b16c75e: Windows npm updates can restore the previous version when connector reconciliation refuses. The updater avoids loading the installed seat DLL when no background service needs it. Connector retention still requires a private config folder, and the shared Windows path check rejects Network Service-owned drive roots for both retention and CLI extension staging.
+
+## 0.195.0
+
+No changes in this release.
+
+## 0.194.0
+
+No changes in this release.
+
+## 0.193.1
+
+No changes in this release.
+
+## 0.193.0
+
+No changes in this release.
+
+## 0.192.0
+
+### Patch Changes
+
+- 1cc5c76: Keep seat locks, hosted Manager cleanup, and computer vitals working when an update removes the previous release files.
+
+## 0.191.0
+
+No changes in this release.
+
+## 0.190.0
+
+No changes in this release.
+
+## 0.189.0
+
+No changes in this release.
+
+## 0.188.0
+
+No changes in this release.
+
+## 0.187.0
+
+No changes in this release.
+
+## 0.186.0
+
+No changes in this release.
+
+## 0.185.4
+
+No changes in this release.
+
+## 0.185.3
+
+No changes in this release.
+
+## 0.185.2
+
+No changes in this release.
+
+## 0.185.1
+
+No changes in this release.
+
+## 0.185.0
+
+No changes in this release.
+
+## 0.184.1
+
+No changes in this release.
+
+## 0.184.0
+
+No changes in this release.
+
+## 0.183.1
+
+No changes in this release.
+
+## 0.183.0
+
+No changes in this release.
+
+## 0.182.1
+
+### Patch Changes
+
+- 57b3b2d: When a Claude Code launch times out waiting for its startup prompt in a PTY, the error shows the last visible screen lines or says that no text was visible.
+
+## 0.182.0
+
+No changes in this release.
+
+## 0.181.0
+
+No changes in this release.
+
+## 0.180.0
+
+No changes in this release.
+
+## 0.179.0
+
+No changes in this release.
+
+## 0.178.0
+
+No changes in this release.
+
+## 0.177.0
+
+No changes in this release.
+
+## 0.176.6
+
+No changes in this release.
+
+## 0.176.5
+
+No changes in this release.
+
+## 0.176.4
+
+No changes in this release.
+
+## 0.176.3
+
+No changes in this release.
+
+## 0.176.2
+
+No changes in this release.
+
+## 0.176.1
+
+No changes in this release.
+
+## 0.176.0
+
+No changes in this release.
+
+## 0.175.3
+
+No changes in this release.
+
+## 0.175.2
+
+No changes in this release.
+
+## 0.175.1
+
+No changes in this release.
+
+## 0.175.0
+
+No changes in this release.
+
+## 0.174.4
+
+No changes in this release.
+
+## 0.174.3
+
+No changes in this release.
+
+## 0.174.2
+
+No changes in this release.
+
+## 0.174.1
+
+No changes in this release.
+
+## 0.174.0
+
+No changes in this release.
+
+## 0.173.0
+
+### Patch Changes
+
+- f79e065: Jcode startup failures report the full path to the private log, so you can open it from any directory on the host that ran Jcode.
+
+## 0.172.2
+
+No changes in this release.
+
+## 0.172.1
+
+No changes in this release.
+
+## 0.172.0
+
+No changes in this release.
+
+## 0.171.5
+
+No changes in this release.
+
+## 0.171.4
+
+No changes in this release.
+
+## 0.171.3
+
+No changes in this release.
+
+## 0.171.2
+
+No changes in this release.
+
+## 0.171.1
+
+No changes in this release.
+
+## 0.171.0
+
+No changes in this release.
+
+## 0.170.0
+
+No changes in this release.
+
+## 0.169.0
+
+### Patch Changes
+
+- 9ecacd7: Repair a recorded macOS background service when its application executable has been removed.
+  
+  The CLI verifies the original LaunchAgent and receipt before moving the service to the current installation. Interrupted source and receipt publication retain a bounded repair record, disabled services stay disabled, and updater output no longer claims that an untouched foreign service was stopped.
+
+## 0.168.0
+
+### Patch Changes
+
+- 97a8f1a: Show the exit status, signal, stderr and any process error when a Windows native build cannot download the Node SDK.
+
+## 0.167.0
+
+No changes in this release.
+
+## 0.166.3
+
+No changes in this release.
+
+## 0.166.2
+
+No changes in this release.
+
+## 0.166.1
+
+### Patch Changes
+
+- 5d4ffaf: Daemon uninstall waits through a macOS peer disconnect during shutdown.
+  
+  The bounded shutdown check reobserves a connection closed before its kernel identity could be read. It still requires the daemon process and endpoint to be gone before removing the recorded installation.
+
+## 0.166.0
+
+No changes in this release.
+
+## 0.165.4
+
+No changes in this release.
+
+## 0.165.3
+
+No changes in this release.
+
+## 0.165.2
+
+No changes in this release.
+
+## 0.165.1
+
+No changes in this release.
+
+## 0.165.0
+
+No changes in this release.
+
+## 0.164.18
+
+No changes in this release.
+
+## 0.164.17
+
+No changes in this release.
+
+## 0.164.16
+
+No changes in this release.
+
+## 0.164.15
+
+No changes in this release.
+
+## 0.164.14
+
+No changes in this release.
+
+## 0.164.13
+
+No changes in this release.
+
+## 0.164.12
+
+No changes in this release.
+
+## 0.164.11
+
+No changes in this release.
+
+## 0.164.10
+
+No changes in this release.
+
+## 0.164.9
+
+No changes in this release.
+
+## 0.164.8
+
+No changes in this release.
+
+## 0.164.7
+
+No changes in this release.
+
+## 0.164.6
+
+No changes in this release.
+
+## 0.164.5
+
+No changes in this release.
+
+## 0.164.4
+
+No changes in this release.
+
+## 0.164.3
+
+No changes in this release.
+
+## 0.164.2
+
+No changes in this release.
+
+## 0.164.1
+
+No changes in this release.
+
+## 0.164.0
+
+No changes in this release.
+
+## 0.163.5
+
+No changes in this release.
+
+## 0.163.4
+
+No changes in this release.
+
+## 0.163.3
+
+No changes in this release.
+
+## 0.163.2
+
+No changes in this release.
+
+## 0.163.1
+
+No changes in this release.
+
+## 0.163.0
+
+No changes in this release.
+
+## 0.162.0
+
+No changes in this release.
+
+## 0.161.1
+
+No changes in this release.
+
+## 0.161.0
+
+No changes in this release.
+
+## 0.160.8
+
+No changes in this release.
+
+## 0.160.7
+
+No changes in this release.
+
+## 0.160.6
+
+No changes in this release.
+
+## 0.160.5
+
+No changes in this release.
+
+## 0.160.4
+
+No changes in this release.
+
+## 0.160.3
+
+No changes in this release.
+
+## 0.160.2
+
+No changes in this release.
+
+## 0.160.1
+
+No changes in this release.
+
+## 0.160.0
+
+No changes in this release.
+
+## 0.159.1
+
+No changes in this release.
+
+## 0.159.0
+
+No changes in this release.
+
+## 0.158.1
+
+No changes in this release.
+
+## 0.158.0
+
+No changes in this release.
+
+## 0.157.9
+
+No changes in this release.
+
+## 0.157.8
+
+No changes in this release.
+
+## 0.157.7
+
+No changes in this release.
+
+## 0.157.6
+
+No changes in this release.
+
+## 0.157.5
+
+### Patch Changes
+
+- a722365: Enable unused-local checks in the shared TypeScript configuration and remove unused imports and declarations from source and smoke tests. Preserve initialization, validation and build-time inbox compatibility checks.
+
+## 0.157.4
+
+No changes in this release.
+
+## 0.157.3
+
+No changes in this release.
+
+## 0.157.2
+
+No changes in this release.
+
+## 0.157.1
+
+No changes in this release.
+
+## 0.157.0
+
+No changes in this release.
+
+## 0.156.0
+
+No changes in this release.
+
+## 0.155.2
+
+No changes in this release.
+
+## 0.155.1
+
+No changes in this release.
+
+## 0.155.0
+
+No changes in this release.
+
+## 0.154.0
+
+No changes in this release.
+
+## 0.153.1
+
+No changes in this release.
+
+## 0.153.0
+
+No changes in this release.
+
+## 0.152.0
+
+No changes in this release.
+
+## 0.151.3
+
+No changes in this release.
+
 ## 0.151.2
 
 No changes in this release.

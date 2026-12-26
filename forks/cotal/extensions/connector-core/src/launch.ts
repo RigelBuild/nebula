@@ -19,13 +19,17 @@
  */
 import {
   eventChannel,
+  type PersonaEndpoint,
   LAUNCH_MATERIAL_ENV,
   parsePrincipalKey,
   principalKey,
   writeLaunchMaterial,
+  discardLaunchArtifacts,
+  type ControlEndpoint,
   type LaunchMaterial,
   type McpServerSpec,
   type UserAuthLaunch,
+  type FixedOptions,
 } from "@cotal-ai/core";
 import { dirname } from "node:path";
 
@@ -145,7 +149,8 @@ export const OPERATOR_ENV_KEEP = [
  *  keys, `mcpKeys` (the `${VAR}` secrets a shared MCP server references), and names deliberately
  *  added by `spawn.env`. There is no inherit mode: omitting `envAllow` adds no extras, never the
  *  manager's ambient environment. Host-session markers therefore cannot leak unless a persona or
- *  operator names them on `spawn.env`.
+ *  operator names them on `spawn.env`. `source` is the environment copied from, this process's by
+ *  default.
  *
  *  Allow-list matching is CASE-INSENSITIVE and each value is copied under the OS's OWN key casing:
  *  Windows spells these `Path`/`ComSpec`/`windir`, so a canonical-only copy would either miss them
@@ -157,7 +162,8 @@ export const OPERATOR_ENV_KEEP = [
  *  throws. A connector sets those names per seat and only when the launch has a value, so a
  *  forwarded one would stand in for a role, model or read set this launch never had. */
 export function launchEnv(
-  opts: { providerKeys?: readonly string[]; mcpKeys?: readonly string[]; envAllow?: readonly string[] } = {},
+  opts: { providerKeys?: readonly string[]; mcpKeys?: readonly string[]; envAllow?: readonly string[]; path?: string } = {},
+  source: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   for (const [source, keys] of [["spawn.env", opts.envAllow], ["MCP environment references", opts.mcpKeys]] as const) {
     for (const k of keys ?? []) {
@@ -168,16 +174,30 @@ export function launchEnv(
   }
   const env: Record<string, string> = {};
   const sourceKey = new Map<string, string>();
-  for (const k of Object.keys(process.env)) sourceKey.set(k.toLowerCase(), k);
+  for (const k of Object.keys(source)) sourceKey.set(k.toLowerCase(), k);
   const copy = (name: string): void => {
     const src = sourceKey.get(name.toLowerCase());
     if (src === undefined) return;
-    const v = process.env[src];
+    const v = source[src];
     if (v !== undefined) env[src] = v;
   };
   for (const k of OS_ENV_ALLOW) copy(k);
   for (const k of OPERATOR_ENV_KEEP) copy(k);
   for (const k of [...(opts.providerKeys ?? []), ...(opts.mcpKeys ?? []), ...(opts.envAllow ?? [])]) copy(k);
+  // The PATH a resolved program was found on replaces only the PATH this copied, under the same name.
+  const pathKey = sourceKey.get("path");
+  if (opts.path !== undefined && pathKey !== undefined && pathKey in env) env[pathKey] = opts.path;
+  return env;
+}
+
+/** The seat's names as `COTAL_*` env: the launch name, the display name a relaunch restores when
+ *  the seat was renamed, and whether the seat labels itself from its first message. Every connector
+ *  forwards them, so a seat keeps its actor and shows its last name. */
+export function nameEnv(opts: { name: string; displayName?: string; autoName?: boolean }): Record<string, string> {
+  const env: Record<string, string> = {};
+  env.COTAL_NAME = opts.name;
+  if (opts.displayName !== undefined) env.COTAL_DISPLAY_NAME = opts.displayName;
+  if (opts.autoName === true) env.COTAL_AUTO_NAME = "1";
   return env;
 }
 
@@ -193,6 +213,7 @@ export function aclEnv(opts: {
   allowSubscribe?: string[];
   allowPublish?: string[];
   capabilities?: string[];
+  endpoints?: PersonaEndpoint[];
 }): Record<string, string> {
   const env: Record<string, string> = {};
   if (opts.subscribe) env.COTAL_SUBSCRIBE = opts.subscribe.join(",");
@@ -201,8 +222,15 @@ export function aclEnv(opts: {
   // Control-plane capabilities (e.g. `spawn`) gate cotal_spawn/cotal_persona in the connector's tool
   // list. Forward them on the same rail as the read/post ACL, or a manifest-spawned agent (no persona
   // file) gets `config.capabilities = []` and the tools stay hidden even though its creds authorize them.
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   // An empty list is forwarded as an empty value, like the ACL lists: the launcher decided "none".
   if (opts.capabilities) env.COTAL_CAPABILITIES = opts.capabilities.join(",");
+=======
+  if (opts.capabilities?.length) env.COTAL_CAPABILITIES = opts.capabilities.join(",");
+  // The endpoint commands the seat was handed at launch, as JSON, so the session can say what it holds.
+  // An empty list is written too: the session then reads the launch's answer, not the persona file.
+  if (opts.endpoints !== undefined) env.COTAL_ENDPOINTS = JSON.stringify(opts.endpoints);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   return env;
 }
 
@@ -260,7 +288,9 @@ export function connectorLaunchOptions(
  * The file's private directory is appended to `artifacts`, the launch's artifact list (core
  * launch-artifacts), so the launcher that spawns the spec removes it once the child has exited, the
  * same way it removes a persona carrier. Call it after the connector's last refusal: a launch that
- * throws returns no spec, and then nothing owns the directory.
+ * throws returns no spec, and then nothing owns the directory. When it fails, it removes every
+ * artifact recorded so far (the control socket's directory included) before the error propagates,
+ * as `writeLaunchArtifact` does.
  *
  * Refuses a creds+userAuth combination here (one launch, one identity plane - U10), which is where
  * `userAuthEnv` refused it.
@@ -270,20 +300,40 @@ export function materialEnv(
     creds?: string;
     servers?: string;
     token?: string;
-    controlToken?: string;
+    control?: ControlEndpoint;
     eventsRequired?: boolean;
+    eventPayloads?: boolean;
+    askPermissions?: boolean;
+    reasoningEvents?: boolean;
+    fixedOptions?: FixedOptions;
     userAuth?: UserAuthLaunch;
   },
   artifacts: string[],
 ): Record<string, string> {
+  try {
+    return writeMaterial(opts, artifacts);
+  } catch (e) {
+    discardLaunchArtifacts(artifacts);
+    throw e;
+  }
+}
+
+function writeMaterial(opts: Parameters<typeof materialEnv>[0], artifacts: string[]): Record<string, string> {
   if (opts.userAuth && opts.creds)
     throw new Error("launch: creds (static auth) and userAuth (user-mode auth) are mutually exclusive — one launch carries one identity plane");
   const material: LaunchMaterial = {};
   if (opts.creds) material.creds = opts.creds;
   if (opts.servers) material.servers = opts.servers;
   if (opts.token) material.token = opts.token;
-  if (opts.controlToken) material.controlToken = opts.controlToken;
+  if (opts.control) {
+    material.controlKey = opts.control.token;
+    material.controlVersion = opts.control.version;
+  }
   if (opts.eventsRequired) material.eventsRequired = true;
+  if (opts.eventPayloads === false) material.eventPayloadsWithheld = true;
+  if (opts.askPermissions) material.askPermissions = true;
+  if (opts.reasoningEvents) material.reasoningEvents = true;
+  if (opts.fixedOptions && Object.keys(opts.fixedOptions).length) material.fixedOptions = opts.fixedOptions;
   if (opts.userAuth) material.userAuth = opts.userAuth;
   // Nothing to hand over (an open mesh launched with no control endpoint) → no file and no env
   // entry, rather than a file that says nothing. writeLaunchMaterial refuses the empty case too;

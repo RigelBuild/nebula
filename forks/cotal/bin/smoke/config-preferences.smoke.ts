@@ -7,7 +7,8 @@
  * them the same way, a FIFO stopping them without being opened, a `COTAL_HOME` that is not a directory
  * stopping them the same way, a config folder that is a file stopping every command but help, version,
  * docs and completion, a folder other accounts can write refusing a write and warning on a read, a
- * relative `COTAL_HOME` refused, a home other accounts can write taking no write and one they can only
+ * config folder reached through an owned private symlink taking the same write a physical folder
+ * takes, a relative `COTAL_HOME` refused, a home other accounts can write taking no write and one they can only
  * read made private on the write, a stale write refused, a persona the space's catalog does not hold
  * saved with a warning that names the catalog, two concurrent writers both landing, and the consumers
  * outside `spawn`: color, the `personas edit` editor and the detach key. A file that begins with a UTF-8 byte-order mark reads, and the next write leaves the
@@ -18,11 +19,14 @@
  * Run: pnpm smoke:config-preferences
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { createSuite } from "@cotal-ai/smoke-kit";
-import { recordMesh, removeMesh } from "@cotal-ai/workspace";
+import {
+  assertPreferencesFolderProtected, assertProtectedEntry, isCommandFailure, localWriterGap, meshFile,
+  recordMesh, removeMesh, removeSpacePreferences, shellPath, trustProject, writePreference,
+} from "@cotal-ai/workspace";
 
 const BIN = join(import.meta.dirname, "..", "dist", "cotal.js");
 if (!existsSync(BIN)) {
@@ -49,13 +53,19 @@ type Envelope = {
   command: string;
   target: unknown;
   result: Record<string, unknown> | null;
-  warnings: { code: string; message: string }[];
+  warnings: { code: string; message: string; target?: unknown }[];
   error?: { code: string; message: string; remedy?: string };
 };
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const PATH = process.env.PATH ?? "";
 const sandboxEnv = (extra: NodeJS.ProcessEnv) => ({ ...HOST_ENV, PATH, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, COTAL_HOME: cotalHome, COTAL_SKIP_CONNECTOR_SEED: "1", ...extra });
 function run(args: string[], extra: NodeJS.ProcessEnv = {}, cwd = home) {
   const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env: sandboxEnv(extra), encoding: "utf8", timeout: 60_000 });
+=======
+const sandboxEnv = (extra: NodeJS.ProcessEnv) => ({ ...HOST_ENV, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: xdg, COTAL_HOME: cotalHome, COTAL_SKIP_CONNECTOR_SEED: "1", DO_NOT_TRACK: "1", ...extra });
+function run(args: string[], extra: NodeJS.ProcessEnv = {}, cwd = home, timeout = 60_000) {
+  const r = spawnSync(process.execPath, [BIN, ...args], { cwd, env: sandboxEnv(extra), encoding: "utf8", timeout });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const stdout = r.stdout ?? "";
   const lines = stdout.split("\n").filter(Boolean);
   const envelope = lines.length === 1 && lines[0]!.startsWith("{") ? (JSON.parse(lines[0]!) as Envelope) : undefined;
@@ -67,6 +77,58 @@ const fileText = () => (existsSync(file) ? readFileSync(file, "utf8") : null);
 const saved = () => JSON.parse(readFileSync(file, "utf8")) as { schemaVersion: number; revision: number; defaults: Record<string, string>; spaces: Record<string, Record<string, string>> };
 const ansi = /\x1b\[/;
 
+function checkSetupRefusalOrder(): void {
+  const root = mkdtempSync(join(home, "setup-refusal-order-"));
+  const config = join(root, "xdg");
+  mkdirSync(config, { mode: 0o700 });
+  const env = { XDG_CONFIG_HOME: config };
+  const args = (space: string) => ["setup", "--destination", "local", "--harness", "codex", "--project", project, "--space", space, "--configure-only", "--yes", "--json"];
+  const blocked = join(root, "blocked");
+  mkdirSync(blocked, { mode: 0o700 });
+  writeFileSync(join(blocked, ".cotal"), "keep", { mode: 0o600 });
+  const local = run(args("bad name"), env, blocked);
+  check("setup with a bad space name keeps the working folder conflict, exit 2",
+    local.status === 2 && local.envelope?.error?.code === "CONFLICT" && local.envelope.error.message.includes(join(blocked, ".cotal")), shown(local));
+
+  const seed = run(args("bad name"), { ...env, COTAL_SKIP_CONNECTOR_SEED: undefined });
+  check("setup with a bad space name keeps the checkout seed refusal, exit 2",
+    seed.status === 2 && seed.envelope?.error?.code === "DEPENDENCY_UNAVAILABLE" && seed.envelope.error.message.includes("operator-global seed store"), shown(seed));
+
+  const leaf = join(config, "cotal");
+  writeFileSync(leaf, "keep", { mode: 0o600 });
+  const configFile = run(args("bad name"), env);
+  check("setup with a bad space name keeps the config-folder-file refusal, exit 1",
+    configFile.status === 1 && configFile.envelope?.error?.code === "SCHEMA_INVALID" && configFile.envelope.error.message.includes(leaf), shown(configFile));
+  rmSync(leaf);
+  mkdirSync(leaf, { mode: 0o700 });
+
+  if (process.platform === "win32") return;
+  chmodSync(leaf, 0o777);
+  const relativeHome = run(args("valid"), { ...env, COTAL_HOME: "relative-record-home" });
+  check("setup with unsafe preferences keeps the relative Cotal home refusal, exit 1",
+    relativeHome.status === 1 && relativeHome.envelope?.error?.code === "USAGE_INVALID" && relativeHome.envelope.error.message.includes("is a relative path"), shown(relativeHome));
+
+  const invalid = join(leaf, "preferences.json");
+  writeFileSync(invalid, "{", { mode: 0o600 });
+  for (const space of ["valid", "bad name"]) {
+    const result = run(args(space), env);
+    check(`setup with space ${JSON.stringify(space)} keeps the malformed preferences refusal, exit 1`,
+      result.status === 1 && result.envelope?.error?.code === "SCHEMA_INVALID" && result.envelope.error.message.includes(invalid) && readFileSync(invalid, "utf8") === "{", shown(result));
+  }
+
+  writeFileSync(invalid, JSON.stringify({ schemaVersion: 1, revision: 1, defaults: { editor: "vi" }, spaces: {} }));
+  const badSpace = run(args("bad name"), env);
+  check("setup reports a bad space name with exit 1 and retains the unsafe preferences warning",
+    badSpace.status === 1 && badSpace.envelope?.error?.code === "USAGE_INVALID" && badSpace.envelope.error.message.includes("not a space name") &&
+    badSpace.envelope.warnings.some((warning) => warning.code === "PREFERENCES_FOLDER_UNPROTECTED"), shown(badSpace));
+}
+
+checkSetupRefusalOrder();
+if (process.argv.includes("--setup-refusal-order-only")) {
+  finish();
+  process.exit(process.exitCode ?? 0);
+}
+
 // ── no file: every key at its default, nothing written ───────────────────────────────────────────
 {
   const r = run(["config", "--json"]);
@@ -75,9 +137,45 @@ const ansi = /\x1b\[/;
   check("every key is listed, in order", JSON.stringify(res?.settings.map((s) => s.key)) === JSON.stringify(["harness", "persona", "detach-key", "color", "editor", "name"]), res?.settings.map((s) => s.key));
   check("each key with a product default resolves to it, and the editor to nothing", settingOf(r, "harness")?.winner?.source === "default" && settingOf(r, "persona")?.value === "default" && settingOf(r, "detach-key")?.value === "ctrl-]" && settingOf(r, "color")?.value === "auto" && settingOf(r, "editor")?.value === null && settingOf(r, "editor")?.winner === null, res?.settings);
   check("reading writes nothing", !existsSync(file));
+  const get = run(["config", "get", "name", "--user", "--json"]);
+  const name = (get.envelope?.result as { setting?: Setting } | null)?.setting;
+  check("an unset name has a null winner and no shadowed layers", get.status === 0 &&
+    name?.value === null && name.winner === null && name.shadowed.length === 0, shown(get));
   // The file is in the Storage section, which only --verbose prints.
   const plain = run(["config", "--plain", "--verbose"]);
   check("the plain view names the file, the scope and each key's source", plain.status === 0 && !ansi.test(plain.stdout) && plain.stdout.includes(file) && /^ {2}your defaults$/m.test(plain.stdout) && /Setting\s+Value\s+Source/.test(plain.stdout) && /harness\s+claude\s+the default/.test(plain.stdout), shown(plain));
+}
+
+if (process.platform !== "win32") {
+  const parent = mkdtempSync(join(home, "two unsafe folders-"));
+  const leaf = join(parent, "cotal");
+  mkdirSync(leaf, { mode: 0o700 });
+  const existing = join(leaf, "preferences.json");
+  const before = JSON.stringify({ schemaVersion: 1, revision: 1, defaults: { editor: "vi" }, spaces: {} });
+  writeFileSync(existing, before, { mode: 0o600 });
+  chmodSync(leaf, 0o777);
+  chmodSync(parent, 0o777);
+  const env = { XDG_CONFIG_HOME: parent };
+  const args = ["config", "set", "editor", "ed", "--json"];
+  const refusal = run(args, env);
+  const both = `${leaf} and ${parent} are writable by every local account`;
+  const remedy = refusal.envelope?.error?.remedy;
+  const expectedRemedy = `chmod go-w ${shellPath(leaf)} ${shellPath(parent)}`;
+  const paths = (target: unknown): unknown => (target as { paths?: string[] } | undefined)?.paths;
+  check("a write names both unsafe folders and gives one chmod for both without changing the saved file",
+    refusal.status === 2 && refusal.envelope?.error?.code === "PERMISSION_DENIED" &&
+    refusal.envelope.error.message.includes(both) && remedy === expectedRemedy &&
+    JSON.stringify(paths(refusal.envelope.target)) === JSON.stringify([leaf, parent]) &&
+    readFileSync(existing, "utf8") === before, shown(refusal));
+  const read = run(["config", "--json"], env);
+  const warning = read.envelope?.warnings.find((w) => w.code === "PREFERENCES_FOLDER_UNPROTECTED");
+  check("the read warning names both unsafe folders and carries both target paths",
+    read.status === 0 && warning !== undefined && warning.message.includes(both) && warning.message.endsWith(expectedRemedy) &&
+    JSON.stringify(paths(warning.target)) === JSON.stringify([leaf, parent]), shown(read));
+  const repaired = remedy === expectedRemedy ? spawnSync("sh", ["-c", remedy], { cwd: home, env: sandboxEnv(env), encoding: "utf8", timeout: 10_000 }) : undefined;
+  const retried = run(args, env);
+  check("after running the printed chmod once, the same config write succeeds",
+    repaired?.status === 0 && retried.status === 0 && readFileSync(existing, "utf8").includes('"ed"'), { chmod: repaired?.stderr, retry: shown(retried) });
 }
 
 // ── set, get, a repeated set, unset ──────────────────────────────────────────────────────────────
@@ -91,12 +189,42 @@ const ansi = /\x1b\[/;
   const get = run(["config", "get", "harness", "--json"]);
   const s = (get.envelope?.result as { setting?: Setting } | null)?.setting;
   check("get names the winner and the default it shadows", get.status === 0 && s?.value === "opencode" && s.winner?.source === "user" && s.shadowed.length === 1 && s.shadowed[0]!.source === "default" && s.shadowed[0]!.value === "claude", s);
+  check("user and default layers omit the name property", !!s?.winner && !("name" in s.winner) &&
+    s.shadowed.length === 1 && !("name" in s.shadowed[0]!), s);
   const again = run(["config", "set", "harness", "opencode", "--json"]);
   check("setting the same value again is a no-op, exit 0, and writes nothing", again.status === 0 && again.envelope?.outcome === "no-op" && saved().revision === 1, shown(again));
+  const before = fileText();
+  for (const operands of [["unset", "harness"], ["set", "harness", "claude"]]) {
+    const unknown = run(["config", ...operands, "--user", "--json", "--wibble"]);
+    const error = unknown.envelope?.error;
+    check(`config ${operands.join(" ")} tells the caller to drop an unknown option without writing`,
+      unknown.status === 1 && unknown.stderr === "" && unknown.envelope?.outcome === "refused" && error?.code === "USAGE_INVALID"
+      && error.message === "Unknown option '--wibble'" && error.remedy === "drop the unknown option" && fileText() === before, shown(unknown));
+  }
+  for (const operands of [["unset"], ["set", "harness"]]) {
+    const missing = run(["config", ...operands, "--space", "demo", "--json", "--wibble"]);
+    check(`config ${operands.join(" ")} does not count a space option's value as an operand`,
+      missing.status === 1 && missing.envelope?.error?.remedy === 'to pass a word that starts with "-", put -- before it', shown(missing));
+  }
   // A per-space value is saved only for a space this machine knows, so prepare demo first.
   mkdirSync(join(home, "demo"), { recursive: true });
   const prepared = run(["space", "create", "demo", "--root", join(home, "demo"), "--json"]);
   check("setup: demo is prepared", prepared.status === 0 && prepared.envelope?.outcome === "ok", shown(prepared));
+  const grouped = run(["config", "get", "harness", "-js", "demo"]);
+  check("grouped -js selects JSON and reads the named space", grouped.status === 0 && grouped.stderr === "" && grouped.envelope?.outcome === "ok"
+    && (grouped.envelope.target as { space?: string } | null)?.space === "demo", shown(grouped));
+  for (const flags of [["-js"], ["-j", "-s"]]) {
+    const missing = run(["config", "get", "harness", ...flags]);
+    check(`${flags.join(" ")} keeps JSON when the space value is missing`, missing.status === 1 && missing.stderr === ""
+      && missing.envelope?.outcome === "refused" && missing.envelope.error?.code === "USAGE_INVALID"
+      && missing.envelope.error.message === "--space needs a value" && missing.envelope.error.remedy === "write --space <name>", shown(missing));
+  }
+  const attached = run(["config", "get", "harness", "-sj", "--bogus"]);
+  check("a j in an attached space value does not select JSON", attached.status === 1 && attached.stdout === ""
+    && attached.stderr.includes("Unknown option '--bogus'"), shown(attached));
+  const dashValue = run(["config", "get", "harness", "-js", "\u2014help"]);
+  check("a typographic help word after -js is a space value, not an option", dashValue.stderr === "" && dashValue.envelope?.outcome === "refused"
+    && dashValue.envelope.error?.message.includes("\u2014help") === true && !dashValue.envelope.error.message.includes("typographic dash"), shown(dashValue));
   const plainSet = run(["config", "set", "persona", "reviewer", "--space", "demo", "--plain"]);
   check("--space saves a personal value for one space", plainSet.status === 0 && /persona = reviewer in space demo/.test(plainSet.stdout) && saved().spaces.demo?.persona === "reviewer" && saved().revision === 2, shown(plainSet));
   run(["config", "set", "persona", "mine"]);
@@ -112,6 +240,39 @@ const ansi = /\x1b\[/;
   check("unsetting a value that is not set is a no-op", unsetAgain.status === 0 && unsetAgain.envelope?.outcome === "no-op", shown(unsetAgain));
 }
 
+// A registry read can block the follow-up report, not the user preference write.
+{
+  const xdg = join(home, "damaged-registry-config");
+  const runHere = (args: string[]) => run(args, { XDG_CONFIG_HOME: xdg }, project);
+  const add = runHere(["space", "add", "archived", "--server", "nats://127.0.0.1:47311", "--root", ".", "--force", "--yes", "--json"]);
+  check("setup: archived is registered", add.status === 0, shown(add));
+  const record = meshFile("archived");
+  writeFileSync(record, "{");
+  try {
+    const set = runHere(["config", "set", "harness", "opencode", "--user", "--plain"]);
+    const get = runHere(["config", "get", "harness", "--user", "--plain"]);
+    check("a user set prints its saved value even when the effective value is unavailable",
+      set.status === 0 && /harness = opencode in your defaults/.test(set.stdout) && /Effective value:\s+unavailable/.test(set.stdout) &&
+      set.stderr.includes("Could not determine the effective value in this project") && set.stderr.includes(record) &&
+      get.status === 0 && /Value:\s+opencode/.test(get.stdout), { set: shown(set), get: shown(get) });
+    const preferences = join(xdg, "cotal", "preferences.json");
+    const before = readFileSync(preferences, "utf8");
+    const blocked = runHere(["config", "set", "harness", "claude", "--space", "archived", "--json"]);
+    check("a write targeting the damaged space is still refused before changing preferences",
+      blocked.status === 1 && blocked.envelope?.error?.code === "SCHEMA_INVALID" && readFileSync(preferences, "utf8") === before, shown(blocked));
+    const unset = runHere(["config", "unset", "harness", "--user", "--json"]);
+    const after = runHere(["config", "get", "harness", "--user", "--plain"]);
+    check("a user unset succeeds with a partial receipt and a separate registry warning",
+      unset.status === 0 && unset.envelope?.outcome === "ok" && unset.envelope.completeness === "partial" &&
+      unset.envelope.result?.previous === "opencode" && unset.envelope.result.value === null && unset.envelope.result.effective === null &&
+      unset.envelope.warnings.some((w) => w.code === "SCHEMA_INVALID" && w.message.includes(record) && w.message.includes("cotal space forget archived")) &&
+      after.status === 0 && /Value:\s+claude/.test(after.stdout), { unset: shown(unset), after: shown(after) });
+    check("the preference commands leave the damaged registration alone", readFileSync(record, "utf8") === "{");
+  } finally {
+    rmSync(record);
+  }
+}
+
 // ── refusals: each one exit 1 and the file unchanged ─────────────────────────────────────────────
 {
   const before = fileText();
@@ -125,6 +286,8 @@ const ansi = /\x1b\[/;
     ["color saved for a space this machine does not know still names the key", ["config", "set", "color", "never", "--space", "nope"], /color has no per-space value/],
     ["--user with --space", ["config", "get", "harness", "--user", "--space", "demo"], /--user and --space choose different scopes/],
     ["a space name with a space in it", ["config", "--space", "a b"], /"a b" is not a space name/],
+    ["a space name with a leading hyphen", ["config", "get", "harness", "--space=-1"], /starts with "-"/],
+    ["a space name that is too long", ["config", "get", "harness", "--space", "x".repeat(65)], /at most 64/],
     ["get without a key", ["config", "get"], /usage: cotal config get <key>/],
     ["set without a value", ["config", "set", "harness"], /usage: cotal config set <key> <value>/],
     ["an unknown subcommand", ["config", "show"], /cotal config has no subcommand "show"/],
@@ -137,6 +300,9 @@ const ansi = /\x1b\[/;
   }
   const both = run(["config", "--json", "--plain"]);
   check("--json with --plain is refused", both.status === 1 && both.envelope?.error?.code === "USAGE_INVALID", shown(both));
+  const badName = run(["config", "get", "harness", "--space=-1", "--json"]);
+  check("an invalid space selector asks for a valid name, not for a new space",
+    badName.envelope?.error?.remedy === "choose a name that starts with a letter, digit or underscore", shown(badName));
   // A value saved for a space that is neither registered nor prepared would never apply.
   const unknown = run(["config", "set", "persona", "rev", "--space", "nope", "--json"]);
   check("set for a space that is neither registered nor prepared is refused, naming the known spaces, and writes nothing",
@@ -147,6 +313,15 @@ const ansi = /\x1b\[/;
     check(`\`${args.join(" ")}\` is refused, naming the known spaces, and writes nothing`,
       r.status === 2 && r.envelope?.outcome === "refused" && r.envelope.error?.code === "TARGET_NOT_FOUND" && /no space named "nope" is registered, prepared or holding a saved value here; known spaces: demo$/.test(r.envelope.error.message) && fileText() === before, shown(r));
   }
+  const occupied = join(home, "demo");
+  const missing = run(["config", "get", "persona", "--space", "other_lab", "--json"], {}, occupied);
+  const create = /`cotal (space create other_lab --root) <dir>`/.exec(missing.envelope?.error?.remedy ?? "")?.[1];
+  const prepared = create === undefined ? undefined : run([...create.split(" "), join(home, "other-lab"), "--json"], {}, occupied);
+  const found = run(["config", "get", "persona", "--space", "other_lab", "--json"], {}, occupied);
+  check("config keeps the unknown-space refusal and gives a preparation command usable from an occupied root",
+    missing.status === 2 && missing.envelope?.error?.code === "TARGET_NOT_FOUND" && prepared?.status === 0 &&
+      found.status === 0 && (found.envelope?.result?.scope as { space?: string } | undefined)?.space === "other_lab" && fileText() === before, shown(missing));
+  run(["space", "forget", "other_lab", "--json"]);
   writeFileSync(file, JSON.stringify({ ...saved(), spaces: { ...saved().spaces, gone: { persona: "old" } } }));
   const goneGet = run(["config", "get", "persona", "--space", "gone", "--json"]);
   check("a value left for a removed space can still be read", goneGet.status === 0 && (goneGet.envelope?.result as { setting?: Setting } | null)?.setting?.winner?.source === "space" && (goneGet.envelope?.result as { setting?: Setting } | null)?.setting?.value === "old", shown(goneGet));
@@ -227,8 +402,7 @@ const ansi = /\x1b\[/;
   const folderAgain = run(["config", "set", "harness", "codex", "--user", "--json"], {}, join(home, "demo"));
   check("with nothing selected, a --user write in a prepared folder reports that folder's value",
     folderWrite.status === 0 && (folderAgain.envelope?.result as { effective?: Setting } | null)?.effective?.value === "opencode" && folderAgain.envelope?.warnings.some((w) => w.code === "PREFERENCE_SHADOWED") === true, folderAgain.envelope);
-  // A folder whose space is only prepared does not capture the read. The selection does, and the
-  // receipt says that folder's space is not running.
+  // The explicit selection wins without inspecting the prepared folder's running state.
   mkdirSync(join(home, "other"), { recursive: true });
   const other = run(["space", "create", "other", "--root", join(home, "other"), "--json"]);
   check("setup: other is prepared", other.status === 0 && other.envelope?.outcome === "ok", shown(other));
@@ -236,8 +410,8 @@ const ansi = /\x1b\[/;
   run(["config", "set", "harness", "codex", "--space", "other"]);
   const captured = run(["config", "get", "harness", "--json"], {}, join(home, "demo"));
   const capturedScope = (captured.envelope?.result as { scope?: { space: string; from: string }; setting?: Setting } | null);
-  check("in a prepared folder, a selected space still wins, and the read says this folder's space is not running",
-    captured.status === 0 && capturedScope?.scope?.space === "other" && capturedScope.scope.from === "selected" && capturedScope.setting?.value === "codex" && captured.envelope?.warnings.some((w) => w.code === "FOLDER_SPACE_NOT_RUNNING" && /prepared space "demo"/.test(w.message)) === true, captured.envelope);
+  check("in a prepared folder, a selected space wins without a folder-running warning",
+    captured.status === 0 && capturedScope?.scope?.space === "other" && capturedScope.scope.from === "selected" && capturedScope.setting?.value === "codex" && captured.envelope?.warnings.some((w) => w.code === "FOLDER_SPACE_NOT_RUNNING") === false, captured.envelope);
   const capturedWrite = run(["config", "set", "harness", "claude", "--json"], {}, join(home, "demo"));
   check("a write there still saves your defaults, and its receipt names the selected value",
     saved().defaults.harness === "claude" && (capturedWrite.envelope?.result as { effective?: Setting } | null)?.effective?.value === "codex" && capturedWrite.envelope?.warnings.some((w) => w.code === "PREFERENCE_SHADOWED") === true, capturedWrite.envelope);
@@ -249,7 +423,7 @@ const ansi = /\x1b\[/;
   run(["config", "unset", "persona", "--space", "demo"]);
 }
 
-// ── a registered folder's space wins over a different selection ──────────────────────────────────
+// ── an explicit selection wins over a registered folder ──────────────────────────────────────────
 {
   const demoRoot = join(home, "demo");
   // Read-only resolution uses registrations without connecting. The live reproduction separately
@@ -262,21 +436,21 @@ const ansi = /\x1b\[/;
     writeFileSync(join(cotalHome, "current-mesh"), "other");
     const get = run(["config", "get", "harness", "--json"], {}, demoRoot);
     const result = get.envelope?.result as { scope?: { space: string; from: string }; setting?: Setting } | null;
-    check("a registered folder beats a different selection for config get",
-      get.status === 0 && result?.scope?.space === "demo" && result.scope.from === "folder" && result.setting?.value === "codex", get.envelope);
+    check("a selection beats the registered folder for config get",
+      get.status === 0 && result?.scope?.space === "other" && result.scope.from === "selected" && result.setting?.value === "opencode", get.envelope);
     const all = run(["config", "--json"], {}, demoRoot);
-    check("the full config view uses the registered folder too", all.status === 0 && settingOf(all, "harness")?.value === "codex", all.envelope);
+    check("the full config view uses the selected space too", all.status === 0 && settingOf(all, "harness")?.value === "opencode", all.envelope);
     const explicit = run(["config", "get", "harness", "--space", "other", "--json"], {}, demoRoot);
     const user = run(["config", "get", "harness", "--user", "--json"], {}, demoRoot);
     check("explicit space and user reads still override the registered folder",
       explicit.status === 0 && (explicit.envelope?.result as { setting?: Setting } | null)?.setting?.value === "opencode" &&
       user.status === 0 && (user.envelope?.result as { setting?: Setting } | null)?.setting?.value === "claude", { explicit: explicit.envelope, user: user.envelope });
     const write = run(["config", "set", "harness", "claude", "--user", "--json"], {}, demoRoot);
-    check("a user write saves defaults but reports the registered folder's effective value",
-      write.status === 0 && saved().defaults.harness === "claude" && (write.envelope?.result as { effective?: Setting } | null)?.effective?.value === "codex" && write.envelope?.warnings.some((w) => w.code === "PREFERENCE_SHADOWED") === true, write.envelope);
+    check("a user write saves defaults but reports the selected space's effective value",
+      write.status === 0 && saved().defaults.harness === "claude" && (write.envelope?.result as { effective?: Setting } | null)?.effective?.value === "opencode" && write.envelope?.warnings.some((w) => w.code === "PREFERENCE_SHADOWED") === true, write.envelope);
     const persona = run(["config", "set", "persona", "./agents/missing.md", "--user", "--json"], {}, demoRoot);
-    check("a persona warning names the registered folder's path, not the selected space's",
-      persona.status === 0 && persona.envelope?.warnings.some((w) => w.code === "PERSONA_NOT_FOUND" && w.message.startsWith(`no persona file ${join(realpathSync(demoRoot), "agents", "missing.md")};`)) === true, persona.envelope);
+    check("a persona warning names the selected space's path, not the command folder's",
+      persona.status === 0 && persona.envelope?.warnings.some((w) => w.code === "PERSONA_NOT_FOUND" && w.message.startsWith(`no persona file ${join(realpathSync(join(home, "other")), "agents", "missing.md")};`)) === true, persona.envelope);
     const clear = run(["use", "--clear", "--json"]);
     const control = run(["config", "get", "harness", "--json"], {}, demoRoot);
     check("clearing the selection leaves the registered folder's value unchanged",
@@ -333,6 +507,10 @@ const ansi = /\x1b\[/;
   writeFileSync(join(catalog, "real.md"), "---\nname: real\n---\nhi\n");
   const real = run(["config", "set", "persona", "real", "--space", "cat", "--json"]);
   check("a name the catalog holds raises no warning", real.status === 0 && warned(real) === undefined, real.envelope);
+  writeFileSync(join(catalog, "review.md.md"), "---\nname: reviewer\n---\nReview changes.\n");
+  const dotted = run(["config", "set", "persona", "review.md", "--space", "cat", "--json"]);
+  check("a dotted catalog name can be saved without a missing file warning",
+    dotted.status === 0 && saved().spaces.cat?.persona === "review.md" && warned(dotted) === undefined, dotted.envelope);
   const path = run(["config", "set", "persona", "./nosuch.md", "--space", "cat", "--json"]);
   check("a persona file path that is missing names the file", path.status === 0 && warned(path)?.message.startsWith(`no persona file ${join(realpathSync(catProject), "nosuch.md")};`) === true, path.envelope);
   const broken = run(["config", "set", "persona", "bad name", "--space", "cat", "--json"]);
@@ -343,7 +521,7 @@ const ansi = /\x1b\[/;
 // ── consumers: color, the editor, the detach key ─────────────────────────────────────────────────
 {
   run(["config", "set", "color", "always"]);
-  const refusal = ["ext", "remove", "not-installed"];
+  const refusal = ["ext", "remove", "not/a/package"];
   check("a saved color=always colors piped output", ansi.test(run(refusal).stderr), shown(run(refusal)));
   check("NO_COLOR beats the saved color=always", !ansi.test(run(refusal, { NO_COLOR: "1" }).stderr));
   check("--no-color beats the saved color=always", !ansi.test(run(["--no-color", ...refusal]).stderr));
@@ -354,6 +532,10 @@ const ansi = /\x1b\[/;
 
   const mark = join(home, "edited");
   const marker = (who: string) => `node -e "require('fs').writeFileSync(process.env.EDIT_MARK, '${who}')"`;
+  const none = run(["personas", "edit", "x"], {}, project);
+  check("with no editor anywhere, personas edit names both ways to set one", none.status === 2 && none.stderr.includes("set VISUAL or EDITOR, or run `cotal config set editor vim`"), shown(none));
+  const preparedEditor = run(["space", "create", "editor-catalog", "--root", project, "--json"]);
+  check("the editor fixture prepares its own persona catalog", preparedEditor.status === 0, shown(preparedEditor));
   run(["config", "set", "editor", marker("saved")]);
   rmSync(mark, { force: true });
   const edited = run(["personas", "edit", "x"], { EDIT_MARK: mark }, project);
@@ -362,9 +544,6 @@ const ansi = /\x1b\[/;
   const envEditor = run(["personas", "edit", "x"], { EDIT_MARK: mark, EDITOR: marker("env") }, project);
   check("EDITOR beats the saved editor", envEditor.status === 0 && readFileSync(mark, "utf8") === "env", shown(envEditor));
   run(["config", "unset", "editor"]);
-  const none = run(["personas", "edit", "x"], {}, project);
-  check("with no editor anywhere, personas edit names both ways to set one", none.status === 2 && none.stderr.includes("set VISUAL or EDITOR, or run `cotal config set editor vim`"), shown(none));
-
   // The detach key is read by the attach client before it connects; drive that function in-process.
   process.env.XDG_CONFIG_HOME = xdg;
   for (const k of ["COTAL_DETACH_KEY"]) delete process.env[k];
@@ -458,12 +637,12 @@ if (process.platform !== "win32") {
   chmodSync(dir, 0o757);
   try {
     const write = run(["config", "set", "editor", "ed", "--json"]);
-    check("a write into a world-writable preferences folder is refused with PERMISSION_DENIED, exit 2, naming the folder and its chmod",
-      write.status === 2 && write.envelope?.error?.code === "PERMISSION_DENIED" && (write.envelope.error.message ?? "").includes(`the preferences folder is not protected against other local writers: ${dir} is writable by every local account`) && write.envelope.error.remedy === `chmod o-w ${dir}`, shown(write));
+    check("a write into a world-writable preferences folder is refused with PERMISSION_DENIED, exit 2, naming the folder and its chmod, and leaves stderr empty",
+      write.status === 2 && write.envelope?.error?.code === "PERMISSION_DENIED" && (write.envelope.error.message ?? "").includes(`the preferences folder is not protected against other local writers: ${dir} is writable by every local account`) && write.envelope.error.remedy === `chmod o-w ${dir}` && write.stderr === "", shown(write));
     check("and the file is left as it was", fileText() === before);
     const read = run(["config", "--json"]);
-    check("a read applies the saved values with a PREFERENCES_FOLDER_UNPROTECTED warning naming the folder and its chmod",
-      read.status === 0 && read.envelope?.outcome === "ok" && settingOf(read, "editor")?.value === "vi" && read.envelope.warnings.filter(unprotected).length === 1 && read.stderr.includes("! the preferences folder is not protected"), shown(read));
+    check("a read applies the saved values with a PREFERENCES_FOLDER_UNPROTECTED warning naming the folder and its chmod, and keeps it off stderr",
+      read.status === 0 && read.envelope?.outcome === "ok" && settingOf(read, "editor")?.value === "vi" && read.envelope.warnings.filter(unprotected).length === 1 && read.stderr === "", shown(read));
     const status = run(["status", "--json"]);
     const hints = ((status.envelope?.result as { hints?: string[] } | null)?.hints ?? []);
     check("status warns too, and its Next protects the folder", status.status === 0 && (status.envelope?.warnings ?? []).some(unprotected) && hints.includes(`protect the preferences folder: chmod o-w ${dir}`), shown(status));
@@ -484,6 +663,261 @@ if (process.platform !== "win32") {
   check("a write whose folder would be made in a world-writable parent is refused, and nothing is created",
     fresh.status === 2 && fresh.envelope?.error?.code === "PERMISSION_DENIED" && fresh.envelope.error.remedy === `chmod o-w ${open}` && readdirSync(open).length === 0, shown(fresh));
   chmodSync(open, 0o700);
+  // An owned private folder reached through a symlink is the same folder a physical path names.
+  const physical = mkdtempSync(join(home, "physical-config-"));
+  chmodSync(physical, 0o700);
+  const linked = join(home, "linked-config");
+  symlinkSync(physical, linked);
+  const through = run(["config", "set", "color", "never", "--json"], { XDG_CONFIG_HOME: linked });
+  const linkedFile = join(physical, "cotal", "preferences.json");
+  const linkedSaved = () => JSON.parse(readFileSync(linkedFile, "utf8")) as { defaults: Record<string, string> };
+  check("a write through an owned private config symlink is saved in the physical folder",
+    through.status === 0 && through.envelope?.outcome === "ok" && existsSync(linkedFile) && linkedSaved().defaults.color === "never", shown(through));
+  const read = run(["config", "--json"], { XDG_CONFIG_HOME: linked });
+  check("a read through that symlink applies the saved value and does not warn",
+    read.status === 0 && settingOf(read, "color")?.value === "never" && read.envelope?.warnings.every((w) => w.code !== "PREFERENCES_FOLDER_UNPROTECTED") === true, shown(read));
+  chmodSync(physical, 0o757);
+  const refusedLink = run(["config", "set", "color", "always", "--json"], { XDG_CONFIG_HOME: linked });
+  check("a symlink to a world-writable config folder is still refused, naming the physical folder",
+    refusedLink.status === 2 && refusedLink.envelope?.error?.code === "PERMISSION_DENIED" && (refusedLink.envelope.error.message ?? "").includes(`${physical} is writable by every local account`) && refusedLink.envelope.error.remedy === `chmod o-w ${physical}`, shown(refusedLink));
+  chmodSync(physical, 0o700);
+  const dangling = join(home, "dangling-config");
+  symlinkSync(join(home, "missing-config-target"), dangling);
+  const missing = run(["config", "set", "color", "always", "--json"], { XDG_CONFIG_HOME: dangling });
+  check("a dangling config symlink is refused with PERMISSION_DENIED, exit 2, naming the link and its missing target, and changes nothing",
+    missing.status === 2 && missing.envelope?.error?.code === "PERMISSION_DENIED" && (missing.envelope.error.message ?? "").includes(`${dangling} is a symbolic link to ${join(home, "missing-config-target")}, which does not exist`) && !existsSync(join(home, "missing-config-target")), shown(missing));
+  const owned = mkdtempSync(join(tmpdir(), "cotal-owned-"));
+  chmodSync(owned, 0o700);
+  const wide = join(owned, "wide-open");
+  mkdirSync(wide, { mode: 0o700 });
+  chmodSync(wide, 0o777);
+  const step = join(wide, "b");
+  mkdirSync(step, { mode: 0o700 });
+  const outside = join(owned, "outside-link");
+  symlinkSync(`${step}/../../${relative(owned, physical)}`, outside);
+  const crossed = run(["config", "set", "color", "always", "--json"], { XDG_CONFIG_HOME: outside });
+  check("a link outside a world-writable folder that steps back through it is refused, naming that folder",
+    crossed.status === 2 && crossed.envelope?.error?.code === "PERMISSION_DENIED" && (crossed.envelope.error.message ?? "").includes(`${wide} is writable by every local account`), shown(crossed));
+  chmodSync(wide, 0o700);
+  const relativeWide = join(owned, "relative-wide");
+  mkdirSync(relativeWide, { recursive: true });
+  chmodSync(relativeWide, 0o777);
+  const relativeWrite = run(["config", "set", "color", "always", "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeWide);
+  check("a relative config path in a world-writable working folder is refused, exit 2",
+    relativeWrite.status === 2 && relativeWrite.envelope?.error?.code === "PERMISSION_DENIED" && (relativeWrite.envelope.error.message ?? "").includes("is writable by every local account"), shown(relativeWrite));
+  const relativeCfg = join(owned, "relative-cfg");
+  mkdirSync(join(relativeCfg, "cfg"), { recursive: true });
+  chmodSync(join(relativeCfg, "cfg"), 0o777);
+  const relativeFolder = run(["config", "set", "color", "always", "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeCfg);
+  check("a relative config path whose own folder is world-writable is refused, exit 2",
+    relativeFolder.status === 2 && relativeFolder.envelope?.error?.code === "PERMISSION_DENIED" && relativeFolder.envelope.error.message.includes("cfg is writable by every local account") && relativeFolder.envelope.error.remedy === "chmod go-w cfg", shown(relativeFolder));
+  mkdirSync(join(relativeCfg, "cfg", "cotal"), { recursive: true, mode: 0o777 });
+  writeFileSync(join(relativeCfg, "cfg", "cotal", "preferences.json"), JSON.stringify({ schemaVersion: 1, revision: 1, defaults: { color: "never" }, spaces: {} }), { mode: 0o600 });
+  const relativeWarn = run(["config", "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeCfg);
+  check("a read of a relative world-writable config folder warns PREFERENCES_FOLDER_UNPROTECTED",
+    relativeWarn.status === 0 && (relativeWarn.envelope?.warnings ?? []).some((w) => w.code === "PREFERENCES_FOLDER_UNPROTECTED"), shown(relativeWarn));
+  const relativeTrust = run(["trust", project, "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeCfg);
+  check("trust refuses the same unprotected relative config folder without writing",
+    relativeTrust.status === 2 && relativeTrust.envelope?.error?.code === "PERMISSION_DENIED" && !existsSync(join(relativeCfg, "cfg", "cotal", "trusted-projects.json")), shown(relativeTrust));
+  const relativeSafe = join(relativeWide, "relative-safe");
+  mkdirSync(relativeSafe, { mode: 0o700 });
+  const relativeOk = run(["config", "set", "color", "never", "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeSafe);
+  check("a relative config path in a protected folder completes",
+    relativeOk.status === 0 && existsSync(join(relativeSafe, "cfg", "cotal", "preferences.json")), shown(relativeOk));
+  const relativeLink = join(owned, "relative-link");
+  mkdirSync(relativeLink, { mode: 0o700 });
+  symlinkSync(join("..", basename(relativeWide)), join(relativeLink, "cfg"));
+  const relativeLinked = run(["config", "set", "editor", "vi", "--json"], { XDG_CONFIG_HOME: "cfg" }, relativeLink);
+  check("a relative link to a world-writable folder is refused, exit 2, and writes nothing there",
+    relativeLinked.status === 2 && relativeLinked.envelope?.error?.code === "PERMISSION_DENIED" && !existsSync(join(relativeWide, "cotal", "preferences.json")), shown(relativeLinked));
+  rmSync(owned, { recursive: true, force: true });
+  const sticky = mkdtempSync(join(tmpdir(), "cotal-sticky-"));
+  chmodSync(sticky, 0o700);
+  const stickyTarget = join(sticky, "physical");
+  mkdirSync(stickyTarget, { mode: 0o700 });
+  const stickyLink = join(sticky, "link");
+  symlinkSync(stickyTarget, stickyLink);
+  const stickyLeaf = join(stickyTarget, "cotal");
+  // Supply only the ownership metadata that needs privilege. The CLI still walks and writes the
+  // real link and private target, and the fixture never plants a link in a shared directory.
+  const statFixture = join(sticky, "owner-fixture.cjs");
+  writeFileSync(statFixture, `const fs = require("node:fs");
+const lstat = fs.lstatSync;
+fs.lstatSync = (path, options) => {
+  const stat = lstat(path, options);
+  if (stat && ((path === ${JSON.stringify(sticky)} && process.env.FOREIGN_LINK !== "home") ||
+    (path === ${JSON.stringify(stickyLeaf)} && process.env.FOREIGN_LINK === "sticky-leaf"))) {
+    stat.uid = 0;
+    stat.mode = (stat.mode & ~0o7777) | 0o1777;
+  }
+  if (stat && (path === ${JSON.stringify(stickyLink)} || (path === "link" && process.cwd() === ${JSON.stringify(sticky)}))) {
+    if (process.env.FOREIGN_LINK === "root") stat.uid = 0;
+    else if (process.env.FOREIGN_LINK === "1" || process.env.FOREIGN_LINK === "home") stat.uid = process.getuid() === 1 ? 2 : 1;
+  }
+  if (stat && path === ${JSON.stringify(stickyTarget)} && process.env.FOREIGN_LINK === "root-target") {
+    stat.uid = 0;
+    stat.mode |= 0o002;
+  }
+  return stat;
+};
+require("node:module").syncBuiltinESMExports();
+`);
+  const stickyEnv = { XDG_CONFIG_HOME: stickyLink, NODE_OPTIONS: `--require=${JSON.stringify(statFixture)}` };
+  const foreignLink = run(["config", "set", "color", "always", "--json"], { ...stickyEnv, FOREIGN_LINK: "1" });
+  check("a link owned by another account is refused even in a root-owned sticky folder",
+    foreignLink.status === 2 && foreignLink.envelope?.error?.code === "PERMISSION_DENIED" &&
+    foreignLink.envelope.error.message.includes(`${stickyLink} is a symbolic link owned by another account`) && !existsSync(join(stickyTarget, "cotal")), shown(foreignLink));
+  const stickyWrite = run(["config", "set", "color", "never", "--json"], { ...stickyEnv, FOREIGN_LINK: undefined });
+  check("an owned link in a root-owned sticky folder completes, and the file is in the physical folder",
+    stickyWrite.status === 0 && existsSync(join(stickyTarget, "cotal", "preferences.json")), shown(stickyWrite));
+  const leafEnv = { ...stickyEnv, XDG_CONFIG_HOME: stickyTarget, FOREIGN_LINK: "sticky-leaf" };
+  const leafWrite = run(["config", "set", "editor", "vi", "--json"], leafEnv);
+  const leafRead = run(["config", "--json"], leafEnv);
+  check("config set updates the caller's preferences in a root-owned sticky config folder and config reads without warning",
+    leafWrite.status === 0 && leafRead.status === 0 && settingOf(leafRead, "editor")?.value === "vi" &&
+    leafRead.envelope?.warnings.every((w) => w.code !== "PREFERENCES_FOLDER_UNPROTECTED") === true,
+    { write: shown(leafWrite), read: shown(leafRead) });
+  const leafTrust = run(["trust", project, "--json"], leafEnv);
+  const leafTrustFile = join(stickyLeaf, "trusted-projects.json");
+  check("trust writes the trusted root in a root-owned sticky config folder",
+    leafTrust.status === 0 && existsSync(leafTrustFile) &&
+    (JSON.parse(readFileSync(leafTrustFile, "utf8")) as { roots: string[] }).roots.includes(realpathSync(project)), shown(leafTrust));
+  const linkedLeafXdg = join(sticky, "linked-leaf");
+  mkdirSync(linkedLeafXdg, { mode: 0o700 });
+  symlinkSync(stickyLeaf, join(linkedLeafXdg, "cotal"));
+  const linkedLeaf = run(["config", "set", "editor", "ed", "--json"], { XDG_CONFIG_HOME: linkedLeafXdg });
+  check("a symbolic link at the final config folder is still refused",
+    linkedLeaf.status === 2 && linkedLeaf.envelope?.error?.code === "PERMISSION_DENIED" &&
+    linkedLeaf.envelope.error.message.includes(`${join(linkedLeafXdg, "cotal")} is a symbolic link`), shown(linkedLeaf));
+  const rootLink = run(["config", "set", "color", "always", "--json"], { ...stickyEnv, XDG_CONFIG_HOME: "link", FOREIGN_LINK: "root" }, sticky);
+  check("a root-owned relative link is refused with the physical-path remedy",
+    rootLink.status === 2 && rootLink.envelope?.error?.code === "PERMISSION_DENIED" &&
+    rootLink.envelope.error.remedy === `use the physical path ${realpathSync(join(stickyTarget, "cotal"))}`, shown(rootLink));
+  const linkedProject = run(["space", "create", "linked-project", "--root", stickyLink, "--json"], { NODE_OPTIONS: stickyEnv.NODE_OPTIONS, FOREIGN_LINK: "root" });
+  check("a root-owned project link keeps the physical-path remedy",
+    linkedProject.status === 2 && linkedProject.envelope?.error?.code === "PERMISSION_DENIED" &&
+    linkedProject.envelope.error.remedy === `use the physical path ${realpathSync(stickyTarget)}` &&
+    !existsSync(join(stickyTarget, ".cotal")), shown(linkedProject));
+  if (process.getuid?.() !== 0) {
+    // The link stays owned by the caller; only the target's owner and mode are supplied by the fixture.
+    const rootTarget = run(["config", "set", "color", "always", "--json"], { ...stickyEnv, FOREIGN_LINK: "root-target" });
+    check("a root-owned writable config target is refused without suggesting chmod",
+      rootTarget.status === 2 && rootTarget.envelope?.error?.code === "PERMISSION_DENIED" &&
+      rootTarget.envelope.error.message.includes(`${stickyTarget} is writable by every local account`) &&
+      rootTarget.envelope.error.remedy === "use a folder you own, or ask its owner to protect it", shown(rootTarget));
+  }
+  const linkedHome = join(home, "setup-linked-home");
+  const linkedHomeTarget = join(home, "setup-linked-home-target");
+  mkdirSync(linkedHomeTarget, { mode: 0o700 });
+  symlinkSync(linkedHomeTarget, linkedHome);
+  const projectDir = join(linkedHomeTarget, "project");
+  mkdirSync(join(projectDir, ".cotal", "agents"), { recursive: true });
+  const bin = join(linkedHomeTarget, "bin");
+  mkdirSync(bin, { mode: 0o700 });
+  const codexFixture = join(bin, "codex-fixture.cjs");
+  writeFileSync(codexFixture, `const fs = require("node:fs");
+const { join } = require("node:path");
+const args = process.argv.slice(2);
+const file = join(process.env.HOME, ".codex-fixture.json");
+const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+if (args.join(" ") === "plugin marketplace list") console.log(saved.market ? "cotal-mesh" : "");
+else if (args.join(" ") === "plugin marketplace list --json") {
+  console.log(JSON.stringify({ marketplaces: saved.market ? [{ name: "cotal-mesh", root: saved.market }] : [] }));
+} else if (args.slice(0, 3).join(" ") === "plugin marketplace add") {
+  saved.market = args[3];
+  fs.writeFileSync(file, JSON.stringify(saved));
+} else if (args.join(" ") === "plugin add cotal@cotal-mesh") {
+  saved.version = JSON.parse(fs.readFileSync(join(saved.market, "plugins/cotal/.codex-plugin/plugin.json"), "utf8")).version;
+  fs.writeFileSync(file, JSON.stringify(saved));
+} else if (args[0] === "plugin" && args[1] === "list") {
+  if (args.join(" ") !== "plugin list --marketplace cotal-mesh") process.exit(1);
+  if (saved.version) console.log("cotal@cotal-mesh  installed  " + saved.version);
+}
+`);
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "${codexFixture}" "$@"\n`, { mode: 0o755 });
+  const linkedEnv = { HOME: linkedHome, USERPROFILE: linkedHome, XDG_CONFIG_HOME: join(linkedHome, ".config"), COTAL_HOME: join(linkedHome, ".cotal"), PATH: `${bin}:${process.env.PATH ?? ""}` };
+  // A fresh seed reconciles all seven built-ins and needs its own timeout.
+  const seed = run(["ext", "seed"], { ...linkedEnv, COTAL_ALLOW_CHECKOUT_SEED: "1" }, home, 240_000);
+  const setupArgs = ["setup", "--destination", "local", "--harness", "codex", "--project", projectDir, "--space", "linked", "--configure-only", "--yes", "--json"];
+  const setup = run(setupArgs, linkedEnv);
+  const trusted = run(["trust", projectDir, "--json"], linkedEnv);
+  const trustFile = join(linkedHomeTarget, ".config", "cotal", "trusted-projects.json");
+  const trustedRoots = existsSync(trustFile) ? (JSON.parse(readFileSync(trustFile, "utf8")) as { roots: string[] }).roots : [];
+  check("setup through a linked home writes the preparation, and trust of that project completes",
+    seed.status === 0 && setup.status === 0 && setup.envelope?.result?.spaceState === "created" &&
+    trusted.status === 0 && trustedRoots.includes(realpathSync(projectDir)), { seed: { status: seed.status, stdout: seed.stdout, stderr: seed.stderr }, setup: shown(setup), trust: shown(trusted) });
+  const recordHome = join(stickyLink, "records");
+  const otherProject = join(linkedHomeTarget, "other-project");
+  mkdirSync(otherProject, { mode: 0o700 });
+  const otherSetup = run(["setup", "--destination", "local", "--harness", "codex", "--project", otherProject, "--space", "other-linked", "--configure-only", "--yes", "--json"], {
+    ...linkedEnv, COTAL_HOME: recordHome, NODE_OPTIONS: stickyEnv.NODE_OPTIONS, FOREIGN_LINK: "home",
+  });
+  check("setup accepts a protected Cotal record home reached through a non-config link",
+    otherSetup.status === 0 && otherSetup.envelope?.result?.spaceState === "created" &&
+    existsSync(join(stickyTarget, "records", "prepared")), shown(otherSetup));
+  rmSync(sticky, { recursive: true, force: true });
+  const missingFolder = join(home, "missing-folder-link");
+  const missingTarget = join(physical, "no-such-folder");
+  symlinkSync(missingTarget, missingFolder);
+  for (const [link, target] of [[dangling, join(home, "missing-config-target")], [missingFolder, missingTarget]] as const) {
+    const setupMissing = run(setupArgs, { XDG_CONFIG_HOME: link, COTAL_SKIP_CONNECTOR_SEED: undefined, COTAL_ALLOW_CHECKOUT_SEED: "1" });
+    check(`setup retains the seed refusal for ${basename(link)}, with exit 2 and no target created`,
+      setupMissing.status === 2 && setupMissing.envelope?.error?.code === "DEPENDENCY_UNAVAILABLE" &&
+      !existsSync(target), shown(setupMissing));
+  }
+  const unsafeXdg = mkdtempSync(join(home, "unsafe-setup-"));
+  chmodSync(unsafeXdg, 0o777);
+  const badSpaceArgs = setupArgs.map((arg, index) => setupArgs[index - 1] === "--space" ? "bad name" : arg);
+  const setupBadSpace = run(badSpaceArgs, { XDG_CONFIG_HOME: unsafeXdg });
+  check("setup reports an invalid space name before unsafe preferences, with exit 1 and no writes",
+    setupBadSpace.status === 1 && setupBadSpace.envelope?.error?.code === "USAGE_INVALID" &&
+    setupBadSpace.envelope.error.message.includes("not a space name") && readdirSync(unsafeXdg).length === 0, shown(setupBadSpace));
+}
+
+// The library must protect writes even without the CLI's earlier platform check.
+if (process.platform !== "win32") {
+  const priorXdg = process.env.XDG_CONFIG_HOME;
+  const getuid = process.getuid;
+  const link = join(home, "unsupported-platform-link");
+  symlinkSync(project, link);
+  const linkStat = lstatSync(link);
+  const calls = {
+    assertPreferencesFolderProtected,
+    writePreference: () => writePreference({}, "editor", "vi", 0),
+    trustProject: () => trustProject(project),
+  };
+  const savedXdg = mkdtempSync(join(home, "unsupported-saved-"));
+  const savedDir = join(savedXdg, "cotal");
+  mkdirSync(savedDir, { mode: 0o700 });
+  const savedFile = join(savedDir, "preferences.json");
+  const savedText = JSON.stringify({ schemaVersion: 1, revision: 1, defaults: {}, spaces: { demo: { persona: "default" } } });
+  writeFileSync(savedFile, savedText, { mode: 0o600 });
+  const unsupported = (error: unknown): boolean => isCommandFailure(error) && error.code === "UNSUPPORTED" &&
+    error.message.includes("no weaker file access was substituted");
+  try {
+    process.getuid = undefined;
+    for (const [name, call] of Object.entries(calls)) {
+      const dir = mkdtempSync(join(home, "unsupported-config-"));
+      process.env.XDG_CONFIG_HOME = dir;
+      let failure: unknown;
+      try { call(); } catch (error) { failure = error; }
+      check(`${name} refuses UNSUPPORTED without creating a config directory or lock`,
+        unsupported(failure) && readdirSync(dir).length === 0, String(failure));
+    }
+    process.env.XDG_CONFIG_HOME = savedXdg;
+    let removeFailure: unknown;
+    try { removeSpacePreferences("demo", 1); } catch (error) { removeFailure = error; }
+    check("removeSpacePreferences refuses UNSUPPORTED without changing the saved file or creating a lock",
+      unsupported(removeFailure) && readFileSync(savedFile, "utf8") === savedText && readdirSync(savedDir).length === 1, String(removeFailure));
+    check("localWriterGap still identifies a symbolic link without getuid", localWriterGap(link, linkStat)?.reason === "is a symbolic link");
+    let failure: unknown;
+    try { assertProtectedEntry("the path", link, linkStat); } catch (error) { failure = error; }
+    check("assertProtectedEntry still refuses a symbolic link without getuid",
+      isCommandFailure(failure) && failure.code === "PERMISSION_DENIED" && failure.message.includes(`${link} is a symbolic link`), String(failure));
+  } finally {
+    process.getuid = getuid;
+    if (priorXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = priorXdg;
+  }
 }
 
 // ── a file a Windows editor saved with a UTF-8 byte-order mark reads, and the next write drops it ──
@@ -514,7 +948,8 @@ if (process.platform !== "win32") {
   try {
     const read = run(["config", "--json"]);
     check("a symlinked preferences file is refused with PERMISSION_DENIED, exit 2, naming the link and its target",
-      read.status === 2 && read.envelope?.error?.code === "PERMISSION_DENIED" && (read.envelope.error.message ?? "").includes(`${file} is a symbolic link to ${target}`), shown(read));
+      read.status === 2 && read.envelope?.error?.code === "PERMISSION_DENIED" && read.envelope.error.message.includes("the preferences file is a symbolic link")
+        && !read.envelope.error.message.includes(file) && !read.envelope.error.message.includes(target) && read.envelope.error.remedy?.includes(`${file} points to ${target}`) === true, shown(read));
     const other = run(["ext", "root"]);
     check("it stops other commands too, as an invalid file does", other.status === 2 && other.stderr.includes(target), shown(other));
     const version = run(["version"]);
@@ -572,6 +1007,34 @@ if (process.platform !== "win32") {
   check("removing the file restores the defaults", run(["config", "--json"]).status === 0);
 }
 
+{
+  const malformed = "{\n";
+  writeFileSync(file, malformed);
+  const finite = run(["history", "general", "--json"]);
+  const error = finite.envelope?.error;
+  check("finite JSON history reports malformed preferences in one refusal envelope",
+    finite.status === 1 && finite.stderr === "" && finite.envelope?.command === "history" && finite.envelope.outcome === "refused"
+      && error?.code === "SCHEMA_INVALID" && error.message.includes(`the preferences file ${file} is invalid: not JSON`)
+      && error.remedy === `fix or remove ${file}; nothing resets it`, shown(finite));
+  for (const [stream, args, target] of [
+    ["watch", ["watch"], { requestedSpace: null }],
+    ["history", ["history", "general", "--follow"], { space: null, channel: "general", dms: false }],
+    ["membership", ["channel", "members", "general", "--follow"], { space: null, channel: "general" }],
+  ] as const) {
+    const r = run([...args, "--json"]);
+    const records = r.stdout.trimEnd().split("\n").map((line) => JSON.parse(line || "{}"));
+    check(`${stream} frames malformed preferences as a setup failure without a snapshot`,
+      r.status === 1 && r.stderr === "" && records.map((record) => record.type).join() === "error,end"
+        && records.every((record) => record.schemaVersion === 1 && record.stream === stream
+          && Object.entries(target).every(([key, value]) => record.target?.[key] === value))
+        && error !== undefined && records[0]?.data?.code === error.code && records[0]?.data?.message === error.message
+        && records[0]?.data?.remedy === error.remedy && records[1]?.data?.reason === "setup-failed"
+        && (stream !== "membership" || records[1].data.lastAsOf === null), shown(r));
+  }
+  check("the JSON observers leave malformed preferences untouched", fileText() === malformed);
+  rmSync(file);
+}
+
 // ── a COTAL_HOME that is not a directory stops every command but help and completion ─────────────
 {
   const notHome = join(home, "not-a-home");
@@ -608,7 +1071,7 @@ if (process.platform !== "win32") {
 
 // ── a config folder that is a file stops every command but help, version, docs and completion ────
 {
-  const fileXdg = join(home, "xdg-file");
+  const fileXdg = join(home, "xdg file");
   const folder = join(fileXdg, "cotal");
   mkdirSync(fileXdg);
   writeFileSync(folder, "a file\n");
@@ -618,7 +1081,7 @@ if (process.platform !== "win32") {
     check(`\`${args.join(" ")}\` is refused with SCHEMA_INVALID naming the folder that is a file, with moving it as Next`,
       r.status === 1 && r.envelope?.outcome === "refused" && r.envelope.error?.code === "SCHEMA_INVALID" &&
         r.envelope.error.message.startsWith(`the Cotal config folder ${folder} is a file, not a folder;`) &&
-        r.envelope.error.remedy?.startsWith(`move ${folder} aside, for example \`mv ${folder} ${folder}.old\``) === true, shown(r));
+        r.envelope.error.remedy?.startsWith(`move ${folder} aside to an unused name, then repeat the original command`) === true, shown(r));
   }
   const status = run(["status"], env);
   check("the text refusal names the folder, not a corrupt extensions manifest or ENOTDIR",
@@ -637,6 +1100,10 @@ if (process.platform !== "win32") {
   const r = run(["config", "--json"], { XDG_CONFIG_HOME: folder });
   check("a config home that is itself a file names that file",
     r.status === 1 && r.envelope?.error?.code === "SCHEMA_INVALID" && r.envelope.error.message.startsWith(`the Cotal config folder ${join(folder, "cotal")} cannot be made: ${folder} is a file, not a folder;`), shown(r));
+  writeFileSync(`${folder}.old`, "already saved");
+  renameSync(folder, `${folder}.saved`);
+  const retried = run(["config", "--json"], env);
+  check("moving the file to an unused name allows the original read and keeps both files", retried.status === 0 && readFileSync(`${folder}.old`, "utf8") === "already saved" && readFileSync(`${folder}.saved`, "utf8") === "a file\n", shown(retried));
 }
 
 // ── a relative COTAL_HOME stops them too, and a home other accounts can write takes no write ─────
@@ -670,6 +1137,22 @@ if (process.platform !== "win32") {
     records.status === 2 && records.envelope?.error?.code === "PERMISSION_DENIED" && records.envelope.error.message.includes(`${open} is not private to you (mode 0755)`) &&
       records.envelope.error.remedy === `chmod go-rwx ${open}`, shown(records));
   chmodSync(open, 0o700);
+}
+
+{
+  const dir = join(home, "proto-project");
+  mkdirSync(dir, { mode: 0o700 });
+  const prepared = run(["space", "create", "__proto__", "--root", dir, "--json"]);
+  const set = run(["config", "set", "persona", "backend", "--space", "__proto__", "--json"]);
+  const get = run(["config", "get", "persona", "--space", "__proto__", "--json"]);
+  const setting = (get.envelope?.result as { setting?: Setting } | null)?.setting;
+  check("an accepted space named __proto__ saves its value for the next CLI process",
+    prepared.status === 0 && set.status === 0 && get.status === 0 && setting?.value === "backend"
+      && setting.winner?.source === "space" && setting.winner.name === "__proto__"
+      && Object.hasOwn(saved().spaces, "__proto__"), { prepared: shown(prepared), set: shown(set), get: shown(get) });
+  const unset = run(["config", "unset", "persona", "--space", "__proto__", "--json"]);
+  check("unsetting the last preference removes the literal space key",
+    unset.status === 0 && unset.envelope?.outcome === "ok" && !Object.hasOwn(saved().spaces, "__proto__"), shown(unset));
 }
 
 finish();

@@ -1,7 +1,7 @@
 {
   "name": "@cotal-ai/web",
   "description": "Cotal browser observability dashboard as an owned service preset.",
-  "version": "0.151.2",
+  "version": "0.234.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -50,7 +50,12 @@
     "d3-force": "^3.0.0",
     "d3-selection": "^3.0.0",
     "d3-zoom": "^3.0.0",
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     "dompurify": "^3.4.17",
+=======
+    "dompurify": "^3.4.12",
+    "eventsource": "3.0.7",
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     "jsdom": "^29.1.1",
     "marked": "^18.0.6",
     "radix-ui": "1.8.1",

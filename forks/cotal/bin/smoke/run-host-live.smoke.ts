@@ -17,10 +17,13 @@
 import { execFile as execFileProc, spawn as spawnProc, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect as connectSocket, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as deadline } from "node:timers/promises";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { workspaceSecretStore } from "@cotal-ai/workspace";
+import { holdRunScan } from "./_run-scan-hold.js";
 
 const home = mkdtempSync(join(tmpdir(), "cotal-runhost-home-"));
 for (const k of Object.keys(process.env)) if (k.startsWith("COTAL_")) delete process.env[k];
@@ -34,6 +37,7 @@ const {
   mintGeneration, mintAcceptedToken, withIssuerSession, readRunAdmission, EP_UNBOUND_CALLER_AUTHORITY,
   issuedPermitsSubject, issuedPermitsPattern, chatSubject, registry, eventChannel, LEASE_TTL_MS,
   instanceOnlyManagerCapabilities, runCallerCapabilities, createRunAdmission, admissionBucket,
+  activateRun, wfjSubject, createRunSpec, recordRunProgram, readRunRecord, startTimerWriter, writeRunStatus,
 } = await import("../../packages/core/dist/index.js");
 const { jetstream, jetstreamManager } = await import("@nats-io/jetstream");
 type EpCallerT = import("@cotal-ai/core").EpCaller;
@@ -75,6 +79,15 @@ const until = async <T>(read: () => Promise<T | undefined>, ms: number): Promise
     await wait(200);
   }
 };
+const within = <T>(task: Promise<T>, ms: number, message: string): Promise<T> =>
+  Promise.race([task, deadline(ms, undefined, { ref: false }).then(() => { throw new Error(message); })]);
+async function waitForRunGate(call: (command: string, args: Record<string, unknown>) => Promise<ReplyT>): Promise<void> {
+  const missing = await until(async () => {
+    const reply = await call("run-resume", { runId: `run-${"0".repeat(32)}` });
+    return reply.error?.code === "unavailable" ? undefined : reply;
+  }, 15_000);
+  if (missing?.error?.code !== "not-found") throw new Error(`run gate did not open: ${JSON.stringify(missing)}`);
+}
 
 const PURE = 'const xs = [1, 2, 3];\nlog("doubled", xs.map((x) => x * 2));\n';
 const CHECKPOINT = 'const d = await checkpoint("approve", "Ship it?");\nlog("resolved", d.status);\n';
@@ -98,6 +111,23 @@ const ownedSeats: OwnedSeatT[] = [];
 const spaceA = `runhost-${Math.random().toString(36).slice(2, 8)}`;
 const auth = await createSpaceAuth(spaceA);
 const brokerA = await bootBroker(auth);
+async function seedCompletedHistory(): Promise<void> {
+  const instanceId = mintLifecycleUid();
+  const now = Date.now();
+  const pins = { seed: "history", startedAt: now, yieldEvery: 1, stepBudget: 1, effectCeiling: 1, languageVersion: "1" };
+  // Two keys per run put the inherited checkpoint records on a later batch page.
+  for (let i = 0; i < 520; i++) {
+    const runId = `run-history-${i}`;
+    const takeoverId = newTakeoverId();
+    const creds = await mintCreds(auth, newIdentity(), "run-driver", { runDriver: { endpoint: "manager", runId, takeoverId, instanceId, epoch: 1 } });
+    const writer = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: 0 });
+    try {
+      const kv = await openRecordsBucket(writer, spaceA);
+      const observedSpecRevision = await createRunSpec(kv, "manager", runId, { pins, createdAt: now });
+      await writeRunStatus(kv, "manager", runId, { observedSpecRevision, state: "completed", holder: `fixture.${takeoverId}`, epoch: 1, fencingToken: 1, journalHigh: 1, at: now });
+    } finally { await writer.close(); }
+  }
+}
 const wsA = mkdtempSync(join(tmpdir(), "cotal-runhost-wsA-"));
 scratch.push(wsA);
 mkdirSync(join(wsA, ".cotal", "agents"), { recursive: true });
@@ -124,9 +154,19 @@ let mgr: InstanceType<typeof Manager> | undefined;
 let mgrB: InstanceType<typeof Manager> | undefined;
 let nc: Awaited<ReturnType<typeof connect>> | undefined;
 let delivery: Awaited<ReturnType<typeof bootDeliveryDaemon>> | undefined;
+let successorRelay: Awaited<ReturnType<typeof holdRunScan>> | undefined;
 try {
   await setupSpaceStreams({ servers: brokerA.servers, space: spaceA, creds: await mintCreds(auth, newIdentity(), "provisioner") });
   recordMesh({ space: spaceA, server: brokerA.servers, root: wsA, mode: "auth", ts: new Date().toISOString() });
+  const startFile = join(wsA, "start.cotal.js");
+  writeFileSync(startFile, PURE);
+  const noManager = await execFile(process.execPath, [resolve("bin/dist/cotal.js"), "r", "start", startFile, "--json"], {
+    cwd: wsA, env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, COTAL_HOME: home, COTAL_SKIP_CONNECTOR_SEED: "1", DO_NOT_TRACK: "1" }, timeout: 30_000,
+  }).catch((error: { code?: number; stdout?: string }) => error);
+  const noManagerError = JSON.parse(noManager.stdout || "{}").error;
+  c("A0. Hosted start still points to the manager on a static-auth mesh without one",
+    "code" in noManager && noManager.code === 2 && noManagerError?.code === "TARGET_UNAVAILABLE"
+      && noManagerError?.remedy.endsWith("a stack started with --no-manager has none"), noManager);
   delivery = await bootDeliveryDaemon({
     space: spaceA, servers: brokerA.servers, auth,
     reloadStoreIdentity: workspaceSecretStore(wsA).identity,
@@ -141,12 +181,12 @@ try {
   // material exists, and the caller carries the generation so its requests ride `ep.v1`. The
   // evidence names no lifecycle source (this credential has no ledger family), so its liveness
   // is the credential's own expiry. Like a seat spawned with its event plane, it posts its own
-  // event channel, and it holds the worker role as a capability, so a run it starts may hand both
-  // on (SPEC 14.8).
+  // event channel, and it holds the worker role as a capability and one endpoint command, so a run
+  // it starts may hand all three on (SPEC 14.8, 13.15).
   const issued = { generation: mintGeneration(Math.floor(Date.now() / 1000) + 172_800), acceptedToken: mintAcceptedToken() };
   const caller: EpCallerT = { owner: DEV_OWNER, actor: id.id, uid, generation: issued.generation } as EpCallerT;
   const creds = await withIssuerSession({ servers: brokerA.servers, space: spaceA, auth, tls: false }, (s) =>
-    mintCreds(auth, id, "agent", { lifecycleUid: uid, capabilities: ["run", "role:worker"], allowPublish: [eventChannel({ owner: DEV_OWNER, actor: id.id })], expiresInSeconds: 3600, issued, issuance: { mode: "issue", store: s.store, accepted: s.accepted, sources: [] } }));
+    mintCreds(auth, id, "agent", { lifecycleUid: uid, capabilities: ["run", "role:worker"], endpointCapabilities: [{ endpoint: "com.example.orders", command: "list" }], allowPublish: [eventChannel({ owner: DEV_OWNER, actor: id.id })], expiresInSeconds: 3600, issued, issuance: { mode: "issue", store: s.store, accepted: s.accepted, sources: [] } }));
   nc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: 0 });
   const service = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
   const call = async (command: string, args?: Record<string, unknown>): Promise<ReplyT> =>
@@ -164,6 +204,7 @@ try {
     v?.journal.find((r): r is StepRow => r.kind === "step" && r.state === "pending" && r.asks === asks);
   const pendingStep = (v: RunStatusViewT | undefined, step: string): StepRow | undefined =>
     v?.journal.find((r): r is StepRow => r.kind === "step" && r.state === "pending" && r.step === step);
+  await waitForRunGate(call);
 
   console.log("A1. a program that does not validate is refused with the language's own records");
   {
@@ -175,6 +216,24 @@ try {
     const wheres = details.map((d) => (d as { where?: { file?: unknown; line?: unknown; frame?: unknown } }).where);
     c("each problem names its file and line and carries no rendered source frame (the caller holds the source)",
       wheres.every((w) => typeof w?.file === "string" && typeof w.line === "number" && !("frame" in (w as object))), wheres);
+    const syntaxFile = "syntax.cotal.js";
+    writeFileSync(join(wsA, syntaxFile), "const answer = 42\nconst broken =\n  )\n");
+    const startSyntax = (mode: "--json" | "--plain") => execFile(process.execPath, [resolve("bin/dist/cotal.js"), "run", "start", "--file", syntaxFile, mode], {
+      cwd: wsA, env: { ...process.env, COTAL_SKIP_CONNECTOR_SEED: "1" }, timeout: 30_000,
+    }).then(({ stdout, stderr }) => ({ code: 0, stdout, stderr }), (error: { code: number; stdout: string; stderr: string }) => error);
+    const syntaxJson = await startSyntax("--json");
+    const syntax = (() => { try { return JSON.parse(syntaxJson.stdout); } catch { return undefined; } })();
+    const problem = syntax?.error?.cause?.detail?.[0];
+    c("hosted start JSON carries the syntax diagnostic and writes nothing to stderr",
+      syntaxJson.code === 1 && syntaxJson.stderr === "" && syntax?.outcome === "refused" && syntax.error?.code === "SCHEMA_INVALID"
+        && syntax.error.cause?.code === "bad-request" && syntax.error.cause.detail?.length === 1
+        && problem?.kind === LANG_PROBLEM_DETAIL_KIND && problem.code === "L1008" && problem.title === "Invalid syntax or newline hazard"
+        && problem.where?.file === syntaxFile && problem.where.line === 3 && problem.where.column === 3
+        && problem.cause?.includes("Unexpected token") && problem.fix === "Fix the syntax at the marked position.", syntaxJson);
+    const syntaxPlain = await startSyntax("--plain");
+    c("hosted start still prints the language problem in plain mode", syntaxPlain.code === 1 && syntaxPlain.stdout === ""
+      && syntaxPlain.stderr.includes("L1008 Invalid syntax or newline hazard (syntax.cotal.js:3:3)")
+      && syntaxPlain.stderr.includes("fix: Fix the syntax at the marked position."), syntaxPlain);
     const ps = await call("run-ps");
     c("nothing was recorded for it", ps.ok === true && (ps.data as RunListRowT[]).length === 0, ps.data);
   }
@@ -315,6 +374,36 @@ try {
         stateOf(inlineWide.v) === "failed" && inlineWide.v?.status?.failure?.message.includes("capabilities admin") === true, inlineWide.v?.status);
       const within = await settledRun('const h = await spawn({ name: "inl-ok", prompt: "You answer.", capabilities: ["spawn"] });\nlog("seat", h.agent);\n', "inline-ok.cotal.js");
       c("an inline persona within the starter's ceiling launches and the run completes", stateOf(within.v) === "completed", within.v?.status);
+      // Endpoint commands are measured against the same admitted ceiling (SPEC 13.15).
+      const epWithin = await settledRun('const h = await spawn({ name: "inl-ep", prompt: "You answer.", endpoints: [{ endpoint: "com.example.orders", commands: ["list"] }] });\nlog("seat", h.agent);\n', "inline-ep.cotal.js");
+      c("an inline persona naming an endpoint command the starter held launches and the run completes", stateOf(epWithin.v) === "completed", epWithin.v?.status);
+      const epWide = await settledRun('await spawn({ name: "inl-ep-wide", prompt: "You answer.", endpoints: [{ endpoint: "com.example.orders", commands: ["list", "refund"] }] });\n', "inline-ep-wide.cotal.js");
+      c("one naming a command the starter did not hold is refused by name",
+        stateOf(epWide.v) === "failed" && epWide.v?.status?.failure?.message.includes(`more than run ${epWide.runId}'s starter held when the run was admitted`) === true
+          && epWide.v?.status?.failure?.message.includes("endpoints com.example.orders refund") === true, epWide.v?.status);
+      // A command the starter gains after admission does not reach the run. The run parks, the
+      // starter is issued again on a fresh generation with `refund` as well, and the spawn the run
+      // makes once answered is still measured against the admitted ceiling (SPEC 14.8, 13.15).
+      const gainRun = await call("run-start", { source: 'await checkpoint("gain", "Gain?");\nawait spawn({ name: "inl-ep-gained", prompt: "You answer.", endpoints: [{ endpoint: "com.example.orders", commands: ["list", "refund"] }] });\n', file: "inline-ep-gained.cotal.js" });
+      const gainId = (gainRun.data as { runId?: string } | undefined)?.runId ?? "";
+      await until(async () => pending(await status(gainId), "Gain?") ? true : undefined, 15_000);
+      const wider = { generation: mintGeneration(Math.floor(Date.now() / 1000) + 172_800), acceptedToken: mintAcceptedToken() };
+      const widerCreds = await withIssuerSession({ servers: brokerA.servers, space: spaceA, auth, tls: false }, (s) =>
+        mintCreds(auth, id, "agent", { lifecycleUid: uid, capabilities: ["run", "role:worker"], endpointCapabilities: [{ endpoint: "com.example.orders", command: "list" }, { endpoint: "com.example.orders", command: "refund" }], allowPublish: [eventChannel({ owner: DEV_OWNER, actor: id.id })], expiresInSeconds: 3600, issued: wider, issuance: { mode: "issue", store: s.store, accepted: s.accepted, sources: [] } }));
+      const widerNc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: widerCreds, tls: false }), maxReconnectAttempts: 0 });
+      try {
+        const widerService = await resolveService(widerNc, spaceA, "manager", { owner: DEV_OWNER, actor: id.id, uid, generation: wider.generation } as EpCallerT, { deadlineMs: 10_000 });
+        const direct = (await invokeCommand(widerNc, spaceA, widerService, "spawn", { name: "ep-gained-direct", events: false, persona: { prompt: "You answer.", endpoints: [{ endpoint: "com.example.orders", commands: ["list", "refund"] }] } }, { deadlineMs: 30_000, currentEpoch: async () => 0 })).reply;
+        c("the starter's wider credential may hand refund on in a spawn of its own", direct.ok === true, direct);
+        await call("run-answer", { runId: gainId, stepKey: "/checkpoint:gain#0", value: "yes" });
+        const gained = await until(async () => { const s = await status(gainId); return stateOf(s) === "failed" || stateOf(s) === "completed" ? s : undefined; }, 30_000);
+        c("the parked run's spawn of the same persona is refused by name, as the starter did not hold refund when the run was admitted",
+          stateOf(gained) === "failed" && gained?.status?.failure?.message.includes(`more than run ${gainId}'s starter held when the run was admitted`) === true
+            && gained.status.failure.message.includes("endpoints com.example.orders refund") === true
+            && !(mgr as unknown as { agents: Map<string, unknown> }).agents.has("inl-ep-gained"), gained?.status);
+      } finally {
+        await widerNc.drain().catch(() => widerNc.close());
+      }
       // A run revoked while it is parked starts no helper: a spawn its driver makes afterwards is
       // refused before anything is minted (SPEC 14.8). The spawn enters the manager with the
       // driver's caller, as the served spawn above hands it in.
@@ -447,8 +536,13 @@ try {
     c("the checkpoint program starts", r.ok === true && cpId !== "", r);
     const parked = await until(async () => { const v = await status(cpId); return pending(v, "Ship it?") ? v : undefined; }, 15_000);
     c("run-status shows the open pause and what it asks", pending(parked, "Ship it?")?.step === "/checkpoint:approve#0", parked?.journal);
+    const shown = await execFile(process.execPath, [resolve("bin/dist/cotal.js"), "run", "show", cpId, "--space", spaceA],
+      { cwd: wsA, env: { ...process.env, COTAL_SKIP_CONNECTOR_SEED: "1", NO_COLOR: "1" } });
+    c("run show lists the checkpoint under Needs an answer without a resume",
+      /Needs an answer[\s\S]*\/checkpoint:approve#0 +Ship it\?/.test(shown.stdout), shown.stdout);
     const busy = await call("run-resume", { runId: cpId });
-    c("run-resume of a run this manager is driving is a conflict", busy.ok === false && busy.error?.code === "conflict", busy.error);
+    c("run-resume of a run this manager is driving is a conflict",
+      busy.ok === false && busy.error?.code === "conflict" && busy.error.message === `run ${cpId} is being driven by this manager already`, busy.error);
     const wrong = await call("run-answer", { runId: cpId, stepKey: "/checkpoint:nope#0" });
     c("run-answer at a key with no open pause is not-found", wrong.ok === false && wrong.error?.code === "not-found", wrong.error);
     const named = await call("run-answer", { runId: cpId, stepKey: "/checkpoint:approve#0", value: "yes", by: "someone-else" }).then((r) => r, (e: unknown) => ({ ok: false as const, error: { code: (e as { code?: string }).code, message: String((e as Error).message) } }));
@@ -605,6 +699,11 @@ try {
     // sparing stop is refused. The restart takes the predecessor's seats down with it.
     await mgr.stop({ withAgents: true });
     mgr = undefined;
+    const interruptedTakeover = newTakeoverId();
+    const interruptedNc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-driver", { runDriver: { endpoint: "manager", runId, takeoverId: interruptedTakeover, instanceId: mintLifecycleUid(), epoch: 2 } }), tls: false }), maxReconnectAttempts: 0 });
+    try {
+      await activateRun(jetstream(interruptedNc), await jetstreamManager(interruptedNc), { space: spaceA, runId, holder: `stopped.${interruptedTakeover}`, epoch: 2, fencingToken: 2, takeoverId: interruptedTakeover, at: Date.now(), expect: "existing" });
+    } finally { await interruptedNc.close(); }
     const leftBehind = await awaitSeatsExited(ownedSeats, 5_000);
     c("the stopped predecessor took its own seat processes down with it",
       ownedSeats.length === 2 && ownedSeats.every((s) => s.token !== undefined)
@@ -620,31 +719,178 @@ try {
       Date.now() - deliveryBootAt > LEASE_TTL_MS && leaseRow !== undefined && delivery!.ep.ownsDeliveryLease(leaseRow.info),
       { sinceBootMs: Date.now() - deliveryBootAt, rowPresent: leaseRow !== undefined });
     const t0 = Date.now();
-    mgrB = new Manager({ space: spaceA, servers: brokerA.servers, runtime: "pty", workspaceRoot: wsA });
-    await mgrB.start();
-    const serviceB = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
-    // The successor serves at epoch 1; a currency read pinned at 0 would reject its every reply.
-    callB = async (command: string, args?: Record<string, unknown>): Promise<ReplyT> =>
-      (await invokeCommand(nc!, spaceA, serviceB, command, args, {
-        deadlineMs: 30_000, currentEpoch: async () => serviceB.responder.epoch,
-        ...(command === "run-answer" ? { target: { mode: "self" as const } } : {}),
-      })).reply;
-    const taken = await until(async () => { const v = await statusB(runId); return v?.status?.epoch === 2 ? v : undefined; }, 15_000);
-    c("the successor takes the parked run back: still running, now under epoch 2, the pause still open",
-      taken?.status?.epoch === 2 && stateOf(taken) === "running" && pending(taken, "Ship it?") !== undefined, { status: taken?.status, ms: Date.now() - t0 });
+    const relay = successorRelay = await holdRunScan(brokerA.servers, spaceA);
+    mgrB = new Manager({ space: spaceA, servers: relay.servers, runtime: "pty", workspaceRoot: wsA });
+    // The hosted command emits manager-ready when this promise returns.
+    const ready = mgrB.start().then(() => performance.now());
+    void ready.catch(() => {});
+    try {
+      const scan = await within(relay.held, 15_000, "boot inventory read did not reach the relay");
+      const readyWhileHeld = await Promise.race([ready, wait(1_000).then(() => undefined)]);
+      const serviceB = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
+      callB = async (command: string, args?: Record<string, unknown>): Promise<ReplyT> =>
+        (await invokeCommand(nc!, spaceA, serviceB, command, args, {
+          deadlineMs: 30_000, currentEpoch: async () => serviceB.responder.epoch,
+          ...(command === "run-answer" ? { target: { mode: "self" as const } } : {}),
+        })).reply;
+      const early = await callB("run-start", { source: PURE });
+      const earlyResume = await callB("run-resume", { runId });
+      const releasedAt = performance.now();
+      relay.release();
+      const readyAt = await ready;
+      console.log(`  scan held ${Math.round(releasedAt - scan.at)}ms; start returned ${Math.round(readyAt - scan.at)}ms after inventory reached relay (${Math.round(readyAt - releasedAt)}ms from release)`);
+      c("Manager.start returns while the predecessor scan is still held", readyWhileHeld !== undefined && readyAt < releasedAt);
+      c("run-start and run-resume are refused at the boot gate while the scan is held",
+        [early, earlyResume].every((reply) => !reply.ok && reply.error?.code === "unavailable" && reply.error.message.includes("still taking back")), { early, earlyResume });
+    } finally { relay.release(); }
+    await waitForRunGate(callB);
+    const taken = await until(async () => { const v = await statusB(runId); return v?.status?.epoch === 3 ? v : undefined; }, 15_000);
+    c("the successor takes the parked run back beyond an unnoted activation: epoch 3, the pause still open",
+      taken?.status?.epoch === 3 && stateOf(taken) === "running" && pending(taken, "Ship it?") !== undefined, { status: taken?.status, ms: Date.now() - t0 });
     const busy = await callB("run-resume", { runId });
     c("and holds it: a resume is a conflict on the successor too", busy.ok === false && busy.error?.code === "conflict", busy.error);
+    const fresh = await callB("run-start", { source: PURE });
+    c("run-start is accepted after reconcile returns", fresh.ok === true, fresh);
     const activations = (taken?.journal ?? []).filter((row): row is Extract<RunJournalRowT, { kind: "activation" }> => row.kind === "activation");
     const holders = activations.map((row) => row.holder);
     c("each attempt activated under ITS OWN holder id (the manager's id plus the takeover id), so no two attempts share the tuple the barrier admits as one process",
-      activations.length === 2 && holders[0] !== holders[1] && holders.every((h) => /\.[0-9a-f]{16}$/.test(h)), holders);
+      activations.length === 3 && new Set(holders).size === 3 && holders.every((h) => /\.[0-9a-f]{16}$/.test(h)), holders);
     const answered = await callB("run-answer", { runId, stepKey: "/checkpoint:approve#0", value: "go" });
     c("the answer lands on the taken-back run", answered.ok === true, answered);
     const done = await until(async () => { const v = await statusB(runId); return stateOf(v) === "completed" ? v : undefined; }, 15_000);
-    c("and it completes under the successor", stateOf(done) === "completed" && done?.status?.epoch === 2, done?.status);
+    c("and it completes under the successor", stateOf(done) === "completed" && done?.status?.epoch === 3, done?.status);
     const ps = await callB("run-ps");
     c("run-ps on the successor shows all three runs completed",
       ps.ok === true && [pureId, cpId, runId].every((x) => (ps.data as RunListRowT[]).find((row) => row.runId === x)?.state === "completed"), ps.data);
+  }
+  console.log("A5a. a fresh batched scan takes back inherited runs after a dropped connection");
+  {
+    await seedCompletedHistory();
+    const startPaused = async (file: string) => {
+      const r = await callB("run-start", { source: CHECKPOINT, file });
+      const runId = (r.data as { runId?: string } | undefined)?.runId ?? "";
+      const view = await until(async () => { const v = await statusB(runId); return pending(v, "Ship it?") ? v : undefined; }, 15_000);
+      if (view?.status?.epoch !== 1 || stateOf(view) !== "running") throw new Error(`checkpoint did not park: ${JSON.stringify(r)}`);
+      return runId;
+    };
+    const runId = await startPaused("retry.cotal.js");
+    const revokedId = await startPaused("revoked-on-retry.cotal.js");
+    await mgrB.stop({ withAgents: true });
+    mgrB = undefined;
+    await successorRelay?.close();
+    successorRelay = undefined;
+    const stopRelay = await holdRunScan(brokerA.servers, spaceA);
+    try {
+      const stoppingManager = mgrB = new Manager({ space: spaceA, servers: stopRelay.servers, runtime: "pty", workspaceRoot: wsA });
+      const ready = stoppingManager.start();
+      void ready.catch(() => {});
+      const { closed } = await within(stopRelay.held, 15_000, "stop fixture did not reach the inventory read");
+      await within(ready, 3_000, "Manager readiness was held up by the stop fixture's inventory read");
+      const reader = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({
+        creds: await mintCreds(auth, newIdentity(), "run-operator", { runOperator: { endpoint: "manager", runId, takeoverId: newTakeoverId() } }), tls: false,
+      }), maxReconnectAttempts: 0 });
+      const stoppingAt = performance.now();
+      try {
+        const stopped = stoppingManager.stop({ withAgents: true });
+        await within(Promise.all([closed, stopped]), 4_000, "Manager stop did not close the held inventory connection");
+        console.log(`  stopped with inventory withheld in ${Math.round(performance.now() - stoppingAt)}ms`);
+        const record = await readRunRecord(await openRecordsBucket(reader, spaceA), "manager", runId);
+        c("stop closes the held scan and returns without taking back a run", record?.status?.value.epoch === 1 && record.status.value.state === "running", record?.status);
+      } finally { await reader.close(); }
+      mgrB = undefined;
+    } finally { await stopRelay.close(); }
+    const logs: string[] = [];
+    const sockets = new Set<Socket>();
+    let droppedJwt: string | undefined;
+    let retryJwt: string | undefined;
+    let heldScan: (() => void) | undefined;
+    let batches = 0;
+    let pointReads = 0;
+    const port = Number(new URL(brokerA.servers).port);
+    const relay = createServer((client) => {
+      const upstream = connectSocket(port, "127.0.0.1");
+      let tail = "";
+      let jwt: string | undefined;
+      for (const s of [client, upstream]) {
+        sockets.add(s);
+        s.on("error", () => s.destroy());
+        s.on("close", () => { sockets.delete(s); client.destroy(); upstream.destroy(); });
+      }
+      upstream.pipe(client);
+      client.on("data", (bytes: Buffer) => {
+        const data = tail + bytes.toString("latin1");
+        jwt ??= /(?:^|\r\n)CONNECT [^\r\n]*"jwt":"([^"]+)"/.exec(data)?.[1];
+        tail = data.slice(jwt ? -512 : -16_384);
+        if (droppedJwt !== undefined && jwt === droppedJwt) {
+          // The client can redial despite its zero-attempt setting. Refuse that same connection
+          // promptly so its in-flight scan rejects as closed rather than waiting for a timeout.
+          upstream.unpipe(client);
+          client.end("-ERR 'Authorization Violation'\r\n");
+          return;
+        }
+        if (heldScan === undefined && jwt !== undefined && /(?:H?PUB) \$JS\.API\.DIRECT\.GET\.KV_cotal_records_/.test(data)) {
+          if (droppedJwt === undefined) {
+            droppedJwt = jwt;
+            client.resetAndDestroy();
+            return;
+          }
+          // Hold the retry's first inventory read until the gate and unchanged run are observed.
+          retryJwt = jwt;
+          batches++;
+          client.pause();
+          heldScan = () => { upstream.write(bytes); client.resume(); };
+          return;
+        }
+        if (retryJwt !== undefined && jwt === retryJwt) {
+          const chunk = bytes.toString("latin1");
+          batches += (chunk.match(/(?:H?PUB) \$JS\.API\.DIRECT\.GET\.KV_cotal_records_/g) ?? []).length;
+          pointReads += (chunk.match(/(?:H?PUB) \$JS\.API\.STREAM\.MSG\.GET\./g) ?? []).length;
+        }
+        upstream.write(bytes);
+      });
+    });
+    let hosting: InstanceType<typeof RunHosting> | undefined;
+    try {
+      await new Promise<void>((ready, reject) => { relay.once("error", reject); relay.listen(0, "127.0.0.1", ready); });
+      const address = relay.address();
+      if (!address || typeof address === "string") throw new Error("relay has no TCP address");
+      const successor = hosting = new RunHosting({
+        space: spaceA, servers: `nats://127.0.0.1:${address.port}`, endpoint: "manager", instanceId: mintLifecycleUid(),
+        holder: { id: principalKey(DEV_OWNER, newIdentity().id).key, lifecycleUid: mintLifecycleUid() }, auth, log: (line) => void logs.push(line),
+      });
+      await successor.revoke(revokedId, "operator", "withdrawn before takeover");
+      await successor.reconcile();
+      c("the initial reconcile loses its inventory connection", droppedJwt !== undefined && logs.some((line) => line.includes("boot reconcile failed: connection closed")), logs);
+      const releaseScan = await until(async () => heldScan, 5_000);
+      const parked = await successor.status({ runId });
+      const missing = await successor.resume({ runId: `run-${"0".repeat(32)}` }).then(() => undefined, (e: unknown) => e as { code?: string });
+      c("the run gate is open and the inherited run is still parked before retry completes", missing?.code === "not-found" && parked.status?.epoch === 1 && pending(parked, "Ship it?") !== undefined, { missing, status: parked.status });
+      releaseScan?.();
+      const recovered = releaseScan && await until(async () => { const v = await successor.status({ runId }); return v.status?.epoch === 2 ? v : undefined; }, 10_000);
+      c("a fresh scan takes back the admitted run once without another reconcile call",
+        recovered?.status?.epoch === 2 && pending(recovered, "Ship it?") !== undefined && recovered.journal.filter((r) => r.kind === "activation").length === 2, { status: recovered?.status, logs });
+      c("the retry reads multiple batches without point reads for completed runs", batches > 1 && pointReads < 20, { batches, pointReads });
+      const revoked = await successor.status({ runId: revokedId });
+      c("the retry still leaves the revoked run parked", revoked.status?.epoch === 1 && revoked.revoked?.by === "operator"
+        && revoked.journal.filter((r) => r.kind === "activation").length === 1, { status: revoked.status, logs });
+      // Clean up the inherited run after the assertions, even on the pre-fix build.
+      if (!recovered) await successor.resume({ runId });
+      await successor.answer({ runId, stepKey: "/checkpoint:approve#0", value: "go" }, "operator");
+      if (!await until(async () => stateOf(await successor.status({ runId })) === "completed" || undefined, 10_000))
+        throw new Error("the recovered run did not complete");
+    } finally {
+      await hosting?.stop();
+      for (const socket of sockets) socket.destroy();
+      if (relay.listening) await new Promise<void>((done) => relay.close(() => done()));
+    }
+    mgrB = new Manager({ space: spaceA, servers: brokerA.servers, runtime: "pty", workspaceRoot: wsA });
+    await mgrB.start();
+    const serviceB = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
+    callB = async (command, args) => (await invokeCommand(nc!, spaceA, serviceB, command, args, {
+      deadlineMs: 30_000, currentEpoch: async () => serviceB.responder.epoch,
+      ...(command === "run-answer" ? { target: { mode: "self" as const } } : {}),
+    })).reply;
+    await waitForRunGate(callB);
   }
   console.log("A6. the boot gate: no start or resume is served until the reconcile has taken back the predecessor's runs");
   {
@@ -707,6 +953,36 @@ try {
     const done = await until(async () => { const v = await hosting.status({ runId }).catch(() => undefined); return stateOf(v) === "completed" ? v : undefined; }, 15_000);
     c("and the run completes there", stateOf(done) === "completed", done?.status);
     c("the program's log line is written to the hosting manager's log", hostLog.includes(`run ${runId}: log resolved resolved`), hostLog.filter((line) => line.startsWith(`run ${runId}`)));
+    // A fresh attempt may record its program and activation without ever noting running.
+    const freshId = `run-${newTakeoverId()}${newTakeoverId()}`;
+    const freshTakeover = newTakeoverId();
+    const readerNc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-operator", { runOperator: { endpoint: "manager", runId, takeoverId: newTakeoverId() } }), tls: false }), maxReconnectAttempts: 0 });
+    let original: Awaited<ReturnType<typeof readRunAdmission>>;
+    let pins: NonNullable<Awaited<ReturnType<typeof readRunRecord>>>["spec"]["value"]["pins"];
+    try {
+      original = await readRunAdmission(await jetstreamManager(readerNc), spaceA, "manager", runId);
+      pins = (await readRunRecord(await openRecordsBucket(readerNc, spaceA), "manager", runId))!.spec.value.pins;
+    } finally { await readerNc.close(); }
+    const admitNc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-admitter", { runAdmitter: { endpoint: "manager", runId: freshId } }), tls: false }), maxReconnectAttempts: 0 });
+    try {
+      const js = jetstream(admitNc);
+      const createOnly = { create: async (key: string, data: Uint8Array) => {
+        const h = headers();
+        h.set("Nats-Expected-Last-Subject-Sequence", "0");
+        return (await js.publish(`$KV.${admissionBucket(spaceA)}.${key}`, data, { headers: h })).seq;
+      } } as unknown as Parameters<typeof createRunAdmission>[0];
+      await createRunAdmission(createOnly, { ...original.admission, runId: freshId });
+    } finally { await admitNc.close(); }
+    const freshNc = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-driver", { runDriver: { endpoint: "manager", runId: freshId, takeoverId: freshTakeover, instanceId: mintLifecycleUid(), epoch: 1 } }), tls: false }), maxReconnectAttempts: 0 });
+    try {
+      await activateRun(jetstream(freshNc), await jetstreamManager(freshNc), { space: spaceA, runId: freshId, holder: `stopped.${freshTakeover}`, epoch: 1, fencingToken: 1, takeoverId: freshTakeover, at: Date.now(), expect: "new" });
+      const kv = await openRecordsBucket(freshNc, spaceA);
+      await createRunSpec(kv, "manager", freshId, { pins, createdAt: Date.now() });
+      await recordRunProgram(kv, "manager", { v: 1, run: freshId, source: PURE, at: Date.now() });
+    } finally { await freshNc.close(); }
+    await hosting.resume({ runId: freshId });
+    const fresh = await until(async () => { const v = await hosting.status({ runId: freshId }); return v.status?.state === "completed" ? v : undefined; }, 15_000);
+    c("hosted resume recovers a fresh run with no first running note under epoch 2", fresh?.status?.epoch === 2 && fresh.status.fencingToken === 2, fresh?.status);
     // Revocation through the host (SPEC 14.8): the marker is written under a per-run admitter and a
     // hosted resume refuses by name, before any slot is spent on a drive.
     await hosting.revoke(runId, "operator", "withdrawn after review");
@@ -864,9 +1140,130 @@ try {
   c("RUN_LAUNCH_DEADLINE_MS > RUN_ACTIVATION_WAIT_MS, so the manager's own \"still launching\" refusal is what a slow activation reads as",
     RUN_LAUNCH_DEADLINE_MS > RUN_ACTIVATION_WAIT_MS, { RUN_LAUNCH_DEADLINE_MS, RUN_ACTIVATION_WAIT_MS });
 
+  console.log("A8a. a restart takes back the whole runs beside three whose journals cannot be read");
+  {
+    const current = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
+    callB = async (command, args) => (await invokeCommand(nc!, spaceA, current, command, args, { deadlineMs: 30_000, currentEpoch: async () => current.responder.epoch })).reply;
+    await waitForRunGate(callB);
+    const ids: string[] = [];
+    for (const file of ["whole-1.cotal.js", "torn.cotal.js", "newer.cotal.js", "cut.cotal.js", "whole-2.cotal.js"]) {
+      const r = await callB("run-start", { source: CHECKPOINT, file });
+      const runId = (r.data as { runId?: string } | undefined)?.runId ?? "";
+      if (!await until(async () => pending(await statusB(runId), "Ship it?"), 15_000)) throw new Error(`${file} did not park: ${JSON.stringify(r)}`);
+      ids.push(runId);
+    }
+    await mgrB.stop({ withAgents: true });
+    mgrB = undefined;
+    /** Append to a run's journal as its driver, at the given place where there is one. */
+    const append = async (runId: string, body: string, after?: number): Promise<number> => {
+      const driver = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-driver", { runDriver: { endpoint: "manager", runId, takeoverId: newTakeoverId(), instanceId: mintLifecycleUid(), epoch: 1 } }), tls: false }) });
+      try { return (await jetstream(driver).publish(wfjSubject(spaceA, runId), body, after === undefined ? {} : { expect: { lastSubjectSequence: after } })).seq; }
+      finally { await driver.close(); }
+    };
+    const step = (runId: string, extra: object) => JSON.stringify({ kind: "step", run: runId, at: Date.now(), entry: {}, ...extra });
+    // The next record of the first run is numbered past the ones it would follow, as after a loss. The one of
+    // the second is in a later format. The one of the third is cut off.
+    const damaged = [
+      { runId: ids[1]!, body: step(ids[1]!, { v: 1, n: 9 }), why: /journal entry 9 where entry \d was expected/ },
+      { runId: ids[2]!, body: step(ids[2]!, { v: 2, n: 2 }), why: /has version 2, expected 1/ },
+      { runId: ids[3]!, body: step(ids[3]!, { v: 1, n: 2 }).slice(0, -5), why: /at stream sequence \d+ is not JSON/ },
+    ];
+    const heads: number[] = [];
+    for (const { runId, body } of damaged) heads.push(await append(runId, body));
+    const reader = await connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds: await mintCreds(auth, newIdentity(), "run-operator", { runOperator: { endpoint: "manager", takeoverId: newTakeoverId() } }), tls: false }) });
+    const lines: string[] = [];
+    const real = { log: console.log, error: console.error };
+    for (const k of ["log", "error"] as const) console[k] = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); real[k](...a); };
+    try {
+      const kv = await openRecordsBucket(reader, spaceA);
+      const recorded = async () => (await Promise.all(ids.map(async (runId) => (await readRunRecord(kv, "manager", runId))?.status?.value))).map((s) => `${s?.state} ${s?.epoch}`).join(", ");
+      for (const epoch of [2, 3]) {
+        lines.length = 0;
+        mgrB = new Manager({ space: spaceA, servers: brokerA.servers, runtime: "pty", workspaceRoot: wsA });
+        await mgrB.start();
+        const want = `running ${epoch}, running 1, running 1, running 1, running ${epoch}`;
+        await until(async () => await recorded() === want || undefined, 10_000);
+        // Past the first retry, which a failed scan would start after a second.
+        await wait(1_500);
+        c(`restart ${epoch - 1} takes back both whole runs and leaves the other three parked`, await recorded() === want, await recorded());
+        const named = (runId: string, why: RegExp) => lines.filter((l) => l.includes(`run ${runId} stays parked, its journal cannot be read: `) && why.test(l)).length;
+        c(`restart ${epoch - 1} names each of the three once with its reason, and the scan does not fail`,
+          damaged.every(({ runId, why }) => named(runId, why) === 1)
+            && !lines.some((l) => l.includes("boot reconcile failed")) && lines.some((l) => l.includes("took back 2 run(s)")), lines);
+        if (epoch === 2) { await mgrB.stop({ withAgents: true }); mgrB = undefined; }
+      }
+      const successor = await resolveService(nc, spaceA, "manager", caller, { deadlineMs: 10_000 });
+      callB = async (command, args) => (await invokeCommand(nc!, spaceA, successor, command, args, { deadlineMs: 30_000, currentEpoch: async () => successor.responder.epoch,
+        ...(command === "run-answer" ? { target: { mode: "self" as const } } : {}) })).reply;
+      for (const runId of [ids[0]!, ids[4]!]) await callB("run-answer", { runId, stepKey: "/checkpoint:approve#0", value: "go" });
+      const done = "completed 3, running 1, running 1, running 1, completed 3";
+      await until(async () => await recorded() === done || undefined, 15_000);
+      c("both whole runs take an answer after the second restart and complete", await recorded() === done, await recorded());
+      // The broker takes an append only at the end of the run's journal, so each still ends with its damaged record.
+      const ends = await Promise.all(damaged.map(({ runId }, i) => append(runId, "{}", heads[i]!).then(() => true, (e: Error) => e.message)));
+      c("neither restart wrote to a damaged journal", ends.every((end) => end === true), ends);
+    } finally {
+      Object.assign(console, real);
+      await reader.close();
+    }
+  }
+
+  console.log("A9. the same manager resumes a hosted run after a broker outage");
+  {
+    const file = join(wsA, "outage.cotal.js");
+    writeFileSync(file, 'await sleep("8s", { name: "before" }); await sleep("1s", { name: "after" });');
+    const cli = async (...args: string[]) => (await execFile(process.execPath,
+      [resolve("bin/dist/cotal.js"), "run", ...args, "--space", spaceA, "--server", brokerA.servers, "--json"],
+      { cwd: wsA, env: { ...process.env, COTAL_SKIP_CONNECTOR_SEED: "1" }, timeout: 30_000 })).stdout;
+    const creds = await mintCreds(auth, newIdentity(), "delivery");
+    const timerConnection = () => connect({ servers: brokerA.servers, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: -1 });
+    let timerNc = await timerConnection();
+    try {
+      const timer = await startTimerWriter(timerNc, spaceA);
+      void timer.done.catch(() => {});
+      const start = JSON.parse(await cli("start", "--file", file));
+      const runId: string = start.result.result.runId;
+      const show = async (): Promise<RunStatusViewT> => JSON.parse(await cli("show", runId)).result.view;
+      const parked = await until(async () => {
+        const view = await show();
+        return pendingStep(view, "/sleep:before#0") !== undefined ? view : undefined;
+      }, 15_000);
+      if (!parked) throw new Error("the outage run never parked at its first sleep");
+      const errors: string[] = [];
+      const realError = console.error;
+      console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); realError(...args); };
+      try {
+        await brokerA.interrupt(async () => {
+          const interrupted = await until(async () => errors.find(line => line.includes(runId)
+            && line.includes('"released" status write did not land')), 80_000);
+          if (!interrupted) throw new Error("the outage did not interrupt a journal append");
+        });
+      } finally {
+        console.error = realError;
+        await timerNc.close();
+        await timer.stop();
+      }
+      timerNc = await timerConnection();
+      const restarted = await startTimerWriter(timerNc, spaceA);
+      void restarted.done.catch(() => {});
+      const completed = await until(async () => {
+        const view = await show().catch(() => undefined);
+        return view?.status?.state === "completed" ? view : undefined;
+      }, 45_000);
+      const activations = completed?.journal.flatMap(row => row.kind === "activation" ? [row.epoch] : []);
+      c("the original manager replays and activates exactly one successor without a resume command",
+        JSON.stringify(activations) === "[1,2]" && completed?.status?.holder.split(".")[0] === parked.status?.holder.split(".")[0], activations);
+      c("the recovered run completes both recorded sleeps", ["before", "after"].every(name =>
+        completed?.journal.some(row => row.kind === "step" && row.step === `/sleep:${name}#0` && row.outcome === "ok")), completed?.journal);
+      await restarted.stop();
+    } finally {
+      await timerNc.close();
+    }
+  }
+
   await nc.drain().catch(() => undefined);
   nc = undefined;
-  await mgrB.stop({ withAgents: true });
+  await mgrB?.stop({ withAgents: true });
   mgrB = undefined;
 } catch (e) {
   fail++;
@@ -897,11 +1294,60 @@ try {
   scratch.push(wsB);
   mkdirSync(join(wsB, ".cotal", "agents"), { recursive: true });
   recordMesh({ space: spaceB, server, root: wsB, mode: "open", ts: new Date().toISOString() });
+  const file = join(wsB, "cp.cotal.js");
+  writeFileSync(file, CHECKPOINT);
+  const runCli = (...args: string[]) => execFile(process.execPath, [resolve("bin/dist/cotal.js"), "run", ...args], {
+    cwd: wsB, env: { PATH: process.env.PATH, HOME: home, XDG_CONFIG_HOME: home, COTAL_HOME: home, COTAL_SKIP_CONNECTOR_SEED: "1", DO_NOT_TRACK: "1" }, timeout: 30_000,
+  });
+  const { stdout: localList } = await runCli("list", "--local", "--plain");
+  c("B0. The local list on a broker-only open mesh keeps the local journal and offers offline simulation instead of start",
+    localList.includes("Open meshes cannot host workflow runs.") && ["cotal", "pnpm cotal"].some((cli) =>
+      localList.includes(`${cli} r show <run-id> --local`) && localList.includes(`${cli} r simulate <file>`) && !localList.includes(`${cli} r start`)), localList);
+  const { stdout: hostedList, stderr: hostedListErrors } = await runCli("--space", spaceB, "--server", server, "--plain");
+  c("B0b. The hosted list on a broker-only open mesh succeeds and points to the local inventory and offline simulation",
+    hostedList.includes("Open meshes cannot host workflow runs.") && hostedListErrors === "" && ["cotal", "pnpm cotal"].some((cli) =>
+      hostedList.includes(`${cli} r list --local --space ${spaceB} --server '${server}'`) && hostedList.includes(`${cli} r simulate <file>`)
+        && !hostedList.includes(`${cli} r start`)), { hostedList, hostedListErrors });
+  const selectors = ["--endpoint", "custom", "--space", spaceB, "--server", server, "--json"];
+  const missing = ["show", "run-missing", ...selectors];
+  const lookup = (...flags: string[]) => runCli(...missing, ...flags).catch((error: { code?: number; stdout: string; stderr: string }) => error);
+  const [direct, local, pinned] = await Promise.all([lookup(), lookup("--local"), lookup("--on", mintLifecycleUid())]);
+  const missingResult = JSON.parse(direct.stdout || "{}");
+  c("B0d. Unpinned show on a broker-only open mesh reports a missing run just as an explicit local read does",
+    "code" in direct && direct.code === 2 && direct.stderr === "" && direct.stdout === local.stdout && missingResult.error?.code === "TARGET_NOT_FOUND"
+      && missingResult.target?.space === spaceB && missingResult.target?.endpoint === "custom" && missingResult.target?.run === "run-missing"
+      && missingResult.error?.remedy === `list the recorded runs with \`cotal run list --local --space ${spaceB} --server '${server}' --endpoint custom --json\``, direct);
+  const pinnedError = JSON.parse(pinned.stdout || "{}").error;
+  c("B0e. An explicit manager pin does not read the broker journal",
+    "code" in pinned && pinned.code === 2 && pinned.stderr === "" && pinnedError?.code === "TARGET_UNAVAILABLE"
+      && pinnedError?.remedy.endsWith("a stack started with --no-manager has none"), pinned);
+  const inventoryArgs = ["list", "--endpoint", "custom", "--space", spaceB, "--server", server, "--json"];
+  const hostedInventory = await runCli(...inventoryArgs);
+  const localInventory = await runCli(...inventoryArgs, "--local");
+  const unchecked = JSON.parse(hostedInventory.stdout);
+  const checked = JSON.parse(localInventory.stdout);
+  c("B0c. Workflow JSON distinguishes an unchecked broker-only inventory from a checked empty endpoint",
+    hostedInventory.stderr === "" && unchecked.outcome === "ok" && unchecked.completeness === "not-checked"
+      && unchecked.result?.kind === "runs" && unchecked.result.items?.length === 0
+      && unchecked.warnings?.length === 1 && unchecked.warnings[0]?.code === "TARGET_UNAVAILABLE"
+      && unchecked.warnings[0]?.message.includes("Add `--local` to this command")
+      && localInventory.stderr === "" && checked.outcome === "ok" && checked.completeness === "complete"
+      && checked.result?.kind === "runs" && checked.result.items?.length === 0
+      && checked.warnings?.length === 1 && checked.warnings[0]?.code === "ENDPOINT_HAS_NO_RUNS"
+      && checked.warnings[0]?.target.endpoint === "custom", { hostedInventory, localInventory });
+  const brokerOnlyStart = await runCli("start", "./cp.cotal.js", "--json").catch((error: { code?: number; stdout?: string }) => error);
+  const plainStart = await runCli("start", "./cp.cotal.js", "--plain").catch((error: { code?: number; stderr?: string }) => error);
+  const refusal = JSON.parse(brokerOnlyStart.stdout || "{}");
+  const openStartRemedy = "test the program offline with `cotal r simulate <file>`, or use a static-auth mesh to host the run";
+  c("B0a. Hosted start on a broker-only open mesh gives the same simulation and static-auth guidance in JSON and plain output",
+    "code" in brokerOnlyStart && brokerOnlyStart.code === 2 && refusal.outcome === "refused" && refusal.target?.space === spaceB
+      && refusal.error?.code === "UNSUPPORTED" && refusal.error?.message === "an open mesh cannot host workflow runs because it does not issue caller authority or record run admission"
+      && refusal.error?.remedy === openStartRemedy
+      && "code" in plainStart && plainStart.code === 2
+      && plainStart.stderr?.split("\n").some((line) => line.trim() === openStartRemedy) === true, { refusal, plainStart });
   mgr = new Manager({ space: spaceB, servers: server, runtime: "pty", workspaceRoot: wsB });
   await mgr.start();
 
-  const file = join(wsB, "cp.cotal.js");
-  writeFileSync(file, CHECKPOINT);
   const LOGS: string[] = [];
   const realLog = console.log;
   console.log = (...a: unknown[]) => { LOGS.push(a.map(String).join(" ")); };
@@ -911,13 +1357,13 @@ try {
     return LOGS.join("\n");
   };
   // An open mesh issues no caller authority and keeps no admission store (SPEC 14.8), so it hosts
-  // no run and admits no local one: both refusals name the fact. The hosted one is the manager's
-  // refusal, thrown classified for the command kernel; the local one goes through `console.error` +
+  // no run and admits no local one: both refusals name the fact. The hosted one is classified for
+  // the command kernel; the local one goes through `console.error` +
   // `process.exit(1)`, captured here the way A7 captures them.
   const realError = console.error, realExit = process.exit;
   console.error = (...a: unknown[]) => { LOGS.push(a.map(String).join(" ")); };
   process.exit = ((code?: number) => { throw new Error(`exit ${code}: ${LOGS.join("\n")}`); }) as never;
-  let hostedOut = "", localOut = "", ps = "";
+  let hostedOut = "", localOut = "", ps = "", plainPs = "";
   let hostedRefusal: { outcome?: unknown; code?: unknown } | undefined, unknownRun: { outcome?: unknown; code?: unknown; message?: unknown } | undefined;
   let unknownPin: { outcome?: unknown; code?: unknown; message?: unknown; remedy?: unknown } | undefined, pinMs = -1, pinnedPs = "";
   const madeUp = mintLifecycleUid();
@@ -928,6 +1374,7 @@ try {
     const realWrite = process.stdout.write;
     process.stdout.write = ((chunk: string | Uint8Array) => { LOGS.push(typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk)); return true; }) as typeof process.stdout.write;
     try { ps = await cli(["ps"], { json: true }); } finally { process.stdout.write = realWrite; }
+    plainPs = await cli(["ps"], { plain: true });
     await cli(["show", "run-00000000000000000000000000000000"], { json: true }).catch((e: unknown) => { unknownRun = e as typeof unknownRun; });
     // A pin that names no running manager is refused before any describe, so it does not wait out
     // the describe's deadline, and it names the manager that does run.
@@ -942,11 +1389,13 @@ try {
     process.exit = realExit;
     process.exitCode = undefined;
   }
-  c("B1. `cotal run start` on an open mesh is refused by the manager, UNSUPPORTED, naming the space and that runs need a static-auth mesh", hostedRefusal?.outcome === "refused" && hostedRefusal.code === "UNSUPPORTED" && hostedOut.includes("an open mesh issues no caller authority") && hostedOut.includes(spaceB), hostedOut);
+  c("B1. `cotal run start` on an open mesh with a manager is still refused as UNSUPPORTED", hostedRefusal?.outcome === "refused" && hostedRefusal.code === "UNSUPPORTED" && hostedOut.includes("an open mesh cannot host workflow runs"), hostedOut);
   c("B2. `cotal run start --local` on an open mesh is refused before any drive: no admission store stands there", localOut.includes("threw: exit 1") && localOut.includes("an open mesh keeps no admission store"), localOut);
   const listed = (() => { try { return JSON.parse(ps) as { command?: unknown; outcome?: unknown; target?: { space?: unknown }; result?: { kind?: unknown; items?: unknown } }; } catch { return undefined; } })();
   c("B3. `cotal run ps` still reads there, and lists nothing", listed?.command === "run" && listed.outcome === "ok" && listed.target?.space === spaceB
     && listed.result?.kind === "runs" && Array.isArray(listed.result.items) && listed.result.items.length === 0, ps);
+  c("B3a. The open mesh list explains that it cannot host runs and offers offline simulation instead of start",
+    plainPs.includes("Open meshes cannot host workflow runs.") && plainPs.includes("cotal r simulate <file>") && !plainPs.includes("cotal r start"), plainPs);
   c("B4. `cotal run show` of a run the manager holds no record of is refused TARGET_NOT_FOUND for the command kernel", unknownRun?.outcome === "refused" && unknownRun.code === "TARGET_NOT_FOUND" && String(unknownRun.message).includes("no record"), unknownRun);
   c("B5. `cotal run ps --on <id>` naming no running manager is refused TARGET_NOT_FOUND at once, naming the pin and the manager that runs",
     unknownPin?.outcome === "refused" && unknownPin.code === "TARGET_NOT_FOUND" && pinMs < 5_000
@@ -955,6 +1404,24 @@ try {
   c("B6. and the manager it names is the running one: `run ps --on` that id reads", pinnedPs.includes("ok"), pinnedPs);
   await mgr.stop({ withAgents: true });
   mgr = undefined;
+  const recordedId = "run-recorded";
+  const recordedAt = Date.now();
+  const fixture = await connect({ servers: server });
+  try {
+    await createRunSpec(await openRecordsBucket(fixture, spaceB), "custom", recordedId, {
+      pins: { seed: "recorded", startedAt: recordedAt, yieldEvery: 1, stepBudget: 1, effectCeiling: 1, languageVersion: "1" }, createdAt: recordedAt,
+    });
+    const takeoverId = newTakeoverId();
+    await activateRun(jetstream(fixture), await jetstreamManager(fixture), {
+      space: spaceB, runId: recordedId, holder: `fixture.${takeoverId}`, epoch: 1, fencingToken: 1, takeoverId, at: recordedAt, expect: "new",
+    });
+  } finally { await fixture.close(); }
+  const recorded = await runCli("show", recordedId, ...selectors);
+  const recordedResult = JSON.parse(recorded.stdout);
+  c("B7. Unpinned show reads a recorded journal at the requested endpoint directly from the broker",
+    recorded.stderr === "" && recordedResult.outcome === "ok" && recordedResult.target?.space === spaceB
+      && recordedResult.result?.view?.runId === recordedId && recordedResult.result.view.endpoint === "custom"
+      && recordedResult.result.view.journal.some((row: RunJournalRowT) => row.kind === "activation" && row.epoch === 1), recorded);
 } catch (e) {
   fail++;
   console.log("  ✗ FAIL: phase B threw", (e as Error).stack ?? String(e));
@@ -965,6 +1432,7 @@ try {
 try { await nc?.drain(); } catch { /* teardown */ }
 try { await mgr?.stop({ withAgents: true }); } catch { /* teardown */ }
 try { await delivery?.stop(); } catch { /* teardown */ }
+await successorRelay?.close();
 {
   // An unverifiable seat is a failure here, never an exit: the cell cannot claim a clean teardown
   // for a process whose identity it could not check.
@@ -980,7 +1448,7 @@ try { await delivery?.stop(); } catch { /* teardown */ }
   if (stillUp.running.length) console.log(`  ! seat processes still running after SIGKILL: ${stillUp.running.join(", ")}`);
 }
 
-const EXPECTED_CELLS = 94;
+const EXPECTED_CELLS = 128;
 if (pass + fail !== EXPECTED_CELLS) {
   console.log(`SUITE INCOMPLETE — ran ${pass + fail} of ${EXPECTED_CELLS} cells; a partial run is not a pass`);
   fail += 1;

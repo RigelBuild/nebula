@@ -8,7 +8,7 @@
  * and the pinned resolver rejects a non-https non-loopback origin.
  * Run: pnpm smoke:auth-issuer
  */
-import { SignJWT, decodeProtectedHeader } from "jose";
+import { SignJWT, decodeJwt, decodeProtectedHeader } from "jose";
 import { assertDerivedOwnerToken } from "@cotal-ai/core";
 import {
   MAX_TOKEN_TTL_SEC,
@@ -22,12 +22,9 @@ import {
   pinnedJwksResolver,
   validateUserToken,
 } from "../src/index.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
-let pass = 0, fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 async function rejects(name: string, fn: () => Promise<unknown> | unknown, needle?: string) {
   try { await fn(); check(`${name} (expected rejection)`, false); }
   catch (e) {
@@ -50,6 +47,7 @@ const t1 = await issuer.issue({ owner, space: SPACE, actor: "agent_1", scope: ["
 const v1 = await validateUserToken(t1, V);
 check("minted bearer validates; owner/space/actor/scope/ver round out",
   v1.owner === owner && v1.space === SPACE && v1.act.actor === "agent_1" && v1.scope.join() === "chat" && v1.ver === USER_TOKEN_VER);
+check("issuer still mints bearer version 1", decodeJwt(t1).ver === 1);
 check("minted header pins alg=EdDSA and carries a kid", (() => {
   const h = decodeProtectedHeader(t1);
   return h.alg === USER_TOKEN_ALG && h.kid === issuer.activeKid() && h.kid === key1.kid;
@@ -157,11 +155,34 @@ check("issued owner is a well-formed derived token", assertDerivedOwnerToken(v1.
     () => validateUserToken(multiAud, V), "aud");
 }
 
+// ---- linked bearer read compatibility ----
+{
+  const now = Math.floor(Date.now() / 1000);
+  const act = { owner, actor: "linked", lifecycleUid: "a".repeat(26), agentUid: `ag_${"b".repeat(26)}`, credentialId: "root0001" };
+  const sign = (ver: number, claims: object, signingKey = key2.privateKey) => new SignJWT({ scope: [], ver, act: claims })
+    .setProtectedHeader({ alg: USER_TOKEN_ALG, kid: key2.kid })
+    .setSubject(owner).setIssuer(ISS).setAudience(SPACE)
+    .setIssuedAt(now).setNotBefore(now).setExpirationTime(now + 60).sign(signingKey);
+  const linked = await validateUserToken(await sign(2, act), V);
+  check("version 2 bearer preserves the signed lifecycle, credential and permanent agent ID",
+    linked.ver === 2 && linked.act.agentUid === act.agentUid && linked.act.lifecycleUid === act.lifecycleUid && linked.credentialId === act.credentialId);
+  check("version 1 still discards the extra agentUid claim", (await validateUserToken(await sign(1, act), V)).act.agentUid === undefined);
+  await rejects("version 2 bearer with a bad signature is refused", async () =>
+    validateUserToken(await sign(2, act, key1.privateKey), V), "signature verification failed");
+  for (const [claim, value] of Object.entries({ agentUid: "ag_bad", lifecycleUid: undefined, view: "admin" })) {
+    await rejects(`version 2 bearer with invalid ${claim} is refused`, async () =>
+      validateUserToken(await sign(2, { ...act, [claim]: value }), V), "user token: version 2 requires act.agentUid and act.lifecycleUid without a view");
+  }
+  await rejects("version 3 bearer keeps the existing unsupported-shape refusal", async () =>
+    validateUserToken(await sign(3, act), V), "user token: ver 3 != 1");
+}
+
 // ---- pinned JWKS resolver origin guard ----
 check("pinned resolver accepts https", !!pinnedJwksResolver("https://auth.cotal.test/.well-known/jwks.json"));
 check("pinned resolver accepts loopback http (dev)", !!pinnedJwksResolver("http://127.0.0.1:4599/jwks"));
 try { pinnedJwksResolver("http://auth.cotal.test/jwks"); check("pinned resolver rejects non-loopback http", false); }
 catch { check("pinned resolver rejects non-loopback http", true); }
 
-console.log(`\nissuer smoke: ${pass} passed, ${fail} failed`);
-process.exit(fail > 0 ? 1 : 0);
+console.log(`\nissuer smoke: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() > 0 ? 1 : 0);

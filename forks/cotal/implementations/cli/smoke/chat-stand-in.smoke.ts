@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 import { createSuite } from "@cotal-ai/smoke-kit";
 import type { CotalEndpoint } from "@cotal-ai/core";
 import { loadChatFrontEnd } from "../src/chat/frontend.js";
-import { ENDING_NOTICE_MS, MAX_BUFFER, NativeChatSession, closeSummary, parseRecipient, publish, type AdmittedChatSession, type CloseReport, type SessionEvent, type SessionIdentity } from "@cotal-ai/workspace/chat";
+import { ENDING_NOTICE_MS, MAX_BUFFER, MAX_DRAFT, NativeChatSession, closeSummary, parseRecipient, publish, type AdmittedChatSession, type CloseReport, type SessionEvent, type SessionIdentity } from "@cotal-ai/workspace/chat";
 import { runPlain } from "../src/chat/plain.js";
 import { StdioParticipant, dispatch, parseRequestLine } from "../src/chat/stdio.js";
 import { shownTime } from "@cotal-ai/workspace";
@@ -136,6 +136,16 @@ if (mode === "plain" || mode === "stdio") {
       drafts.includes("unfinished multi-line draft discarded at end of input (2 lines, 15 characters; content not repeated)") && drafts.includes("unsent draft discarded at end of input (12 characters"), drafts);
     const none = await transcript([]);
     check("with no recipient, line mode names :to, not the Tab key", none.includes("to no recipient (:to)") && !none.includes("(Tab)"), none);
+
+    const channel = { kind: "channel", channel: "general" } as const;
+    const boundary = "/" + "x".repeat(MAX_DRAFT - 3) + "😀";
+    const atLimit = await transcript([`/${boundary}`], channel);
+    check("a draft at the limit gets confirmation after removing the slash escape", atLimit.includes("send to #general?") && !atLimit.includes("draft exceeds"), atLimit);
+    const overLimit = await transcript(["keep me", "n", `/${boundary}x`], channel);
+    check("an oversized draft is refused without asking to send it or replacing the kept draft",
+      overLimit.includes(`draft exceeds the ${MAX_DRAFT} UTF-16 code unit limit`) &&
+      overLimit.split("send to #general?").length === 2 &&
+      overLimit.includes("unsent draft discarded at end of input (7 characters"), overLimit);
   }
 
   console.log("2. a reader that closes the output still closes the session");
@@ -261,6 +271,64 @@ if (mode === "plain" || mode === "stdio") {
     check("a --stdio dm whose to parses as a principal is sent to that principal, absent and unheard",
       viaStdio?.outcome === "stored" && stdioRecipient?.id === "u_z.alice" && sent.join() === "u_z.alice,u_z.alice", { line, viaStdio, sent });
     check("the peer whose display name spells the principal received nothing", !sent.includes("u_d.mallory"), sent);
+    endpoint.getRoster = () => [{ card: { id: "u_z.alice", name: "alice", kind: "agent" }, status: "asleep", ts: Date.now() }];
+    const stored = line.ok ? (await dispatch(session, line.request)).record : undefined;
+    const result = stored?.result as { warning?: string; recipientStatusAtSend?: string } | undefined;
+    check("a stored --stdio DM to a sleeper includes the unconfirmed-delivery warning",
+      stored?.outcome === "stored" && result?.recipientStatusAtSend === "asleep" &&
+        result.warning === "The recipient is asleep. Delivery is not confirmed.", stored);
+  }
+
+  console.log("4b. transport loss and bind readiness remain separate");
+  {
+    let finishReconnect: (() => void) | undefined;
+    const endpoint = Object.assign(new EventEmitter(), {
+      stop: async () => {}, joinedChannels: () => ["general"],
+      reconnect: () => new Promise<void>((resolve) => { finishReconnect = resolve; }),
+    });
+    const session = new NativeChatSession({ endpoint: endpoint as unknown as CotalEndpoint, identity,
+      retire: async () => ({ retirement: "not-applicable", connectionClosed: "confirmed", message: "closed" }), words });
+    const events: SessionEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const state = async () => {
+      const report = await session.connection();
+      return report.outcome === "ok" ? report.value.state : report.outcome;
+    };
+    endpoint.emit("transport", { connected: false });
+    endpoint.emit("transport", { connected: false });
+    check("a transient transport loss is reported once before the binding closes",
+      await state() === "disconnected" && events.length === 1, events);
+    endpoint.emit("transport", { connected: true });
+    check("a transport reconnect with its binding intact restores connected", await state() === "connected");
+    endpoint.emit("transport", { connected: false });
+    endpoint.emit("connection", { connected: false });
+    const downEvents = events.length;
+    endpoint.emit("transport", { connected: true });
+    check("terminal close adds no duplicate outage, and a fresh dial waits for the bind",
+      await state() === "disconnected" && events.length === downEvents && downEvents === 3, events);
+    endpoint.emit("connection", { connected: true });
+    check("the completed bind restores connected", await state() === "connected");
+    endpoint.emit("transport", { connected: false });
+    endpoint.emit("connection", { connected: true });
+    check("a bind event cannot conceal a transport still down", await state() === "disconnected");
+    endpoint.emit("transport", { connected: true });
+    const manual = session.reconnect();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    endpoint.emit("transport", { connected: false });
+    endpoint.emit("connection", { connected: false });
+    endpoint.emit("transport", { connected: true });
+    check("an explicit reconnect stays reconnecting through transport and bind teardown", await state() === "reconnecting");
+    endpoint.emit("connection", { connected: true });
+    finishReconnect!();
+    await manual;
+    check("the explicit reconnect emits only its reconnecting and connected transitions",
+      JSON.stringify(events.slice(-2)) === JSON.stringify([{ type: "connection", state: "reconnecting" }, { type: "connection", state: "connected" }]), events.slice(-2));
+    await session.close();
+    const endedEvents = events.length;
+    endpoint.emit("transport", { connected: true });
+    endpoint.emit("connection", { connected: true });
+    check("close releases both connection listeners and cannot be revived",
+      endpoint.listenerCount("transport") === 0 && endpoint.listenerCount("connection") === 0 && await state() === "ended" && events.length === endedEvents);
   }
 
   {

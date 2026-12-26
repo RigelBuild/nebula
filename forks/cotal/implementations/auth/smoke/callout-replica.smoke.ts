@@ -15,7 +15,9 @@
  * Run: pnpm smoke:callout-replica [--rate 20] [--seconds 6]   (nats-server on PATH, or NATS_SERVER_BIN)
  */
 import assert from "node:assert/strict";
-import { SMOKE_BROKER_TOKEN, emitSentinel, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { generateKeyPairSync } from "node:crypto";
+import { SMOKE_BROKER_TOKEN, emitSentinel, killAndAwaitExit, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
+privateUserHome();
 
 if (process.argv[2] === "__daemon-auth-service") {
   await import("@cotal-ai/auth");
@@ -104,7 +106,8 @@ if (process.argv[2] === "__daemon-auth-service") {
   for (const key of Object.keys(childEnv)) if (key.startsWith("COTAL_")) delete childEnv[key];
   childEnv.COTAL_HOME = home;
   childEnv.COTAL_TELEMETRY = "off";
-  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"keys":[]}'); });
+  const jwks = JSON.stringify({ keys: [generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" })] });
+  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(jwks); });
   await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
   const idpUrl = `http://127.0.0.1:${(idp.address() as import("node:net").AddressInfo).port}/auth`;
   let broker: ChildProcess | undefined;
@@ -179,7 +182,7 @@ if (process.argv[2] === "__daemon-auth-service") {
         if (!line) return reject(new Error(`load child exited ${code} with no result`));
         resolve(JSON.parse(line.slice("RESULT ".length)) as LoadResult);
       });
-      child.stdin!.end(JSON.stringify({ mode: "churn", servers, sentinelCreds, bearers, connectTimeoutMs: 10_000, ratePerSec: RATE, seconds }));
+      child.stdin!.end(JSON.stringify({ mode: "churn", clientSigning: "nats", servers, sentinelCreds, bearers, connectTimeoutMs: 10_000, ratePerSec: RATE, seconds }));
     })]);
     const latencies = results.flatMap((r) => r.latencies).sort((a, b) => a - b);
     const pct = (p: number) => latencies.length ? Math.round(latencies[Math.min(latencies.length - 1, Math.ceil((p / 100) * latencies.length) - 1)]) : NaN;

@@ -64,7 +64,11 @@ try {
   }
   if (proofDir) writeFileSync(join(proofDir, "RESULT.json"), `${JSON.stringify({ checks, rows, root, brokerStarted: false }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   console.log(supervised ? JSON.stringify({ phase: "done", checks, cases: cases.length }) : `callout-load result checks: ${checks}/${checks} passed`);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   emitSentinel({ passed: checks, failed: 0 });
+=======
+  if (!supervised) emitSentinel({ passed: checks, failed: 0 });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 } finally {
   control?.close();
   if (!proofDir) rmSync(root, { recursive: true });

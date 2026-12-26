@@ -1,2 +1,9 @@
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 # Tested at 40040d312934f2e69b55925f63e6421957baa436: BACKUP USER-MODE SMOKE OK ✅  (40 passed, 0 failed)
+=======
+# Triaged 2026-12-01, when the UNGATED entry reading "BROKEN: red; cause unconfirmed" hit its recheckBy date.
+# Ran it alone in a private home on current main: BACKUP USER-MODE SMOKE OK (40 passed, 0 failed), 128 s.
+# Gated rather than re-explained, which is the exit the gate asks for and the one that takes the
+# untriaged count down instead of resetting its clock.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 smoke:backup-usermode:live

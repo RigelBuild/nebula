@@ -100,6 +100,7 @@ default value, object and array patterns, template element, switch case, catch c
 | `void` | L1027 | `undefined`, or drop the expression |
 | the property name `__proto__` | L1028 | another name |
 | bigint literal (`10n`) | L1030 | a number, or a string |
+| a program with no statements | L1031 | write the program |
 | `debugger`, and any other syntax | L1029 | none |
 
 `eval`, `Function` and `Symbol` are host globals and are refused by name (L2012, §3); no module
@@ -192,6 +193,13 @@ The runtime additionally mints **handles** and **descriptors**, all frozen recor
 | channel handle (from `channel`, `conclave`) | `{ channel }` |
 | event descriptor (§6.6) | `{ event: "replied", agent }` \| `{ event: "message", channel, from?, matches? }` \| `{ event: "idle", channel, duration }` \| `{ event: "down", agent }` |
 | run metadata (from `run()`) | `{ id, programHash, startedAt }` |
+
+An agent argument MUST be a handle record with a non-empty string `agent`, a string `persona`,
+and an absent `kind` (a legacy spawn handle), `kind: "spawned"`, or `kind: "participant"`.
+`turn`, `ask`, `monitor`, `replied`, `down`, the members of `notify` and `conclave`, and
+`message`'s `from` option MUST refuse any other value with L3050, naming the argument and
+directing the author to the handle returned by `spawn` or `participant`. This check precedes
+identity projection and dispatch. It does not replace the host's ownership or lifecycle checks.
 
 ### 4.2 Members
 
@@ -339,7 +347,8 @@ occurrence where `s.replace(a, b)` replaces the first, in each case exactly as J
 method. The string `replace` and `replaceAll` methods honour JavaScript's replacement patterns
 (`$$`, `$&`, `` $` ``, `$'`): the replacement is a string with ECMAScript's substitution, not a
 template. Callback methods read the array's length once, before the first call, as JavaScript's do,
-so a callback that pushes does not extend its own iteration. And a method is looked up at the call,
+so a callback that pushes does not extend its own iteration. The free `map`, `filter`, `find`,
+`some` and `every` read it the same way. And a method is looked up at the call,
 never read as a value (L4020, §4.2).
 
 ### 5.3 The total order
@@ -416,10 +425,13 @@ journal recorded. `channel()` and `run()` are pure primitives: they build a valu
 
 `persona` in `spawn` is a persona name, a record `{ persona, model?, variant? }`, or an **inline
 persona**: `{ name, prompt, role?, model?, variant?, description?, subscribe?, allowSubscribe?,
-allowPublish?, capabilities?, save? }`. A record with `prompt` is inline and a record with `persona`
-names the catalog. An inline record is closed: one that also names `persona`, carries another key,
-names no `name`, has a blank `prompt`, a string field that is blank, a list that is not of strings, or a
-`save` that is not a boolean is refused (L3049) before the step key is minted.
+allowPublish?, capabilities?, endpoints?, save? }`. A record with `prompt` is inline and a record with
+`persona` names the catalog. An inline record is closed: one that also names `persona`, carries another
+key, names no `name`, has a blank `prompt`, a string field that is blank, a list that is not of
+strings, or a `save` that is not a boolean is refused (L3049) before the step key is minted.
+`endpoints` is a list of `{ endpoint, commands, instanceId? }` records, and an entry with another key,
+a blank `endpoint` or an empty `commands` list is refused the same way. The manager reads the names
+and bounds each command as it does a persona file's (SPEC 13.15).
 
 ### 6.2 Step names
 
@@ -506,6 +518,9 @@ keys in a placement record are not projected, and key order never matters (§4.4
   branches turning the same agent) MUST be serialized at the dispatch: the second begins when the
   first settles, in dispatch order, so an agent is never asked to take two turns at once and no
   handler has to defend against it.
+  A fresh relay (`turn`, `ask`, or a checkpoint relay) to an asleep agent is refused with L4030
+  when no wake trigger applies. A refused checkpoint relay leaves the checkpoint answerable.
+  An asleep agent is not down: wake it or wait for it, rather than respawn it.
 - **`ask`** is the narrow case where the program needs a value: the agent publishes a record, the
   program awaits it, and the handler checks it against `schema`; `attempts` (default 1) bounds how
   many non-conforming replies are tolerated before the handler reports L4006. `schema` (here and
@@ -569,8 +584,9 @@ keys in a placement record are not projected, and key order never matters (§4.4
 
 Event constructors are pure; they build a descriptor and `wait` observes it: `replied(agent)` (the
 agent finished a reply), `message(channel, { from?, matches? })` (a message landed on the channel,
-optionally filtered by sender or content), `idle(channel, duration)` (the channel went quiet for
-the duration), `down(agent)` (a monitored agent died; the value carries the reason).
+optionally filtered by sender or content; the first argument is a channel handle such as
+`channel("name")`), `idle(channel, duration)` (the channel went quiet for the duration),
+`down(agent)` (a monitored agent died; the value carries the reason).
 
 ### 6.7 Pure primitives
 
@@ -806,6 +822,7 @@ different value for any pin is refused (L5009), and a resume handed history with
 | `yieldEvery` | interpreter dispatches between yields to the host's event loop | 1024 |
 | `stepBudget` | interpreter dispatches allowed in **one walk** before L4013 | 1 000 000 |
 | `effectCeiling` | effects allowed in **the run** before L4009 | 10 000 |
+| `ceilings` | optional per-kind effect limits before L4029 | no per-kind limits |
 | `languageVersion` | the language version the run started under | the version of the engine that resolves them |
 
 `yieldEvery` selects no outcome (§7.3): it is pinned so a run record never churns, and a future
@@ -815,6 +832,27 @@ version 1, a transformed-site hit under version 2), so the same budget does not 
 program two engines, and a recorded `stepBudget` is not comparable across versions; `effectCeiling` bounds the run because the journal records every dispatch, and a
 resume counts the recorded distinct effect keys toward it, a `conclave`'s included, so re-entering a
 pending or refused step does not count it again.
+
+`ceilings` is an optional record whose keys are the journalled effect kinds: `spawn`,
+`participant`, `turn`, `ask`, `checkpoint`, `sleep`, `wait`, `waitUntil`, `notify`, `monitor`
+and `conclave`. Values MUST be nonnegative safe integers. Unknown keys and invalid values
+MUST be refused before execution. Zero forbids a new dispatch of that kind. Missing kinds
+have no additional limit. The total `effectCeiling` still applies independently.
+
+For example, a host may start a run with `ceilings: { spawn: 6 }`. Its seventh new spawn
+MUST raise L4029 before creating an entry or calling the handler. The fault names the kind
+and pinned limit. A program may catch it and continue other kinds, including turns.
+Counts come from distinct journalled keys of that kind across the whole run, including
+pending and refused entries. Replay and re-entry of an existing key MUST NOT charge it again.
+Concurrent branches share the same allowance.
+
+The resolved record is copied and frozen. Resume inherits it when no override is supplied;
+an override MUST name the same keys and values, independent of key order, or fail L5009.
+Old pins without `ceilings` retain no per-kind limits; an empty override is equivalent to
+that absence. Forks inherit the parent's language pins and count the retained effect prefix.
+Migration keeps the recorded pins. A run with per-kind limits MUST execute on an implementation
+that supports this field; an older implementation does not enforce these new limits.
+Path and worktree policy remain host responsibilities.
 
 ### 8.4 Language version
 
@@ -1250,6 +1288,7 @@ time, L5xxx durability, L6xxx simulation.
 | L1028 | Forbidden property name |
 | L1029 | Syntax outside the language |
 | L1030 | Forbidden literal: bigint |
+| L1031 | Program has no statements |
 | L2001 | Unknown identifier |
 | L2002 | Shadows a builtin or a primitive |
 | L2003 | Assignment to a `const` binding |
@@ -1279,6 +1318,7 @@ time, L5xxx durability, L6xxx simulation.
 | L3047 | `waitUntil` cadence is zero, or does not divide its deadline usefully |
 | L3048 | `spawn` placement is not an endpoint and instanceId pair |
 | L3049 | `spawn` inline persona is malformed |
+| L3050 | Agent argument is not a handle |
 | L4001 | Permit exhausted |
 | L4002 | Agent down |
 | L4003 | Turn deadline elapsed |
@@ -1304,9 +1344,11 @@ time, L5xxx durability, L6xxx simulation.
 | L4023 | `waitUntil` deadline elapsed |
 | L4024 | `waitUntil` probe or predicate answered the wrong shape |
 | L4025 | Host did not schedule the run |
-| L4026 | Pause plane did not answer before the client deadline |
+| L4026 | A plane read did not answer before the client deadline |
 | L4027 | At-most-once step's outcome was never settled |
 | L4028 | Effect not admitted inside `once` |
+| L4029 | Run per-kind effect ceiling reached |
+| L4030 | Agent asleep |
 | L5001 | Run divergence |
 | L5002 | Program hash not available |
 | L5003 | Orphaned `spawn` on migrate |
@@ -1385,3 +1427,6 @@ answer; simulation is a tool, not part of this language, and this document does 
 | 2026-11-03 | An `Error` that fails a concurrency scope is recorded as the `L4000` `host` fault a `catch` binds for it live (§9.1, §10.1, §10.6), so a resume binds the same kind; a refused scope value is recorded the same way. Measured before it: a `parallel` branch returning a function, and a plain throw from a `conclave`'s dispatch, were caught as `{ code: "L4000", kind: "host" }` live and as kind `scope-fault` on resume, on both engines, and a `notify` carrying the kind diverged (L5001) on the resume of unchanged source. A value the program throws is still recorded as `scope-fault`. |
 | 2026-10-30 | `spawn` takes an inline persona, `{ name, prompt, role?, model?, variant?, description?, subscribe?, allowSubscribe?, allowPublish?, capabilities?, save? }`, as its first argument (§6.1). The record is closed and a malformed one is refused before the step key is minted (L3049). The whole definition is hashed as `inline` and a catalog spawn's hash is unchanged (§6.4). The definition and its digest are bound into the entry before submission (§6.5), and a migration hands an adopted seat only to a spawn of the same definition (§11.2). |
 | 2026-11-04 | A client deadline is an instance of the NATS client's `TimeoutError`, not an error that carries that name. The client's request and API deadlines reject that class with no cause. `AbortSignal.timeout` raises a `DOMException` of the same name, and any error can be renamed to it; matching the name retried those and, after the bound, failed the step as L4026. They are not a client deadline, so they fail on the first attempt as `L4000`. |
+| 2026-11-04 | An inline persona takes `endpoints`, a list of `{ endpoint, commands, instanceId? }` records naming the endpoint commands handed to the helper (§6.1). A malformed entry is refused with L3049 before the step key is minted, and the list is hashed with the rest of the definition (§6.4). |
+| 2026-11-17 | The free `map`, `filter`, `find`, `some` and `every` read the array's length once, before the first call, as their methods do (§5.2). Measured before it: a callback that pushed onto the array it walked was called for the appended element, so `map([1, 2], f)` with a push in the first call answered `[10, 20, 30]` where `xs.map(f)` answered `[10, 20]`, and a callback that pushed on every call ran until the run failed with L4013. |
+| 2026-11-29 | A fresh relay to an asleep agent is refused with L4030 when no wake trigger applies (§6.5). L4002 still means the agent is down. |

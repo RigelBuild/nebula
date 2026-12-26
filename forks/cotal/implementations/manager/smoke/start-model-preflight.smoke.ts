@@ -42,9 +42,9 @@
  */
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, delimiter } from "node:path";
+import { join } from "node:path";
 import { Manager } from "../src/manager.js";
-import { principalKey, registry, DEV_OWNER, type Connector, type LaunchOpts, type LaunchSpec, type AgentHandle } from "@cotal-ai/core";
+import { discardLaunchArtifacts, principalKey, registry, DEV_OWNER, type Connector, type LaunchOpts, type LaunchSpec, type AgentHandle } from "@cotal-ai/core";
 // Import the real connectors so they self-register (and expose their objects for the buildLaunch matrix).
 import { claudeConnector } from "@cotal-ai/connector-claude-code";
 import { opencodeConnector } from "@cotal-ai/connector-opencode";
@@ -241,6 +241,35 @@ registry.register(recNoResumeCon);
   const base = { space: "smoke", name: "tester", events: false };
   const cArgs = (o: LaunchOpts) => claudeConnector.buildLaunch(o).args;
 
+  const localId = "01234567-89ab-4cde-8123-0123456789ab";
+  const handleLaunch = { ...base, resume: localId, resumeFromHandle: true as const };
+  // The argv matrix does not list a transcript. Approved snapshot forks are covered by harness-sessions.
+  let noSource = "";
+  try { cArgs({ ...handleLaunch, launchOptions: { "seat-mode": "interactive" } }); } catch (error) { noSource = String(error); }
+  check("claude: a handle without an approved source asks to list saved sessions again",
+    /has no approved local source; list the saved sessions again/.test(noSource), noSource);
+  for (const launchOptions of [{ resume: "another-session" }, { worktree: "another-folder" }, { "no-session-persistence": "" }, { "seat-mode": "structured" }]) {
+    let refusal = "";
+    try { cArgs({ ...handleLaunch, launchOptions }); } catch (error) { refusal = String(error); }
+    const expected = launchOptions["seat-mode"] === "structured" ? /requires an interactive seat/ : /cannot be combined with raw native launch options/;
+    check(`claude: a handle refuses ${Object.keys(launchOptions)[0]} before source lookup`, expected.test(refusal), refusal);
+  }
+  const legacyArgs = cArgs({ ...base, resume: localId, launchOptions: { "permission-mode": "default" } });
+  check("claude: a plain native id can still use raw launch options", legacyArgs.includes("--permission-mode") && legacyArgs.includes("--fork-session"));
+  for (const key of ["CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_ENV_FILE"]) {
+    const previous = process.env[key];
+    process.env[key] = "unqualified";
+    try {
+      let refusal = "";
+      try { cArgs({ ...handleLaunch, envAllow: [key], validateOnly: true }); } catch (error) { refusal = String(error); }
+      check(`claude: a handle refuses the effective ${key} override before source lookup`, /default local project store/.test(refusal), refusal);
+      check(`claude: a plain native id retains the ${key} launch option`, cArgs({ ...base, resume: localId, envAllow: [key], validateOnly: true }).length === 0);
+    } finally {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+  }
+
   // claude, resume SET → BOTH --resume <id> and --fork-session, id is the token right after --resume.
   {
     const a = cArgs({ ...base, resume: "sess-123" });
@@ -282,20 +311,34 @@ registry.register(recNoResumeCon);
   // the forked session, not a special resume-only launch shape.
   {
     const a = cArgs({ ...base, prompt: "hello mesh", resume: "sess-p" });
-    check("claude: prompt+resume → prompt is the leading positional", a[0] === "hello mesh", a[0]);
+    check("claude: prompt+resume → prompt is the leading positional", a[0] === " hello mesh", a[0]);
     check("claude: prompt+resume → --resume still emitted", a.includes("--resume"), a);
     check("claude: prompt+resume → --fork-session still emitted", a.includes("--fork-session"), a);
   }
-  // Exact-session continuation is Pi-only. Every other connector throws instead of silently fresh-launching.
-  const noContinue = onWin ? [claudeConnector, opencodeConnector] : [claudeConnector, opencodeConnector, hermesConnector];
+  // Claude and Hermes refuse exact-session continuation. OpenCode and Codex pass the exact
+  // session ID to their host in the child environment, separate from a reopen or fork.
+  const noContinue = onWin ? [claudeConnector] : [claudeConnector, hermesConnector];
   for (const con of noContinue) {
     let threw = false;
     try { con.buildLaunch({ ...base, continueSession: "current" }); } catch { threw = true; }
     check(`${con.name}: buildLaunch({continueSession}) throws`, threw);
   }
-  let codexContinueThrew = false;
-  try { (await import("@cotal-ai/connector-codex")).codexConnector.buildLaunch({ ...base, continueSession: "current" }); } catch { codexContinueThrew = true; }
-  check("codex: buildLaunch({continueSession}) throws", codexContinueThrew);
+  const { codexConnector } = await import("@cotal-ai/connector-codex");
+  const sessionId = "fixture-current-session";
+  for (const [connector, prefix, entry] of [
+    [opencodeConnector, "OPENCODE", /(?:^|[/\\])serve\.js$/],
+    [codexConnector, "CODEX", /(?:^|[/\\])(?:host\.js|host-main\.ts)$/],
+  ] as const) {
+    let spec: LaunchSpec | undefined;
+    let error: unknown;
+    try { spec = connector.buildLaunch({ ...base, continueSession: sessionId }); } catch (caught) { error = caught; }
+    try {
+      check(`${connector.name}: buildLaunch({continueSession}) carries the exact session to its host`,
+        !!spec?.command && spec.args.length === 1 && entry.test(spec.args[0]!) &&
+        spec.env?.[`COTAL_${prefix}_CONTINUE_SESSION`] === sessionId && spec.env?.[`COTAL_${prefix}_REOPEN_SESSION`] === undefined,
+      error ?? spec?.args);
+    } finally { discardLaunchArtifacts(spec?.artifacts); }
+  }
 
   // hermes forks: the id rides to its launcher, and the fork's record path rides the spec and the env.
   // Skipped on win32 (its buildLaunch throws Unix-only regardless — asserted in §3).
@@ -306,7 +349,7 @@ registry.register(recNoResumeCon);
     check("hermes: buildLaunch({resume}) builds the fork launch", spec?.env?.COTAL_HERMES_RESUME === "sess-1", err ?? spec?.env?.COTAL_HERMES_RESUME);
     check("hermes: fork record path rides the spec and the env", !!spec?.resumeRecordPath && spec.env?.COTAL_HERMES_RESUME_RECORD === spec.resumeRecordPath, spec?.resumeRecordPath);
   }
-  // opencode THROWS on resume and produces NO command (fail loud, never spawn fresh silently).
+  // OpenCode refuses an uncaptured resume ID and produces no command.
   const unsupportedResume = [opencodeConnector];
   for (const con of unsupportedResume) {
     let threw = false;
@@ -334,7 +377,7 @@ registry.register(recNoResumeCon);
 // mint, no buildLaunch) — mirrors the harness preflight; the buildLaunch throw stays the backstop.
 {
   check("claude supportsResume === true", claudeConnector.supportsResume === true);
-  check("opencode supportsResume falsy", !opencodeConnector.supportsResume, opencodeConnector.supportsResume);
+  check("opencode supports an owner-managed resume on Linux", Boolean(opencodeConnector.supportsResume) === (process.platform === "linux"), opencodeConnector.supportsResume);
   check("hermes supportsResume === true", hermesConnector.supportsResume === true, hermesConnector.supportsResume);
 
   // REJECT: smoke-norsm passes the node PATH check but declares no resume support.
@@ -461,6 +504,36 @@ for (const probe of [
   check(`${probe.name}: ${reason === undefined ? "empty screen is not a reader failure" : "reader failure names the seat and cause"}`,
     reason === undefined ? !logs.some((line) => line.includes("last output unavailable"))
       : logs.some((line) => line.includes(probe.name) && line.includes(reason)), logs);
+}
+
+// Claude Code refuses the connector's `--plugin-dir` under an org's `disableSideloadFlags` with one
+// long line that names its cause first, then exits 1 (2.1.330's text, verbatim). The real Claude
+// connector and pty runtime launch a fake `claude` that does the same, and the spawn reply must carry
+// that whole line. POSIX only: the fake is a shebang script.
+if (!onWin) {
+  const REFUSAL = "--plugin-dir is disabled by your organization's managed settings (disableSideloadFlags). Plugins, custom agents, and MCP servers can only be loaded from sources your administrator has approved. Ask your administrator to remove disableSideloadFlags from managed settings, or use an approved marketplace / settings file instead.";
+  const sandbox = mkdtempSync(join(tmpdir(), "cotal-start-sideload-"));
+  const bin = join(sandbox, "bin");
+  const claudeConfig = join(sandbox, "claude-config");
+  const cwd = join(sandbox, "workspace");
+  for (const dir of [bin, claudeConfig, cwd]) mkdirSync(dir);
+  writeFileSync(join(cwd, ".mcp.json"), JSON.stringify({ mcpServers: { cotal: { command: "node" } } }));
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}\nif (process.argv.includes("--plugin-dir")) { process.stderr.write(${JSON.stringify(`${REFUSAL}\n`)}); process.exit(1); }\nprocess.exit(2);\n`, { mode: 0o700 });
+  writeFileSync(join(agentsDir, "sideload1.md"), "---\nname: sideload1\n---\n");
+  const saved = { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+  process.env.CLAUDE_CONFIG_DIR = claudeConfig;
+  const real = new Manager({ space: "smoke", servers: undefined, runtime: "pty", workspaceRoot });
+  (real as unknown as { ep: unknown }).ep = fakeEp({}, () => [], real); // nobody joins, so only the exit settles it
+  let reply: { ok: boolean; error?: string };
+  try {
+    reply = await real.startAgent({ name: "sideload1", agent: "claude", cwd, events: false });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  check("sideload refusal: the launch fails as an exit", !reply.ok && /sideload1 exited on launch/.test(reply.error ?? ""), reply);
+  check("sideload refusal: the reply carries Claude's whole reason", (reply.error ?? "").includes(REFUSAL), reply.error);
+  check("sideload refusal: leaves no live agent", agentCount(real) === 0, agentCount(real));
 }
 
 // The same diagnostic must survive a connector refusing its supervised relaunch.
@@ -627,7 +700,7 @@ for (const probe of [
 {
   const mgr = new Manager({ space: "smoke", servers: undefined, runtime: "pty", workspaceRoot });
   (mgr as unknown as { ep: unknown }).ep = fakeEp({}, () => [], mgr); // roster reports nobody → never "joins"
-  (mgr as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 40;
+  (mgr as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 40;
   (mgr as unknown as { runtime: { kind: string; spawn: (n: string, s: LaunchSpec) => AgentHandle } }).runtime = {
     kind: "fake",
     spawn: (name) => ({ name, kind: "fake", status: () => "running", stop: () => {}, interrupt: () => {}, attach: () => fakeSession }),

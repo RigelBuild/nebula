@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
-import React, { useState } from "react";
+import { useState } from "react";
 import { render } from "ink";
 import type { MeshSnapshot } from "@cotal-ai/workspace/view";
-import { runCommand, type CommandCtx } from "../src/console/commands.js";
+import { COMMANDS, runCommand, type CommandCtx } from "../src/console/commands.js";
 import { CommandPalette } from "../src/console/ui/CommandPalette.js";
 import type { PsReply } from "@cotal-ai/workspace/control";
 
@@ -18,7 +18,7 @@ const snapshot = {
 } as unknown as MeshSnapshot;
 const readManaged = async (): Promise<PsReply> => ({ ok: true,
   rows: [{ name: "managed_only", id: "managed-id", agent: "opencode", mode: "pty", status: "running", mesh: "offline", uptimeMs: 0, lifecycleUid: "uid-managed" }],
-  silent: [], failed: [], answered: [],
+  silent: [], gone: [], failed: [], answered: [],
 });
 const stdin = new PassThrough() as unknown as NodeJS.ReadStream;
 stdin.isTTY = true;
@@ -44,16 +44,16 @@ let query = "";
 let runs: string[] = [];
 let formsOpened = 0;
 type Grants = { canWrite?: boolean; canControl?: boolean };
-function Harness({ initial, managed = readManaged, canWrite = true, canControl = true }: { initial: string; managed?: () => Promise<PsReply> } & Grants) {
+function Harness({ initial, managed = readManaged, canWrite = true, canControl = true, snap = snapshot }: { initial: string; managed?: () => Promise<PsReply>; snap?: MeshSnapshot } & Grants) {
   const [value, setValue] = useState(initial);
   query = value;
-  return <CommandPalette active query={value} snapshot={snapshot} canWrite={canWrite} canControl={canControl} width={120}
+  return <CommandPalette active query={value} snapshot={snap} canWrite={canWrite} canControl={canControl} width={120}
     readManaged={managed} onChange={setValue} onRun={(line) => runs.push(line)}
     onNewAgent={() => { formsOpened++; }} onCancel={() => {}} />;
 }
-async function scenario(initial: string, check: () => Promise<void>, managed?: () => Promise<PsReply>, grants: Grants = {}) {
+async function scenario(initial: string, check: () => Promise<void>, managed?: () => Promise<PsReply>, grants: Grants = {}, snap = snapshot) {
   frame = ""; runs = []; formsOpened = 0;
-  const app = render(<Harness initial={initial} managed={managed} {...grants} />,
+  const app = render(<Harness initial={initial} managed={managed} snap={snap} {...grants} />,
     { stdin, stdout, debug: true, patchConsole: false, exitOnCtrlC: false });
   try { await screen("Commands"); await check(); }
   finally { app.unmount(); app.cleanup(); }
@@ -121,7 +121,7 @@ await scenario("status ", async () => {
   const row = frame.split("\n").find((line) => line.includes("busy_seat")) ?? "";
   assert.ok(row.includes("mesh working · progress unknown") && !/mesh working(?! · progress unknown)/.test(row), `A working managed seat's suggestion says progress unknown; saw: ${row}`);
   assert.ok(frame.split("\n").some((line) => line.includes("managed_only") && line.includes("mesh offline") && !line.includes("progress unknown")), "Every other presence word passes through unqualified");
-}, async () => ({ ok: true, silent: [], failed: [], answered: [], rows: [
+}, async () => ({ ok: true, silent: [], gone: [], failed: [], answered: [], rows: [
   { name: "managed_only", id: "managed-id", agent: "opencode", mode: "pty", status: "running", mesh: "offline", uptimeMs: 0, lifecycleUid: "uid-managed" },
   { name: "busy_seat", id: "busy-id", agent: "claude", mode: "pty", status: "running", mesh: "working", uptimeMs: 0, lifecycleUid: "uid-busy" },
 ] }));
@@ -141,6 +141,20 @@ const notices = (line: string, canWrite: boolean, canControl: boolean): string[]
   runCommand(line, { notify: (msg: string) => out.push(msg) } as unknown as CommandCtx, canWrite, canControl);
   return out;
 };
+for (const [verb, rest, body] of [["dm", "@sleeper hello", "hello"], ["call", "@sleeper", "👋 ping"]]) {
+  const sent: string[][] = [];
+  const out: string[] = [];
+  const ctx = {
+    snapshot: { agents: [{ card: { id: "agent-sleep", name: "sleeper" }, status: "asleep" }], endpoints: [] },
+    ensureParticipant: async () => true,
+    ep: { unicast: async (...args: string[]) => sent.push(args) },
+    setMode: () => {},
+    notify: (text: string) => out.push(text),
+  } as unknown as CommandCtx;
+  await COMMANDS.find((c) => c.name === verb)!.run(ctx, rest);
+  assert.deepEqual(sent, [["agent-sleep", body]]);
+  assert.ok(out[0]?.endsWith("The recipient is asleep. Delivery is not confirmed."), `${verb} should warn without refusing the send`);
+}
 for (const command of ["msg", "dm", "call", "ask"]) {
   await scenario(command, async () => {
     await screen("read-only");
@@ -162,4 +176,34 @@ await scenario("msg", async () => {
   assert.equal(runs.length, 0, "CONTROL: with publish permission, msg advances to the channel picker rather than running");
   assert.equal(query, "msg ", "CONTROL: the picker opened");
 });
+const blankSnap = {
+  agents: [
+    { card: { id: "local.blank", name: " \n", role: "worker" }, status: "idle" },
+    { card: { id: "local.ada", name: " ada", role: "reviewer" }, status: "idle" },
+  ],
+  endpoints: [],
+  channels: [],
+} as unknown as MeshSnapshot;
+await scenario("dm", async () => {
+  await key("\r");
+  await screen("@local.blank");
+  const row = frame.split("\n").find((line) => line.includes("@local.blank")) ?? "";
+  assert.ok(row.includes("worker"), row);
+  assert.ok(frame.includes("@ ada"), frame);
+  await key("\r");
+  assert.equal(query, "dm @local.blank ", query);
+}, undefined, {}, blankSnap);
+// The label is scrubbed for display, so a name it changes completes to the peer's id rather than to
+// a label that addresses someone else.
+const quoteSnap = {
+  agents: [{ card: { id: "local.quoted", name: 'Ada"x', role: "worker" }, status: "idle" }],
+  endpoints: [],
+  channels: [],
+} as unknown as MeshSnapshot;
+await scenario("dm", async () => {
+  await key("\r");
+  await screen("@Ada x");
+  await key("\r");
+  assert.equal(query, "dm @local.quoted ", query);
+}, undefined, {}, quoteSnap);
 console.log("✓ Command selection, recipient/seat/channel/role pickers, message entry, manager failure and blocked-action feedback");

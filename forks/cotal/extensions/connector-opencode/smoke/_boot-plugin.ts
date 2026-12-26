@@ -29,8 +29,10 @@ export async function disposeInProcess(hooks: { dispose?: () => Promise<void> } 
  *  and no real HTTP server behind it — only the fake server the smoke itself runs. `session.hook`,
  *  `tool.hook` and `permission.hook` each just record `(name, cb)`; `tool.transform` calls the
  *  handler with an editor whose `add` records every tool definition; `event.subscribe` returns an
- *  async generator the test feeds one event at a time with `feed()`, ended with `end()`. */
+ *  async generator the test feeds one event at a time with `feed()`, ended with `end()`. The real
+ *  context also carries the location it was made for; a smoke that needs it passes one. */
 export interface FakeOpenCode2Context extends OpenCode2Context {
+  location?: { directory: string; workspaceID?: string };
   sessionHooks: Map<string, (e: never) => void | Promise<void>>;
   toolHooks: Map<string, (e: never) => void | Promise<void>>;
   permissionHooks: Map<string, (e: never) => void | Promise<void>>;
@@ -39,7 +41,20 @@ export interface FakeOpenCode2Context extends OpenCode2Context {
   end(): void;
 }
 
-export function fakeOpenCode2Context(): FakeOpenCode2Context {
+/** The fake contexts whose event stream is open, so a fake server can publish to them. */
+const liveContexts = new Set<FakeOpenCode2Context>();
+
+/** What OpenCode 2.x publishes once it has answered a prompt `POST` it admitted: the item's delivery,
+ *  under the id the request carried, as every release from 2.1.2 to 2.6.5 does. A fake server calls
+ *  this after a 2xx answer to `POST /api/session/:id/prompt`. Every open context gets it; only the
+ *  seat that posted that id is the item's. */
+export function deliverPrompt(sessionID: string, body: unknown): void {
+  const inboxID = (body as { id?: unknown } | undefined)?.id;
+  if (typeof inboxID !== "string") return;
+  for (const ctx of liveContexts) ctx.feed({ type: "session.inbox.delivered", data: { sessionID, inboxID } });
+}
+
+export function fakeOpenCode2Context(location?: { directory: string; workspaceID?: string }): FakeOpenCode2Context {
   const sessionHooks = new Map<string, (e: never) => void | Promise<void>>();
   const toolHooks = new Map<string, (e: never) => void | Promise<void>>();
   const permissionHooks = new Map<string, (e: never) => void | Promise<void>>();
@@ -60,7 +75,8 @@ export function fakeOpenCode2Context(): FakeOpenCode2Context {
     }
   }
 
-  return {
+  const ctx = {
+    ...(location ? { location } : {}),
     sessionHooks,
     toolHooks,
     permissionHooks,
@@ -78,6 +94,10 @@ export function fakeOpenCode2Context(): FakeOpenCode2Context {
         await fn({
           add: (def) => addedTools.push(def),
           list: () => addedTools.map((t) => ({ id: t.name })),
+          remove(id) {
+            const index = addedTools.findIndex(t => t.name === id);
+            if (index >= 0) addedTools.splice(index, 1);
+          },
         });
       },
     },
@@ -95,11 +115,14 @@ export function fakeOpenCode2Context(): FakeOpenCode2Context {
     },
     end() {
       ended = true;
+      liveContexts.delete(ctx);
       const w = wake;
       wake = undefined;
       w?.();
     },
   } as FakeOpenCode2Context;
+  liveContexts.add(ctx);
+  return ctx;
 }
 
 export const bootPlugin2 = setupCotal;

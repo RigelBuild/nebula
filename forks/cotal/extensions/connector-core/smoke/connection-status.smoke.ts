@@ -82,6 +82,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MeshAgent, AUTOMATIC_QUEUE_STALL_MS, type InboxItem } from "../src/agent.js";
 import type { AgentConfig } from "../src/config.js";
 import { registerCotalTools } from "../src/tools.js";
+import { DOCS_VERSION } from "../src/docs.js";
+import type { AguiEmitter } from "../src/agui-emitter.js";
+import { AguiEmitterHolder } from "../src/agui-holder.js";
 
 let pass = 0;
 let fail = 0;
@@ -122,7 +125,7 @@ const item = (id: string): InboxItem => ({
   historical: false,
   text: `message ${id}`,
 });
-(agent as unknown as { inbox: Array<{ item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number }> }).inbox = [
+((agent as unknown as { inboxState: unknown }).inboxState as unknown as { inbox: Array<{ item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number }> }).inbox = [
   { item: item("one"), ack: () => acked.push("one"), pullOnly: false, receivedAt: oldestAutomaticReceivedAt },
   { item: item("two"), ack: () => acked.push("two"), pullOnly: true, receivedAt: Date.now() - 1_000 },
 ];
@@ -147,15 +150,23 @@ let refused = "";
 let refusalObserved = false;
 try {
   const result = await client.callTool({ name: "cotal_connection_status", arguments: { owner: "attacker" } });
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
   refusalObserved = result.isError === true;
   refused = JSON.stringify(result);
+=======
+  if (result.isError) refused = (result.content as { text?: string }[])[0]?.text ?? "";
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
 } catch (error) {
   refusalObserved = true;
   refused = String(error);
 }
 check(
   "unknown input is refused before the status route executes",
+<<<<<<< d257fe9195d940bef6b973228da59e01c73c24a6
   refusalObserved && refused.includes("owner") && /unrecognized(?:_| )keys?/i.test(refused),
+=======
+  refused.endsWith(': Unrecognized key: "owner"'),
+>>>>>>> a5dbe91e8f423a7c068db25e74b77a6d0b024871
   refused,
 );
 
@@ -169,6 +180,7 @@ const status = async (): Promise<Record<string, unknown>> => JSON.parse(await te
 
 const initial = await status();
 check("the real MCP route reports the MeshAgent's live connected=true state", initial.connected === true, initial);
+check("the status route reports the connector version this session runs", initial.connectorVersion === DOCS_VERSION, initial);
 check("the first status has no synthesized lastDrainedAt", !("lastDrainedAt" in initial), initial);
 check("a session that has evicted nothing reports no ambientEvictions", !("ambientEvictions" in initial), initial);
 check("the status route reports the live buffered count before the drain", initial.bufferedCount === 2, initial);
@@ -201,6 +213,44 @@ check(
   drained.automaticCount === 0 && !("oldestAutomaticAt" in drained),
   drained,
 );
+
+{
+  // The connector's own holder: two starts fail, the second with a plain string, and the third one's pump waits.
+  const refusals = ["the subject tip moved " + "x".repeat(2_000), "the subject tip moved again"];
+  let pumping = false, finishPump = (): void => {};
+  const pumped = new Promise<void>((resolve) => { finishPump = resolve; });
+  const channel = new AguiEmitterHolder<unknown>(async () => {
+    const refusal = refusals[0];
+    if (refusal !== undefined) throw refusals.length === 2 ? new Error(refusal) : refusal;
+    return { stopped: false, waitingTerminals: 0, openRunId: undefined, pump: () => { pumping = true; return pumped; }, seedLastTurn() {} } as unknown as AguiEmitter<unknown>;
+  }, { onError: () => {}, sourceEnd: async () => "0", retryMs: 50 });
+  agent.eventHolder = channel;
+  const before = await status();
+  check("a session whose event channel has not failed reports no event channel issue", !("eventChannelIssue" in before), before);
+  const from = Date.now();
+  channel.adopt("/transcript");
+  await channel.settled();
+  const seenBy = Date.now();
+  const down = await status();
+  const issue = down.eventChannelIssue as { since?: string; reason?: string } | undefined;
+  const since = Date.parse(issue?.since ?? "");
+  check("a failed event publisher is reported with the time of the failure and a reason marked as cut at 300 characters while the mesh stays ready",
+    down.state === "ready" && since >= from && since <= seenBy && issue?.reason === `${refusals[0]!.slice(0, 300)}…`, down);
+  refusals.shift();
+  const until = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
+  await until(() => channel.outage?.reason === refusals[0]);
+  const still = (await status()).eventChannelIssue as { since?: string; reason?: string } | undefined;
+  check("a failed restore keeps the start and reports the latest reason", still?.since === issue?.since && still?.reason === refusals[0], still);
+  refusals.shift();
+  await until(() => pumping);
+  const recovering = (await status()).eventChannelIssue as { since?: string; reason?: string } | undefined;
+  check("while the restart is still catching up, the issue stays with its first time", pumping && recovering?.since === issue?.since && recovering?.reason === "the subject tip moved again", recovering);
+  finishPump();
+  await until(() => channel.outage === undefined);
+  const restored = await status();
+  check("a restored event channel is no longer reported", channel.running && !("eventChannelIssue" in restored), restored);
+  await channel.close();
+}
 
 check("a bound session with a live transport reports ready", (await status()).state === "ready", await status());
 check("a ready empty inbox can explain the prior hook handoff", (await text("cotal_inbox")) === "owned hook delivery receipt" && emptyReceiptCalls === 1);
@@ -299,7 +349,7 @@ check(
   };
 
   type Slot = { item: InboxItem; ack: () => void; pullOnly: boolean; receivedAt: number };
-  const slots = wedgedAgent as unknown as { inbox: Slot[] };
+  const slots = (wedgedAgent as unknown as { inboxState: unknown }).inboxState as unknown as { inbox: Slot[] };
   // Well past the ten-minute bound, at the scale the issue reports: an oldest entry over two hours old.
   const wedgedSince = Date.now() - AUTOMATIC_QUEUE_STALL_MS - 2 * 60 * 60_000;
 
@@ -355,7 +405,7 @@ check(
 
 await Promise.all([client.close(), server.close()]);
 
-const EXPECTED_CELLS = 27;
+const EXPECTED_CELLS = 32;
 const ran = pass + fail;
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"}: ${pass} passed, ${fail} failed`);
 console.log(`SUITE COMPLETE: ${ran} cells`);

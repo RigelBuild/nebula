@@ -23,6 +23,7 @@
 import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { isMainEntry } from "./main-entry.mjs";
 import assert from "node:assert/strict";
 import { marked } from "marked";
 import { isMainEntry } from "./main-entry.mjs";

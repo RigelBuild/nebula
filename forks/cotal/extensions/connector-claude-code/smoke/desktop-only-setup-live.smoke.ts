@@ -1,5 +1,6 @@
 /** Drive setup with the real Desktop Code binary, without a standalone claude command or login
  * state. Usage: tsx smoke/desktop-only-setup-live.smoke.ts /path/to/Desktop/bundled/claude */
+import "@cotal-ai/smoke-kit";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -65,14 +66,15 @@ try {
   assert.equal(result.result.startup.state, "not-requested");
   const plugin = join(root, ".cotal", "claude-plugin", "cotal");
   const hooks = JSON.parse(readFileSync(join(plugin, "hooks", "hooks.json"), "utf8")) as { modules: string[] };
-  assert.deepEqual(hooks.modules, ["./native-wake.js"]);
+  assert.deepEqual(hooks.modules, ["./index.js"]);
   const validate = spawnSync(actual, ["plugin", "validate", plugin], { env, encoding: "utf8", timeout: 30_000 });
   assert.equal(validate.status, 0, `${validate.stdout}\n${validate.stderr}`);
-  assert.match(validate.stdout, /native-wake\.js/);
+  assert.match(validate.stdout, /index\.js hooks: .*session\.append\{door=prompt\}.*command\.describe/);
   const health = spawnSync(actual, ["mcp", "list"], { env, encoding: "utf8", timeout: 30_000 });
   assert.equal(health.status, 0, `${health.stdout}\n${health.stderr}`);
-  const cotalServer = `${health.stdout}${health.stderr}`.split("\n").find((line) => line.startsWith("plugin:cotal:cotal:"));
+  const cotalServer = `${health.stdout}${health.stderr}`.split("\n").find((line) => line.startsWith("cotal:"));
   assert.ok(cotalServer, "native MCP discovery must include the installed Cotal server");
+  assert.ok(cotalServer.includes(join(plugin, "dist", "seat.cjs")), cotalServer);
   assert.match(cotalServer, /Connected/, "the server must start with the app's minimal PATH");
   console.log(`Desktop bundled Code ${number}, sha256 ${createHash("sha256").update(readFileSync(actual)).digest("hex")}`);
   console.log("DESKTOP-ONLY SETUP PASSED: no standalone Claude CLI, copied login, manual MCP config or launch flags");

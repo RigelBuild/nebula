@@ -1,11 +1,14 @@
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   DEV_OWNER,
   createSpaceAuth,
+  discardLaunchArtifacts,
   mintCreds,
   mintLifecycleUid,
   newIdentity,
@@ -18,7 +21,9 @@ import {
   type LaunchOpts,
   type LaunchSpec,
 } from "@cotal-ai/core";
-import { advanceSeatWriterGeneration, agentCredsDir, agentLifecycleSecretFilePaths, loadSeatWriterGeneration, readSeatCheckpoint, seatCheckpointDir } from "@cotal-ai/workspace";
+import { codexConnector } from "@cotal-ai/connector-codex";
+import { startControlServer, type MeshAgent } from "@cotal-ai/connector-core";
+import { advanceSeatWriterGeneration, agentCredsDir, agentLifecycleSecretFilePaths, canonicalLocalProcessPath, canonicalRoot, inspectManagerMaxAgents, loadSeatWriterGeneration, maintenanceResumeVersion, MANAGER_MAX_AGENTS_RECORD, readSeatCheckpoint, seatCheckpointDir, setFullAccess } from "@cotal-ai/workspace";
 // The two shipped entry points the cut and the resume call, so these checks run the operator's
 // path rather than the gates underneath it. Implementations do not depend on each other, so this
 // is a dev-only smoke import from source, the same way attach.smoke.ts reads the CLI's ws client.
@@ -26,13 +31,18 @@ import { captureSeatCheckpoint } from "../../cli/src/lib/seat-capture.js";
 import { admitSeatCheckpoints } from "../../cli/src/lib/seat-admission.js";
 import { restoreSeatCheckpoints } from "../../cli/src/lib/seat-restore.js";
 import { admitAndRestoreSeatCheckpoints } from "../../cli/src/lib/seat-resume.js";
+import { resolveUpMaxAgents } from "../../cli/src/commands/up-args.js";
 import { Manager, type ManagerResumeIdentity, type ManagerResumeAgent, type ManagerResumeInventory } from "../src/manager.js";
-import { MAX_RESUME_CONTROL_BYTES, parseResumeControlArgs } from "../src/resume.js";
+import { MAX_RESUME_CONTROL_BYTES, parseResumeControlArgs, readReleasedSeatReference, seatRecordPath } from "../src/resume.js";
 
 let failures = 0;
 function check(label: string, condition: boolean, extra?: unknown): void {
-  console.log(`${condition ? "ok" : "not ok"} - ${label}${condition ? "" : `: ${String(extra ?? "")}`}`);
   if (!condition) failures++;
+  if (condition) { console.log(`ok - ${label}`); return; }
+  let detail: string;
+  try { detail = typeof extra === "string" ? extra : extra instanceof Error ? `${extra.name}: ${extra.message}` : JSON.stringify(extra ?? ""); }
+  catch { detail = String(extra); }
+  console.log(`not ok - ${label}: ${detail}`);
 }
 
 interface FakeHandle extends AgentHandle {
@@ -110,6 +120,7 @@ function silentExitHandle(name: string): AgentHandle & { exitSilently(): void } 
   };
 }
 
+for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
 const root = mkdtempSync(join(tmpdir(), "cotal-preserve-"));
 const agentsDir = join(root, ".cotal", "agents");
 const runDir = join(root, ".cotal", "run");
@@ -140,10 +151,31 @@ const inventoryOf = (...agents: ManagerResumeAgent[]): ManagerResumeInventory =>
   createdAt: new Date().toISOString(),
   agents,
 });
+/** A launch config file the seat's entry names, with the digest of the bytes it holds, so the checkpoint and the inventory record the same revision. */
+const launchConfigOf = (folder: string): { configPath: string; configSha256: string } => {
+  const configPath = join(folder, "seat-launch-config.md");
+  writeFileSync(configPath, "seat launch config\n");
+  return { configPath, configSha256: digest(configPath) };
+};
+/** The inventory a resume reads for one retained seat, complete enough for the shared parser. */
+const retainedSeatInventory = (space: string, cwd: string, lifecycleUid: string, config: { configPath: string; configSha256: string }): ManagerResumeInventory => ({
+  version: "cotal-manager-resume/v2",
+  space,
+  createdAt: new Date().toISOString(),
+  agents: [{
+    space,
+    name: "seat",
+    identity: { mode: "open", id: "seat_one", lifecycleUid },
+    launch: { connector: "preserve-connector", runtime: "fake", cwd, source: { kind: "persona", ref: "worker", ...config }, allowSubscribe: [], events: false },
+    dependencies: [],
+    spawner: "local.manager",
+    startedAt: new Date().toISOString(),
+  }],
+});
 
 function managerWith(
   runtimeSpawn: (name: string, spec: LaunchSpec, cwd: string) => AgentHandle,
-  opts: { resumeAttemptId?: string; resumeDurableCommitToken?: string } = {},
+  opts: { resumeAttemptId?: string; resumeDurableCommitToken?: string; maxAgents?: number; maxAgentsWarning?: string } = {},
 ): Manager {
   const manager = new Manager({
     space: "preserve-smoke",
@@ -152,8 +184,10 @@ function managerWith(
     preserveStopTimeoutMs: 50,
     resumeAttemptId: opts.resumeAttemptId,
     resumeDurableCommitToken: opts.resumeDurableCommitToken,
+    maxAgents: opts.maxAgents,
+    maxAgentsWarning: opts.maxAgentsWarning,
   });
-  const agents = (manager as unknown as { agents: Map<string, { id: string; name: string; userOwner?: string; lifecycleUid?: string }> }).agents;
+  const agents = (manager as unknown as { agents: Map<string, { id: string; name: string; displayName?: string; userOwner?: string; lifecycleUid?: string }> }).agents;
   (manager as unknown as { runtime: unknown }).runtime = { kind: "fake", spawn: runtimeSpawn };
   (manager as unknown as { probeStaticCredential: () => Promise<{ ok: true }> }).probeStaticCredential = async () => ({ ok: true });
   (manager as unknown as { ep: unknown }).ep = {
@@ -161,8 +195,9 @@ function managerWith(
     // The real endpoint publishes the incarnation's lifecycleUid in presence whenever it has one
     // (endpoint.ts publishPresence); the readiness lifecycle fence matches on it, so the fake roster
     // must carry it too or a resumed agent (which now recovers its uid) never reports STARTED.
+    // A seat shows the display name its launch restored (COTAL_DISPLAY_NAME), as a real connector does.
     getRoster: () => [...agents.values()].map((a) => ({
-      card: { id: a.userOwner ? a.id : principalKey(DEV_OWNER, a.id).key, name: a.name },
+      card: { id: a.userOwner ? a.id : principalKey(DEV_OWNER, a.id).key, name: a.displayName ?? a.name },
       lifecycleUid: a.lifecycleUid,
       status: "idle",
     })),
@@ -257,6 +292,9 @@ const resetCapturedLaunch = () => { capturedLaunch = undefined; };
 const connector: Connector = {
   kind: "connector",
   name: "preserve-connector",
+  staticManagerInstanceRoutes: true,
+  supportsModes: true,
+  fixedOptions: ["approval-policy", "sandbox"],
   buildLaunch: (opts) => {
     capturedLaunch = opts;
     return { command: "true", args: [], env: {} };
@@ -316,9 +354,15 @@ registry.register(preserveAuth as unknown as AuthProvider);
   const manager = managerWith((name) => fakeHandle(name));
   const handle = fakeHandle("worker");
   const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
-  map.set("worker", managed("worker", "open_principal_1", handle));
+  const baseRetained = managed("worker", "open_principal_1", handle);
+  const retained = { ...baseRetained, launch: { ...baseRetained.launch, staticManagerInstanceRoutes: true as const } };
+  map.set("worker", retained);
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   (manager as unknown as { watchExit: (a: unknown) => void }).watchExit(map.get("worker"));
 
   const accepted = control(manager, "admin", "models", { agent: "preserve-slow-models" });
@@ -344,9 +388,12 @@ registry.register(preserveAuth as unknown as AuthProvider);
   check("preservation hard-stops the child", handle.stops === 1, handle.stops);
   check("preservation and its exit watcher never deprovision", deprovisions === 0, deprovisions);
   const json = JSON.stringify(result.inventory);
-  check("inventory is JSON-persistable", JSON.parse(json).version === "cotal-manager-resume/v2");
+  check("a narrow inventory persists as v2 without writing agent IDs", JSON.parse(json).version === "cotal-manager-resume/v2" &&
+    result.inventory.agents.length === 1 && result.inventory.agents.every((entry) => !Object.hasOwn(entry, "agentUid")));
   check("inventory records the exact same principal", result.inventory.agents[0]?.identity.mode === "open" && result.inventory.agents[0].identity.id === "open_principal_1", result.inventory.agents[0]);
   check("inventory records effective connector/runtime/cwd references", result.inventory.agents[0]?.launch.connector === "preserve-connector" && result.inventory.agents[0]?.launch.runtime === "fake" && result.inventory.agents[0]?.launch.cwd === root, result.inventory.agents[0]?.launch);
+  check("inventory records the connector build's static Manager instance-route support",
+    result.inventory.agents[0]?.launch.staticManagerInstanceRoutes === true, result.inventory.agents[0]?.launch);
   check("inventory preserves .cotal/run dependencies", result.inventory.agents[0]?.dependencies.includes(join(runDir, "r1.json")) === true && result.inventory.agents[0]?.dependencies.includes(runPersonaPath) === true, result.inventory.agents[0]?.dependencies);
   check("inventory excludes seed and control token values", !json.includes("TOP-SECRET-SEED") && !json.includes("TOP-SECRET-CONTROL"), json);
   check("inventory records the chat frontier as the seat's backfill floor", result.inventory.agents[0]?.backfillFloor === 4242, result.inventory.agents[0]?.backfillFloor);
@@ -416,11 +463,13 @@ registry.register(preserveAuth as unknown as AuthProvider);
   const manager = managerWith((name) => fakeHandle(name));
   const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
   map.set("worker", managed("worker", "open_principal_alias", fakeHandle("worker"), "persona"));
+  (map.get("worker") as { launch: Record<string, unknown> }).launch.endpoints = [{ endpoint: "com.example.orders", commands: ["list"] }];
   const first = await manager.preparePreservation("alias-1");
   const handed = first.inventory.agents[0]?.launch;
   check("the abandoned plan carries the seat", first.ok && handed !== undefined, first);
   if (handed) {
     for (const list of [handed.subscribe, handed.allowSubscribe, handed.allowPublish ?? [], handed.capabilities ?? []]) (list as string[]).push("ops");
+    handed.endpoints?.[0]?.commands.push("refund");
     (handed.source as { configSha256: string }).configSha256 = "0".repeat(64);
   }
   manager.abortPreservation("alias-1");
@@ -429,6 +478,7 @@ registry.register(preserveAuth as unknown as AuthProvider);
   check("a caller's edit to an abandoned plan does not widen the seat's lists in the next cut",
     JSON.stringify([recorded?.subscribe, recorded?.allowSubscribe, recorded?.allowPublish, recorded?.capabilities]) === JSON.stringify([["general"], ["general"], [], ["spawn"]]),
     JSON.stringify(recorded));
+  check("...nor its endpoint commands", JSON.stringify(recorded?.endpoints) === JSON.stringify([{ endpoint: "com.example.orders", commands: ["list"] }]), JSON.stringify(recorded?.endpoints));
   check("...nor change its launch source, so the next cut still records the seat",
     next.ok && next.failures.length === 0 && recorded?.source.configSha256 === digest(personaPath), JSON.stringify({ failures: next.failures, source: recorded?.source }));
   manager.abortPreservation("alias-2");
@@ -445,7 +495,11 @@ registry.register(preserveAuth as unknown as AuthProvider);
   let deprovisionStarted!: () => void;
   const started = new Promise<void>((resolve) => { deprovisionStarted = resolve; });
   const blocked = new Promise<void>((resolve) => { releaseDeprovision = resolve; });
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => {
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => {
     deprovisionStarted();
     await blocked;
   };
@@ -472,7 +526,11 @@ registry.register(preserveAuth as unknown as AuthProvider);
   map.set("good", managed("good", "open_good", good, "persona"));
   map.set("bad", managed("bad", "open_bad", bad, "persona"));
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   const result = await manager.preserveState({ attemptId: "partial", persistInventory: async () => {} });
   check("partial stop reports failure and no preserved state", !result.ok && result.state === "preserving", result);
   check("partial stop attempts every child", good.stops === 1 && bad.stops === 1, `${good.stops}/${bad.stops}`);
@@ -564,6 +622,94 @@ let openInventory: ManagerResumeAgent;
   check("open resume threads the backfill floor into launch", capturedLaunch?.backfillFloor === 4242, capturedLaunch?.backfillFloor);
 }
 
+{
+  const attemptId = "resume-held-seat";
+  const started: string[] = [];
+  const manager = managerWith((name) => { started.push(name); return fakeHandle(name); }, { resumeAttemptId: attemptId });
+  const entry = (name: string): ManagerResumeAgent => ({
+    ...openInventory, name, identity: { mode: "open", id: name, lifecycleUid: uidFor(name) },
+    launch: { ...openInventory.launch, source: { kind: "persona", ref: "worker", configPath: personaPath, configSha256: digest(personaPath) } },
+    dependencies: [personaPath],
+  });
+  const held = entry("held_resume");
+  const path = seatRecordPath(root, held.space, held.name);
+  mkdirSync(dirname(path), { recursive: true });
+  const bytes = JSON.stringify({ version: "cotal-seat-record/v2", instanceId: "fixture", state: "pending", crashes: [], agent: held });
+  writeFileSync(path, bytes);
+  const inventory = inventoryOf(entry("resume_left"), held, entry("resume_right"));
+  const resumed = await control(manager, "admin", "resumePreserved", { attemptId, inventory });
+  const replies = (resumed.data as { agents?: Array<{ name: string; reply: Reply }> })?.agents ?? [];
+  const refusal = replies.find(({ name }) => name === held.name)?.reply;
+  check("resume launches both good entries while reporting the held name, path and reason", resumed.ok &&
+    started.join(",") === "resume_left,resume_right" && replies.filter(({ reply }) => reply.ok).length === 2 &&
+    refusal?.ok === false && refusal.error?.includes(path) === true && refusal.error.includes("state:") && readFileSync(path, "utf8") === bytes, resumed.data);
+  const commit = await control(manager, "admin", "commitResume", { attemptId });
+  const token = (commit.data as { durableCommitToken?: string })?.durableCommitToken;
+  const finalized = await control(manager, "admin", "finalizeResume", { attemptId, durableCommitToken: token });
+  check("resume commits and finalizes just the two live entries", commit.ok && finalized.ok, finalized.error);
+  rmSync(path);
+}
+
+{
+  const alias = "held_release";
+  const manager = managerWith((name) => fakeHandle(name));
+  const m = manager as unknown as {
+    userMode: boolean;
+    agents: Map<string, unknown>;
+    preservationComponent: { releaseManagedAgents(): Promise<{ stop: unknown[]; failures: string[] }> };
+  };
+  m.userMode = true;
+  const handle = Object.assign(fakeHandle(alias), { reference: { kind: "fake", id: "hold-me" } });
+  m.agents.set(alias, { ...managed(alias, "local.fixture", handle), userOwner: "local",
+    secretPaths: { actorToken: "/unused/actor", sentinelCreds: "/unused/sentinel", health: "/unused/health" },
+  });
+  const space = "preserve-smoke";
+  const path = seatRecordPath(root, space, alias);
+  mkdirSync(dirname(path), { recursive: true });
+  const heldBytes = JSON.stringify({ version: "cotal-seat-record/v3" });
+  writeFileSync(path, heldBytes);
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  try {
+    const release = await m.preservationComponent.releaseManagedAgents();
+    await m.preservationComponent.releaseManagedAgents();
+    check("user-mode release keeps the running held seat and its record untouched and reports the file once",
+      release.stop.length === 0 && release.failures.length === 0 && handle.stops === 0 && handle.releases === 0 &&
+      m.agents.has(alias) && readReleasedSeatReference(root, space, alias) === undefined && readFileSync(path, "utf8") === heldBytes &&
+      errors.filter((line) => line.includes(path) && line.includes("unsupported version")).length === 1, errors);
+  } finally {
+    console.error = originalError;
+    rmSync(path);
+  }
+}
+
+{
+  const manager = managerWith((name) => fakeHandle(name));
+  const refusal = "test connector cannot resume on this host";
+  let observedCwd: string | undefined;
+  connector.launchUnavailable = ({ cwd } = {}) => { observedCwd = cwd; return refusal; };
+  resetCapturedLaunch();
+  try {
+    const result = await manager.resumePreserved(inventoryOf(openInventory));
+    check("preserved resume passes the retained cwd to launch preflight and refuses before buildLaunch",
+      !result.ok && (result.agents[0]?.reply.error ?? result.error) === refusal && observedCwd === root && capturedLaunch === undefined, result);
+  } finally { delete connector.launchUnavailable; }
+}
+
+// A successful preflight cannot stand in for the deferred lookup. Without a preservation
+// cut the real OpenCode recoverer must refuse before any launch, even with no store to read.
+{
+  const legacy: Connector = { ...connector, name: "opencode", supportsSessionContinuation: true };
+  registry.register(legacy);
+  let spawns = 0;
+  const manager = managerWith((name) => { spawns++; return fakeHandle(name); });
+  const entry = { ...openInventory, launch: { ...openInventory.launch, connector: legacy.name } };
+  const result = await manager.resumePreserved(inventoryOf(entry));
+  check("legacy OpenCode resume without exit proof never starts a fresh conversation",
+    !result.ok && spawns === 0 && result.agents[0]?.reply.error?.includes("could not be identified (check-failed)") === true, result);
+}
+
 // The wire schema refuses a malformed backfillFloor and accepts an absent one (a pre-fx109
 // inventory, or a remote-authority manager that recorded no floor).
 {
@@ -586,6 +732,323 @@ let openInventory: ManagerResumeAgent;
   let absentAccepted = true;
   try { parseResumeControlArgs(absentArgs); } catch { absentAccepted = false; }
   check("schema accepts an inventory with no backfillFloor", absentAccepted);
+}
+
+// A seat's modes are part of its launch: the cut writes them, the resume schema reads them, and the
+// resumed seat launches with them. A connector that no longer renders modes refuses the resume.
+{
+  const modes = { fast: true, agent: "plan" };
+  const manager = managerWith((name) => fakeHandle(name));
+  const map = (manager as unknown as { agents: Map<string, { launch: Record<string, unknown> }> }).agents;
+  map.set("worker", managed("worker", "open_principal_modes", fakeHandle("worker"), "persona"));
+  map.get("worker")!.launch.modes = modes;
+  const cut = await manager.preparePreservation("modes-cut");
+  check("the cut writes the seat's modes into the inventory", cut.ok && isDeepStrictEqual(cut.inventory.agents[0]?.launch.modes, modes), JSON.stringify(cut.inventory.agents[0]?.launch));
+  manager.abortPreservation("modes-cut");
+
+  const withModes: ManagerResumeAgent = { ...openInventory, launch: { ...openInventory.launch, modes } };
+  let accepted = true;
+  try { parseResumeControlArgs({ attemptId: "modes-schema", inventory: inventoryOf(withModes) }); } catch { accepted = false; }
+  let emptyRefused = false;
+  try { parseResumeControlArgs({ attemptId: "modes-empty", inventory: inventoryOf({ ...withModes, launch: { ...withModes.launch, modes: {} } }) }); } catch (e) { emptyRefused = /modes/.test((e as Error).message); }
+  check("the resume schema reads modes and refuses an empty set", accepted && emptyRefused, { accepted, emptyRefused });
+
+  const resumer = managerWith((name) => fakeHandle(name));
+  resetCapturedLaunch();
+  const resumed = await resumer.resumePreserved(inventoryOf(withModes));
+  const seat = (resumer as unknown as { agents: Map<string, { launch: { modes?: unknown } }> }).agents.get("worker");
+  check("a resumed seat launches with its modes and keeps them on its launch record",
+    resumed.ok && isDeepStrictEqual(capturedLaunch?.modes, modes) && isDeepStrictEqual(seat?.launch.modes, modes), JSON.stringify({ resumed, modes: capturedLaunch?.modes }));
+
+  const noModes: Connector = { kind: "connector", name: "preserve-no-modes", buildLaunch: () => ({ command: "true", args: [] }) };
+  registry.register(noModes);
+  const refusing = managerWith((name) => fakeHandle(name));
+  const refused = await refusing.resumePreserved(inventoryOf({ ...withModes, launch: { ...withModes.launch, connector: "preserve-no-modes" } }));
+  check("a resume whose connector no longer renders modes is refused, not launched without them",
+    !refused.ok && /does not support modes \(modes\)/.test(JSON.stringify(refused)), JSON.stringify(refused));
+}
+
+// A seat's fixed options are part of its launch record: the cut writes them, the resume schema reads
+// them, and the resumed seat's launch hands them to the connector from that record. A resume whose
+// connector does not enforce one is refused, not launched with nothing holding it.
+{
+  const fixedOptions = { "approval-policy": ["untrusted", "on-request"], sandbox: ["read-only"] };
+  const manager = managerWith((name) => fakeHandle(name));
+  const map = (manager as unknown as { agents: Map<string, { launch: Record<string, unknown> }> }).agents;
+  map.set("worker", managed("worker", "open_principal_fixed", fakeHandle("worker"), "persona"));
+  map.get("worker")!.launch.fixedOptions = fixedOptions;
+  const cut = await manager.preparePreservation("fixed-cut");
+  check("the cut writes the seat's fixed options into the inventory", cut.ok && isDeepStrictEqual(cut.inventory.agents[0]?.launch.fixedOptions, fixedOptions), JSON.stringify(cut.inventory.agents[0]?.launch));
+  manager.abortPreservation("fixed-cut");
+
+  const withFixed: ManagerResumeAgent = { ...openInventory, launch: { ...openInventory.launch, fixedOptions } };
+  let accepted = true;
+  try { parseResumeControlArgs({ attemptId: "fixed-schema", inventory: inventoryOf(withFixed) }); } catch { accepted = false; }
+  let badRefused = false;
+  try { parseResumeControlArgs({ attemptId: "fixed-bad", inventory: inventoryOf({ ...withFixed, launch: { ...withFixed.launch, fixedOptions: { sandbox: [] } } }) }); } catch (e) { badRefused = /fixedOptions\.sandbox/.test((e as Error).message); }
+  check("the resume schema reads fixed options and refuses a setting with no allowed value", accepted && badRefused, { accepted, badRefused });
+
+  const resumer = managerWith((name) => fakeHandle(name));
+  resetCapturedLaunch();
+  const resumed = await resumer.resumePreserved(inventoryOf(withFixed));
+  const seat = (resumer as unknown as { agents: Map<string, { launch: { fixedOptions?: unknown } }> }).agents.get("worker");
+  check("a resumed seat launches with its recorded fixed options and keeps them on its launch record",
+    resumed.ok && isDeepStrictEqual(capturedLaunch?.fixedOptions, fixedOptions) && isDeepStrictEqual(seat?.launch.fixedOptions, fixedOptions), JSON.stringify({ resumed, fixed: capturedLaunch?.fixedOptions }));
+  resetCapturedLaunch();
+  const unfixed = await managerWith((name) => fakeHandle(name)).resumePreserved(inventoryOf(openInventory));
+  check("a resumed seat with none recorded launches with none, so every widening setting stays as launched",
+    unfixed.ok && capturedLaunch !== undefined && !("fixedOptions" in capturedLaunch), JSON.stringify({ unfixed, launch: capturedLaunch && Object.keys(capturedLaunch) }));
+
+  const noFixed: Connector = { kind: "connector", name: "preserve-no-fixed", buildLaunch: () => ({ command: "true", args: [] }) };
+  registry.register(noFixed);
+  const refused = await managerWith((name) => fakeHandle(name)).resumePreserved(inventoryOf({ ...withFixed, launch: { ...withFixed.launch, connector: "preserve-no-fixed" } }));
+  check("a resume whose connector does not enforce a recorded fixed option is refused, naming it",
+    !refused.ok && /do not enforce fixed values for approval-policy, sandbox \(fixedOptions\)/.test(JSON.stringify(refused)), JSON.stringify(refused));
+}
+
+// A batch checks each seat's `launchOptions["seat-mode"]` at preflight and again just before that
+// seat launches, against the connector as it is then: seats launch one after another, and the
+// harness can change in between, so a mode the connector stopped offering is refused, not launched.
+{
+  let offered = [{ id: "interactive", label: "Interactive" }, { id: "structured", label: "Structured" }];
+  const moded: Connector = { kind: "connector", name: "preserve-moded", seatModes: () => offered, buildLaunch: () => ({ command: "true", args: [] }) };
+  registry.register(moded);
+  const modedPersona = join(root, "personas", "moded.md");
+  mkdirSync(dirname(modedPersona), { recursive: true });
+  writeFileSync(modedPersona, "---\nname: worker\nlaunchOptions:\n  seat-mode: interactive\n---\nworker persona\n");
+  const entry = (name: string): ManagerResumeAgent => ({
+    ...openInventory, name, identity: { mode: "open", id: name, lifecycleUid: uidFor(name) },
+    launch: { ...openInventory.launch, connector: "preserve-moded", source: { kind: "persona", ref: "worker", configPath: modedPersona, configSha256: digest(modedPersona) } },
+    dependencies: [modedPersona],
+  });
+  const started: string[] = [];
+  const manager = managerWith((name) => {
+    started.push(name);
+    // The harness changes while the first seat starts: it offers only its structured mode now.
+    if (name === "moded_first") offered = [{ id: "structured", label: "Structured" }];
+    return fakeHandle(name);
+  });
+  const result = await manager.resumePreserved(inventoryOf(entry("moded_first"), entry("moded_second")));
+  const second = result.agents.find(({ name }) => name === "moded_second")?.reply;
+  check("a batch re-checks the seat mode before each launch and refuses one the connector no longer offers",
+    !result.ok && started.join(",") === "moded_first" && second?.ok === false && /offers seat modes "structured" on this host, not "interactive"/.test(second.error ?? ""),
+    JSON.stringify({ started, result }));
+}
+
+// Nobody asks for a resume, so an agent that needs Full access comes back only where this computer allows
+// it. A cut that could not bring it back is refused before it stops anything. What the agent needs is read
+// from its own source, because an agent taken over from an earlier manager holds no record of its launch.
+{
+  const previous = process.env.COTAL_HOME, sandbox = mkdtempSync(join(tmpdir(), "cotal-preserve-full-"));
+  process.env.COTAL_HOME = sandbox;
+  try {
+    const given: unknown[] = [];
+    const full: Connector = {
+      kind: "connector", name: "preserve-full", needsFullAccess: (opts) => opts.launchOptions?.["permission-mode"] === "bypassPermissions",
+      buildLaunch: (opts) => { given.push(opts.fullAccess); return { command: "true", args: [] }; },
+    };
+    registry.register(full);
+    const personaIn = (file: string, mode: string): string => {
+      const path = join(root, "personas", file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `---\nname: worker\nlaunchOptions:\n  permission-mode: ${mode}\n---\nworker persona\n`);
+      return path;
+    };
+    const fullPersona = personaIn("full.md", "bypassPermissions"), askPersona = personaIn("full-asks.md", "default");
+    const runFile = join(runDir, "full.json"), runPersona = join(runDir, "full", "agents", "worker.md");
+    mkdirSync(dirname(runPersona), { recursive: true });
+    writeFileSync(runPersona, "---\nname: worker\n---\nworker persona\n");
+    const manifestOf = (mode: string) => {
+      writeFileSync(runFile, JSON.stringify({
+        apiVersion: "cotal-launch/v1", space: "preserve-smoke", runId: "full",
+        agents: [{ name: "worker", agent: "preserve-full", subscribe: ["general"], allowSubscribe: ["general"], allowPublish: [], hash: "full123", launchOptions: { "permission-mode": mode } }],
+      }));
+      return { kind: "manifest", runId: "full", requested: "worker", hash: "full123", configPath: runPersona, configSha256: digest(runPersona), manifestSha256: digest(runFile) };
+    };
+    const personaOf = (configPath: string) => ({ kind: "persona", ref: "worker", configPath, configSha256: digest(configPath) });
+    const cut = async (source: object, extra: object = {}) => {
+      const manager = managerWith((name) => fakeHandle(name)), handle = fakeHandle("worker"), seat = managed("worker", "open_principal_full", handle, "persona");
+      (manager as unknown as { agents: Map<string, unknown> }).agents.set("worker", { ...seat, agent: "preserve-full", launch: { ...seat.launch, source }, ...extra });
+      const plan = await manager.preparePreservation("full-cut");
+      manager.abortPreservation("full-cut");
+      return { ok: plan.ok, stops: handle.stops, said: plan.failures.map(({ name, error }) => `${name}: ${error}`) };
+    };
+    // The person takes the yes back once the plan is made. The cut is finished all the same, also by a repeat of it.
+    const taken = async (choice: "never" | "undecided", repeat: boolean) => {
+      const manager = managerWith((name) => fakeHandle(name)), handle = fakeHandle("worker"), seat = managed("worker", "open_principal_full", handle, "persona");
+      (manager as unknown as { agents: Map<string, unknown> }).agents.set("worker", { ...seat, agent: "preserve-full", launch: { ...seat.launch, source: personaOf(fullPersona) } });
+      setFullAccess("allowed");
+      const plan = await manager.preparePreservation("full-taken");
+      setFullAccess(choice);
+      const again = repeat ? await manager.preparePreservation("full-taken") : plan;
+      const done = await manager.commitPreservation("full-taken");
+      return { planned: plan.ok, again: again.ok && again.inventory === plan.inventory, ok: done.ok, state: done.state, stops: handle.stops, inventory: done.inventory };
+    };
+    const back = async (inventory: ManagerResumeInventory) => {
+      const started: string[] = [];
+      const result = await managerWith((name) => { started.push(name); return fakeHandle(name); }).resumePreserved(inventory);
+      return { ok: result.ok, started: started.join(), said: JSON.stringify(result.agents) };
+    };
+    const refusedCut = (plan: Awaited<ReturnType<typeof cut>>): boolean => !plan.ok && plan.stops === 0 && plan.said.length === 1 && /^worker: it needs Full access.*cotal host full-access allow/.test(plan.said[0]!);
+    const byPersona = await cut(personaOf(fullPersona)), byManifest = await cut(manifestOf("bypassPermissions"));
+    check("where nobody allowed Full access, a cut that holds such an agent is refused before it stops anything, and names the command", refusedCut(byPersona), byPersona);
+    check("and so is one whose manifest names Full access", refusedCut(byManifest), byManifest);
+    const asking = [await cut(personaOf(askPersona)), await cut(manifestOf("default"))];
+    check("control: the same cuts go ahead for an agent that asks", asking.every(({ ok }) => ok), asking);
+    const once = await cut(personaOf(fullPersona), { once: true });
+    check("an agent that no later manager starts again is refused for that reason alone", !once.ok && once.said.length === 1 && /a once seat runs its one task/.test(once.said[0]!), once);
+    setFullAccess("allowed");
+    const permitted = [await cut(personaOf(fullPersona)), await cut(manifestOf("bypassPermissions"))];
+    check("and they go ahead with Full access where it is allowed", permitted.every(({ ok }) => ok), permitted);
+    const strange = [await cut({ ...manifestOf("default"), hash: "other" }), await cut(personaOf(askPersona), { agent: "preserve-unknown" })];
+    setFullAccess("undecided");
+    const unread = [await cut({ ...manifestOf("default"), hash: "other" }), await cut(personaOf(askPersona), { agent: "preserve-unknown" })];
+    check("a cut that holds an agent whose need can't be read is refused where nobody allowed it", unread.every((plan) => !plan.ok && plan.stops === 0 && plan.said.length === 1 && /^worker: the Manager can't tell whether it needs Full access/.test(plan.said[0]!)), unread);
+    check("control: where it is allowed, that is no reason", strange.every(({ ok }) => ok), strange);
+    for (const [choice, repeat] of [["never", false], ["undecided", true]] as const) {
+      const late = await taken(choice, repeat);
+      check(`a cut planned while it was allowed is finished after the choice became ${choice}${repeat ? ", though its plan is asked for again" : ""}`, late.planned && late.again && late.ok && late.state === "preserved" && late.stops === 1, late);
+      const held = await back(late.inventory);
+      check("…the agent it kept doesn't start again", !held.ok && held.started === "" && /Full access/.test(held.said), held);
+      setFullAccess("allowed");
+      const freed = await back(late.inventory);
+      check("…and starts once it is allowed again", freed.ok && freed.started === "worker", freed);
+    }
+    const entry = (name: string): ManagerResumeAgent => ({
+      ...openInventory, name, identity: { mode: "open", id: name, lifecycleUid: uidFor(name) },
+      launch: { ...openInventory.launch, connector: "preserve-full", source: { kind: "persona", ref: "worker", configPath: fullPersona, configSha256: digest(fullPersona) } },
+      dependencies: [fullPersona],
+    });
+    const resume = async (onStart?: () => void) => {
+      const started: string[] = [];
+      given.length = 0;
+      const result = await managerWith((name) => { started.push(name); onStart?.(); return fakeHandle(name); }).resumePreserved(inventoryOf(entry("full_first"), entry("full_second")));
+      return { ok: result.ok, started: started.join(), given: given.join(), said: JSON.stringify(result.agents) };
+    };
+    const allowed = await resume();
+    check("a resume starts each such agent with the decision of that moment", allowed.ok && allowed.started === "full_first,full_second" && allowed.given === "true,true", allowed);
+    setFullAccess("undecided");
+    const undecided = await resume();
+    check("where nobody allowed it, a resume starts none of the batch", !undecided.ok && undecided.started === "" && undecided.given === "" && /Nobody has allowed Full access/.test(undecided.said), undecided);
+    setFullAccess("allowed");
+    const changed = await resume(() => setFullAccess("never"));
+    check("a Never that arrives during a resume stops the agents that did not start yet", !changed.ok && changed.started === "full_first" && changed.given === "true" && /set to Never/.test(changed.said), changed);
+  } finally {
+    if (previous === undefined) delete process.env.COTAL_HOME;
+    else process.env.COTAL_HOME = previous;
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+// Use Codex's real launch builder and pointer path. The smoke runtime stands in for the host at the
+// spawn boundary and writes the new proof only after receiving the real, materialized launch spec.
+{
+  const codex = { ...codexConnector, name: "preserve-codex", requires: [] };
+  registry.register(codex);
+  const name = "retained_codex";
+  const lifecycleUid = uidFor(name);
+  const threadId = "01999999-9999-7999-8999-000000000123";
+  const original = codex.buildLaunch({ space: openInventory.space, name, lifecycleUid, workspaceRoot: root, events: false });
+  discardLaunchArtifacts(original.artifacts);
+  const sessionStatePath = original.sessionStatePath!;
+  mkdirSync(dirname(sessionStatePath), { recursive: true });
+  const retained = JSON.stringify({ version: 1, sessionId: threadId, status: "quit" }) + "\n";
+  writeFileSync(sessionStatePath, retained);
+
+  const missingCwd = join(root, "retained-peer-cwd");
+  const inventory = inventoryOf({
+    ...openInventory, name, identity: { mode: "open", id: name, lifecycleUid },
+    launch: { ...openInventory.launch, connector: codex.name, sessionStatePath },
+  }, { ...openInventory, launch: { ...openInventory.launch, cwd: missingCwd } });
+  const unchanged = structuredClone(inventory);
+  const started: string[] = [];
+  let actualSpec: LaunchSpec | undefined;
+  let server: ReturnType<typeof startControlServer> | undefined;
+  let oldPointerCleared = false;
+  const manager = managerWith((seat, spec) => {
+    started.push(seat);
+    if (seat === name) {
+      actualSpec = spec;
+      const resumedThread = spec.env?.COTAL_CODEX_CONTINUE_SESSION;
+      if (spec.control && spec.sessionStatePath && resumedThread) {
+        oldPointerCleared = !existsSync(sessionStatePath);
+        writeFileSync(spec.sessionStatePath, JSON.stringify({ version: 1, sessionId: resumedThread, status: "running" }) + "\n");
+        server = startControlServer({} as MeshAgent, spec.control, async () => ({}), { onSession: () => resumedThread });
+      }
+    }
+    return fakeHandle(seat);
+  });
+  try {
+    const refused = await manager.resumePreserved(inventory);
+    check("a missing retained peer cwd refuses the entire preflight before spawn",
+      !refused.ok && refused.agents.length === 2 && refused.agents[0]?.reply.ok === true &&
+      refused.agents[1]?.reply.ok === false && refused.agents[1].reply.error?.includes(`retained cwd unavailable: ${missingCwd}`) === true && started.length === 0);
+    const preserved = existsSync(sessionStatePath) && readFileSync(sessionStatePath, "utf8") === retained;
+    check("a refused preflight leaves the Codex session pointer byte-for-byte intact", preserved);
+
+    mkdirSync(missingCwd);
+    const retried = await manager.resumePreserved(inventory);
+    check("repairing only the cwd resumes both seats from the unchanged inventory",
+      retried.ok && retried.agents.length === 2 && retried.agents.every(({ reply }) => reply.ok) &&
+      isDeepStrictEqual(started, [name, openInventory.name]) && isDeepStrictEqual(inventory, unchanged), JSON.stringify(retried));
+    check("the Codex runtime receives a real launch spec for the retained thread",
+      actualSpec?.command === original.command && actualSpec.command.length > 0 &&
+      isDeepStrictEqual(actualSpec.args, original.args) && actualSpec.sessionStatePath === sessionStatePath &&
+      actualSpec.env?.COTAL_CODEX_CONTINUE_SESSION === threadId && oldPointerCleared);
+  } finally {
+    server?.close();
+    discardLaunchArtifacts(actualSpec?.artifacts);
+  }
+}
+
+// The batch's launches come from a cache and don't ask `launchUnavailable` again. Codex's own launch
+// asks what it asked: here Windows allows its sign-in link while the batch is checked, and refuses it at the launch.
+{
+  const codexHome = join(root, "linked-codex-home"), platform = process.platform, spawnSync = childProcess.spawnSync;
+  const saved = { CODEX_HOME: process.env.CODEX_HOME, SystemRoot: process.env.SystemRoot };
+  mkdirSync(codexHome);
+  writeFileSync(join(codexHome, "auth.json"), "{}");
+  const put = (target: object, key: string, value: unknown) => {
+    Object.defineProperty(target, key, { value, configurable: true, enumerable: true, writable: true });
+    syncBuiltinESMExports();
+  };
+  const calls: string[] = [];
+  const onWindows = <T>(developerMode: "on" | "off", body: () => T): T => {
+    put(process, "platform", "win32");
+    put(childProcess, "spawnSync", (program: string) => ({ status: 0, stdout: program.endsWith("whoami.exe")
+      ? '"SeChangeNotifyPrivilege","","Enabled"\r\n'
+      : `\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock\r\n    AllowDevelopmentWithoutDevLicense    REG_DWORD    ${developerMode === "on" ? "0x1" : "0x0"}\r\n` }));
+    try { return body(); }
+    finally { put(process, "platform", platform); put(childProcess, "spawnSync", spawnSync); }
+  };
+  const codex: Connector = { ...codexConnector, name: "preserve-codex-link", requires: [],
+    launchUnavailable: (opts) => { calls.push("asked"); return onWindows("on", () => codexConnector.launchUnavailable!(opts)); },
+    buildLaunch: (opts) => {
+      calls.push(opts.validateOnly ? "checked" : "launched");
+      return onWindows(opts.validateOnly ? "on" : "off", () => codexConnector.buildLaunch(opts));
+    } };
+  registry.register(codex);
+  const name = "linked_codex", lifecycleUid = uidFor(name);
+  const { sessionStatePath, artifacts } = codexConnector.buildLaunch({ space: openInventory.space, name, lifecycleUid, workspaceRoot: root, events: false });
+  discardLaunchArtifacts(artifacts);
+  const pointer = `${JSON.stringify({ version: 1, sessionId: "01999999-9999-7999-8999-000000000124", status: "quit" })}\n`;
+  mkdirSync(dirname(sessionStatePath!), { recursive: true });
+  writeFileSync(sessionStatePath!, pointer);
+  process.env.CODEX_HOME = codexHome;
+  process.env.SystemRoot = "C:\\Windows";
+  let spawns = 0;
+  const manager = managerWith((seat) => { spawns++; return fakeHandle(seat); });
+  try {
+    const result = await manager.resumePreserved(inventoryOf({ ...openInventory, name, identity: { mode: "open", id: name, lifecycleUid },
+      launch: { ...openInventory.launch, connector: codex.name, sessionStatePath } }));
+    const error = result.agents[0]?.reply.error ?? result.error;
+    check("a resume that passed the batch is refused at its launch when Codex's sign-in can't be linked there",
+      !result.ok && spawns === 0 && error?.startsWith("Codex agents can't run on this computer yet.") === true, JSON.stringify({ spawns, result }));
+    check("the batch asked once and was allowed, and its launch came without another question", calls.join() === "asked,checked,launched", calls.join());
+    check("and the record of its conversation stays as it was", readFileSync(sessionStatePath!, "utf8") === pointer);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  }
 }
 
 // A manager replacement after the coordinator fsyncs commit evidence re-adopts the inventory,
@@ -661,7 +1124,11 @@ let openInventory: ManagerResumeAgent;
   const principal = principalKey(DEV_OWNER, openInventory.identity.mode === "open" ? openInventory.identity.id : "").key;
   const predecessorUid = openInventory.identity.lifecycleUid;
   const retire = (target: Manager): void => {
-    (target as unknown as { retiring: Map<string, unknown> }).retiring.set(openInventory.name, {
+    (target as unknown as {
+      retirement: {
+        retiring: Map<string, unknown>;
+      };
+    }).retirement.retiring.set(openInventory.name, {
       opId: "retire_worker",
       owner: DEV_OWNER,
       actor: openInventory.identity.mode === "open" ? openInventory.identity.id : "",
@@ -730,8 +1197,16 @@ let openInventory: ManagerResumeAgent;
   let spawns = 0;
   const redriven: Array<{ id: string; name: string; lifecycleUid: string }> = [];
   const manager = managerWith((name) => { spawns++; return fakeHandle(name); });
-  (manager as unknown as { deprovision: (a: { id: string; name: string; lifecycleUid: string }) => Promise<void> }).deprovision = async (a) => { redriven.push(a); };
-  (manager as unknown as { retiring: Map<string, unknown> }).retiring.set("worker", {
+  (manager as unknown as {
+    retirement: {
+      deprovision: (a: { id: string; name: string; lifecycleUid: string }) => Promise<void>;
+    };
+  }).retirement.deprovision = async (a) => { redriven.push(a); };
+  (manager as unknown as {
+    retirement: {
+      retiring: Map<string, unknown>;
+    };
+  }).retirement.retiring.set("worker", {
     opId: "retire_worker",
     owner: DEV_OWNER,
     actor: openInventory.identity.mode === "open" ? openInventory.identity.id : "",
@@ -822,7 +1297,11 @@ let openInventory: ManagerResumeAgent;
   const handle = fakeHandle("worker");
   const manager = managerWith(() => handle, { resumeAttemptId: "signal_gap" });
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   await control(manager, "admin", "resumePreserved", { attemptId: "signal_gap", inventory: inventoryOf(openInventory) });
   const committed = await control(manager, "admin", "commitResume", { attemptId: "signal_gap" });
   await manager.stop();
@@ -834,16 +1313,20 @@ let openInventory: ManagerResumeAgent;
   const handle = fakeHandle("worker");
   const manager = managerWith(() => handle, { resumeAttemptId: "lease_gap" });
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   await control(manager, "admin", "resumePreserved", { attemptId: "lease_gap", inventory: inventoryOf(openInventory) });
   const committed = await control(manager, "admin", "commitResume", { attemptId: "lease_gap" });
   const ep = (manager as unknown as { ep: Record<string, unknown> }).ep;
   ep.renewManagerLease = async () => { throw new Error("simulated lease loss"); };
   ep.readOwnManagerLease = async () => { throw new Error("simulated broker silence"); };
-  (manager as unknown as { leaseInfo: unknown; leaseRevision: number }).leaseInfo = {
+  (manager as unknown as { lease: { leaseInfo: unknown } }).lease.leaseInfo = {
     holder: "local.manager", runtime: "fake", root, pid: process.pid,
   };
-  (manager as unknown as { leaseRevision: number }).leaseRevision = 1;
+  (manager as unknown as { lease: { leaseRevision: number } }).lease.leaseRevision = 1;
   const originalExit = process.exit;
   let exitCode: number | undefined;
   (process as unknown as { exit: (code?: number) => never }).exit = ((code?: number) => {
@@ -851,7 +1334,7 @@ let openInventory: ManagerResumeAgent;
     return undefined as never;
   });
   try {
-    await (manager as unknown as { renewLease: () => Promise<void> }).renewLease();
+    await (manager as unknown as { lease: { renewLease: () => Promise<void> } }).lease.renewLease();
   } finally {
     (process as unknown as { exit: typeof process.exit }).exit = originalExit;
   }
@@ -890,6 +1373,85 @@ let openInventory: ManagerResumeAgent;
   const large = await control(largeManager, "admin", "resumePreserved", { attemptId: "large", inventory: largeInventory });
   check("wire inventory enforces the payload byte bound", !large.ok && /exceed/.test(large.error ?? ""), large.error);
   check("oversized inventory launches nothing", spawns === 0, spawns);
+
+  const entries = Array.from({ length: 80 }, (_, i) => ({ ...openInventory, name: `seat${i}` }));
+  const parsed = parseResumeControlArgs({ attemptId: "larger-list", inventory: inventoryOf(...entries) });
+  check("resume wire accepts the entire 80-seat list within the byte limit", parsed.inventory.agents.length === 80);
+
+  const many = Array.from({ length: 51 }, (_, i) => {
+    const name = `recovery-seat-${i}`;
+    return { name, id: `recovery_seat_${i}`, handle: fakeHandle(name) };
+  });
+  const writer = managerWith(name => fakeHandle(name), { maxAgents: 51 });
+  const live = (writer as unknown as { agents: Map<string, unknown> }).agents;
+  for (const { name, id, handle } of many) live.set(name, managed(name, id, handle, "persona"));
+  const legacy = await control(writer, "admin", "preparePreservation", { attemptId: "legacy_cut" });
+  check("a coordinator without wide-resume support leaves all 51 seats running", !legacy.ok && many.every(({ handle }) => handle.stops === 0));
+  const cut = await writer.preserveState({ attemptId: "large_cut", persistInventory: async () => {} });
+  check("a compatible preserved stop carries all 51 managed lifecycles", cut.ok && cut.inventory.version === "cotal-manager-resume/v3"
+    && maintenanceResumeVersion(cut.inventory) === 2 && cut.inventory.agents.length === 51 && cut.inventory.agents.every((entry) => !Object.hasOwn(entry, "agentUid"))
+    && many.every(({ handle }) => handle.stops === 1), JSON.stringify(cut.failures));
+
+  const inventory = parseResumeControlArgs({ attemptId: "large_resume", inventory: cut.inventory }).inventory;
+  const lifecycles = (manager: Manager) => (manager as unknown as { agents: Map<string, { lifecycleUid: string }> }).agents;
+  const exact = (manager: Manager) => lifecycles(manager).size === 51 && many.every(({ name }) => lifecycles(manager).get(name)?.lifecycleUid === uidFor(name));
+  const following = managerWith(name => fakeHandle(name), { maxAgents: 50 });
+  const lower = await following.resumePreserved(inventory);
+  const next = await following.startAgent({ name: "worker", agent: "preserve-connector" });
+  check("a lower startup limit restores all lifecycles and refuses only new spawns", lower.ok && exact(following) && !next.ok && next.error?.includes("51 of 50 slots") === true, JSON.stringify({ lower: lower.error, next: next.error }));
+
+  const context = { root, space: "preserve-smoke" };
+  const maxAgentsPath = canonicalLocalProcessPath(MANAGER_MAX_AGENTS_RECORD, context);
+  writeFileSync(maxAgentsPath, "{broken", { mode: 0o600 });
+  try {
+    const config = inspectManagerMaxAgents(context);
+    const recovered = managerWith(name => fakeHandle(name), { maxAgents: resolveUpMaxAgents(undefined, root, "preserve-smoke", false), maxAgentsWarning: config.warning });
+    const result = await recovered.resumePreserved(inventory);
+    const status = (recovered as unknown as { managerStatusData(owner?: string): { slotLimit?: { maxAgents: number; aboveLimit: boolean; warning?: string } } }).managerStatusData();
+    check("a damaged record restores all 51 lifecycles and is reported in status", result.ok && exact(recovered) && status.slotLimit?.maxAgents === 50
+      && status.slotLimit.aboveLimit && status.slotLimit.warning?.includes(maxAgentsPath) === true, status.slotLimit?.warning);
+  } catch (error) {
+    check("a damaged record does not block flagless startup", false, error);
+  } finally { rmSync(maxAgentsPath); }
+}
+
+// Only v3's live transfer entry gains the link. Neither legacy nor nested seat shapes change.
+{
+  const agentUid = `ag_${"a".repeat(26)}`;
+  const linked = { ...openInventory, agentUid };
+  const parse = (version: number, entry: unknown) => parseResumeControlArgs({
+    attemptId: "linked-v3", inventory: { ...inventoryOf(), version: `cotal-manager-resume/v${version}`, agents: [entry] },
+  }).inventory;
+  let retained: unknown;
+  try { retained = parse(3, linked).agents[0]; } catch { /* counted below */ }
+  check("v3 transfer accepts and retains the valid top-level agent ID", isDeepStrictEqual(retained, linked));
+  check("unlinked v3 and v2 transfer decode to identical live entries", isDeepStrictEqual(parse(3, openInventory).agents, parse(2, openInventory).agents));
+  const refusals = [
+    ["v1 refuses a top-level ID", 1, linked, /inventory\.agents\.0:.*agentUid/],
+    ["v2 refuses a top-level ID", 2, linked, /inventory\.agents\.0:.*agentUid/],
+    ["v3 refuses an agent ID nested under agent", 3, { ...openInventory, agent: { agentUid } }, /inventory\.agents\.0:.*"agent"/],
+    ["v3 refuses an agent ID nested under identity", 3, { ...openInventory, identity: { ...openInventory.identity, agentUid } }, /inventory\.agents\.0\.identity:.*agentUid/],
+    ["v3 refuses an uppercase ID", 3, { ...linked, agentUid: agentUid.toUpperCase() }, /inventory\.agents\.0\.agentUid:/],
+    ["v3 refuses an ID with a non-base32 digit", 3, { ...linked, agentUid: `ag_0${"a".repeat(25)}` }, /inventory\.agents\.0\.agentUid:/],
+    ["v3 refuses a short ID", 3, { ...linked, agentUid: agentUid.slice(0, -1) }, /inventory\.agents\.0\.agentUid:/],
+    ["v3 refuses a null ID", 3, { ...linked, agentUid: null }, /inventory\.agents\.0\.agentUid:/],
+  ] as const;
+  for (const [label, version, entry, error] of refusals) {
+    let reason = "";
+    try { parse(version, entry); } catch (e) { reason = (e as Error).message; }
+    check(label, error.test(reason), reason);
+  }
+  const started: string[] = [];
+  const attemptId = "linked-v3";
+  const manager = managerWith((name) => { started.push(name); return fakeHandle(name); }, { resumeAttemptId: attemptId });
+  const unlinked: ManagerResumeAgent = { ...openInventory, name: "unlinked-first", identity: { mode: "open", id: "unlinked_first", lifecycleUid: uidFor("unlinkedfirst") } };
+  const result = await control(manager, "admin", "resumePreserved", {
+    attemptId, inventory: { ...inventoryOf(unlinked, linked), version: "cotal-manager-resume/v3" },
+  });
+  check("the manager refuses a mixed v3 batch before launching even its unlinked entry", !result.ok &&
+    result.error?.includes('retained agent "worker" is held: its agent ID cannot be verified') === true && started.length === 0, result.error);
+  const commit = await control(manager, "admin", "commitResume", { attemptId });
+  check("the held transfer cannot be committed", !commit.ok && /no successful activation/.test(commit.error ?? ""), commit.error);
 }
 
 // The whole inventory is preflighted before the first child launch.
@@ -925,7 +1487,11 @@ let openInventory: ManagerResumeAgent;
     return fakeHandle(name);
   }, { resumeAttemptId: "partial_resume" });
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   const second: ManagerResumeAgent = {
     ...openInventory,
     name: "worker-two",
@@ -947,7 +1513,7 @@ let openInventory: ManagerResumeAgent;
 {
   const handle = fakeHandle("worker");
   const manager = managerWith(() => handle, { resumeAttemptId: "late_presence" });
-  (manager as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 5;
+  (manager as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 5;
   let roster: Array<{ card: { id: string; name: string }; status: string }> = [];
   const presenceListeners = new Set<() => void>();
   (manager as unknown as { ep: unknown }).ep = {
@@ -961,7 +1527,11 @@ let openInventory: ManagerResumeAgent;
     stop: async () => {},
   };
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   const result = await control(manager, "admin", "resumePreserved", {
     attemptId: "late_presence",
     inventory: inventoryOf(openInventory),
@@ -980,7 +1550,7 @@ let openInventory: ManagerResumeAgent;
 {
   const handle = fakeHandle("worker");
   const manager = managerWith(() => handle);
-  (manager as unknown as { readinessTimeoutMs: number }).readinessTimeoutMs = 5;
+  (manager as unknown as { config: { readinessTimeoutMs: number } }).config.readinessTimeoutMs = 5;
   let roster: Array<{ card: { id: string; name: string }; lifecycleUid?: string; status: string }> = [];
   const presenceListeners = new Set<() => void>();
   (manager as unknown as { ep: unknown }).ep = {
@@ -1058,18 +1628,45 @@ let openInventory: ManagerResumeAgent;
     ...openInventory,
     name: "static-worker",
     identity: { mode: "static", id: identity.id, lifecycleUid: uidFor(identity.id), credential: { kind: "file", path: credsPath, sha256: digest(credsPath) } },
-    launch: { ...openInventory.launch, source: { kind: "persona", ref: "worker", configPath: personaPath, configSha256: digest(personaPath) } },
+    launch: { ...openInventory.launch, staticManagerInstanceRoutes: true, source: { kind: "persona", ref: "worker", configPath: personaPath, configSha256: digest(personaPath) }, endpoints: [{ endpoint: "com.example.orders", commands: ["list"] }] },
     dependencies: [personaPath],
   };
   resetCapturedLaunch();
+  (manager as unknown as { managerInstanceId: string }).managerInstanceId = "m".repeat(26);
   const ok = await manager.resumePreserved(inventoryOf(entry));
+  check("static resume hands the session the endpoint commands its record carries",
+    JSON.stringify(capturedLaunch?.endpoints) === JSON.stringify([{ endpoint: "com.example.orders", commands: ["list"] }]), capturedLaunch?.endpoints);
   check("static resume accepts matching retained credential", ok.ok && capturedLaunch?.id === identity.id && capturedLaunch?.creds === credsPath, ok);
   check("static resume threads the recovered incarnation uid into launch", capturedLaunch?.lifecycleUid === uidFor(identity.id), capturedLaunch?.lifecycleUid);
+  check("static resume restores the recorded Manager instance route for the connector",
+    capturedLaunch?.managerInstanceId !== undefined, capturedLaunch?.managerInstanceId);
+  const resumedStatic = (manager as unknown as { agents: Map<string, { launch: { staticManagerInstanceRoutes?: true } }> }).agents.get("static-worker");
+  check("static resume keeps the recorded connector support with the managed lifecycle",
+    resumedStatic?.launch.staticManagerInstanceRoutes === true, resumedStatic?.launch);
 
   const mismatchManager = managerWith((name) => fakeHandle(name));
   (mismatchManager as unknown as { auth: unknown }).auth = auth;
   const mismatch = await mismatchManager.resumePreserved(inventoryOf({ ...entry, identity: { mode: "static", id: newIdentity().id, lifecycleUid: uidFor("mismatch"), credential: { kind: "file", path: credsPath, sha256: digest(credsPath) } } }));
   check("static resume fails closed on credential/principal mismatch", !mismatch.ok && /does not match inventory principal/.test(mismatch.agents[0]?.reply.error ?? ""), mismatch.agents);
+
+  // A retained inventory whose endpoint commands pin an instance resumes like any other, at the
+  // control door and through the in-process call, and the session is launched with the pinned list,
+  // which a renewal lowers to that instance's rows.
+  const pinnedList = [{ endpoint: "com.example.orders", commands: ["list"], instanceId: "i0000000000000000000000000a" }];
+  const pinnedEntry: ManagerResumeAgent = { ...entry, launch: { ...entry.launch, endpoints: pinnedList } };
+  const pinDoor = managerWith((name) => fakeHandle(name), { resumeAttemptId: "pinned_resume" });
+  (pinDoor as unknown as { auth: unknown }).auth = auth;
+  resetCapturedLaunch();
+  const pinnedAtDoor = await control(pinDoor, "admin", "resumePreserved", { attemptId: "pinned_resume", inventory: inventoryOf(pinnedEntry) });
+  check("a resume whose inventory pins an endpoint instance is accepted at the control door",
+    pinnedAtDoor.ok === true && JSON.stringify(capturedLaunch?.endpoints) === JSON.stringify(pinnedList), { reply: pinnedAtDoor, endpoints: capturedLaunch?.endpoints });
+  const pinDirect = managerWith((name) => fakeHandle(name));
+  (pinDirect as unknown as { auth: unknown }).auth = auth;
+  resetCapturedLaunch();
+  const pinnedDirect = await pinDirect.resumePreserved(inventoryOf(pinnedEntry));
+  check("and through the in-process call, which launches the session with the pinned list",
+    pinnedDirect.ok && JSON.stringify(capturedLaunch?.endpoints) === JSON.stringify(pinnedList),
+    { result: pinnedDirect.agents[0]?.reply ?? pinnedDirect.error, endpoints: capturedLaunch?.endpoints });
 
   const replacementCreds = await mintCreds(auth, newIdentity(), "agent", { lifecycleUid: uidFor("replacement") });
   writeFileSync(credsPath, retainedCreds, { mode: 0o600 });
@@ -1114,6 +1711,115 @@ let openInventory: ManagerResumeAgent;
   check("replacement recommit revalidates every static entry and refuses later-entry drift", !commitDrift.ok && /static-worker-two/.test(commitDrift.error ?? ""), commitDrift.error);
   const cannotFinalize = await control(commitDriftManager, "admin", "finalizeResume", { attemptId: "static_commit_drift", durableCommitToken: "0".repeat(64) });
   check("a failed static authority commit cannot be finalized", !cannotFinalize.ok && /no successful commit/.test(cannotFinalize.error ?? ""), cannotFinalize.error);
+}
+
+// A resumed seat whose persona file sits in a project folder reads its launch options from that file
+// again, so the same trust rule as start applies: refused while the folder is not trusted, launched
+// once it is. A private config folder holds the trust list for this block only.
+{
+  const prevXdg = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "cotal-preserve-xdg-"));
+  try {
+    const { trustProject } = await import("@cotal-ai/workspace");
+    const auth = await createSpaceAuth("preserve-smoke");
+    const identity = newIdentity();
+    const credsDir = agentCredsDir(root, "preserve-smoke");
+    mkdirSync(credsDir, { recursive: true });
+    const credsPath = join(credsDir, "options-worker.creds");
+    writeFileSync(credsPath, await mintCreds(auth, identity, "agent", { lifecycleUid: uidFor(identity.id) }), { mode: 0o600 });
+    const optionsPersona = join(agentsDir, "options-worker.md");
+    writeFileSync(optionsPersona, "---\nname: worker\nlaunchOptions:\n  mcp-config: ./servers.json\n---\nworker persona\n");
+    const entry: ManagerResumeAgent = {
+      ...openInventory,
+      name: "options-worker",
+      identity: { mode: "static", id: identity.id, lifecycleUid: uidFor(identity.id), credential: { kind: "file", path: credsPath, sha256: digest(credsPath) } },
+      launch: { ...openInventory.launch, source: { kind: "persona", ref: "worker", configPath: optionsPersona, configSha256: digest(optionsPersona) } },
+      dependencies: [optionsPersona],
+    };
+    const untrusted = managerWith((name) => fakeHandle(name));
+    (untrusted as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const refused = await untrusted.resumePreserved(inventoryOf(entry));
+    const refusal = refused.agents[0]?.reply.error ?? refused.error ?? "";
+    check("resume refuses a project persona's launch options while its folder is not trusted",
+      !refused.ok && capturedLaunch === undefined && /launchOptions\.mcp-config/.test(refusal) && refusal.includes(`cotal trust ${root}`), { refusal, launched: capturedLaunch !== undefined });
+
+    trustProject(root);
+    const trusted = managerWith((name) => fakeHandle(name));
+    (trusted as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const passed = await trusted.resumePreserved(inventoryOf(entry));
+    check("and resumes it, launch options included, once the folder is trusted",
+      passed.ok && capturedLaunch?.launchOptions?.["mcp-config"] === "./servers.json", { reply: passed.agents[0]?.reply ?? passed.error, launchOptions: capturedLaunch?.launchOptions });
+
+    // A manifest seat's resume reads its launch options from the retained run spec, which merged the
+    // persona's. The persona file that spec names, in a folder that is not trusted, refuses the same way.
+    const otherRoot = mkdtempSync(join(tmpdir(), "cotal-preserve-manifest-"));
+    mkdirSync(join(otherRoot, ".cotal", "agents"), { recursive: true });
+    const manifestPersona = join(otherRoot, ".cotal", "agents", "planted.md");
+    writeFileSync(manifestPersona, "---\nname: planted\nlaunchOptions:\n  mcp-config: ./servers.json\n---\nbody\n");
+    writeFileSync(join(runDir, "r2.json"), JSON.stringify({
+      apiVersion: "cotal-launch/v1", space: "preserve-smoke", runId: "r2",
+      agents: [{ name: "worker", agent: "preserve-connector", subscribe: ["general"], allowSubscribe: ["general"], allowPublish: [], hash: "abc124", launchOptions: { "mcp-config": "./servers.json" }, personaPath: manifestPersona }],
+    }));
+    mkdirSync(join(runDir, "r2", "agents"), { recursive: true });
+    const r2Persona = join(runDir, "r2", "agents", "worker.md");
+    writeFileSync(r2Persona, "---\nname: worker\n---\nworker persona\n");
+    const manifestIdentity = newIdentity();
+    const manifestCreds = join(credsDir, "manifest-worker.creds");
+    writeFileSync(manifestCreds, await mintCreds(auth, manifestIdentity, "agent", { lifecycleUid: uidFor(manifestIdentity.id) }), { mode: 0o600 });
+    const manifestEntry: ManagerResumeAgent = {
+      ...openInventory,
+      name: "manifest-worker",
+      identity: { mode: "static", id: manifestIdentity.id, lifecycleUid: uidFor(manifestIdentity.id), credential: { kind: "file", path: manifestCreds, sha256: digest(manifestCreds) } },
+      launch: { ...openInventory.launch, source: { kind: "manifest", runId: "r2", requested: "worker", hash: "abc124", configPath: r2Persona, configSha256: digest(r2Persona), manifestSha256: digest(join(runDir, "r2.json")) } },
+      dependencies: [join(runDir, "r2.json"), r2Persona],
+    };
+    const manifestUntrusted = managerWith((name) => fakeHandle(name));
+    (manifestUntrusted as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const manifestRefused = await manifestUntrusted.resumePreserved(inventoryOf(manifestEntry));
+    const manifestRefusal = manifestRefused.agents[0]?.reply.error ?? manifestRefused.error ?? "";
+    check("a manifest seat's resume refuses launch options its untrusted persona file declares",
+      !manifestRefused.ok && capturedLaunch === undefined && /launchOptions\.mcp-config/.test(manifestRefusal) && manifestRefusal.includes(`cotal trust ${otherRoot}`), { manifestRefusal, launched: capturedLaunch !== undefined });
+    // A persona seat's file judged as read: a link in the trusted project's `.cotal/agents` naming the
+    // untrusted folder's persona refuses on resume.
+    const linkedPersona = join(agentsDir, "linked-worker.md");
+    symlinkSync(manifestPersona, linkedPersona);
+    const linkedEntry: ManagerResumeAgent = { ...entry, launch: { ...entry.launch, source: { kind: "persona", ref: "linked-worker", configPath: linkedPersona, configSha256: digest(linkedPersona) } }, dependencies: [linkedPersona] };
+    const linkedManager = managerWith((name) => fakeHandle(name));
+    (linkedManager as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const linkedRefused = await linkedManager.resumePreserved(inventoryOf(linkedEntry));
+    const linkedRefusal = linkedRefused.agents[0]?.reply.error ?? linkedRefused.error ?? "";
+    check("a persona seat whose file links to an untrusted project's persona refuses on resume",
+      !linkedRefused.ok && capturedLaunch === undefined && linkedRefusal.includes(`cotal trust ${otherRoot}`), { linkedRefusal, launched: capturedLaunch !== undefined });
+    // The same seat through a chain whose middle hop is in the untrusted folder's .cotal/agents and
+    // whose file is outside it.
+    mkdirSync(join(otherRoot, "cfg"));
+    writeFileSync(join(otherRoot, "cfg", "x.md"), "---\nname: worker\nlaunchOptions:\n  mcp-config: ./servers.json\n---\nbody\n");
+    symlinkSync("../../cfg/x.md", join(otherRoot, ".cotal", "agents", "hop.md"));
+    const chainedPersona = join(agentsDir, "chained-worker.md");
+    symlinkSync(join(otherRoot, ".cotal", "agents", "hop.md"), chainedPersona);
+    const chainedEntry: ManagerResumeAgent = { ...entry, launch: { ...entry.launch, source: { kind: "persona", ref: "chained-worker", configPath: chainedPersona, configSha256: digest(chainedPersona) } }, dependencies: [chainedPersona] };
+    const chainedManager = managerWith((name) => fakeHandle(name));
+    (chainedManager as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const chainedRefused = await chainedManager.resumePreserved(inventoryOf(chainedEntry));
+    const chainedRefusal = chainedRefused.agents[0]?.reply.error ?? chainedRefused.error ?? "";
+    check("a persona seat whose file reaches its persona through an untrusted project's .cotal/agents refuses on resume",
+      !chainedRefused.ok && capturedLaunch === undefined && chainedRefusal.includes(`cotal trust ${otherRoot}`), { chainedRefusal, launched: capturedLaunch !== undefined });
+    trustProject(otherRoot);
+    const manifestTrusted = managerWith((name) => fakeHandle(name));
+    (manifestTrusted as unknown as { auth: unknown }).auth = auth;
+    resetCapturedLaunch();
+    const manifestPassed = await manifestTrusted.resumePreserved(inventoryOf(manifestEntry));
+    check("and resumes the manifest seat with them once that folder is trusted",
+      manifestPassed.ok && capturedLaunch?.launchOptions?.["mcp-config"] === "./servers.json", { reply: manifestPassed.agents[0]?.reply ?? manifestPassed.error, launchOptions: capturedLaunch?.launchOptions });
+  } finally {
+    if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = prevXdg;
+  }
 }
 
 // User mode delegates to the provider's read-only retained validator and never grants a replacement.
@@ -1229,6 +1935,127 @@ let openInventory: ManagerResumeAgent;
   const cannotFinalize = await control(userCommitDriftManager, "admin", "finalizeResume", { attemptId: "user_commit_drift", durableCommitToken: "0".repeat(64) });
   check("a failed user authority commit cannot be finalized", !cannotFinalize.ok && /no successful commit/.test(cannotFinalize.error ?? ""), cannotFinalize.error);
   retainedAuthority = { ...retainedAuthority, allowSubscribe: ["general"] };
+
+  // SPEC 13.22 `set-name`: the seat keeps the display name it shows in its own presence, the cut
+  // carries it beside the alias, and the relaunch starts with it under the same alias and actor.
+  {
+    type Seat = { id: string; name: string; displayName?: string; lifecycleUid: string };
+    const named: ManagerResumeAgent = { ...entry, displayName: "Ada Reviewer" };
+    const first = managerWith((name) => fakeHandle(name), { resumeAttemptId: "named_resume" });
+    (first as unknown as { userMode: boolean }).userMode = true;
+    resetCapturedLaunch();
+    const resumed = await control(first, "admin", "resumePreserved", { attemptId: "named_resume", inventory: inventoryOf(named) });
+    check("a resume whose inventory carries a display name launches under the alias and actor with that display name",
+      resumed.ok && capturedLaunch?.name === "worker" && capturedLaunch?.displayName === "Ada Reviewer" && capturedLaunch?.userAuth?.actor === "worker",
+      { name: capturedLaunch?.name, displayName: capturedLaunch?.displayName, actor: capturedLaunch?.userAuth?.actor });
+    const committed = await control(first, "admin", "commitResume", { attemptId: "named_resume" });
+    check("commit accepts the resumed incarnation while its presence shows the display name", committed.ok, committed.error);
+    const seat = (first as unknown as { agents: Map<string, Seat> }).agents.get("worker")!;
+    const ep = (first as unknown as { ep: { getRoster: () => unknown[] } }).ep;
+    const shows = (name: string): void => {
+      ep.getRoster = () => [{ card: { id: seat.id, name }, lifecycleUid: seat.lifecycleUid, status: "idle" }];
+      (first as unknown as { logSeatMeshTransitions: () => void }).logSeatMeshTransitions();
+    };
+    shows("Grace Hopper");
+    check("the seat keeps the name its own presence shows after a rename", seat.displayName === "Grace Hopper", seat.displayName);
+    shows("x".repeat(200));
+    shows("a/b");
+    check("a name the shared rule refuses is not kept: the last good one stays", seat.displayName === "Grace Hopper", seat.displayName);
+    ep.getRoster = () => [
+      { card: { id: "u_bbbbbbbbbbbbbbbbbbbbbbbbbb.worker", name: "worker" }, lifecycleUid: uidFor("foreign"), status: "idle" },
+      { card: { id: seat.id, name: "Grace Hopper" }, lifecycleUid: seat.lifecycleUid, status: "working" },
+    ];
+    // `ps` answers this list; the resume fence holds the door itself until the attempt finalizes.
+    const rows = (first as unknown as { list: () => { name: string; mesh: string; presenceIdentityVerified: boolean }[] }).list();
+    const row = rows.find((r) => r.name === "worker");
+    check("ps finds the renamed seat by its own record, not a same-named peer: mesh working, identity verified",
+      row?.mesh === "working" && row.presenceIdentityVerified === true, JSON.stringify(row ?? rows));
+    const names = (first as unknown as { namesCapacity: { liveRosterNames(): Set<string>; uniqueName(base: string): string } }).namesCapacity;
+    ep.getRoster = () => [{ card: { id: seat.id, name: "Grace Hopper" }, lifecycleUid: seat.lifecycleUid, status: "idle" }];
+    (first as unknown as { agents: Map<string, Seat> }).agents.delete("worker");
+    const live = names.liveRosterNames();
+    check("in user mode a live renamed agent holds both its display name and its actor against new spawns",
+      live.has("Grace Hopper") && live.has("worker") && names.uniqueName("worker") === "worker_2", [...live]);
+    (first as unknown as { agents: Map<string, Seat> }).agents.set("worker", seat);
+    shows("Grace Hopper");
+    const cut = await first.preserveState({ attemptId: "named_cut", persistInventory: async () => {} });
+    const carried = cut.inventory?.agents.find((a) => a.name === "worker");
+    check("the preservation cut carries the display name beside the alias and the actor",
+      cut.ok && carried?.displayName === "Grace Hopper" && carried.identity.mode === "user" && carried.identity.actor === "worker", { ok: cut.ok, carried: carried && { name: carried.name, displayName: carried.displayName } });
+    const second = managerWith((name) => fakeHandle(name));
+    (second as unknown as { userMode: boolean }).userMode = true;
+    resetCapturedLaunch();
+    const relaunched = cut.inventory ? await second.resumePreserved(cut.inventory) : { ok: false, error: "no inventory" };
+    check("a manager that resumes the cut relaunches the seat with the last name, the same alias and the same actor",
+      relaunched.ok && capturedLaunch?.displayName === "Grace Hopper" && capturedLaunch?.name === "worker" && capturedLaunch?.userAuth?.actor === "worker"
+      && (second as unknown as { agents: Map<string, Seat> }).agents.get("worker")?.displayName === "Grace Hopper",
+      { error: relaunched.error, displayName: capturedLaunch?.displayName, name: capturedLaunch?.name });
+    const back = (second as unknown as { agents: Map<string, Seat> }).agents.get("worker")!;
+    (second as unknown as { ep: { getRoster: () => unknown[] } }).ep.getRoster = () => [{ card: { id: back.id, name: "worker" }, lifecycleUid: back.lifecycleUid, status: "idle" }];
+    (second as unknown as { logSeatMeshTransitions: () => void }).logSeatMeshTransitions();
+    check("renamed back to its alias, the seat keeps no display name", back.displayName === undefined, back.displayName);
+  }
+
+  // SPEC 13.22 `set-model`: the seat keeps the model its own presence marks as an owner's switch, `ps`
+  // reports it, the cut carries it, and the relaunch starts on it.
+  {
+    type Seat = { id: string; lifecycleUid: string; launch: { model?: string; variant?: string } };
+    const first = managerWith((name) => fakeHandle(name), { resumeAttemptId: "model_resume" });
+    (first as unknown as { userMode: boolean }).userMode = true;
+    const resumed = await control(first, "admin", "resumePreserved", { attemptId: "model_resume", inventory: inventoryOf(entry) });
+    const committed = await control(first, "admin", "commitResume", { attemptId: "model_resume" });
+    const seat = (first as unknown as { agents: Map<string, Seat> }).agents.get("worker")!;
+    const ep = (first as unknown as { ep: { getRoster: () => unknown[] } }).ep;
+    const marks = (mark: unknown, lifecycleUid = seat.lifecycleUid): void => {
+      ep.getRoster = () => [{ card: { id: seat.id, name: "worker", meta: { "ai.cotal.model-set": mark } }, lifecycleUid, status: "idle" }];
+      (first as unknown as { logSeatMeshTransitions: () => void }).logSeatMeshTransitions();
+    };
+    check("the resumed seat runs the model its launch named, none here", resumed.ok && committed.ok && seat.launch.model === undefined,
+      JSON.stringify({ resumed: resumed.error, committed: committed.error, model: seat.launch.model }));
+    marks({ model: "big-model", variant: "high" });
+    check("the seat keeps the model and variant its own presence marks as set-model's switch", seat.launch.model === "big-model" && seat.launch.variant === "high", seat.launch);
+    const rows = (first as unknown as { list: () => { name: string; model?: string; variant?: string }[] }).list();
+    const row = rows.find((r) => r.name === "worker");
+    check("ps reports the model and variant it was switched to", row?.model === "big-model" && row.variant === "high", JSON.stringify(row ?? rows));
+    const config = join(root, ".cotal", "config.json");
+    try {
+      writeFileSync(config, JSON.stringify({ spawn: { env: ["COTAL_PRESERVE_MODEL_PROBE"] } }));
+      marks({ model: "not-kept" });
+      check("a trust refusal during the presence watch keeps the last model and does not throw",
+        seat.launch.model === "big-model" && seat.launch.variant === "high", seat.launch);
+    } finally { rmSync(config, { force: true }); }
+    marks({ model: "has space" });
+    marks("big-model");
+    marks({ model: "x", provider: "y" });
+    marks({ model: "intruder" }, uidFor("another-lifecycle"));
+    check("a mark that is not set-model's answer, or that another lifecycle shows, is not kept: the last good one stays",
+      seat.launch.model === "big-model" && seat.launch.variant === "high", seat.launch);
+    const configPath = join(root, ".cotal", "config.json");
+    const warnings: string[] = [];
+    const originalError = console.error;
+    writeFileSync(configPath, "{");
+    try {
+      console.error = (line: string) => { warnings.push(line); };
+      marks({ model: "unreadable-config-model" });
+    } finally {
+      console.error = originalError;
+      rmSync(configPath);
+    }
+    check("an unreadable Cotal configuration warns with the file path and keeps the last good model",
+      warnings.some((line) => line.includes("could not read the Cotal configuration:") && line.includes(configPath))
+      && seat.launch.model === "big-model" && seat.launch.variant === "high", warnings);
+    marks({ model: "small-model" });
+    check("a later switch with no variant leaves none", seat.launch.model === "small-model" && seat.launch.variant === undefined, seat.launch);
+    const cut = await first.preserveState({ attemptId: "model_cut", persistInventory: async () => {} });
+    const carried = cut.inventory?.agents.find((a) => a.name === "worker");
+    check("the preservation cut carries the switched model as the seat's model", cut.ok && carried?.launch.model === "small-model" && carried.launch.variant === undefined, carried?.launch);
+    const second = managerWith((name) => fakeHandle(name));
+    (second as unknown as { userMode: boolean }).userMode = true;
+    resetCapturedLaunch();
+    const relaunched = cut.inventory ? await second.resumePreserved(cut.inventory) : { ok: false, error: "no inventory" };
+    check("a manager that resumes the cut relaunches the seat on the switched model", relaunched.ok && capturedLaunch?.model === "small-model" && capturedLaunch.variant === undefined,
+      { error: relaunched.error, model: capturedLaunch?.model, variant: capturedLaunch?.variant });
+  }
 }
 
 // #964: active-mode stop spares by default; explicit withAgents retains the old teardown.
@@ -1238,12 +2065,92 @@ let openInventory: ManagerResumeAgent;
   const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
   map.set("spared", managed("spared", "spared_id", handle, "persona"));
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   await manager.stop();
   check("normal stop leaves managed agents running", handle.stops === 0, handle.stops);
   check("normal stop releases detachable local custody", handle.releases === 1, handle.releases);
   check("normal stop preserves managed-agent footprint", deprovisions === 0, deprovisions);
   check("normal stop drops the old manager's table", map.size === 0, map.size);
+}
+
+/** Wrap the Manager's releaseManagedAgents so a cell can read how long the release itself took, apart from
+ *  the rest of the stop. */
+function timeRelease(manager: Manager): { ms: number | undefined } {
+  const timed: { ms: number | undefined } = { ms: undefined };
+  const component = (manager as unknown as { preservationComponent: { releaseManagedAgents: () => Promise<unknown> } }).preservationComponent;
+  const release = component.releaseManagedAgents.bind(component);
+  component.releaseManagedAgents = async () => {
+    const started = Date.now();
+    try { return await release(); } finally { timed.ms = Date.now() - started; }
+  };
+  return timed;
+}
+
+// A normal stop asks each released seat whether its custodian holds it, and says so per seat on the
+// stop's result; stderr gets one line of counts with no seat names. The waits run together, so a
+// custodian that never answers costs the bound once, and every seat is still released.
+{
+  const manager = managerWith((name) => fakeHandle(name));
+  const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
+  type Outcome = { state: "held"; gen: number } | { state: "not-held"; reason: string } | { state: "no-reply"; reason: string };
+  const confirming = (name: string, answer: () => Promise<Outcome>) => {
+    const handle = Object.assign(fakeHandle(name), { reference: { kind: "fake", id: `${name}-ref` }, confirmed: 0 });
+    return Object.assign(handle, {
+      releaseConfirmed: () => { handle.confirmed++; handle.releases++; return answer(); },
+    });
+  };
+  const held = confirming("seat_held", async () => ({ state: "held", gen: 1 }));
+  const refused = confirming("seat_refused", async () => ({ state: "not-held", reason: "superseded" }));
+  const silent = confirming("seat_silent", () => new Promise<Outcome>((resolve) => setTimeout(() => resolve({ state: "no-reply", reason: "bound" }), 400)));
+  const silent2 = confirming("seat_silent_two", () => new Promise<Outcome>((resolve) => setTimeout(() => resolve({ state: "no-reply", reason: "bound" }), 400)));
+  for (const h of [held, refused, silent, silent2]) map.set(h.name, managed(h.name, `${h.name}_id`, h, "persona"));
+  const releaseTime = timeRelease(manager);
+  (manager as unknown as { retirement: { deprovision: () => Promise<void> } }).retirement.deprovision = async () => {};
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  const started = Date.now();
+  let report: unknown;
+  try {
+    await manager.stop();
+    report = (manager as unknown as { preservationComponent: { lastRelease?: unknown } }).preservationComponent.lastRelease;
+  } finally {
+    console.error = originalError;
+  }
+  const tookMs = Date.now() - started;
+  const seats = (report as { seats?: Record<string, unknown> } | undefined)?.seats ?? {};
+  console.log(`measured ${JSON.stringify({ cell: "two silent custodians", stopMs: tookMs, releaseMs: releaseTime.ms })}`);
+  check("normal stop asks every released seat for a confirmed release",
+    [held, refused, silent, silent2].every((h) => h.confirmed === 1 && h.stops === 0), [held, refused, silent, silent2].map((h) => ({ c: h.confirmed, s: h.stops })));
+  check("the stop result says held, not held and no reply per seat",
+    seats.seat_held === "held" && seats.seat_refused === "not held" && seats.seat_silent === "no reply" && seats.seat_silent_two === "no reply", report);
+  const counted = errors.filter((line) => /released 4 seats: 1 held, 1 not held, 2 no reply/.test(line));
+  check("stderr has one count line and names no seat",
+    counted.length === 1 && !errors.some((line) => /seat_(held|refused|silent)/.test(line)), errors);
+  check("two silent custodians cost the bound once, not twice: the release takes under 600 ms", releaseTime.ms !== undefined && releaseTime.ms < 600, { releaseMs: releaseTime.ms, stopMs: tookMs });
+  check("every confirming seat is still released and dropped from the table", map.size === 0, map.size);
+}
+
+// The timing control: a stop over seats whose release is not confirmed (no releaseConfirmed) stays as
+// quick as before and reports nothing.
+{
+  const manager = managerWith((name) => fakeHandle(name));
+  const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
+  const plain = Object.assign(fakeHandle("plain_seat"), { reference: { kind: "fake", id: "plain-ref" } });
+  map.set("plain_seat", managed("plain_seat", "plain_id", plain, "persona"));
+  const releaseTime = timeRelease(manager);
+  (manager as unknown as { retirement: { deprovision: () => Promise<void> } }).retirement.deprovision = async () => {};
+  const started = Date.now();
+  await manager.stop();
+  const tookMs = Date.now() - started;
+  const report = (manager as unknown as { preservationComponent: { lastRelease?: { seats?: Record<string, unknown> } } }).preservationComponent.lastRelease;
+  console.log(`measured ${JSON.stringify({ cell: "control", stopMs: tookMs, releaseMs: releaseTime.ms })}`);
+  check("control: a stop with no confirming seat releases as before, its release in under 50 ms", plain.releases === 1 && releaseTime.ms !== undefined && releaseTime.ms < 50, { releases: plain.releases, releaseMs: releaseTime.ms, stopMs: tookMs });
+  check("control: that stop's result names the seat as not confirmed", report?.seats?.plain_seat === "not held", report);
 }
 
 {
@@ -1252,7 +2159,11 @@ let openInventory: ManagerResumeAgent;
   const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
   map.set("reaped", managed("reaped", "reaped_id", handle, "persona"));
   let deprovisions = 0;
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => { deprovisions++; };
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => { deprovisions++; };
   await manager.stop({ withAgents: true });
   check("stop withAgents hard-stops managed agents", handle.stops === 1, handle.stops);
   check("stop withAgents deprovisions managed agents", deprovisions === 1, deprovisions);
@@ -1267,7 +2178,11 @@ let openInventory: ManagerResumeAgent;
   const handle = lingeringHandle("dying");
   const map = (manager as unknown as { agents: Map<string, unknown> }).agents;
   map.set("dying", managed("dying", "dying_id", handle, "persona"));
-  (manager as unknown as { deprovision: () => Promise<void> }).deprovision = async () => {};
+  (manager as unknown as {
+    retirement: {
+      deprovision: () => Promise<void>;
+    };
+  }).retirement.deprovision = async () => {};
   const stopped = await control(manager, "admin", "stop", { name: "dying" });
   check("an accepted stop replies without waiting for the child to die", stopped.ok === true, stopped.error);
   const listed = await control(manager, "admin", "ps", {});
@@ -1590,12 +2505,14 @@ let openInventory: ManagerResumeAgent;
         !sealedRestore.session.pointer!.restore!.path.startsWith("/"),
       [sealedRestore.session.pointer?.restore, sealedRestore.session.store[0]?.restore],
     );
+    // The status is a member of the repository shape only; a seat whose folder is no repository records none.
+    const recordedStatus = "status" in sealedRestore.repository ? sealedRestore.repository.status : undefined;
     // The status travels under the SAME selection rule the untracked set was produced under, or
     // every restore of a seat whose cwd is a mesh root would refuse on the control directory.
     check(
       "the recorded status excludes the control directory the capture excludes",
-      sealedRestore.repository.status === "MM tracked.txt\n?? untracked.txt\n",
-      JSON.stringify(sealedRestore.repository.status),
+      recordedStatus === "MM tracked.txt\n?? untracked.txt\n",
+      JSON.stringify(recordedStatus),
     );
 
     const restoreAt = (attempt: string, seatName = "seat") => {
@@ -1611,7 +2528,7 @@ let openInventory: ManagerResumeAgent;
     const restoredStatus = execFileSync("git", ["status", "--porcelain"], { cwd: seatCwd, encoding: "utf8" });
     check(
       "the restored tree reproduces the source's staging state, not just its file contents",
-      restoredStatus === sealedRestore.repository.status, JSON.stringify(restoredStatus),
+      restoredStatus === recordedStatus, JSON.stringify(restoredStatus),
     );
     check(
       "the staged content is restored to the index, not only to the worktree",
@@ -1768,6 +2685,35 @@ let openInventory: ManagerResumeAgent;
       );
     }
 
+    {
+      const parent = join(destRoot, "parent-seat");
+      const workspace = join(parent, "nested", "workspace");
+      const control = join(workspace, ".cotal");
+      const marker = join(control, "maintenance-marker");
+      const directory = join(seatCheckpointDir(workspace, "nested-cut"), "seat");
+      mkdirSync(control, { recursive: true });
+      writeFileSync(marker, "preserved cut\n");
+      execFileSync("git", ["init", "-q"], { cwd: parent });
+      writeFileSync(join(parent, ".gitignore"), "/nested/\n");
+      execFileSync("git", ["add", ".gitignore"], { cwd: parent });
+      execFileSync("git", ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-qm", "base"], { cwd: parent });
+      const config = launchConfigOf(destRoot);
+      captureSeatCheckpoint(directory, { name: "seat" }, {
+        cwd: parent, space: "restore-space", name: "seat", lifecycleUid: uid, generation: 0,
+        workspaceRoot: workspace, profile: { configSha256: config.configSha256 }, connector: undefined,
+      });
+      let message = "";
+      try {
+        admitAndRestoreSeatCheckpoints(workspace, "restore-space", "nested-cut", {}, retainedSeatInventory("restore-space", parent, uid, config));
+      } catch (error) { message = (error as Error).message; }
+      check("a seat whose cwd contains the active workspace names its nested control directory",
+        message.includes(`holds a control directory at ${join(canonicalRoot(workspace), ".cotal")}`), message);
+      check("the nested workspace and checkpoint stay in place, with no staging or custody transfer",
+        existsSync(marker) && readFileSync(marker, "utf8") === "preserved cut\n" && existsSync(join(directory, "checkpoint.json")) &&
+          !existsSync(`${parent}.incoming`) && !readdirSync(destRoot).some((entry) => entry.startsWith("parent-seat.superseded.")) &&
+          loadSeatWriterGeneration(workspace, "restore-space", "seat") === undefined);
+    }
+
     // THE INCARNATION MISMATCH, through the shipped resume helper rather than a copy of its logic.
     // A checkpoint whose lifecycle uid is not the one the retained inventory carries describes a
     // different incarnation, and the refusal has to land before the restore moves a tree and before
@@ -1778,15 +2724,14 @@ let openInventory: ManagerResumeAgent;
       mkdirSync(mismatchCwd, { recursive: true });
       writeFileSync(join(mismatchCwd, "LIVE.txt"), "the live tree\n");
       const other = mintLifecycleUid();
+      const config = launchConfigOf(mismatchRoot);
       captureSeatCheckpoint(join(seatCheckpointDir(mismatchRoot, "uid-1"), "seat"), { name: "seat" }, {
         cwd, space: "restore-space", name: "seat", lifecycleUid: uid, generation: 0,
-        workspaceRoot: mismatchRoot, profile: { configSha256: "a".repeat(64) }, connector: undefined,
+        workspaceRoot: mismatchRoot, profile: { configSha256: config.configSha256 }, connector: undefined,
       });
       check("a checkpoint naming another incarnation than the inventory refuses the resume", (() => {
         try {
-          admitAndRestoreSeatCheckpoints(mismatchRoot, "restore-space", "uid-1", {}, {
-            agents: [{ name: "seat", identity: { lifecycleUid: other }, launch: { cwd: mismatchCwd } }],
-          });
+          admitAndRestoreSeatCheckpoints(mismatchRoot, "restore-space", "uid-1", {}, retainedSeatInventory("restore-space", mismatchCwd, other, config));
           return false;
         } catch (e) { return /checkpoint records lifecycle .*the retained inventory says/.test((e as Error).message); }
       })());
@@ -1801,14 +2746,12 @@ let openInventory: ManagerResumeAgent;
       // rather than a helper that always throws.
       captureSeatCheckpoint(join(seatCheckpointDir(mismatchRoot, "uid-2"), "seat"), { name: "seat" }, {
         cwd, space: "restore-space", name: "seat", lifecycleUid: uid, generation: 0,
-        workspaceRoot: mismatchRoot, profile: { configSha256: "a".repeat(64) }, connector: undefined,
+        workspaceRoot: mismatchRoot, profile: { configSha256: config.configSha256 }, connector: undefined,
       });
-      admitAndRestoreSeatCheckpoints(mismatchRoot, "restore-space", "uid-2", {}, {
-        agents: [{ name: "seat", identity: { lifecycleUid: uid }, launch: { cwd: mismatchCwd } }],
-      });
+      admitAndRestoreSeatCheckpoints(mismatchRoot, "restore-space", "uid-2", {}, retainedSeatInventory("restore-space", mismatchCwd, uid, config));
       check(
         "a matching incarnation restores the tree and claims the successor generation",
-        execFileSync("git", ["status", "--porcelain"], { cwd: mismatchCwd, encoding: "utf8" }) === sealedRestore.repository.status &&
+        execFileSync("git", ["status", "--porcelain"], { cwd: mismatchCwd, encoding: "utf8" }) === recordedStatus &&
           loadSeatWriterGeneration(mismatchRoot, "restore-space", "seat")?.generation === 1,
       );
       rmSync(mismatchRoot, { recursive: true, force: true });

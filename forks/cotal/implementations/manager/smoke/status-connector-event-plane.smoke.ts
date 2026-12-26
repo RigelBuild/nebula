@@ -34,16 +34,20 @@ const base = {
 
 const status = (eventPlane: boolean) => ({
   ...base,
-  connectors: [{ agent: "probe", state: "available", binaries: {}, eventPlane }],
+  connectors: [{ agent: "probe", state: "available", binaries: {}, eventPlane, prompts: false, askPermissions: false, reasoningEvents: false }],
 });
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 check("revision 54 retains connector event-plane facts", shipped.revision === 54 && shipped.names.includes("status"), shipped);
+=======
+check("the Manager contract retains connector event-plane facts at revision 67", shipped.revision === 67, shipped);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 check("status accepts eventPlane true on a connector row", MANAGER_STATUS_CONTRACT.output.validate(status(true)) === true);
 check("status accepts eventPlane false on a connector row", MANAGER_STATUS_CONTRACT.output.validate(status(false)) === true);
 check("status requires an explicit eventPlane fact and never defaults it to true",
-  MANAGER_STATUS_CONTRACT.output.validate({ ...base, connectors: [{ agent: "probe", state: "available", binaries: {} }] }) === false);
+  MANAGER_STATUS_CONTRACT.output.validate({ ...base, connectors: [{ agent: "probe", state: "available", binaries: {}, prompts: false, askPermissions: false, reasoningEvents: false }] }) === false);
 check("status keeps connector eventPlane typed as a boolean",
-  MANAGER_STATUS_CONTRACT.output.validate({ ...base, connectors: [{ agent: "probe", state: "available", binaries: {}, eventPlane: "yes" }] }) === false);
+  MANAGER_STATUS_CONTRACT.output.validate({ ...base, connectors: [{ agent: "probe", state: "available", binaries: {}, eventPlane: "yes", prompts: false, askPermissions: false, reasoningEvents: false }] }) === false);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 const EXPECTED = 5;

@@ -1,17 +1,43 @@
-import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { registry, type Extension, type ExtensionRef } from "@cotal-ai/core";
 import {
   bindExtensionPeers,
   extensionPackageDir,
   extensionProvides,
+  extensionReinstallAdvice,
+  hostPackageDir,
   installedExtensionPackage,
+  isReleaseExtension,
   loadExtensionsManifest,
   type InstalledExtension,
   type InstalledExtensionPackage,
 } from "./extensions.js";
+import { extensionCorePeerProblem } from "./extension-core-peer.js";
+import { pinConnectorConfig } from "./connector-retention.js";
 import { claimExtensionMutationLockAsync } from "./extension-mutation.js";
+import { runInClosureHold } from "./update-closure.js";
 import { diagnosePeerSkew, upgradeRemedy } from "./import-diagnosis.js";
+import { SEEDED_EXTENSIONS } from "./official-connectors.js";
+
+/** A declared extension's package is missing or its entry failed to import. */
+export class ExtensionLoadError extends Error {}
+
+/** Whether this process is running from the desktop app's bundled runtime (`desktop-runtime.json`). */
+export function isBundledDesktopRuntime(): boolean {
+  try {
+    let dir = hostPackageDir("@cotal-ai/workspace");
+    for (let i = 0; i < 4; i++) {
+      if (existsSync(join(dir, "desktop-runtime.json"))) return true;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch { /* Non-installed host or unresolvable peer root is not a bundled desktop runtime. */ }
+  return false;
+}
 
 /**
  * The generic manifest-materialize primitive: verify an installed package's version pin, resolve
@@ -23,24 +49,22 @@ import { diagnosePeerSkew, upgradeRemedy } from "./import-diagnosis.js";
  */
 
 /**
- * A missing-export failure is a SKEW between two installs, and the remedy depends on which of them is
- * behind. Every caller links this host's peer into the extension (`bindExtensionPeers`) before the
- * import, so the copy that failed is nameable — path and version — and rankable against the extension.
- * Prescribing `cotal ext add` without ranking them tells the operator to reinstall whichever side is
- * CURRENT, and no reinstall of an extension can add an export to an older core.
+ * Identify the missing export and the peer linked by `bindExtensionPeers` before import.
+ * Recommend replacing one side only when its version or the extension's peer range establishes
+ * which side is behind.
  */
 function importFailure(pkg: string, version: string, e: unknown, remedy: string, meta: InstalledExtensionPackage): Error {
   const message = e instanceof Error ? e.message : String(e);
   const missing = /The requested module '([^']+)' does not provide an export named '([^']+)'/.exec(message);
   // Any other import failure (a syntax error, an unresolvable specifier) is the extension's own file
   // being wrong, not a skew: the caller's remedy for that build applies, and no side claim is warranted.
-  if (!missing) return new Error(`extension ${pkg}@${version} failed to import: ${message} - ${remedy}`);
+  if (!missing) return new ExtensionLoadError(`extension ${pkg}@${version} failed to import: ${message} - ${remedy}`);
 
   const [, peer, symbol] = missing;
   const head = `extension ${pkg}@${version} failed to import: it needs \`${symbol}\` from ${peer}`;
   const skew = diagnosePeerSkew(pkg, version, peer, meta.peerDependencies?.[peer]);
   if (!skew) {
-    return new Error(
+    return new ExtensionLoadError(
       `${head}, which the linked ${peer} does not export. This cotal cannot locate its own ${peer} to compare against, ` +
         `so neither side can be named as behind - compare the two installs before reinstalling either.`,
     );
@@ -48,23 +72,62 @@ function importFailure(pkg: string, version: string, e: unknown, remedy: string,
   const at = `the linked ${peer} ${skew.peerVersion} at ${skew.peerPath} does not export it`;
   switch (skew.side) {
     case "peer-behind":
-      return new Error(
+      return new ExtensionLoadError(
         `${head}, and ${at}. The installed ${peer} is BEHIND: ${skew.because} - ` +
           `${upgradeRemedy(skew.peerPath, skew.needsAtLeast)}. Reinstalling the extension cannot add an export to an ` +
           `older ${peer}.`,
       );
     case "same-version":
-      return new Error(
-        `${head}, and ${at}. Same version, different build (${skew.because}): the installed ${peer} predates this ` +
-          `extension's source - rebuild or reinstall the cotal that owns ${skew.peerPath}.`,
+      return new ExtensionLoadError(
+        `${head}, and ${at}. Both packages report ${skew.peerVersion}. ` +
+          `Check the extension's import and the exports of the linked peer before replacing either build.`,
       );
     case "extension-behind":
-      return new Error(`${head}, and ${at}. The extension is the older side: ${skew.because} - ${remedy}`);
+      return new ExtensionLoadError(`${head}, and ${at}. The extension is the older side: ${skew.because} - ${remedy}`);
     case "unrankable":
-      return new Error(
+      return new ExtensionLoadError(
         `${head}, and ${at}. Neither side can be named as behind: ${skew.because} - compare the two installs before ` +
           `reinstalling either.`,
       );
+  }
+}
+
+/** Select the first entry matching the Node ESM conditions in declaration order. */
+function conditionalEntry(target: unknown): string | undefined {
+  if (typeof target === "string") return target;
+  if (!target || typeof target !== "object" || Array.isArray(target)) return undefined;
+  for (const [condition, value] of Object.entries(target)) {
+    if (condition !== "node" && condition !== "import" && condition !== "default") continue;
+    const entry = conditionalEntry(value);
+    if (entry !== undefined) return entry;
+  }
+  return undefined;
+}
+
+/** Select the package's explicit export, if it has one. */
+function exportedEntry(meta: InstalledExtensionPackage): string | undefined {
+  const exports = meta.exports;
+  if (exports && typeof exports === "object" && Object.keys(exports).some((key) => key.startsWith("."))) {
+    return conditionalEntry((exports as Record<string, unknown>)["."]);
+  }
+  return conditionalEntry(exports);
+}
+
+/**
+ * Resolve the entry for both on-disk checks and import. Node allows `main` to omit the file
+ * extension. Directory entries use their own main or index file. Keep the declared path when
+ * neither resolves so the caller can report it as missing or unimportable.
+ */
+export function resolveExtensionEntry(dir: string, meta: InstalledExtensionPackage): string {
+  const exported = exportedEntry(meta);
+  const path = join(dir, exported ?? meta.main ?? "index.js");
+  const entry = statSync(path, { throwIfNoEntry: false });
+  if (entry && !entry.isDirectory()) return path;
+  if (!entry && (exported !== undefined || meta.main === undefined)) return path;
+  try {
+    return createRequire(join(dir, "package.json")).resolve(path);
+  } catch {
+    return path;
   }
 }
 
@@ -75,27 +138,27 @@ function importFailure(pkg: string, version: string, e: unknown, remedy: string,
  * while an add has already rolled its candidate back. `metadata` carries the caller's validated read
  * through entry selection and failure diagnosis; a standalone call reads it once here.
  */
-export async function importExtensionEntry(pkg: string, version: string, remedy: string, metadata?: InstalledExtensionPackage): Promise<void> {
+export async function importExtensionEntry(pkg: string, version: string, remedy: string | (() => string), metadata?: InstalledExtensionPackage): Promise<void> {
+  const advice = () => typeof remedy === "string" ? remedy : remedy();
   const dir = extensionPackageDir(pkg);
   const meta = metadata ?? installedExtensionPackage(pkg);
-  if (!meta) throw new Error(`extension ${pkg} is not installed at ${dir} - ${remedy}`);
-  let entry = meta.main ?? "index.js";
-  const dot = (meta.exports as Record<string, unknown> | undefined)?.["."];
-  if (typeof dot === "string") entry = dot;
-  else if (dot && typeof dot === "object") {
-    const d = dot as Record<string, string>;
-    entry = d.import ?? d.default ?? entry;
-  } else if (typeof meta.exports === "string") entry = meta.exports;
+  if (!meta) throw new ExtensionLoadError(`extension ${pkg} is not installed at ${dir} - ${advice()}`);
   try {
-    await import(pathToFileURL(join(dir, entry)).href);
+    await import(pathToFileURL(resolveExtensionEntry(dir, meta)).href);
   } catch (e) {
-    throw importFailure(pkg, version, e, remedy, meta);
+    throw importFailure(pkg, version, e, advice(), meta);
   }
 }
 
 /** Process-wide single-flight serializer: two `import()`s must not share a staging/validation window,
  *  so their advertised-key checks can't interleave. */
 let loadChain: Promise<void> = Promise.resolve();
+const installedProviders = new WeakMap<Extension, string>();
+
+/** Identify a live provider registered by materializing an installed package. */
+export function installedProviderPackage(provider: Extension): string | undefined {
+  return installedProviders.get(provider);
+}
 
 function enqueueLoad(load: () => Promise<void>): Promise<void> {
   const run = loadChain.then(load);
@@ -112,14 +175,14 @@ function enqueueLoad(load: () => Promise<void>): Promise<void> {
  *  succeeded a moment later. The wait is asynchronous so the caller's event loop keeps running. */
 const EXTENSION_LOCK_WAIT_MS = 5_000;
 
-async function withExtensionLock(load: () => Promise<void>): Promise<void> {
+async function withExtensionLock(load: () => Promise<void>, localLaunch = false): Promise<void> {
   const release = await claimExtensionMutationLockAsync({
     label: "extension materialization",
     waitMs: EXTENSION_LOCK_WAIT_MS,
     timeoutMessage: (pid) => `extension install/remove is in progress (pid ${pid}) - retry after the active \`cotal ext\` command finishes`,
-  });
+  }, localLaunch);
   try {
-    await load();
+    await runInClosureHold(load);
   } finally {
     release();
   }
@@ -151,12 +214,16 @@ async function loadOne(ext: InstalledExtension, advertised: ExtensionRef): Promi
   const pkg = ext.pkg;
   const onDisk = installedExtensionPackage(pkg);
   if (!onDisk) {
-    throw new Error(`extension ${pkg} is in the manifest but not installed at ${extensionPackageDir(pkg)} - \`cotal ext add ${ext.spec}\` again`);
+    throw new ExtensionLoadError(`extension ${pkg} is in the manifest but not installed at ${extensionPackageDir(pkg)} - ${extensionReinstallAdvice(ext)}`);
   }
   if (onDisk.version !== ext.version) {
     throw new Error(
-      `extension ${pkg} is ${onDisk.version} on disk but the manifest pinned ${ext.version} (its cached command surface may be stale) - re-add it: \`cotal ext add ${ext.spec}\``,
+      `extension ${pkg} is ${onDisk.version} on disk but the manifest pinned ${ext.version} (its cached command surface may be stale). ${extensionReinstallAdvice(ext)}`,
     );
+  }
+  if (pkg.startsWith("@cotal-ai/") && !isReleaseExtension(ext)) {
+    const coreProblem = extensionCorePeerProblem(pkg, onDisk.peerDependencies?.["@cotal-ai/core"]);
+    if (coreProblem) throw new Error(`${coreProblem} ${extensionReinstallAdvice(ext)}`);
   }
   // The prefix is machine-global, but global installs, npx, and source worktrees are distinct hosts.
   // Rebind before the first import in this process so registration lands in this host's core registry.
@@ -164,16 +231,17 @@ async function loadOne(ext: InstalledExtension, advertised: ExtensionRef): Promi
   // The import self-registers into OUR registry (core is linked); runStaged keeps those
   // registrations invisible until we've validated them, so a throw discards the stage untouched.
   const { staged } = await registry.runStaged(() =>
-    importExtensionEntry(pkg, ext.version, `reinstall it: \`cotal ext add ${ext.spec}\``, onDisk),
+    importExtensionEntry(pkg, ext.version, () => extensionReinstallAdvice(ext), onDisk),
   );
   // Publish ONLY if the package advertised the requested provider. Otherwise commit NONE of its
   // registrations (never leave a package's other keys live when its advertised one is absent).
   if (!staged.some((r) => r.kind === advertised.kind && r.name === advertised.name)) {
     throw new Error(
-      `extension ${pkg}@${ext.version} imported but did not register ${advertised.kind} "${advertised.name}" - re-add it: \`cotal ext add ${ext.spec}\``,
+      `extension ${pkg}@${ext.version} imported but did not register ${advertised.kind} "${advertised.name}" - ${extensionReinstallAdvice(ext)}`,
     );
   }
   registry.commitStaged(staged);
+  for (const provider of staged) installedProviders.set(provider, pkg);
 }
 
 /**
@@ -195,13 +263,19 @@ export function manifestExtensionNames(kind: string): string[] {
  * "already registered" short-circuit and any composition-root gating stay with the caller — this
  * ALWAYS consults the machine manifest. `hint(ref)` phrases the not-found error (the CLI names the
  * exact `cotal ext add <pkg>` for an official name; a bare caller gets the generic form).
+ * `expectedGeneration` checks first-party manifest pins under the extension lock, even on a cache hit.
+ * `localLaunch` is for the load a local seat launch makes, the same launch whose seat reservation
+ * passes another installation's proven abandoned update; every other load refuses that record.
  */
 export async function materializeFromManifest<T extends Extension = Extension>(
   ref: ExtensionRef,
-  opts: { hint?: (ref: ExtensionRef) => string } = {},
+  opts: { hint?: (ref: ExtensionRef) => string; expectedGeneration?: string; localLaunch?: boolean } = {},
 ): Promise<T> {
   await enqueueLoad(() =>
     withExtensionLock(async () => {
+      // Fix this process on one connector copy before it reads the manifest it imports from. Its later reads and
+      // every launch then use the copy this code came from, and a holder keeps that copy while the process lives.
+      pinConnectorConfig();
       const ext = loadExtensionsManifest().extensions.find((candidate) =>
         extensionProvides(candidate).some((provided) => provided.kind === ref.kind && provided.name === ref.name),
       );
@@ -210,8 +284,25 @@ export async function materializeFromManifest<T extends Extension = Extension>(
           opts.hint?.(ref) ?? `no installed extension provides ${ref.kind} "${ref.name}" - install it with \`cotal ext add <npm-package>\``,
         );
       }
+      if (opts.expectedGeneration !== undefined && isReleaseExtension(ext) && ext.version !== opts.expectedGeneration) {
+        const seeded = Object.values(SEEDED_EXTENSIONS).some((item) => item.pkg === ext.pkg);
+        throw new Error(
+          seeded
+            ? `connector ${ext.pkg}@${ext.version} differs from this Manager's loaded generation ${opts.expectedGeneration}; stop its seats and restart the Manager from the installed CLI before launching new agents`
+            : isBundledDesktopRuntime()
+              ? `this Cotal app runs ${opts.expectedGeneration}, and another Cotal install on this account moved the shared extension ${ext.pkg} to ${ext.version}`
+              : `extension ${ext.pkg}@${ext.version} differs from this Manager's loaded generation ${opts.expectedGeneration}; run \`cotal update --self\` to reconcile this installation, then stop its seats and restart the Manager from the installed CLI`,
+        );
+      }
+      if (opts.expectedGeneration !== undefined && ext.pkg.startsWith("@cotal-ai/") && !isReleaseExtension(ext)) {
+        const onDisk = installedExtensionPackage(ext.pkg);
+        if (onDisk) {
+          const coreProblem = extensionCorePeerProblem(ext.pkg, onDisk.peerDependencies?.["@cotal-ai/core"]);
+          if (coreProblem) throw new Error(`${coreProblem} ${extensionReinstallAdvice(ext)}`);
+        }
+      }
       await loadOne(ext, ref);
-    }),
+    }, opts.localLaunch),
   );
   return registry.resolve<T>(ref.kind, ref.name);
 }

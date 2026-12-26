@@ -54,8 +54,12 @@ import {
   runDriverGrants, runMediatorGrants, runDriverCaller, runOperatorGrants,
   type EpCapability,
 } from "@cotal-ai/core";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { AUTH_PLACEMENT_COMMANDS } from "../src/auth-service-contract.js";
 import { authorityWriterGrants, authorityBarrierGrants, barrierExecutorSettlementGrants, environmentManagerAdmissionIndexGrants, environmentManagerAdmissionWriterGrants, remoteManagerIssuerGrants } from "../src/authority-client.js";
+=======
+import { authorityWriterGrants, authorityBarrierGrants, barrierExecutorSettlementGrants, calloutReplicaGrants, environmentManagerAdmissionIndexGrants, environmentManagerAdmissionWriterGrants, remoteManagerIssuerGrants, serviceCalloutWriterGrants } from "../src/authority-client.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { retirementExecutorClientGrants } from "../src/retirement-cleaner.js";
 import { drainApplierGrants, drainCancellerGrants, drainReconcilerGrants } from "../src/drain-repair.js";
 import { authAdminListenerGrants } from "../src/auth-admin.js";
@@ -68,6 +72,7 @@ const c = (n: string, v: boolean, extra?: unknown) => { if (v) { ok++; console.l
 
 const S = "d32m", EP = "manager", EPJ = "jobsrv", CONN = "ibxconn0123456789";
 const SC_SID = "sessfixture0123456789ab"; // P2 item 6: a fixed session id for the session-caller fixture row
+const SL_IID = "sessledgerinstance00000000"; // P2 item 6: the serving instance the ledger fixture row is pinned to
 const UID = "u".repeat(26);
 const cap: EpCapability = { endpoint: EP, command: "spawn", target: { mode: "owner", tOwner: "u_abc" }, journal: true };
 
@@ -287,11 +292,55 @@ const FIXTURE: Record<string, { publish: string[]; subscribe: string[] }> = {
     "$KV.cotal_auth_d32m.natkey.>",
     "$KV.cotal_records_d32m.lifecycle.>",
     "$KV.cotal_records_d32m.uid.>",
+    "$KV.cotal_auth_d32m.sessionconn.*",
     "$KV.cotal_auth_d32m.consent.*",
+    "$KV.cotal_auth_d32m.conn.>",
+    // The §13.6 expiry sweep: the sessions store's shape probe, its leader-served walk, and the row
+    // write that marks a swept session. Only the mint writer sweeps, so no other principal holds it.
+    "$JS.API.STREAM.INFO.KV_cotal_sessions_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_sessions_d32m",
+    "$KV.cotal_sessions_d32m.session.>",
     // Chat admission and sweep: holder index, owner quota, sweep cursor (exact arity, no `.>`).
     "$KV.cotal_auth_d32m.chatholder.*.*",
     "$KV.cotal_auth_d32m.chatowner.*",
     "$KV.cotal_auth_d32m.chatsweep.cursor",
+  ], subscribe: ["_INBOX_ibxconn0123456789.>"] },
+  "callout-replica": { publish: [
+    "$JS.API.INFO",
+    "$JS.API.STREAM.INFO.KV_cotal_auth_d32m",
+    "$JS.API.STREAM.INFO.KV_cotal_records_d32m",
+    "$JS.API.STREAM.INFO.KV_cotal_sessions_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_auth_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_records_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_sessions_d32m",
+    "$JS.API.DIRECT.GET.KV_cotal_records_d32m",
+    "$JS.API.DIRECT.GET.KV_cotal_records_d32m.>",
+    "$KV.cotal_auth_d32m.natkey.>",
+    "$KV.cotal_auth_d32m.sessionconn.*",
+    "$KV.cotal_auth_d32m.conn.>",
+  ], subscribe: ["_INBOX_ibxconn0123456789.>"] },
+  "service-callout-writer": { publish: [
+    "$JS.API.INFO",
+    "$JS.API.STREAM.CREATE.KV_cotal_auth_d32m",
+    "$JS.API.STREAM.CREATE.KV_cotal_records_d32m",
+    "$JS.API.STREAM.UPDATE.KV_cotal_records_d32m",
+    "$JS.API.STREAM.INFO.KV_cotal_auth_d32m",
+    "$JS.API.STREAM.INFO.KV_cotal_records_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_auth_d32m",
+    "$JS.API.STREAM.MSG.GET.KV_cotal_records_d32m",
+    "$JS.API.DIRECT.GET.KV_cotal_records_d32m",
+    "$JS.API.DIRECT.GET.KV_cotal_records_d32m.>",
+    "$KV.cotal_auth_d32m.gate.>",
+    "$KV.cotal_auth_d32m.cred.>",
+    "$KV.cotal_auth_d32m.bysrc.>",
+    "$KV.cotal_auth_d32m.natkey.>",
+    "$KV.cotal_records_d32m.lifecycle.>",
+    "$KV.cotal_records_d32m.uid.>",
+    "$KV.cotal_auth_d32m.epgate.*.*",
+    "$KV.cotal_auth_d32m.epcred.*.*.*",
+    // The service credential id is a single lifecycle token (the bearer's root credential), so the
+    // connection record it writes has exactly four tokens after `conn.`: no `.>` tail.
+    "$KV.cotal_auth_d32m.conn.*.*.*.*",
   ], subscribe: ["_INBOX_ibxconn0123456789.>"] },
   "environment-admission-index": { publish: [
     "$JS.API.INFO", "$JS.API.STREAM.CREATE.KV_cotal_environment_managers_d32m",
@@ -336,6 +385,12 @@ const FIXTURE: Record<string, { publish: string[]; subscribe: string[] }> = {
     "$KV.cotal_records_d32m.uid.>",
     "$KV.cotal_auth_d32m.epgate.manager.>",
     "$KV.cotal_auth_d32m.epcred.manager.>",
+    // #12490: the hand-off rows the issuer writes for one hosted child (prepared, admitted,
+    // released, consumed). Each key is one digest token, so the wildcard is a single token.
+    "$KV.cotal_auth_d32m.agentlinkchildprepared.*",
+    "$KV.cotal_auth_d32m.agentlinkchildadmitted.*",
+    "$KV.cotal_auth_d32m.agentlinkchildreleased.*",
+    "$KV.cotal_auth_d32m.agentlinkchildconsumed.*",
     "$JS.API.DIRECT.GET.EPC_d32m.cotal.d32m.epc.>",
     "$JS.API.DIRECT.GET.EPC_d32m",
     "$JS.API.STREAM.INFO.KV_cotal_admission_d32m",
@@ -491,8 +546,13 @@ const FIXTURE: Record<string, { publish: string[]; subscribe: string[] }> = {
   // authority that must survive the serving endpoint; splitting it from the rails on that lifetime
   // boundary is what removes the wildcard. The dedicated bucket makes its bucket-blind
   // STREAM.MSG.GET expose ONLY `session.>` rows (never the auth bucket's creds/gates) — the §13.9
-  // subject-blindness structural fix.
+  // subject-blindness structural fix. The scoped write is pinned to the SERVING INSTANCE's own
+  // subtree, so one manager's ledger credential writes its own session rows and no other manager's.
+  // The one-token `session.*` beside it is the DATED compatibility row for the bare key an earlier
+  // release writes, removed with that key (AGTEC-9287); it matches one token, so it reaches no scoped
+  // key. The read stays bucket-wide: the key rides a STREAM.MSG.GET payload and cannot be limited.
   "session-ledger": { publish: [
+    `$KV.cotal_sessions_d32m.session.sessledgerinstance00000000.*`,
     `$KV.cotal_sessions_d32m.session.*`,
     `$JS.API.STREAM.MSG.GET.KV_cotal_sessions_d32m`,
     `$JS.API.STREAM.INFO.KV_cotal_sessions_d32m`,
@@ -536,6 +596,8 @@ put("activator", activatorGrants(S, EPJ, "pa", CONN));
 put("caller", epCallerGrantRows(S, [cap], { owner: "u_abc", actor: "cli", uid: UID }));
 put("serve-rows", epServeGrantRows(S, { endpoint: EP, instanceId: "i".repeat(26), epoch: 3, ephemeralCommands: ["status"] }));
 put("auth-writer", authorityWriterGrants(S, CONN));
+put("callout-replica", calloutReplicaGrants(S, CONN));
+put("service-callout-writer", serviceCalloutWriterGrants(S, CONN));
 put("environment-admission-writer", environmentManagerAdmissionWriterGrants(S, CONN));
 put("environment-admission-index", environmentManagerAdmissionIndexGrants(S, CONN));
 put("remote-manager-issuer", remoteManagerIssuerGrants(S, CONN));
@@ -553,7 +615,7 @@ put("drain-canceller", drainCancellerGrants(S, `cotal.${S}.epf.${EPJ}.eff.local.
   put("session-caller", { publish: scPerms.pub.allow, subscribe: scPerms.sub.allow });
   const ssPerms = permissionsFor("session-serving", S, { owner: "u_abc", actor: "cli", connId: CONN }, { sessionServing: { endpoint: EP, sessionId: SC_SID, epoch: 3 } }) as { pub: { allow: string[] }; sub: { allow: string[] } };
   put("session-serving", { publish: ssPerms.pub.allow, subscribe: ssPerms.sub.allow });
-  const slPerms = permissionsFor("session-ledger", S, { owner: "u_abc", actor: "cli", connId: CONN }, {}) as { pub: { allow: string[] }; sub: { allow: string[] } };
+  const slPerms = permissionsFor("session-ledger", S, { owner: "u_abc", actor: "cli", connId: CONN }, { sessionLedger: { instanceId: SL_IID } }) as { pub: { allow: string[] }; sub: { allow: string[] } };
   put("session-ledger", { publish: slPerms.pub.allow, subscribe: slPerms.sub.allow });
 }
 
@@ -561,6 +623,19 @@ for (const name of Object.keys(FIXTURE)) {
   c(`fixture pin: ${name}`, JSON.stringify(gen[name]) === JSON.stringify(FIXTURE[name]), gen[name]);
 }
 c("no unreviewed principal appeared", Object.keys(gen).every((k) => FIXTURE[k] !== undefined), Object.keys(gen));
+c("session receipt writes belong to the auth mint writer and callout replica, not derived host writers",
+  gen["auth-writer"]!.publish.includes(`$KV.cotal_auth_${S}.sessionconn.*`) &&
+  gen["callout-replica"]!.publish.includes(`$KV.cotal_auth_${S}.sessionconn.*`) &&
+  !gen["environment-admission-writer"]!.publish.some((row) => row.includes("sessionconn")) &&
+  !gen["remote-manager-issuer"]!.publish.some((row) => row.includes("sessionconn")));
+c("connection record writes belong to the auth mint writer and callout replica, not derived host writers",
+  gen["auth-writer"]!.publish.includes(`$KV.cotal_auth_${S}.conn.>`) &&
+  gen["callout-replica"]!.publish.includes(`$KV.cotal_auth_${S}.conn.>`) &&
+  !gen["environment-admission-writer"]!.publish.some((row) => row.includes(".conn.")) &&
+  !gen["remote-manager-issuer"]!.publish.some((row) => row.includes(".conn.")));
+c("the service callout writer's connection record row is exactly the four-token `conn.*.*.*.*`, never `conn.>`",
+  JSON.stringify(gen["service-callout-writer"]!.publish.filter((row) => row.includes(".conn."))) === JSON.stringify([`$KV.cotal_auth_${S}.conn.*.*.*.*`]),
+  gen["service-callout-writer"]!.publish.filter((row) => row.includes(".conn.")));
 
 // ---- 2. the grep tests over the aggregate -----------------------------------------------------
 console.log("2. the 13.9 normative grep tests");
@@ -661,6 +736,8 @@ for (const [principal, v] of Object.entries(gen)) for (const row of [...v.publis
     // so that fact is a reviewed entry rather than something a reader would have to derive.
     "goal-writer:EPF_d32m", "goal-writer:KV_cotal_records_d32m", "goal-writer:KV_cotal_auth_d32m",
     "auth-writer:KV_cotal_auth_d32m", "auth-writer:KV_cotal_records_d32m",
+    "callout-replica:KV_cotal_auth_d32m", "callout-replica:KV_cotal_records_d32m", "callout-replica:KV_cotal_sessions_d32m",
+    "service-callout-writer:KV_cotal_auth_d32m", "service-callout-writer:KV_cotal_records_d32m",
     "environment-admission-writer:KV_cotal_auth_d32m", "environment-admission-writer:KV_cotal_records_d32m",
     "environment-admission-index:KV_cotal_environment_managers_d32m",
     "auth-barrier:KV_cotal_auth_d32m", "auth-barrier:KV_cotal_records_d32m",
@@ -678,6 +755,9 @@ for (const [principal, v] of Object.entries(gen)) for (const row of [...v.publis
     // KV_cotal_records: the dedicated bucket is the §13.9 subject-blindness structural fix. The
     // per-session SERVING credential holds no store read at all, so it is absent from this list.
     "session-ledger:KV_cotal_sessions_d32m",
+    // The mint writer reads the same store for the §13.6 expiry sweep's leader-served walk, which
+    // preserves the KV-Operation markers `keys()` filters out. It is the only sweeping principal.
+    "auth-writer:KV_cotal_sessions_d32m",
   ]);
   c("the STREAM.MSG.GET holder set equals the enumerated trusted list exactly",
     holders.size === expected.size && [...holders].every((h) => expected.has(h)), [...holders].sort());
@@ -723,7 +803,7 @@ const ISSUER_BODY_DIRECT_GET = new Set([
     const bodySelected = tail === undefined || tail === ">";
     if (!bodySelected) continue; // subject-appended, broker-confined
     if (principal === "remote-manager-issuer" && ISSUER_BODY_DIRECT_GET.has(row)) continue;
-    if (stream !== "KV_cotal_records_d32m" || (principal !== "auth-writer" && principal !== "auth-barrier" && principal !== "environment-admission-writer"))
+    if (stream !== "KV_cotal_records_d32m" || !["auth-writer", "auth-barrier", "environment-admission-writer", "callout-replica", "service-callout-writer"].includes(principal))
       bad.push(`${principal}: ${row}`);
   }
   c("body-selected Direct-Get exists ONLY as the auth path's records pair (every other tail fully qualified)", bad.length === 0, bad);
@@ -813,8 +893,9 @@ const BASELINE_PUB = [
   `cotal.${S}.ep.one.manager.turn-yield.self.u_abc.cli.${UID}.*`,
   `cotal.${S}.ep.one.manager.turn-unconfirmed.self.u_abc.cli.${UID}.*`,
   `cotal.${S}.ep.one.manager.run-answer.self.u_abc.cli.${UID}.*`,
+  `cotal.${S}.ep.prin-reply.agent.u_abc.cli.${UID}.*.*.*.*.*`,
 ];
-c("the agent's control-surface reach is exactly its caller rows + the Appendix-B baseline (request/journal publish + own reply rail)",
+c("the agent's control-surface reach is exactly its caller rows + the Appendix-B baseline (request/journal publish, own reply read and SPEC §13.21 principal reply publish)",
   untrusted.agent.pub.filter((r) => r.includes(".ep.") || r.includes(".epj.")).every((r) => gen["caller"].publish.includes(r) || BASELINE_PUB.includes(r))
   && BASELINE_PUB.every((r) => untrusted.agent.pub.includes(r))
   && untrusted.agent.sub.filter((r) => r.includes(".ep.reply.")).every((r) => gen["caller"].subscribe.includes(r)),
@@ -885,6 +966,7 @@ console.log("4. the auth endpoint rail profiles (piece 3)");
         `cotal.${S}.ep.v1.one.auth.retire-lifecycle.> auth`,
         `cotal.${S}.ep.v1.all.auth.retire-lifecycle.>`,
         `cotal.${S}.ep.v1.inst.auth.${RESP.instanceId}.retire-lifecycle.>`,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         `cotal.${S}.ep.one.auth.roster.> auth`,
         `cotal.${S}.ep.all.auth.roster.>`,
         `cotal.${S}.ep.inst.auth.${RESP.instanceId}.roster.>`,
@@ -915,6 +997,16 @@ console.log("4. the auth endpoint rail profiles (piece 3)");
         `cotal.${S}.ep.v1.one.auth.retire-placement-enrollment.> auth`,
         `cotal.${S}.ep.v1.all.auth.retire-placement-enrollment.>`,
         `cotal.${S}.ep.v1.inst.auth.${RESP.instanceId}.retire-placement-enrollment.>`,
+=======
+        ...["label-add", "label-remove", "label-set", "label-list", "label-list-many", "label-purge"].flatMap(command => [
+          `cotal.${S}.ep.one.auth.${command}.> auth`,
+          `cotal.${S}.ep.all.auth.${command}.>`,
+          `cotal.${S}.ep.inst.auth.${RESP.instanceId}.${command}.>`,
+          `cotal.${S}.ep.v1.one.auth.${command}.> auth`,
+          `cotal.${S}.ep.v1.all.auth.${command}.>`,
+          `cotal.${S}.ep.v1.inst.auth.${RESP.instanceId}.${command}.>`,
+        ]),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
         `cotal.${S}.ep.one.auth.describe.> auth`,
         `cotal.${S}.ep.all.auth.describe.>`,
         `cotal.${S}.ep.inst.auth.${RESP.instanceId}.describe.>`,

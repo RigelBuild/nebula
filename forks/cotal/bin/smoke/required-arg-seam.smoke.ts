@@ -185,16 +185,10 @@
  * run a build carries files a fresh clone does not. `node_modules`, `dist`, `build` and friends are
  * skipped, but a generated bundle landing outside those names is not: the Hermes sidecar at
  * `extensions/connector-hermes/plugin/cotal/_sidecar/` is gitignored build output and IS walked.
- * The bundle adds one outside-smoke call: a clean checkout has 321/244 and a built checkout has
- * 322/244. Packing `cotal-ai` (or `pnpm --dir bin seeded-connectors`) copies the same bundle to
- * `bin/seeded-connectors/hermes/`, which is gitignored too and adds one more. Each copy has its own
- * one-site pin, required whenever that artifact exists. An EXACT count otherwise
- * turns this divergence into a red that
- * depends on whether someone ran `pnpm bundle`, which is a property of a disk rather than of a
- * revision. Reading it is deliberate rather than an oversight, since that bundle SHIPS in the
- * connector package: a seam call inside it would be real, and skipping it would be a hole in shipped
- * code rather than a tidier number. Review found this by measuring the same fence on two trees and
- * getting ten refusals against four, which is the same lesson one level up.
+ * Packing `cotal-ai` (or `pnpm --dir bin seeded-connectors`) copies the same bundle to
+ * `bin/seeded-connectors/hermes/`, which is also gitignored. When either sidecar exists, its
+ * expected count matches the source count for `extensions/connector-core/src/manager-call.ts`.
+ * The sidecars are outside `smoke/` and ship in the connector, so the census checks them too.
  *
  * Each would need a different instrument (a site manifest, a census that does not share
  * the walk's exclusions), and each is written here so the next author inherits the bet rather than
@@ -253,8 +247,9 @@ import ts from "typescript";
 import { parse as parseMarkdown, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { mdxjs } from "micromark-extension-mdxjs";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, dirname, relative, sep } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -265,12 +260,10 @@ const check = (name: string, cond: boolean, extra?: unknown): void => {
   else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
 };
 
-/** One seam: a function whose argument object must carry `key`, enforced at runtime by a throw, and
- *  therefore needing a static reader for the call sites the compiler never sees. The two counts are
- *  the population measured when this was last edited, and they are matched EXACTLY rather than as a
- *  floor; see the population cells for why. */
-type Seam = { fn: string; key: string; sites: number; untypecheckedSites: number };
+/** A seam whose argument object must carry `key`, enforced at runtime and checked across source files here. */
+type Seam = { fn: string; key: string };
 const SEAMS: Seam[] = [
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   // 98/71 -> 101/74: three call sites added under `smoke/`, in
   // `packages/core/smoke/delivery-reconnect.smoke.ts`, which opens membership-rw probes and a
   // cleanup admin connection for the reconnect and terminal-shutdown lifecycle cells.
@@ -438,6 +431,9 @@ const SEAMS: Seam[] = [
   // implementations/manager/smoke/custody-fail-closed.smoke.ts and seat-release.smoke.ts. All state
   // `tls: false`.
   { fn: "standaloneConnectOpts", key: "tls", sites: 392, untypecheckedSites: 309 },
+=======
+  { fn: "standaloneConnectOpts", key: "tls" },
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 ];
 const SITE_COUNTS = JSON.parse(readFileSync(new URL("./required-arg-sites.json", import.meta.url), "utf8")) as Record<string, number>;
 const SIDECARS = [
@@ -462,6 +458,8 @@ const censusDrift = (expected: Record<string, number>, actual: Record<string, nu
  * directory ever holds vendored code, add it here, so that the skip is a decision on the record.
  */
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".internal", "build", "coverage", ".next", "out"]);
+// TypeDoc and the site's published copy display API names as reference text, not as source.
+const TYPEDOC_DIRS = new Set([join("website", "typedoc"), join("website", "public", "api", "typescript")]);
 const EXTS = [".ts", ".tsx", ".mts", ".cts", ".mjs", ".cjs", ".js", ".jsx"];
 
 /**
@@ -547,20 +545,18 @@ function frontmatter(text: string): { code: string; restAt: number } | undefined
 }
 
 /**
- * Another checkout parked inside this one is not part of this tree, and its copy of a source file
- * answers to its own commit. `.git` marks one whether it is a clone (a directory) or a worktree (a
- * file holding `gitdir:`), so `existsSync` covers both without caring which. This is deliberately a
- * structural test rather than another SKIP_DIRS name: a name list cannot know where someone parks a
- * worktree, and the counts below are exact numbers that a second copy multiplies.
+ * Both walks share the same tree boundary. A nested checkout belongs to its own tree, whether
+ * `.git` is a directory (a clone) or a file (a worktree).
  */
-const isNestedCheckout = (path: string): boolean => existsSync(join(path, ".git"));
+const skipDirectory = (root: string, path: string): boolean =>
+  SKIP_DIRS.has(basename(path)) || TYPEDOC_DIRS.has(relative(root, path)) || existsSync(join(path, ".git"));
 
-function sources(dir: string, acc: string[] = []): string[] {
+function sources(root: string, dir = root, acc: string[] = []): string[] {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
     if (e.isDirectory()) {
-      if (SKIP_DIRS.has(e.name) || isNestedCheckout(p)) continue;
-      sources(p, acc);
+      if (skipDirectory(root, p)) continue;
+      sources(root, p, acc);
     } else if (EXTS.some((x) => e.name.endsWith(x)) || scanned(extOf(e.name))) acc.push(p);
   }
   return acc;
@@ -1708,11 +1704,11 @@ function classify(arg: ts.Expression | undefined, key: string, src: ts.SourceFil
 /** Every call of the seam in one file, classified, plus every escape of its name. */
 /** Every file extension present in the walked tree, so the reach claim can be checked against the
  *  repository rather than against memory. */
-function extensionsPresent(dir: string, acc: Set<string> = new Set()): Set<string> {
+function extensionsPresent(root: string, dir = root, acc: Set<string> = new Set()): Set<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) {
       const p = join(dir, e.name);
-      if (!SKIP_DIRS.has(e.name) && !isNestedCheckout(p)) extensionsPresent(p, acc);
+      if (!skipDirectory(root, p)) extensionsPresent(root, p, acc);
     }
     else acc.add(extOf(e.name));
   }
@@ -2618,20 +2614,40 @@ console.log("A. the reader itself, on fixtures whose verdicts are known");
 
 console.log("\nB. the seam, across every source the compiler may or may not read");
 {
+  const root = mkdtempSync(join(tmpdir(), "required-arg-seam-"));
+  try {
+    const authored = join(root, "website", "public", "api", "reference", "index.html");
+    for (const file of [authored, join(root, "website", "typedoc", "index.html"),
+      join(root, "website", "public", "api", "typescript", "index.html")]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "");
+    }
+    const walked = sources(root);
+    check("the walk skips both TypeDoc output trees but still reads authored HTML", walked.length === 1 && walked[0] === authored, walked);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+{
   const call = "standaloneConnectOpts({ tls: false });";
   const scan = (file: string, text: string) => summarize(sitesIn(file, text, SEAMS[0])).sites;
   const expected = countsByFile([...scan("a.ts", call), ...scan("b.ts", call)]);
   check("per-file counts accept the same sites without line-number pins",
     censusDrift(expected, countsByFile([...scan("a.ts", `\n\n${call}`), ...scan("b.ts", call)])).length === 0);
   check("per-file counts refuse replacing a hidden site with a call in another file at the same total",
-    censusDrift(expected, countsByFile(scan("b.ts", `${call}\n${call}`))).length === 2);
+    censusDrift(expected, countsByFile(scan("b.ts", `${call}\n${call}`))).join("\n") ===
+      "a.ts: found 0, expected 1\nb.ts: found 2, expected 1");
+  check("per-file counts name a recorded file that gains an unrecorded call",
+    censusDrift(expected, countsByFile([...scan("a.ts", `${call}\n${call}`), ...scan("b.ts", call)])).join("\n") ===
+      "a.ts: found 2, expected 1");
+  check("per-file counts name a recorded file that loses its last call",
+    censusDrift(expected, countsByFile(scan("b.ts", call))).join("\n") === "a.ts: found 0, expected 1");
   check("per-file counts name a newly added source rather than absorbing it into the population",
-    censusDrift(expected, countsByFile([...scan("a.ts", call), ...scan("b.ts", call), ...scan("new.ts", call)])).length === 1);
+    censusDrift(expected, countsByFile([...scan("a.ts", call), ...scan("b.ts", call), ...scan("new.ts", call)])).join("\n") ===
+      "new.ts: found 1, expected 0");
 }
-check("the literal per-file census accounts for the source and smoke totals",
-  Object.values(SITE_COUNTS).every((n) => Number.isSafeInteger(n) && n > 0)
-  && Object.values(SITE_COUNTS).reduce((a, b) => a + b, 0) === SEAMS[0].sites
-  && Object.entries(SITE_COUNTS).filter(([file]) => file.includes("/smoke/")).reduce((n, [, count]) => n + count, 0) === SEAMS[0].untypecheckedSites);
+check("the reviewed per-file census contains only positive integer counts",
+  Object.values(SITE_COUNTS).every((n) => Number.isSafeInteger(n) && n > 0));
 const files = sources(ROOT);
 check("the scan reached a source tree at all (a zero-file walk would pass every cell below)", files.length > 500, files.length);
 
@@ -2667,9 +2683,11 @@ for (const seam of SEAMS) {
   const normalized = sites.map((site) => ({ ...site, file: site.file.split(sep).join("/") }));
   const drift = censusDrift(expectedByFile, countsByFile(normalized));
   check(`\`${seam.fn}\`: every file matches its reviewed exact call count`, drift.length === 0, drift);
-  const expectedSites = seam.sites + sidecars.length * SIDECAR_SITES;
-  // Printed on SUCCESS as well as failure: a legitimate removal then shows the number to put back,
-  // instead of sending the next author into this file to find out what the floor should become.
+  const expectedSites = Object.values(expectedByFile).reduce((sum, count) => sum + count, 0);
+  const expectedSmokeSites = Object.entries(expectedByFile)
+    .filter(([file]) => file.includes("/smoke/"))
+    .reduce((sum, [, count]) => sum + count, 0);
+  // Report the actual totals on both success and failure.
   console.log(`  · ${seam.fn}: ${sites.length} call sites (${untypechecked.length} under smoke/, ${sites.length - untypechecked.length} outside smoke/)`);
   check(`\`${seam.fn}\`: every call site states \`${seam.key}\``, bad.length === 0,
     bad.map((s) => `${s.file}:${s.line} [${s.verdict}] ${s.detail}`));
@@ -2677,26 +2695,12 @@ for (const seam of SEAMS) {
   check(`\`${seam.fn}\`: the name is never rebound, so no call can hide behind an alias`, aliased.length === 0,
     aliased.map((s) => `${s.file}:${s.line} ${s.detail}`));
 
-  // THE POPULATION. Without it this check degrades into a green that means nothing: a rename, a
-  // wrapper, or a reader that stops matching all produce "no bad sites" out of "no sites at all".
-  //
-  // These were FLOORS (`>=`) until adversarial review executed the cost of the slack. With the live
-  // population one above each floor, it rewrote a single counted site into a form the reader could
-  // not see, the count fell to exactly the floor, and every cell stayed green while a call that
-  // throws at runtime sat in the tree. Slack of one is one free silent hide, so the counts are now
-  // matched EXACTLY: any movement, in either direction, is a call site added, removed, or hidden,
-  // and each of those deserves a human look rather than an inequality that absorbs it.
-  //
-  // The cost is honest and small: a PR that legitimately adds or removes a seam call site updates
-  // the per-file census and the totals here. The per-file check distinguishes cross-file changes,
-  // but a replacement inside the same file still requires review.
+  // Derive both totals from the reviewed file counts so independent changes only touch their own entries.
   check(`\`${seam.fn}\`: the scan finds EXACTLY ${expectedSites} call sites (if you added or removed one, update the per-file census deliberately)`,
     sites.length === expectedSites, { found: sites.length, expected: expectedSites });
 
-  // Keep the smoke subtree census separate: a bare "> 0" would miss disappearing sites.
-  // The legacy field name is not a typecheck coverage claim; packages now typecheck their smokes.
-  check(`\`${seam.fn}\`: EXACTLY ${seam.untypecheckedSites} of them are under smoke/`,
-    untypechecked.length === seam.untypecheckedSites, { found: untypechecked.length, expected: seam.untypecheckedSites });
+  check(`\`${seam.fn}\`: EXACTLY ${expectedSmokeSites} of them are under smoke/`,
+    untypechecked.length === expectedSmokeSites, { found: untypechecked.length, expected: expectedSmokeSites });
 }
 
 console.log(`\n${fail === 0 ? "REQUIRED-ARG SEAM SMOKE OK ✅" : "REQUIRED-ARG SEAM SMOKE FAILED ❌"}  (${pass} passed, ${fail} failed)`);

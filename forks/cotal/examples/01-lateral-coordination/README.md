@@ -23,7 +23,7 @@ configuration you choose.
 
 - **Join in one command:** an endpoint joins a space and appears in presence.
 - **Presence and discovery:** see who's present, their role, and live state
-  (`idle` / `waiting` / `working` / `offline`).
+  (`idle` / `waiting` / `working` / `asleep` / `offline`).
 - **Addressability:** all three delivery modes: **multicast** (broadcast to a channel),
   **unicast** (DM one peer), and **anycast** (reach *any one* of a role).
 - **Live state:** watch a peer flip to `working` / `waiting` and back.
@@ -53,7 +53,7 @@ space every command below uses; without it the space takes the folder's name. `-
 broker address: if `:4222` is taken, `up` refuses, so pick another port and use it everywhere below.
 `--no-manager` leaves the manager to this example (see below). The
 optional `--channels` file seeds the channel registry (per-channel replay policy and
-descriptions); edit it live with `cotal channels set <name> [--replay|--no-replay] [--desc …]`.
+descriptions); edit it live with `cotal channel set <name> [--replay|--no-replay] [--desc …]`.
 
 **2. Join as a few peers** (one terminal each):
 

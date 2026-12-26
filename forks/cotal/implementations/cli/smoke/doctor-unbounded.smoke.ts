@@ -46,7 +46,7 @@ writeFileSync(join(sysDir, "connection-evictor.creds"), await mintConnectionEvic
 const credsDir = agentCredsDir(root, SPACE);
 // A replacement is a new key, which holds only the grants its mint names, so the hint names the
 // file's grants; a file with none names both ACLs empty.
-const NO_GRANTS = " --allow-subscribe '' --allow-publish ''";
+const NO_GRANTS = " --allow-subscribe '' --allow-publish '' --no-persona";
 const replaceFor = (label: string, grants = NO_GRANTS) => `\`${displayCmd()} auth mint ${label} --replace --space ${SPACE}${grants}\`, which lasts 24 hours unless --expires-in <seconds> or --expires-at <unix-seconds> sets another time`;
 mkdirSync(credsDir, { recursive: true, mode: 0o700 });
 // alice: an unbounded credential nobody recorded asking for. bob: the same mint with an expiry.
@@ -96,6 +96,7 @@ try {
     assert.ok(alice?.repair?.startsWith(`native renewal skips unbounded material. Revoke it and keep the store: \`${displayCmd()} down\`, \`${displayCmd()} auth revoke-credential ${unbounded} --yes\`, then \`${displayCmd()} up\``), "its guidance first revokes that one credential and keeps the store");
     assert.match(alice?.repair ?? "", new RegExp(`reset space ${SPACE}\``), "and names rotating the space identity as the way to retire every credential");
     assert.ok(alice?.repair?.includes(`Or bound it: stop what uses it, then replace it with ${replaceFor("alice")}`), "and bounds it with auth mint --replace for its label");
+    assert.match(alice?.repair ?? "", /file-only replacement.*join-ready replacement.*`--provision`/, "standing replacement guidance also names provisioning when bounding an agent credential");
     assert.ok(!alice?.repair?.includes(`remove ${unbounded}`), "  rather than a hand removal inside .cotal");
     assert.equal(bob?.state, "healthy", "fixture: bob.creds is bounded and healthy");
     assert.equal(bob?.problem, null, "a bounded agent credential is no finding");
@@ -161,11 +162,12 @@ try {
     assert.ok(item(incarnation)?.repair?.includes(`Or bound it: stop what uses it, remove ${incarnation} and mint a replacement without --no-expiry`), "an unbounded incarnation file is bounded by removing it");
     assert.ok(!item(incarnation)?.repair?.includes("--replace"), "  and its guidance names no --replace");
     assert.equal(item(expiredLabel)?.state, "expired", "fixture: erin.creds has expired");
-    assert.ok(item(expiredLabel)?.repair?.includes(`If \`${displayCmd()} auth mint\` wrote it, replace it with ${replaceFor("erin", " --allow-subscribe 'general,ops' --allow-publish general --role rev")}`), "an expired label's file names --replace for that label, with the grants the file holds");
+    assert.ok(item(expiredLabel)?.repair?.includes(`If \`${displayCmd()} auth mint\` wrote it, replace it with ${replaceFor("erin", " --allow-subscribe 'general,ops' --allow-publish general --role rev --no-persona")}`), "an expired label's file names --replace for that label, with the grants the file holds");
     assert.match(item(expiredLabel)?.repair ?? "", /^if a manager runs this agent, inspect this original lifecycle under it; supported managed renewal can re-sign the same nkey/, "  after the managed renewal that re-signs its nkey");
     assert.equal(item(expiredIncarnation)?.state, "expired", "fixture: the incarnation file has expired");
     assert.match(item(expiredIncarnation)?.repair ?? "", /^inspect this original lifecycle under its manager/, "an expired incarnation keeps the managed guidance");
     assert.ok(!item(expiredIncarnation)?.repair?.includes("--replace"), "  and names no --replace");
+    assert.doesNotMatch(item(expiredIncarnation)?.repair ?? "", /--provision/, "an expired incarnation does not get standalone provisioning advice");
     assert.equal(item(expiredObserver)?.repair, `if \`${displayCmd()} auth mint\` wrote it, replace it with ${replaceFor("grace", " --profile observer")}`, "an expired observer label's file names --replace with --profile observer, and no managed renewal");
     assert.equal(envelope.result.findings, 4, "the four files are findings");
     assert.equal(code, 5, "exit 5");

@@ -30,8 +30,8 @@ for (const built of [CLI, MCP, MONITOR, HOOK]) assert(existsSync(built), `build 
 const dir = mkdtempSync(join(tmpdir(), "cotal-claude-local-"));
 const home = join(dir, "home"), config = join(dir, "config"), tmp = join(dir, "tmp");
 mkdirSync(tmp, { mode: 0o700 });
-// Every process here, this one included, keeps its sockets, session records and credential
-// directories in the suite's own temp directory.
+// Every process here, this one included, keeps its sockets and session records in the suite's own
+// temp directory, and its credential directories under the suite's own Cotal home.
 process.env.TMPDIR = tmp;
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("COTAL_") && !k.startsWith("CLAUDE")));
 Object.assign(env, { HOME: dir, COTAL_HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: join(dir, "data"), XDG_CACHE_HOME: join(dir, "cache"),
@@ -50,26 +50,29 @@ const check = (name: string, condition: unknown, observed?: string) => {
   pass++;
   console.log(`  ✓ ${name}`);
 };
-/** The credential directories local provisions made for `space`, with their records. */
-const identities = (space?: string) => readdirSync(tmp).filter((n) => n.startsWith("cotal-app-identity-")).flatMap((n) => {
+/** The credential directories local provisions made for `space`, with their records: under the Cotal
+ *  home, where provision makes them, or in the temp dir, where earlier versions did. */
+const identities = (space?: string) => [join(home, "app-identities"), tmp].flatMap((parent) => (existsSync(parent) ? readdirSync(parent) : []).filter((n) => n.startsWith("cotal-app-identity-")).flatMap((n) => {
   try {
-    const record = JSON.parse(readFileSync(join(tmp, n, "identity.json"), "utf8")) as { space: string; id: string; owner: number; session?: string };
-    return space === undefined || record.space === space ? [{ dir: join(tmp, n), ...record }] : [];
+    const record = JSON.parse(readFileSync(join(parent, n, "identity.json"), "utf8")) as { space: string; id: string; owner: number; session?: string };
+    return space === undefined || record.space === space ? [{ dir: join(parent, n), ...record }] : [];
   } catch { return []; }
-});
+}));
 const secretShaped = /BEGIN NATS|NKEY SEED|-----BEGIN|\bSU[A-Z2-7]{50,}|agent\.creds/;
-const plugin = (name: string, recorded: boolean) => {
+const plugin = (name: string, recorded: boolean, cli = CLI) => {
   const dist = join(dir, name, "dist");
   mkdirSync(dist, { recursive: true });
   copyFileSync(MCP, join(dist, "mcp.cjs"));
-  if (recorded) writeFileSync(join(dist, "cli.json"), JSON.stringify({ argv: [process.execPath, CLI] }));
+  // An installed plugin carries its monitor beside the server: the native reader and the hold.
+  copyFileSync(MONITOR, join(dist, "monitor.cjs"));
+  if (recorded) writeFileSync(join(dist, "cli.json"), JSON.stringify({ argv: [process.execPath, cli] }));
   return join(dist, "mcp.cjs");
 };
 interface Served { p: ChildProcess; exited: Promise<number | null>; instructions: string; tools: string[]; call(name: string, args: object): Promise<string> }
 const children: ChildProcess[] = [];
 const servers: Served[] = [];
-async function serve(script: string, flags: string[] = [], cwd = dir): Promise<Served> {
-  const p = spawn(process.execPath, [script, ...flags], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+async function serve(script: string, flags: string[] = [], cwd = dir, extra: NodeJS.ProcessEnv = {}): Promise<Served> {
+  const p = spawn(process.execPath, [script, ...flags], { cwd, env: { ...env, ...extra }, stdio: ["pipe", "pipe", "pipe"] });
   children.push(p);
   const exited = new Promise<number | null>((r) => p.once("exit", r));
   let buf = "", id = 0;
@@ -143,6 +146,8 @@ const portOpen = (port: number) => new Promise<boolean>((resolve) => {
   socket.on("error", () => resolve(false));
   socket.setTimeout(400, () => { socket.destroy(); resolve(false); });
 });
+const hasToolLead = (instructions: string) =>
+  /never the `cotal` command line\..*`cotal_connect` first.*show the approval link.*Never approve for them.*`cotal_overview`.*`cotal_roster`.*`cotal_wait` only when asked to listen\./.test(instructions.slice(0, 512));
 let forged: ReturnType<typeof createServer> | undefined;
 let complete = false;
 try {
@@ -165,7 +170,11 @@ try {
     // Two Claude Code conversations, each with its own plugin server, as two sessions would have.
     const codeA = await serve(installed, [], root);
     const codeB = await serve(installed, [], root);
-    check("a personal session receives gateway tools and local-server instructions", ["cotal_connect", "cotal_disconnect", "cotal_dm"].every((name) => codeA.tools.includes(name)) && codeA.instructions.startsWith("This is the Cotal server on this computer"));
+    const serviceTools = ["cotal_endpoints", "cotal_describe", "cotal_invoke"];
+    check("the installed Code server registers all three service tools", serviceTools.every(name => codeA.tools.includes(name)));
+    check("a personal session receives gateway tools and the instruction lead", ["cotal_connect", "cotal_disconnect", "cotal_dm"].every((name) => codeA.tools.includes(name)) && hasToolLead(codeA.instructions), codeA.instructions);
+    check("the plugin prefers its own signed-in connection unless the person chooses hosted access",
+      /including signed-in remote spaces/.test(codeA.instructions) && /use this one unless the person asks for the hosted one/.test(codeA.instructions), codeA.instructions);
     const sessionA = bindSession(root), sessionB = bindSession(root);
     const readA = reader(sessionA), readB = reader(sessionB);
     const connectedB = await codeB.call("cotal_connect", { name: "claude_b", space, context: sessionB });
@@ -186,6 +195,9 @@ try {
     const idB = /connection_id: ([0-9a-f-]{36})/.exec(connectedB)![1]!;
     check("connect reports the native reader", connectedB.includes("incoming-message reader is connected with complete short-message delivery"), connectedB);
     check("the model never sees a credential", [connectedA, connectedB].every((o) => !secretShaped.test(o)));
+    check(`the ${kind} connection has no signed-in service tools`,
+      !serviceTools.some(name => connectedA.includes(name)) &&
+      (await codeA.call("cotal_endpoints", { connection_id: idA })).includes("cotal_endpoints is not available on this connection."));
     const held = identities(space);
     const [recA, recB] = [held.find((r) => r.session === sessionA), held.find((r) => r.session === sessionB)];
     check("each conversation holds its own identity, recorded with its native session and server",
@@ -250,9 +262,68 @@ try {
     check("a server that ends retires the identity it still held", identities(space).length === 0);
     for (const r of [readA, readB]) r.p.kill("SIGTERM");
 
+    // A host that runs Claude Code for the person, such as T3 Code or Orca, stops an idle session's
+    // process. The plugin's hooks module keeps a hold running there (held-chat.smoke.ts); nothing asks
+    // the conversation to run anything, and no Stop hook holds a turn open for it.
+    const keepAlive = /--hold|hold ended|run it again|run_in_background|stay reachable|keep(?:s)? (?:the session|it) running/i;
+    check("a Code session's connect asks for no hold", !keepAlive.test(connectedB), connectedB);
+    const codeC = await serve(installed, [], root, { CLAUDE_CODE_ENTRYPOINT: "sdk-ts" });
+    const sessionC = bindSession(root), readC = reader(sessionC);
+    const connectedC = await codeC.call("cotal_connect", { name: "claude_sdk", space, context: sessionC });
+    check("an Agent SDK host's connect asks the model to run nothing", connectedC.includes("Connected as claude_sdk") && !keepAlive.test(connectedC), connectedC);
+    const idC = /connection_id: ([0-9a-f-]{36})/.exec(connectedC)![1]!;
+    // The plugin's Stop hook, as Claude Code runs it when this conversation's turn would end.
+    const stop = (fields: object = {}, entrypoint = "sdk-ts") => {
+      const r = spawnSync(process.execPath, [HOOK], { cwd: dir, env: { ...hostEnv, CLAUDE_CODE_ENTRYPOINT: entrypoint },
+        input: JSON.stringify({ hook_event_name: "Stop", session_id: sessionC, ...fields }), encoding: "utf8", timeout: 10_000 });
+      return r.stdout.trim();
+    };
+    check("a turn ends freely with a connection open", stop() === "", stop());
+    check("  under a host that reports a name of its own too", stop({}, "orca") === "", stop({}, "orca"));
+    // The hold the hooks module would start for this conversation runs silently while it is connected.
+    const holding = spawn(process.execPath, [MONITOR, "--hold", sessionC], { env, stdio: ["ignore", "pipe", "pipe"] });
+    children.push(holding);
+    let holdOut = "";
+    holding.stdout!.on("data", (d: Buffer) => { holdOut += d.toString(); });
+    await sleep(2_000);
+    check("  and a hold of a connected conversation runs silently", holding.exitCode === null && holdOut === "", holdOut);
+    const neededNow = () => spawnSync(process.execPath, [MONITOR, "--hold-needed", sessionC], { cwd: dir, env, encoding: "utf8", timeout: 10_000 }).status;
+    check("  and the hold check answers that the connected conversation needs it", neededNow() === 0);
+    check("a conversation disconnects", (await codeC.call("cotal_disconnect", { connection_id: idC })).includes("Disconnected"));
+    check("  and the hold check then answers that it does not", neededNow() === 1);
+    check("  while its hold, which the hooks module stops, has printed nothing", holdOut === "", holdOut);
+    holding.kill("SIGTERM");
+    codeC.p.stdin!.end();
+    check("  and the server closes cleanly", await within(codeC.exited) === 0 && identities(space).length === 0);
+
+    // The person may take hours to decide on a signed-in request, and only this server hears the
+    // decision. A pending result under such a host asks for no hold either. The CLI is a stand-in that
+    // answers every call as an authority whose person has not decided.
+    const undecided = join(dir, "undecided-cli.cjs");
+    const approval = "b".repeat(26);
+    writeFileSync(undecided, `console.log(JSON.stringify({ok:false,pending:true,requestId:"request-undecided-0123456789012345",` +
+      `approval:{id:"${approval}",url:"https://authority.example/approve/${approval}",expiresAt:"2099-01-01T00:00:00.000Z"},proposed:null}));process.exitCode=1;`);
+    const codeD = await serve(plugin("undecided", true, undecided), [], root, { CLAUDE_CODE_ENTRYPOINT: "orca", CLAUDE_AGENT_SDK_VERSION: "0.3.319" });
+    const sessionD = bindSession(root);
+    const waitingD = await codeD.call("cotal_connect", { name: "claude_waiting", space, context: sessionD });
+    check("a pending request under such a host shows the approval link and asks for no hold",
+      waitingD.includes("Permission approval required") && waitingD.includes(`https://authority.example/approve/${approval}`) && !keepAlive.test(waitingD), waitingD);
+    check("  and a turn that would end while the person decides ends freely", stop({ session_id: sessionD }, "orca") === "", stop({ session_id: sessionD }, "orca"));
+    codeD.p.kill("SIGTERM");
+    await codeD.exited;
+    readC.p.kill("SIGTERM");
+
     // Desktop chat supplies no native session, so even with this one mesh running it opens nothing.
     const desktop = await serve(installed, ["--desktop"]);
-    check("the Desktop server sends a signed-in space to its hosted connector", /cannot join a signed-in Cotal space/.test(desktop.instructions) && !/use this one unless/.test(desktop.instructions));
+    check("Desktop does not register service tools", !serviceTools.some(name => desktop.tools.includes(name)));
+    check("the Desktop instruction lead explains which tools to use and when", hasToolLead(desktop.instructions), desktop.instructions);
+    check("the Desktop server still names its own signed-in connection limit", /cannot join a signed-in Cotal space/.test(desktop.instructions), desktop.instructions);
+    check("the Desktop server prefers the plugin for a signed-in space when both servers are present",
+      /For a signed-in space, if the cotal plugin server is present in this session, use that server\./.test(desktop.instructions), desktop.instructions);
+    check("the Desktop server offers hosted access only otherwise or at the person's request",
+      /Otherwise, or if the person asks for it, use the space's hosted Cotal connector/.test(desktop.instructions), desktop.instructions);
+    check("both servers keep one Cotal path per conversation",
+      /conversation uses one Cotal path/.test(codeA.instructions) && /conversation uses one Cotal path/.test(desktop.instructions));
     const chat = await desktop.call("cotal_connect", { name: "desktop_chat" });
     check("Desktop chat, with no native session, opens no identity", /native session/.test(chat) && !/Connected as/.test(chat) && identities().length === 0, chat);
     const action = await desktop.call("cotal_send", { connection_id: "unapproved", text: "must-not-send", channel: "general" });
@@ -260,7 +331,7 @@ try {
     desktop.p.stdin!.end();
     check("a server with no identities closes cleanly", await within(desktop.exited) === 0);
 
-    const down = cotal(s, "down");
+    const down = cotal(s, "down", "--yes");
     check(`the ${kind} mesh stops`, down.status === 0 && await until(async () => !await portOpen(s.port)));
     s.up = false;
   }
@@ -295,7 +366,7 @@ try {
   forged?.close();
   for (const p of children) if (p.exitCode === null && p.signalCode === null) p.kill("SIGKILL");
   await Promise.all(servers.map((s) => s.exited));
-  for (const s of sandboxes) if (s.up) { const down = cotal(s, "down"); s.up = down.status !== 0 || await portOpen(s.port); }
+  for (const s of sandboxes) if (s.up) { const down = cotal(s, "down", "--yes"); s.up = down.status !== 0 || await portOpen(s.port); }
   if (complete && !sandboxes.some((s) => s.up)) rmSync(dir, { recursive: true, force: true });
   else { process.exitCode = 1; console.error(`fixture retained for diagnosis: ${dir}`); }
 }

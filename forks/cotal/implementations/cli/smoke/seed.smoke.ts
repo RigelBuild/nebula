@@ -9,12 +9,20 @@
  *  - an auto run that waits on a live reconcile retries the seed that run failed, under the lock, once
  *    (one recovering line; not reported as interrupted)
  *  - a recorded third-party package whose directory is gone (never there, or pruned by npm) is
- *    reported by reset and repair, which still succeed, and `ext remove` then drops its entry
+ *    reported by reset and repair, which still succeed; `ext remove` drops its entry without repairing a failed seed
  *  - corrupt manifest → `--reset` quarantines + rebuilds; connectors still on disk → `--repair` rebuilds
  *  - truncated authority never resurrects a removed connector (backup union)
- *  - operator-pinned official entry not auto-refreshed on upgrade (source-aware); semver fail-loud
+ *  - operator-installed official entry reconciled to running generation on upgrade; semver fail-loud
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
  *  - a forged `COTAL_EXT_SEEDING` gets no seed-child treatment
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  *  - a pending child marker whose parent died resumes unattended; a corrupt one is fail-loud
+=======
+=======
+ *  - `COTAL_EXT_SEEDING`, which older releases set for their seed child, has no effect on an add
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
+ *  - stale pending children recover, while live or unprovable identities block
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
  *  - concurrent first boots do not collide or falsely report "interrupted"
  *  - the binary invoked through a bin SYMLINK (how every global install runs) still resolves its
  *    generation and payloads
@@ -28,7 +36,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { runFiles, emitSentinel } from "@cotal-ai/smoke-kit";
-import { existsSync, mkdirSync, writeFileSync, dirname, posix, win32, defaultAgentType, isPathSpec, seedGeneration, seedStorePath, stageSeedPayload, check, cotal, freshCfg, writeJson, track, counts, cleanupScenario } from "./seed-cases/harness.js";
+import { existsSync, mkdirSync, writeFileSync, dirname, posix, win32, defaultAgentType, isPathSpec, seedGeneration, seedStorePath, stageSeedPayload, check, freshCfg, writeJson, track, counts, cleanupScenario } from "./seed-cases/harness.js";
 
 try {
   // ── defaultAgentType (unit) ──────────────────────────────────────────────────────────────────────
@@ -117,6 +125,8 @@ const files = [
   "same-generation.smoke.ts",
   "store-gc.smoke.ts",
   "operator-pinned.smoke.ts",
+  "offline-optional.smoke.ts",
+  "acp-heal.smoke.ts",
   "forged-environment.smoke.ts",
   "ambiguous-marker.smoke.ts",
   "parallel-boots.smoke.ts",
@@ -140,6 +150,10 @@ if (process.platform === "win32") {
   excluded["absent-extension.smoke.ts"] = "its failed-seed PATH and dangling package link are symlinks, which need a privilege on Windows";
   files.splice(files.indexOf("config-modes.smoke.ts"), 1);
   excluded["config-modes.smoke.ts"] = "POSIX folder modes; Windows has no group write to repair";
+  files.splice(files.indexOf("offline-optional.smoke.ts"), 1);
+  excluded["offline-optional.smoke.ts"] = "a failed Windows npm intermediary does not prove its descendants stopped";
+  files.splice(files.indexOf("acp-heal.smoke.ts"), 1);
+  excluded["acp-heal.smoke.ts"] = "its no-network leg relies on a failed npm run stopping its descendants, which a Windows npm intermediary does not prove";
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "seed-run-"));
@@ -167,7 +181,17 @@ try {
     process.exitCode = 1;
   } else {
     const passed = unit.passed + result.results.reduce((sum, row) => sum + row.cells, 0);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     const expected = process.platform === "win32" ? 89 : 143;
+=======
+    // Manifest repair, partial-tear repair, and store cleanup test permissions only as non-root.
+    const permissionChecks = process.getuid && process.getuid() !== 0 ? 6 : 0;
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
+    const expected = (process.platform === "win32" ? 139 : process.platform === "linux" ? 268 : 262) + permissionChecks;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+=======
+    const expected = (process.platform === "win32" ? 138 : process.platform === "linux" ? 284 : 269) + permissionChecks;
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
     if (passed !== expected) throw new Error(`seed smoke: expected ${expected} checks, observed ${passed}`);
     console.log(`seed smoke: ${passed} passed, 0 failed`);
     emitSentinel({ passed, failed: 0 });

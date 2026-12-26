@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import {
   registry,
   type Command,
@@ -13,16 +15,25 @@ import {
   jsonFlag,
   plainFlag,
   connectorInstallHint,
+  extensionCorePeerProblem,
   extensionLocalProcesses,
   extensionProvides,
+  extensionReinstallAdvice,
   importInstalledExtension,
+  installedProviderPackage,
+  installedExtensionPackage,
+  isBundledDesktopRuntime,
+  isSeededCommand,
+  isReleaseExtension,
   loadExtensionsManifest,
   materializeFromManifest,
+  pinConnectorConfig,
   type CachedCommand,
   type InstalledExtension,
   type LocalProcess,
 } from "@cotal-ai/workspace";
 import { c } from "./ui.js";
+import { completeSurface } from "./lib/surface-completion.js";
 import { cliVersion } from "./lib/version.js";
 
 /** The official runtimes and the name list live in workspace, beside the connector table, so the
@@ -40,10 +51,29 @@ export const OFFICIAL_RUNTIME_TOOLS: Readonly<Record<string, { readonly names: r
   herdr: { names: ["herdr"] },
 };
 
+/** The ACP clients `cotal setup` connects, client-setup provider name → the package that registers it
+ *  and how to tell the application is on this machine before that package is installed: any one of
+ *  `tools` on PATH, or one of `dirs` present. Once installed, the provider's own `available()`
+ *  decides. Kept beside {@link OFFICIAL_RUNTIME_TOOLS} because an uninstalled provider cannot be asked. */
+export const OFFICIAL_CLIENT_APPS: Readonly<Record<string, { readonly package: string; readonly title: string; readonly tools: readonly string[]; readonly dirs: () => readonly string[] }>> = {
+  // T3 Code's base directory (its `resolveBaseDir`).
+  t3: { package: "@cotal-ai/acp", title: "T3 Code", tools: ["t3"], dirs: () => [process.env.T3CODE_HOME?.trim() ? resolve(process.env.T3CODE_HOME.trim().replace(/^~(?=$|[/\\])/, homedir())) : join(homedir(), ".t3")] },
+  // Zed's config directory (its `paths::config_dir`).
+  zed: {
+    package: "@cotal-ai/acp",
+    title: "Zed",
+    tools: ["zed", "zeditor"],
+    dirs: () => [process.platform === "win32" ? join(process.env.APPDATA ?? join(homedir(), "AppData", "Roaming"), "Zed")
+      : process.platform === "linux" && process.env.XDG_CONFIG_HOME?.trim() ? join(process.env.XDG_CONFIG_HOME.trim(), "zed")
+      : join(homedir(), ".config", "zed")],
+  },
+};
+
 /** The commands official first-party extensions add that the binary does not seed, command name →
  *  npm package, so running one before its extension is added names the package. Not authority, as
  *  for {@link OFFICIAL_RUNTIMES}: the command exists only once `cotal ext add` installs it. */
 export const OFFICIAL_COMMANDS: Readonly<Record<string, string>> = {
+  acp: "@cotal-ai/acp",
   linear: "@cotal-ai/linear",
 };
 
@@ -147,27 +177,30 @@ export function isExtensionStub(cmd: Command): boolean {
 }
 
 /** Overlay the manifest's cached commands onto the registered surface. Returns the combined
- *  command list for help/complete/dispatch. Loud on builtin collisions; never imports. */
-export function overlayExtensions(reg: Registry): Command[] {
+ *  command list for help/complete/dispatch. Loud on builtin collisions; never imports an extension.
+ *  An extension's command may have the name of a built-in command that this process has not loaded, so
+ *  one that no built-in extension ships completes the surface first. The same read of the manifest
+ *  decides that and is overlaid. */
+export async function overlayExtensions(reg: Registry, warn = (message: string) => console.error(c.red(message))): Promise<Command[]> {
+  const { extensions } = loadExtensionsManifest();
+  const words = extensions.flatMap((ext) => ext.commands.flatMap((command) => [command.name, ...(command.aliases ?? [])]));
+  if (!words.every(isSeededCommand)) await completeSurface();
   const commands = [...reg.all<Command>("command")];
   const owner = new Map<string, string>(); // command name or alias → "" for a builtin, else the owning ext pkg
-  for (const cm of commands) for (const word of [cm.name, ...(cm.aliases ?? [])]) owner.set(word, "");
-  for (const ext of loadExtensionsManifest().extensions) {
+  for (const cm of commands) for (const word of [cm.name, ...(cm.aliases ?? [])]) owner.set(word, installedProviderPackage(cm) ?? "");
+  for (const ext of extensions) {
     for (const cached of ext.commands) {
       const words = [cached.name, ...(cached.aliases ?? [])];
       const clash = words.find((word) => owner.has(word));
       const holder = clash === undefined ? undefined : owner.get(clash);
+      if (holder === ext.pkg) continue; // That package already supplied the live command.
       if (holder !== undefined) {
         // add() refuses fresh collisions, so this install predates the clash: a base upgrade
         // shipped the name (builtin case), or the sibling was added under an older base that
         // allowed it. First holder wins; the loser leaves the surface until the operator resolves.
-        console.error(
-          c.red(
-            holder === ""
-              ? `! command "${clash}" is provided by both this CLI and extension ${ext.pkg}@${ext.version} - the built-in wins; run \`cotal ext remove ${ext.pkg}\` (or update the extension) to clear this`
-              : `! command "${clash}" is provided by both extensions ${holder} and ${ext.pkg}@${ext.version} - ${holder} (installed first) wins; \`cotal ext remove\` one of them to clear this`,
-          ),
-        );
+        warn(holder === ""
+          ? `! command "${clash}" is provided by both this CLI and extension ${ext.pkg}@${ext.version} - the built-in wins; run \`cotal ext remove ${ext.pkg}\` (or update the extension) to clear this`
+          : `! command "${clash}" is provided by both extensions ${holder} and ${ext.pkg}@${ext.version} - ${holder} (installed first) wins; \`cotal ext remove\` one of them to clear this`);
         continue;
       }
       for (const word of words) owner.set(word, ext.pkg);
@@ -188,15 +221,104 @@ function obsoleteWebCommand(): Command {
   };
 }
 
+/** An installed first-party extension at another release than this binary. `fix` is the cotal
+ *  command that brings it to this version, when this installation can run one. */
+export class ExtensionVersionSkew extends Error {
+  constructor(message: string, readonly fix?: readonly string[]) {
+    super(message);
+  }
+}
+
+/** What this start did to bring an older extension up. `stopped` is the reconcile's own message when it threw.
+ *  Otherwise it returned without bringing the extension up, and `warned` says whether it printed a line that names why. */
+type Attempt = { readonly stopped: string } | { readonly warned: boolean };
+
+/** One full stop ends a stop message. A message that already ends a sentence keeps its own mark. */
+function endSentence(text: string): string {
+  const one = text.replace(/\s+/g, " ").trim();
+  return /[.!?]$/.test(one) ? one : `${one}.`;
+}
+
+/** The refusal for an official extension at another release than this binary. `older` is set when it is strictly lower,
+ *  and `attempt` when this start ran the reconcile for it. `dryRun` says that a dry run, which could be run for real, is
+ *  why it did not. An extension ahead keeps its text and its fix as they were. */
+function versionSkew(ext: InstalledExtension, older: boolean, attempt?: Attempt, dryRun = false): ExtensionVersionSkew {
+  const seeded = Object.values(SEEDED_EXTENSIONS).some((item) => item.pkg === ext.pkg);
+  const app = !seeded && isBundledDesktopRuntime();
+  const is = `${ext.pkg} is ${ext.version} and ${app ? "this Cotal app runs" : "this cotal is"} ${cliVersion()}`;
+  if (older && attempt) {
+    const tried = `${is}. Cotal tried to bring ${ext.pkg} up to ${cliVersion()} and`;
+    if ("stopped" in attempt) return new ExtensionVersionSkew(`${tried} was stopped: ${endSentence(attempt.stopped)}`);
+    return new ExtensionVersionSkew(`${tried} could not${attempt.warned ? " (see the line above)" : ""}. Run the command again once that is fixed.`);
+  }
+  // Older, and this start did not run the reconcile: a dry run, the gate's skip by environment, a command that is not a
+  // read, or the Windows app. The plain layout keeps its text and fix; the app layout says that this command does not update.
+  if (older && app) return new ExtensionVersionSkew(dryRun
+    ? `${is}. A dry run does not update extensions; run it without the dry run to bring ${ext.pkg} up to ${cliVersion()}.`
+    : `${is}. This command does not update extensions, so it cannot start.`);
+  if (!seeded && app)
+    return new ExtensionVersionSkew(`this Cotal app runs ${cliVersion()}, and another Cotal install on this account moved the shared extension ${ext.pkg} to ${ext.version}`);
+  return new ExtensionVersionSkew(
+    `${ext.pkg} is ${ext.version} and this cotal is ${cliVersion()} - run \`${seeded ? "cotal ext seed" : "cotal update --self"}\` to ${seeded ? "bring it to this version" : "reconcile this installation"}`,
+    seeded ? ["ext", "seed"] : ["update", "--self"],
+  );
+}
+
+async function isBehind(version: string): Promise<boolean> {
+  const { compareSemver } = await import("./seed/reconcile.js");
+  try { return compareSemver(version, cliVersion()) < 0; } catch { return false; } // a version that does not order keeps the refusal
+}
+
+/** A command that declares `reads` skips the start gate, so an official extension left behind this binary by a package
+ *  replacement that ran no reconcile would refuse for good. Run the gate's own reconcile once for it, and read the
+ *  manifest again. Only a strictly lower version reaches this. The gate's own skip by environment is honoured, and then
+ *  nothing was tried. A reconcile that throws is reported as stopped, with its own message.
+ *  `warned` is true only for the return that is certain to have printed its reason first: the reconcile ran and did not
+ *  list this package among those it brought up, which is `reconcileOperators` returning false after one of its four
+ *  failure warnings (reconcile.ts, the `operators.length` branch). A no-op return is not claimed: several of them print
+ *  nothing. A built-in's own name is not this package, so none is claimed for it. */
+async function healBehind(ext: InstalledExtension): Promise<{ ext: InstalledExtension; attempt?: Attempt }> {
+  if (process.env.COTAL_SKIP_CONNECTOR_SEED === "1") return { ext };
+  const { reconcileSeededConnectors } = await import("./seed/reconcile.js");
+  let result;
+  try {
+    result = await reconcileSeededConnectors();
+  } catch (error) {
+    return { ext, attempt: { stopped: error instanceof Error ? error.message : String(error) } };
+  }
+  const read = loadExtensionsManifest().extensions.find((e) => e.pkg === ext.pkg);
+  if (!read) throw new Error(`extension ${ext.pkg} vanished from the manifest - \`cotal ext add\` it again`);
+  const seeded = Object.values(SEEDED_EXTENSIONS).some((item) => item.pkg === ext.pkg);
+  return { ext: read, attempt: { warned: !seeded && !result.noop && !result.refreshed.includes(ext.pkg) } };
+}
+
 /** Swap an extension STUB for its live command: verify the version pin, import the package (it
  *  self-registers), and return the freshly-registered command. Every failure is loud and names
  *  the package. */
-export async function materializeExtensionCommand(stub: Command): Promise<Command> {
+export async function materializeExtensionCommand(stub: Command, words: readonly string[] = []): Promise<Command> {
   const pkg = (stub as Command & { extension?: string }).extension;
   if (!pkg) return stub; // not a stub — already live
-  const ext = loadExtensionsManifest().extensions.find((e) => e.pkg === pkg);
+  let ext = loadExtensionsManifest().extensions.find((e) => e.pkg === pkg);
   if (!ext) throw new Error(`extension ${pkg} vanished from the manifest - \`cotal ext add\` it again`);
-  await importInstalledExtension(ext, { kind: "command", name: stub.name }); // throws if the import doesn't advertise the stubbed command
+  if (isReleaseExtension(ext) && ext.version !== cliVersion()) {
+    const older = await isBehind(ext.version);
+    let attempt: Attempt | undefined;
+    // The app's runtime on Windows is left out until it has been run there: a held file or a loaded native module cannot be
+    // replaced, so a reconcile under a running Manager could stop partway and leave a mixed shared folder. Lift this after one
+    // run on Windows with a hosted Manager running and the extension behind, that leaves agents running and no folder mixed.
+    const windowsApp = process.platform === "win32" && isBundledDesktopRuntime();
+    const dryRun = words.includes("--dry-run") && !windowsApp;
+    // Only a command that reads skipped the start gate, and a dry run never changes the installation, as at the gate.
+    if (older && stub.reads === true && !dryRun && !windowsApp) ({ ext, attempt } = await healBehind(ext));
+    if (ext.version !== cliVersion()) throw versionSkew(ext, older, attempt, dryRun);
+  }
+  // The dispatch seed gate, or the heal above for a command that reads, already had its chance to reconcile. Pin before import, then verify the
+  // same manifest entry still holds so a publication racing this check can't change the package.
+  pinConnectorConfig();
+  const pinned = loadExtensionsManifest().extensions.find((entry) => entry.pkg === pkg);
+  if (!pinned || pinned.version !== ext.version || pinned.spec !== ext.spec || pinned.source !== ext.source)
+    throw new Error(`extension ${pkg} changed while its connector set was being selected; retry the command`);
+  await importInstalledExtension(pinned, { kind: "command", name: stub.name });
   return registry.resolve<Command>("command", stub.name);
 }
 
@@ -211,6 +333,7 @@ export async function materializeExtension<T extends Extension = Extension>(ref:
   const skew = seededVersionSkew(ref);
   if (skew) throw new Error(skew);
   return materializeFromManifest<T>(ref, {
+    expectedGeneration: cliVersion(),
     hint: (r) =>
       r.kind === "runtime"
         ? runtimeInstallHint(r.name)
@@ -227,8 +350,25 @@ function seededVersionSkew(ref: ExtensionRef): string | undefined {
   const ext = loadExtensionsManifest().extensions.find((candidate) =>
     extensionProvides(candidate).some((provided) => provided.kind === ref.kind && provided.name === ref.name),
   );
-  if (!ext || ext.version === cliVersion() || !Object.values(SEEDED_EXTENSIONS).some((seeded) => seeded.pkg === ext.pkg)) return undefined;
-  return `${ext.pkg} is ${ext.version} and this cotal is ${cliVersion()} - run \`cotal ext seed\` to bring it to this version`;
+  if (!ext || ext.version === cliVersion() || !isReleaseExtension(ext)) return undefined;
+  const seeded = Object.values(SEEDED_EXTENSIONS).some((item) => item.pkg === ext.pkg);
+  if (!seeded && isBundledDesktopRuntime()) {
+    return `this Cotal app runs ${cliVersion()}, and another Cotal install on this account moved the shared extension ${ext.pkg} to ${ext.version}`;
+  }
+  return `${ext.pkg} is ${ext.version} and this cotal is ${cliVersion()} - run \`${seeded ? "cotal ext seed" : "cotal update --self"}\` to ${seeded ? "bring it to this version" : "reconcile this installation"}`;
+}
+
+/** Why a non-release `@cotal-ai/*` package providing `ref` cannot load against this core, or undefined. */
+export function nonReleaseCoreSkew(ref: ExtensionRef): string | undefined {
+  if (!installedEnabled) return undefined;
+  const ext = loadExtensionsManifest().extensions.find((candidate) =>
+    extensionProvides(candidate).some((provided) => provided.kind === ref.kind && provided.name === ref.name),
+  );
+  if (!ext || !ext.pkg.startsWith("@cotal-ai/") || isReleaseExtension(ext)) return undefined;
+  const onDisk = installedExtensionPackage(ext.pkg);
+  if (!onDisk) return undefined;
+  const problem = extensionCorePeerProblem(ext.pkg, onDisk.peerDependencies?.["@cotal-ai/core"]);
+  return problem ? `${problem} ${extensionReinstallAdvice(ext)}` : undefined;
 }
 
 /** Resolve and probe an extension runtime before a manifest command mutates local or mesh state. */

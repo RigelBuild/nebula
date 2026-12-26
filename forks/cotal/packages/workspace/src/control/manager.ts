@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { drainAndClose } from "@cotal-ai/core";
 import {
+  AGENT_ASLEEP_CODE,
+  AGENT_ASLEEP_DETAIL,
   BASELINE_LIFECYCLE_ENDPOINT,
+  MANAGER_SET_LIMITS_COMMAND,
   DEV_OWNER,
   EP_UNANSWERED,
   EpEnvelopeError,
   GOAL_BEARING_COMMANDS,
+  MANAGER_START_PAYLOAD_FLOOR,
   goalFollowRefusal,
   epProbeInstanceInterest,
   freezeExpectedSet,
@@ -42,13 +47,21 @@ import {
   type ResolvedService,
   type SpaceAuth,
 } from "@cotal-ai/core";
-import { PermissionViolationError, type NatsConnection } from "@nats-io/transport-node";
+import { PermissionViolationError, TimeoutError, type NatsConnection } from "@nats-io/transport-node";
 import { jetstreamManager } from "@nats-io/jetstream";
+import { readBrokerPolicy } from "../broker-policy.js";
 import { c } from "../colors.js";
+import { shellPath } from "../local-record-source.js";
+import { MANAGER_MACHINE_ID } from "../machine-identity.js";
 import { controlCaller, type ControlAuth } from "../control-target.js";
 import { staleStoreHint } from "../maintenance.js";
-import { CommandFailure, nativeEndpointRefusal, type RefusalCode } from "../output.js";
+import { brokerUrlKey, findMesh } from "../mesh-registry.js";
+import { CommandFailure, isCommandFailure, nativeEndpointRefusal, type RefusalCode } from "../output.js";
+import { codeSpan } from "../text-wrap.js";
+import { presenceSeat } from "./seat-presence.js";
 import { DIAL_TIMEOUT_MS, DialNotAdmitted, dialWithRetry, notAdmittedRefusal } from "./dial-retry.js";
+import { RosterDialFailure, withControlConnection, withRosterConnection } from "./connection.js";
+export { withControlConnection } from "./connection.js";
 
 /** What the surface making control calls supplies, because only it knows. */
 export interface ControlClient {
@@ -73,10 +86,11 @@ export const START_TIMEOUT_MS = 40_000;
 /** v0.3 ctl op → v0.4 typed command (P2 item 1, 1c.2b): the wire names the manager REGISTERS
  *  (manager-service-contract ROWS). `start` is creation (`spawn`), a NAMED `stop` is the one
  *  owner/any-mode terminal (`despawn`), the per-agent `status` read is `inspect`; the camelCase
- *  admin family maps to its kebab-case wire names. `targeted` marks the three commands whose
+ *  admin family maps to its kebab-case wire names. `targeted` marks the commands whose
  *  `{name}` argument becomes a §13.2 target block (resolved to the agent's principal triple via
  *  the name-keyed `inspect` read — it rides the spawn capability arm, so resolution reach equals
  *  despawn/attach reach; the wire target is (owner, actor, lifecycleUid), never an alias). */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 type EpCommand = Readonly<{ command: string; targeted?: boolean; self?: boolean }>;
 
 /** Keeps each op name as a literal key, so {@link ManagerOp} is exact, while every value is an EpCommand. */
@@ -115,6 +129,39 @@ export const EP_COMMANDS = epCommands({
 
 /** An op the CLI can send to the manager: a key of {@link EP_COMMANDS}, so an unmapped name fails typecheck. */
 export type ManagerOp = keyof typeof EP_COMMANDS;
+=======
+const EP_COMMANDS: Record<string, { command: string; targeted?: boolean; self?: boolean }> = {
+  managerStatus: { command: "status" },
+  setLimits: { command: MANAGER_SET_LIMITS_COMMAND },
+  start: { command: "spawn" },
+  resolveAgent: { command: "resolve-agent" },
+  resolveCwd: { command: "resolve-cwd" },
+  stop: { command: "despawn", targeted: true },
+  stopSelf: { command: "stop", self: true },
+  attach: { command: "attach", targeted: true },
+  input: { command: "input", targeted: true },
+  interrupt: { command: "interrupt", targeted: true },
+  status: { command: "inspect" },
+  ps: { command: "ps" },
+  slots: { command: "slots" },
+  models: { command: "models" },
+  listPersonas: { command: "list-personas" },
+  harnessSessions: { command: "harness-sessions" },
+  launch: { command: "launch" },
+  purge: { command: "purge" },
+  resumePreserved: { command: "resume-preserved" },
+  commitResume: { command: "commit-resume" },
+  finalizeResume: { command: "finalize-resume" },
+  preparePreservation: { command: "prepare-preservation" },
+  commitPreservation: { command: "commit-preservation" },
+  abortPreservation: { command: "abort-preservation" },
+  transcriptReceive: { command: "transcript-receive" },
+  chatSessionOpen: { command: "chat-session-open" },
+  chatSessionRetire: { command: "chat-session-retire" },
+  runPs: { command: "run-ps" },
+  runStatus: { command: "run-status" },
+};
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** Operator reach for one targeted control call: `owner` rides the caller's own-domain verb rows
  *  (the spawn capability's standing mint), `any` the admin instrument's cross-agent rows (§13.2
@@ -146,9 +193,31 @@ async function askManagerEp(
 ): Promise<ManagerReply> {
   if (pin?.instanceId !== undefined && auth.managerInstanceId !== undefined && pin.instanceId !== auth.managerInstanceId)
     return { ok: false, error: "the manager pin differs from this credential's instance authority", code: "permission-denied" };
-  const instanceId = pin?.instanceId ?? auth.managerInstanceId;
+  let instanceId = pin?.instanceId ?? auth.managerInstanceId;
+  let selected = pin?.expectedSeat;
   const mapped = EP_COMMANDS[op];
   if (!mapped) return { ok: false, error: `unknown manager op "${op}" (no v0.4 command mapping)` };
+  // No class-queue read may stand in for the manager that presence says holds this seat.
+  // An explicit instance can inspect its own live seats even before they join the mesh.
+  if (!selected && !auth.bearer && (mapped.command === "inspect" || mapped.targeted)) {
+    const name = String(args?.name ?? "").trim();
+    if (!name) return { ok: false, code: "bad-request", error: `${op} requires a name` };
+    try {
+      const seat = presenceSeat(await client.roster({ space, server }), name, { instanceId });
+      instanceId ??= seat.instanceId;
+      selected = seat.expectedSeat;
+    } catch (error) {
+      if (!isCommandFailure(error)) throw error;
+      if (error.code !== "TARGET_NOT_FOUND" || instanceId === undefined) {
+        const code = error.code === "TARGET_NOT_FOUND" ? "not-found" : error.code === "TARGET_AMBIGUOUS" ? "failed-precondition" : "unavailable";
+        const targetRefusal = error.code === "TARGET_AMBIGUOUS" ? "TARGET_AMBIGUOUS"
+          : error.code === "TARGET_NOT_FOUND" ? "TARGET_NOT_FOUND"
+          : error.code === "USAGE_INVALID" ? "USAGE_INVALID" : "TARGET_UNAVAILABLE";
+        return { ok: false, code, error: error.message, preSubmitRefusal: true, nativeOutcome: "not-executed", targetRefusal };
+      }
+    }
+  }
+  if (selected) args = { ...args, name: selected.name };
   // Each attempt is a new connection, so a user bearer's connection nonce is minted afresh with it.
   let connectOpts: Record<string, unknown> = {};
   const nc = await dialWithRetry(() => {
@@ -163,6 +232,7 @@ async function askManagerEp(
   let intent: ManagerRequestIntent | undefined;
   let observationCause: { code?: string; outcome?: string } | undefined;
   let caller: EpCaller | undefined;
+  let unread: string | undefined;
   try {
     // A logged-in user's manager view is issued at the callout (SPEC 13.15): read its generation
     // back from this connection's accepted row; a missing row refuses, never a legacy-rail retry.
@@ -173,9 +243,13 @@ async function askManagerEp(
     // multi-manager space addresses the intended manager, never whichever wins the class anycast.
     const followsGoal = (GOAL_BEARING_COMMANDS as readonly string[]).includes(mapped.command);
     const resolveCommands = [...new Set([mapped.command, ...(mapped.targeted ? ["inspect"] : []), ...(followsGoal ? ["goal-result"] : [])])];
-    const service = await resolveService(nc, space, BASELINE_LIFECYCLE_ENDPOINT, caller, { deadlineMs: 10_000, commands: resolveCommands, ...(followsGoal ? { optionalCommands: ["goal-result"] } : {}), ...(instanceId !== undefined ? { instanceId } : {}), ...(pin?.signal ? { signal: pin.signal } : {}) });
+    const service = await resolveService(nc, space, BASELINE_LIFECYCLE_ENDPOINT, caller, { deadlineMs: 10_000, commands: resolveCommands, ...(followsGoal ? { optionalCommands: ["goal-result"] } : {}), ...(instanceId !== undefined ? { instanceId } : {}), ...(pin?.minEpoch !== undefined ? { minEpoch: pin.minEpoch } : {}), ...(pin?.signal ? { signal: pin.signal } : {}) });
     let target: EpVerbTarget | undefined;
     let sendArgs = args;
+    if (mapped.command === "prepare-preservation" && args) {
+      const wide = { ...args, resumeVersion: 3 };
+      if (service.commands.get(mapped.command)?.contract.input.validate(wide)) sendArgs = wide;
+    }
     if (mapped.self) target = { mode: "self" };
     else if (mapped.targeted) {
       const name = String(args?.name ?? "").trim();
@@ -185,7 +259,7 @@ async function askManagerEp(
       // rides the SPAWN capability arm as well as the instrument read set, so every caller class
       // that can despawn/attach can also resolve its target (a `ps` SCAN here broker-drops exactly
       // the spawn-scoped user bearers - the 1c.2b read narrowing - and hangs their stop/attach).
-      const info = await invokeRepairingSplit(nc, space, service, "inspect", { name }, { deadlineMs: 10_000 });
+      const info = await invokeRepairingSplit(nc, space, service, "inspect", { name }, { deadlineMs: 10_000 }).catch((e: unknown) => { unread = name; throw e; });
       if (info.reply.ok !== true) {
         const refused = controlReplyFrom(info.reply);
         // Only the inspect read was published. Preserve its native error, but record the local
@@ -193,8 +267,11 @@ async function askManagerEp(
         return { ...refused, preSubmitRefusal: true, managerInstanceId: info.responder.instanceId, managerEpoch: info.responder.epoch, error: `could not resolve "${name}": ${refused.error}` };
       }
       const row = info.reply.data as { id: string; lifecycleUid: string };
+      // The caller's own pin is checked first, so a run the caller chose that was replaced says so.
       if (pin?.expectedTarget && (row.id !== pin.expectedTarget.id || row.lifecycleUid !== pin.expectedTarget.lifecycleUid))
-        return { ok: false, code: "not-found", error: `${name} was replaced by a new run since it was selected, so nothing was sent; refresh the agent list and try again` };
+        return { ok: false, code: "not-found", error: `${name} was replaced by a new run since it was selected, so nothing was sent; refresh the agent list and try again`, preSubmitRefusal: true, selectedSeatChanged: true };
+      if (selected && ((row.id !== selected.id && `${caller.owner}.${row.id}` !== selected.id) || row.lifecycleUid !== selected.lifecycleUid))
+        return { ok: false, code: "expired", error: `${name} changed lifecycle after owner resolution, so nothing was sent`, preSubmitRefusal: true, selectedSeatChanged: true };
       // A STATIC row's `id` is the bare actor under the caller's own owner; a USER-mode row's `id`
       // is the composite `owner.actor` principal key - split it (an embedded dot would break the
       // target block's subject arity). Mode `any` spans owners (operator reach); mode `owner` pins
@@ -223,7 +300,7 @@ async function askManagerEp(
     const id = randomUUID();
     intent = { requestId: id, ...(followsGoal ? { requestedGoalId: id } : {}) };
     if (pin?.journal) await pin.journal.beforeSubmit(intent);
-    const invokeOpts = { ...(target ? { target } : {}), deadlineMs: timeoutMs ?? 10_000, id, ...(pin?.signal ? { signal: pin.signal } : {}) };
+    const invokeOpts = { ...(target ? { target } : {}), deadlineMs: timeoutMs ?? 10_000, id, ...(pin?.minEpoch !== undefined ? { minEpoch: pin.minEpoch } : {}), ...(pin?.signal ? { signal: pin.signal } : {}) };
     const submit = async (signal?: AbortSignal) => {
       const answer = await invokeRepairingSplit(nc, space, service, mapped.command, sendArgs, { ...invokeOpts, ...(signal ? { signal } : {}) });
       const data = answer.reply.data as { goalId?: unknown; fingerprint?: unknown; name?: unknown; owner?: unknown; actor?: unknown; uid?: unknown } | undefined;
@@ -255,6 +332,11 @@ async function askManagerEp(
       })
       : await submit();
     if (r.reply.ok !== true) return { ...controlReplyFrom(r.reply), answered: true, managerInstanceId: r.responder.instanceId, managerEpoch: r.responder.epoch, ...(observationCause ? { observationCause } : {}), ...(intent ? { intent } : {}), ...(request ? { request } : {}), ...(r.reply.error?.outcome ? { nativeOutcome: r.reply.error.outcome } : {}) };
+    if (selected && mapped.command === "inspect") {
+      const row = r.reply.data as { id?: string; lifecycleUid?: string };
+      if ((row.id !== selected.id && `${caller.owner}.${row.id}` !== selected.id) || row.lifecycleUid !== selected.lifecycleUid)
+        return { ok: false, code: "expired", error: `${selected.name} changed lifecycle after owner resolution; no current row was accepted`, selectedSeatChanged: true };
+    }
     // The ep `models` reply is normalized to `{catalogs}` — unwrap so call sites keep the ctl shape.
     const data = mapped.command === "models" ? (r.reply.data as { catalogs: unknown }).catalogs : r.reply.data;
     return { ok: true, managerInstanceId: r.responder.instanceId, managerEpoch: r.responder.epoch, ...(observationCause ? { observationCause } : {}), ...(intent ? { intent } : {}), ...(request ? { request } : {}), ...(data !== undefined ? { data } : {}) };
@@ -263,20 +345,19 @@ async function askManagerEp(
     // it runs, so the refusal can say which side is older.
     const refusing = undeclaredArgInstance(e);
     const managerVersion = refusing !== undefined && caller !== undefined ? await reportedManagerVersion(nc, space, caller, refusing, instanceId !== undefined) : undefined;
-    return { ...epRailFailure(client, e, instanceId === undefined ? pin : { instanceId }, managerVersion), ...(refusing !== undefined ? { managerInstanceId: refusing } : {}), ...(observationCause ? { observationCause } : {}), ...(intent ? { intent } : {}), ...(request ? { request, managerInstanceId: request.managerInstanceId, managerEpoch: request.managerEpoch } : {}), ...(e instanceof EpEnvelopeError && e.outcome ? { nativeOutcome: e.outcome } : {}) };
+    const failure: ManagerReply = { ...epRailFailure(client, e, instanceId === undefined ? pin : { instanceId }, managerVersion), ...(e instanceof EpEnvelopeError && e.outcome ? { nativeOutcome: e.outcome } : {}) };
+    if (unread !== undefined) return unreadTarget(failure, unread);
+    return { ...failure, ...(refusing !== undefined ? { managerInstanceId: refusing } : {}), ...(observationCause ? { observationCause } : {}), ...(intent ? { intent } : {}), ...(request ? { request, managerInstanceId: request.managerInstanceId, managerEpoch: request.managerEpoch } : {}) };
   } finally {
-    // Drain waits for in-flight NATS work. A dead broker never finishes that, and
-    // attach-auth-root hung here after spawn once nats-server exited.
-    await Promise.race([
-      nc.drain().catch(() => nc.close()),
-      new Promise<void>((resolve) => setTimeout(resolve, 2_000).unref()),
-    ]);
-    try {
-      nc.close();
-    } catch {
-      /* already closed */
-    }
+    await drainAndClose(nc, 2_000);
   }
+}
+
+/** The `inspect` that finds the run behind a name failed or drew no answer. The targeted request is
+ *  published only after it, so it was not sent. `nativeOutcome` stays what the read itself reported. */
+function unreadTarget(reply: ManagerReply, name: string): ManagerReply {
+  return { ...reply, preSubmitRefusal: true, targetRefusal: nativeEndpointRefusal(reply.code) ?? "TARGET_UNAVAILABLE",
+    error: `could not resolve "${name}", so the request was not sent: ${reply.error}` };
 }
 
 export interface ManagerRequestIntent {
@@ -299,18 +380,28 @@ export interface ManagerRequestReceipt {
  *  it used to key on the message prefix, which turned an operator-facing string into a control-flow
  *  predicate in another file. `answered` marks a refusal a manager responder sent itself; one the
  *  broker or this client raised leaves it unset. */
-export type ManagerReply = ControlReply & { unanswered?: boolean; answered?: true; preSubmitRefusal?: true; managerInstanceId?: string; managerEpoch?: number; observationCause?: { code?: string; outcome?: string }; intent?: ManagerRequestIntent; request?: ManagerRequestReceipt; nativeOutcome?: "executed" | "not-executed" | "unknown" };
+export type ManagerReply = ControlReply & {
+  /** This client compared the selected seat with inspect and proved its principal/lifecycle changed.
+   *  Permanent for that selection, unlike an expired manager epoch that a fresh resolve can repair. */
+  selectedSeatChanged?: true;
+  /** Typed local target resolution refusal, never a Manager's native reply code. */
+  targetRefusal?: RefusalCode;
+  unanswered?: boolean; answered?: true; preSubmitRefusal?: true; managerInstanceId?: string; managerEpoch?: number; observationCause?: { code?: string; outcome?: string }; intent?: ManagerRequestIntent; request?: ManagerRequestReceipt; nativeOutcome?: "executed" | "not-executed" | "unknown";
+};
 
 /** Classify only a proved pre-effect refusal as refused; a missing effect outcome is not proof.
  *  Every message names the agent when the target carries one and ends with the manager's own
  *  reason, kept to one line. */
-export function managerFailure(reply: ManagerReply, operation: string, target: unknown): CommandFailure {
+export function managerFailure(reply: ManagerReply, operation: string, target: unknown, rosterCommand = "cotal ps"): CommandFailure {
+  const sleep = reply.details?.some((detail) => detail.kind === AGENT_ASLEEP_DETAIL && detail.code === AGENT_ASLEEP_CODE);
+  if (reply.nativeOutcome === "not-executed" && sleep && reply.error)
+    return new CommandFailure("refused", "LIFECYCLE_BLOCKED", reply.error, { target, native: { code: AGENT_ASLEEP_CODE, outcome: reply.nativeOutcome } });
   const native = { code: reply.code, outcome: reply.nativeOutcome, ...(reply.preSubmitRefusal ? { detail: { phase: "target-resolution", actionSubmitted: false } } : reply.request || reply.intent ? { detail: { request: reply.request ?? null, intent: reply.intent ?? null, observation: reply.observationCause ?? null } } : {}) };
-  const code = nativeEndpointRefusal(reply.code);
+  const code = reply.preSubmitRefusal ? reply.targetRefusal ?? nativeEndpointRefusal(reply.code) : nativeEndpointRefusal(reply.code);
   const agent = (target as { agent?: unknown } | null)?.agent;
   const what = typeof agent === "string" ? `${operation} for agent "${oneLine(agent)}"` : operation;
   const reason = reply.error ? `: ${oneLine(reply.error)}` : "";
-  if (reply.preSubmitRefusal && code) return new CommandFailure("refused", code, reply.error ? oneLine(reply.error) : `${operation} was not submitted because its target could not be resolved`, { target, native, remedy: "run `cotal ps` to check the selected manager and agent name" });
+  if (reply.preSubmitRefusal && code) return new CommandFailure("refused", code, reply.error ? oneLine(reply.error) : `${operation} was not submitted because its target could not be resolved`, { target, native, remedy: `run ${codeSpan(rosterCommand)} to check the selected manager and agent name` });
   if (reply.nativeOutcome === "not-executed" && code) return new CommandFailure("refused", code, `the manager refused ${what} before execution${reason}`, { target, native, remedy: "nothing ran; fix what the manager reported, then run the command again" });
   if (reply.nativeOutcome === "executed" && !reply.unanswered) return new CommandFailure("failed", "OPERATION_FAILED", `the manager reported that ${what} failed${reason}`, { target, native });
   return new CommandFailure("unknown", "OPERATION_UNKNOWN", `the manager did not confirm the outcome of ${what}; it was not submitted again${reason}`, { target, native, remedy: "inspect the recorded manager, request and target before retrying" });
@@ -318,11 +409,11 @@ export function managerFailure(reply: ManagerReply, operation: string, target: u
 
 /** A describe that drew no answer means the command after it was never sent, so it is refused, as
  *  `chat` and the run verbs refuse it, and not an unknown outcome. Undefined for any other failure. */
-export function unansweredDescribeRefusal(reply: ManagerReply, operation: string, target: unknown): CommandFailure | undefined {
+export function unansweredDescribeRefusal(reply: ManagerReply, operation: string, target: unknown, remedy = "check whether the selected manager answers before retrying the original command"): CommandFailure | undefined {
   if (!describeUnanswered(reply)) return undefined;
   const agent = (target as { agent?: unknown } | null)?.agent;
   const what = typeof agent === "string" ? `${operation} for agent "${oneLine(agent)}"` : operation;
-  return new CommandFailure("refused", "TARGET_UNAVAILABLE", `the manager registered for this space did not answer, so ${what} was not sent: ${oneLine(reply.error ?? "no reply")}`, { target, native: { code: reply.code }, remedy: "cotal status shows whether this space's manager answers; a stack manager that runs but does not answer is named there with its pid and the way to end it" });
+  return new CommandFailure("refused", "TARGET_UNAVAILABLE", `the manager registered for this space did not answer, so ${what} was not sent: ${oneLine(reply.error ?? "no reply")}`, { target, native: { code: reply.code }, remedy });
 }
 
 /** Whether the describe before a command drew no answer, so the command itself was never sent. */
@@ -337,6 +428,14 @@ export function describeUnanswered(reply: ManagerReply): boolean {
  *  to type a flag it does not have. Absence of a pin therefore never means "not passed". */
 export interface ManagerPin {
   instanceId?: string;
+  /** Minimum manager epoch accepted for describe and invoke replies on this pinned instance. */
+  minEpoch?: number;
+  /** The seat row that selected this manager before minting its caller instrument: a live presence
+   *  row, or the row the pinned manager listed. It skips the presence lookup by name. The manager's
+   *  own `inspect` still finds the seat by `name`, which must be the manager's exact name for it, and
+   *  the answer must carry this id and lifecycle before anything is sent. An `expectedTarget` is
+   *  checked first. */
+  expectedSeat?: { name: string; id: string; lifecycleUid: string };
   /** A picker-selected incarnation, checked after name resolution and before publication. */
   expectedTarget?: { id: string; lifecycleUid: string };
   /** Composite operations persist their original request before publication and the attributed
@@ -371,6 +470,7 @@ export interface ManagerPin {
  *  is stated for it either: its message stands alone. `managerVersion` is the version the refusing
  *  manager reported in its own `status`, for a key its contract does not declare. */
 export function epRailFailure(client: ControlClient, e: unknown, pin?: ManagerPin, managerVersion?: string): ManagerReply {
+  if (e instanceof RosterDialFailure) return { ok: false, code: "unavailable", unanswered: false, error: e.message };
   if (!(e instanceof EpEnvelopeError)) return { ok: false, unanswered: false, error: e instanceof Error ? e.message : String(e) };
   return { ...controlReplyFromThrown(e, epRailMessage(client, e, pin, managerVersion)), unanswered: unansweredRequest(e) };
 }
@@ -379,6 +479,8 @@ function epRailMessage(client: ControlClient, e: EpEnvelopeError, pin?: ManagerP
   const instanceId = pin?.instanceId;
   const detail = `${e.code}: ${e.message}`;
   if (unansweredRequest(e)) {
+    // A published command can time out even after the manager carried it out.
+    if (e.code === "deadline-exceeded" && e.details?.some(d => d.kind === EP_UNANSWERED && d.command !== "describe" && typeof d.requestId === "string")) return detail;
     // The verdict is SCOPED TO THE RAIL the request rode (SPEC 13.15). The legacy and versioned rails are
     // disjoint subject spaces at the broker and an endpoint is required to serve both, so a manager
     // built before the versioned rail subscribes `ep` alone and an issued caller can never see it.
@@ -476,25 +578,9 @@ export interface ScatterInstanceReply {
   reportedHost?: string;
 }
 /** A failed scatter's `noLiveManager` says the registry was read and lists no live manager. */
-export type ScatterReply = { ok: true; instances: ScatterInstanceReply[] } | { ok: false; error: string; code?: string; unanswered?: boolean; noLiveManager?: true };
-
-/** Open one short-lived control connection under whichever of the three auth shapes this command
- *  holds (static creds / user bearer + sentinel / bare open mesh) and hand it to `fn`. Extracted so
- *  the scatter's TWO connections cannot drift in their connect options: they differ in credential
- *  and in nothing else. The selected dialer matters because the raw node transport refuses a
- *  `wss://` mesh behind an HTTPS edge even when the other endpoint rails can reach it. */
-export async function withControlConnection<T>(server: string, auth: ControlAuth, fn: (nc: NatsConnection) => Promise<T>): Promise<T> {
-  const nc = await dialerFor(server)({
-    servers: server,
-    ...standaloneConnectOpts(auth.creds ? { creds: auth.creds, tls: auth.tls === true } : auth.bearer ? { bearer: auth.bearer, sentinelCreds: auth.sentinelCreds, tls: auth.tls === true } : { tls: auth.tls === true }),
-    maxReconnectAttempts: 0,
-  });
-  try {
-    return await fn(nc);
-  } finally {
-    await nc.drain().catch(() => nc.close());
-  }
-}
+export type ScatterReply =
+  | { ok: true; instances: ScatterInstanceReply[] }
+  | ({ ok: false; error: string; code?: string; unanswered?: boolean; noLiveManager?: true } & Pick<ManagerReply, "preSubmitRefusal" | "targetRefusal">);
 
 /** The instance a REFUSED SUBJECT names, or `undefined` when that subject is not one of this
  *  probe's requests at all.
@@ -718,7 +804,7 @@ export function scatterResolveCommands(command: string, reportHosts: boolean): s
 
 /** The ep-rail CLASS SCATTER (P2 item 3, `cotal ps` default).
  *
- * TWO connections, because a connection's permissions are fixed at authentication and this command
+ * A bare roster reads on one connection. An instrument needs two, because its permissions are fixed at authentication and this command
  * cannot know which instance rails it needs until it has read the registry:
  *
  *   0. FREEZE the live class from the records registry (the same §13.9 read the scatter itself
@@ -758,17 +844,25 @@ async function askManagerScatterEp(
 
   // ---- connection 0: freeze the class. A registry read that fails here fails the command with the
   // registry's own verdict (never the managers'), which `epRailFailure` already words.
-  let pinnedIds: string[];
+  const roster = op === "ps" || op === "slots";
+  const connect = roster ? withRosterConnection : withControlConnection;
+  const material = scatterProbeMaterial(auth, spaceAuth);
+  let pinnedIds: string[], freezing = true;
   try {
-    pinnedIds = await withControlConnection(server, auth, async (nc) => {
+    const frozen = await connect(server, auth, async (nc) => {
       // `checkAPI: false` for the same reason `scatterCommand` uses it: the freeze rides the scoped
       // §13.9 records rows, never an account-level JetStream probe.
       const jsm = await jetstreamManager(nc, { checkAPI: false });
-      return (await freezeExpectedSet(jsm, space, BASELINE_LIFECYCLE_ENDPOINT)).map((f) => f.instanceId);
+      const ids = (await freezeExpectedSet(jsm, space, BASELINE_LIFECYCLE_ENDPOINT)).map((f) => f.instanceId);
+      freezing = false;
+      // The bare roster already has its final connection. Keep the probe scoped to the same frozen IDs.
+      if (roster && material.kind === "bare") return gatherManagerRead(nc, space, mapped.command, auth.epCaller!, new Set(ids), timeoutMs, reportHosts);
+      return ids;
     });
+    if (!Array.isArray(frozen)) return frozen;
+    pinnedIds = frozen;
   } catch (e) {
-    const { error, code, unanswered } = epRailFailure(client, e);
-    return { ok: false, error: error ?? "error", ...(code === undefined ? {} : { code }), ...(unanswered ? { unanswered } : {}), ...(noLiveInstances(e) ? { noLiveManager: true as const } : {}) };
+    return managerScatterFailure(client, e, roster, freezing);
   }
 
   // ---- the LOCAL pinned re-mint, decided by {@link scatterProbeMaterial} rather than inline.
@@ -779,7 +873,6 @@ async function askManagerScatterEp(
   // is a `not-probed` row, never a refusal to attach. It is extracted anyway so a future caller
   // that starts making a REFUSAL out of this answer has to pass through a named decision that says
   // so, instead of re-deriving openness from a nullable field for the second time in one path.
-  const material = scatterProbeMaterial(auth, spaceAuth);
   let probeAuth = auth;
   let caller = auth.epCaller!;
   let probed: ReadonlySet<string> = material.kind === "bare" ? new Set(pinnedIds) : new Set();
@@ -799,31 +892,44 @@ async function askManagerScatterEp(
 
   // ---- connection 1: resolve + scatter, with the probe closure this credential can actually back.
   try {
-    return await withControlConnection(server, probeAuth, async (nc) => {
-      const { probeLiveness, livenessOf } = pinnedLivenessProbe(nc, { space, endpoint: BASELINE_LIFECYCLE_ENDPOINT, caller, pinned: probed });
-      const commands = scatterResolveCommands(mapped.command, reportHosts);
-      const service = await resolveService(nc, space, BASELINE_LIFECYCLE_ENDPOINT, caller, { deadlineMs: 10_000, commands });
-      const result = await scatterCommand(nc, space, service, mapped.command, undefined, {
-        deadlineMs: timeoutMs ?? 8_000,
-        reconcileDeadlineMs: 3_000,
-        probeLiveness,
-      });
-      const instances: ScatterInstanceReply[] = [];
-      for (const [instanceId, ar] of result.replies) {
-        if (ar.reply.ok === true) instances.push({ instanceId, reachable: true, data: ar.reply.data });
-        else instances.push({ instanceId, reachable: true, error: ar.reply.error?.message ?? ar.reply.error?.code ?? "error", ...(ar.reply.error?.code ? { code: ar.reply.error.code } : {}) });
-      }
-      // A frozen instance that never answered is UNREACHABLE — surfaced, never silently dropped
-      // (pin 3) — and now carries WHY it is silent, as far as this command could establish it.
-      for (const instanceId of result.missing)
-        instances.push({ instanceId, reachable: false, liveness: livenessOf(instanceId) });
-      if (reportHosts) await askReportedHosts(nc, space, service, result.replies, instances, probed);
-      return { ok: true, instances };
-    });
+    return await connect(server, probeAuth, (nc) => gatherManagerRead(nc, space, mapped.command, caller, probed, timeoutMs, reportHosts));
   } catch (e) {
-    const { error, code, unanswered } = epRailFailure(client, e);
-    return { ok: false, error: error ?? "error", ...(code === undefined ? {} : { code }), ...(unanswered ? { unanswered } : {}) };
+    return managerScatterFailure(client, e, roster);
   }
+}
+
+function managerScatterFailure(client: ControlClient, e: unknown, roster: boolean, freezing = false): Extract<ScatterReply, { ok: false }> {
+  const { error, code, unanswered } = epRailFailure(client, e);
+  // Both pre-submit registry reads keep the transport timeout as their cause. The post-gather
+  // reconcile uses a separate marked error and does not carry this cause.
+  if (roster && e instanceof EpEnvelopeError && e.code === "failed-precondition" && e.cause instanceof TimeoutError)
+    return { ok: false, error: error ?? e.message, code: e.code, preSubmitRefusal: true, targetRefusal: "TARGET_UNAVAILABLE" };
+  // The roster's second freeze can also establish that the live registration set is empty.
+  const noLiveManager = (freezing || roster) && noLiveInstances(e);
+  return { ok: false, error: error ?? "error", ...(code === undefined ? {} : { code }), ...(unanswered ? { unanswered } : {}), ...(noLiveManager ? { noLiveManager: true as const } : {}) };
+}
+
+/** Resolve and read the class using the connection that holds this caller's permissions. */
+async function gatherManagerRead(nc: NatsConnection, space: string, command: string, caller: EpCaller, probed: ReadonlySet<string>, timeoutMs: number | undefined, reportHosts: boolean): Promise<Extract<ScatterReply, { ok: true }>> {
+  const { probeLiveness, livenessOf } = pinnedLivenessProbe(nc, { space, endpoint: BASELINE_LIFECYCLE_ENDPOINT, caller, pinned: probed });
+  const commands = scatterResolveCommands(command, reportHosts);
+  const service = await resolveService(nc, space, BASELINE_LIFECYCLE_ENDPOINT, caller, { deadlineMs: 10_000, commands });
+  const result = await scatterCommand(nc, space, service, command, undefined, {
+    deadlineMs: timeoutMs ?? 8_000,
+    reconcileDeadlineMs: 3_000,
+    probeLiveness,
+  });
+  const instances: ScatterInstanceReply[] = [];
+  for (const [instanceId, ar] of result.replies) {
+    if (ar.reply.ok === true) instances.push({ instanceId, reachable: true, data: ar.reply.data });
+    else instances.push({ instanceId, reachable: true, error: ar.reply.error?.message ?? ar.reply.error?.code ?? "error", ...(ar.reply.error?.code ? { code: ar.reply.error.code } : {}) });
+  }
+  // A frozen instance that never answered is UNREACHABLE — surfaced, never silently dropped
+  // (pin 3) — and now carries WHY it is silent, as far as this command could establish it.
+  for (const instanceId of result.missing)
+    instances.push({ instanceId, reachable: false, liveness: livenessOf(instanceId) });
+  if (reportHosts) await askReportedHosts(nc, space, service, result.replies, instances, probed);
+  return { ok: true, instances };
 }
 
 /** SCATTER one untargeted read (`ps`) across EVERY registered manager instance in the space and merge
@@ -849,44 +955,68 @@ export async function scatterManager(
   return askManagerScatterEp(client, space, server, op, { ...auth, epCaller: who.caller }, spaceAuth, timeoutMs, opts.reportHosts === true);
 }
 
+/** Name the local project only when this machine started the stack at the broker we asked. */
+export function startStackManagerRemedy(space: string, server: string): string {
+  let recorded: ReturnType<typeof findMesh>;
+  try { recorded = findMesh(space); } catch { recorded = undefined; }
+  if (!recorded || recorded.origin === "manual" || recorded.origin === "catalog" || brokerUrlKey(recorded.server) !== brokerUrlKey(server))
+    return "start this space's manager where its stack runs; a stack started with --no-manager has none";
+
+  let maxPayload: number | undefined;
+  try {
+    maxPayload = readBrokerPolicy(recorded.root)?.maxPayload;
+  } catch (error) {
+    return `check the stack's broker policy before starting its manager: ${oneLine(String(error))}`;
+  }
+  if (maxPayload !== undefined && maxPayload < MANAGER_START_PAYLOAD_FLOOR) {
+    return `bare \`cotal up\` cannot add a manager: the broker's payload limit is ${maxPayload} bytes, below the manager's minimum of ${MANAGER_START_PAYLOAD_FLOOR} bytes. The limit is fixed while the broker runs. In ${shellPath(recorded.root)}, run \`cotal down --yes\`, then \`cotal up --foreground --max-payload 1048576\`.`;
+  }
+  return `start the stack's manager with bare \`cotal up\` in ${recorded.root}; a stack started with --no-manager has none`;
+}
+
 /** The refusal `ps` gives, raised before an unpinned operator read when the registry lists no live
  *  manager, rather than after the read's describe has waited out its whole deadline. Only the
  *  operator instrument holds the registry rows, so a caller passes a user's manager view or a pinned
  *  call straight to the read. Any other registry outcome, an unreadable registry included, leaves
- *  the read to decide. `purpose` completes "no manager is running for this space to …". Returns the
- *  live instance ids the registry listed, or undefined when it could not be read. */
+ *  the read to decide. `purpose` completes "no live manager is registered for this space to …".
+ *  Returns the live instance ids the registry listed, or undefined when it could not be read. */
 export async function refuseWithoutLiveManager(space: string, server: string, auth: ControlAuth, target: unknown, purpose: string): Promise<string[] | undefined> {
   try {
     return await liveManagerIds(space, server, auth);
   } catch (e) {
     if (!(e instanceof EpEnvelopeError) || !noLiveInstances(e)) return undefined;
-    throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `no manager is running for this space to ${purpose}`, { target, native: { code: e.code, detail: `${e.code}: ${e.message}` }, remedy: "start the stack's manager with bare `cotal up`; a stack started with --no-manager has none" });
+    throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `no live manager is registered for this space to ${purpose}. A manager may still be starting or unable to register`, { target, native: { code: e.code, detail: `${e.code}: ${e.message}` }, remedy: startStackManagerRemedy(space, server) });
   }
 }
 
-/** The host one manager instance reports in its own `status`, the name `cotal ps` prints as its
- *  reported host, or undefined when it does not answer or names no well-formed host. Presence
- *  carries no instance id off a user-auth mesh, so this read is where a pinned manager's host comes
- *  from there. The view is the caller's own and is not kept.
+/** The host and the machine one manager instance reports in its own `status`: the name `cotal ps`
+ *  prints as its reported host, and its `managerMachineId`. Each is absent when the manager does
+ *  not answer or names none that is well formed. Presence carries no instance id off a user-auth
+ *  mesh, so this read is where a pinned manager's host comes from there. The view is the caller's
+ *  own and is not kept.
  *
  *  It takes the ordinary control deadline, NOT {@link REPORTED_HOST_BUDGET_MS}. That budget belongs
  *  to the census above, where a host name is display metadata and a slow instance is listed without
  *  one. Here the answer decides whether a launch stops to ask the operator a question, so a read
  *  that gives up early does not lose a column, it asks about a manager that is on this host.
  *  Measured: under heavy load the 2s budget expired and the question came back. */
-export async function reportedManagerHost(client: ControlClient, space: string, server: string, auth: ControlAuth, instanceId: string): Promise<string | undefined> {
+export async function reportedManagerHost(client: ControlClient, space: string, server: string, auth: ControlAuth, instanceId: string): Promise<{ host?: string; machine?: string }> {
   let reply: ManagerReply;
   try {
     reply = await askManager(client, space, server, "managerStatus", undefined, auth, "owner", undefined, { instanceId });
-  } catch { return undefined; }
-  const host = reply.ok ? (reply.data as { host?: unknown } | undefined)?.host : undefined;
-  return typeof host === "string" && HOST_NAME.test(host) ? host : undefined;
+  } catch { return {}; }
+  const { host, machine } = (reply.ok ? reply.data as { host?: unknown; machine?: unknown } | undefined : undefined) ?? {};
+  return {
+    ...(typeof host === "string" && HOST_NAME.test(host) ? { host } : {}),
+    ...(typeof machine === "string" && MANAGER_MACHINE_ID.test(machine) ? { machine } : {}),
+  };
 }
 
 /** A pinned instance the space's registry does not list has nothing behind it to answer, so the
  *  command is refused before it waits out the reply deadline, naming the managers that are running.
- *  A registry this side cannot read leaves the request to settle it. */
-export async function refuseUnregisteredManager(space: string, server: string, auth: ControlAuth, on: string): Promise<void> {
+ *  A registry this side cannot read leaves the request to settle it. Only suggest omitting the pin
+ *  when the command would still go to a Manager without it. */
+export async function refuseUnregisteredManager(space: string, server: string, auth: ControlAuth, on: string, { canOmitPin = true } = {}): Promise<void> {
   let running: string[];
   try {
     running = await liveManagerIds(space, server, auth);
@@ -898,11 +1028,11 @@ export async function refuseUnregisteredManager(space: string, server: string, a
   const target = { space, requestedManagerInstance: on };
   // With none running this is the unpinned refusal, which names the same way out.
   if (running.length === 0)
-    throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `no manager is running for this space, so --on ${on} names none. Nothing was sent`, { target, remedy: "start the stack's manager with bare `cotal up`; a stack started with --no-manager has none" });
+    throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `no manager is running for this space, so --on ${on} names none. Nothing was sent`, { target, remedy: startStackManagerRemedy(space, server) });
   const which = running.length === 1 ? `the one running is ${running[0]}` : `the ones running are ${running.join(", ")}`;
   throw new CommandFailure("refused", "TARGET_NOT_FOUND", `--on ${on} names no manager running for space ${space}; ${which}. Nothing was sent`, {
     target,
-    remedy: running.length === 1 ? `run it again with --on ${running[0]}, or without --on` : "run it again with --on naming one of them",
+    remedy: running.length === 1 ? `run it again with --on ${running[0]}${canOmitPin ? ", or without --on" : ""}` : "run it again with --on naming one of them",
   });
 }
 
@@ -917,10 +1047,15 @@ export async function managerRailGone(space: string, server: string, auth: Contr
   if ("refusal" in who || signal?.aborted) return false;
   const aborted = new Promise<false>((resolve) => signal?.addEventListener("abort", () => resolve(false), { once: true }));
   try {
-    return await withControlConnection(server, auth, (nc) => Promise.race([
-      epProbeInstanceInterest(nc, space, BASELINE_LIFECYCLE_ENDPOINT, instanceId, who.caller, { deadlineMs: PROBE_DEADLINE_MS }).then((verdict) => verdict === "gone"),
-      aborted,
-    ]));
+    return await withControlConnection(server, auth, async (nc, name) => {
+      // A logged-in user's pinned view probes on the issued rail, as a manager call does; its
+      // generation is read back from this connection's accepted row.
+      const probe = async () => {
+        const caller = auth.bearer !== undefined && auth.managerInstanceId !== undefined ? await issuedUserCaller(nc, space, name, who.caller) : who.caller;
+        return (await epProbeInstanceInterest(nc, space, BASELINE_LIFECYCLE_ENDPOINT, instanceId, caller, { deadlineMs: PROBE_DEADLINE_MS })) === "gone";
+      };
+      return Promise.race([probe(), aborted]);
+    });
   } catch {
     return false;
   }
@@ -942,17 +1077,19 @@ const READ_REFUSALS: Readonly<Record<string, RefusalCode>> = {
   "deadline-exceeded": "TARGET_UNAVAILABLE",
   unimplemented: "UNSUPPORTED",
   "contract-mismatch": "UNSUPPORTED",
+  "failed-precondition": "LIFECYCLE_BLOCKED",
   conflict: "CONFLICT",
+  expired: "LIFECYCLE_BLOCKED",
 };
 
 /** A manager read that did not answer, as the classified failure a structured command reports: the
  *  same sentence, the endpoint's own code under `error.cause`, and the stale-store hint as its remedy
  *  when one applies. A request nobody answered carries `deadline-exceeded`, an unavailable target. */
-export function readFailure(reply: { error?: string; code?: string; details?: unknown }, target?: unknown): CommandFailure {
+export function readFailure(reply: { error?: string; code?: string; details?: unknown; preSubmitRefusal?: true; targetRefusal?: RefusalCode }, target?: unknown): CommandFailure {
   const message = reply.error ?? "the manager refused the read";
   const remedy = staleStoreHint(message);
   const native = reply.code === undefined && reply.details === undefined ? undefined : { ...(reply.code === undefined ? {} : { code: reply.code }), ...(reply.details === undefined ? {} : { detail: reply.details }) };
   const opts = { target, ...(remedy ? { remedy } : {}), ...(native ? { native } : {}) };
-  const code = reply.code === undefined ? undefined : READ_REFUSALS[reply.code];
+  const code = reply.preSubmitRefusal && reply.targetRefusal ? reply.targetRefusal : reply.code === undefined ? undefined : READ_REFUSALS[reply.code];
   return code ? new CommandFailure("refused", code, message, opts) : new CommandFailure("failed", "OPERATION_FAILED", message, opts);
 }

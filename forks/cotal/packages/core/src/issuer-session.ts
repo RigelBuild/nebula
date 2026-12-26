@@ -1,3 +1,4 @@
+import { drainAndClose } from "./connection-cleanup.js";
 /**
  * The `issuer` connection (SPEC 13.15), over which a mint stages and releases its evidence and
  * writes the accepted row, a lifecycle terminal retires the issuances bound to its ledger family,
@@ -83,7 +84,25 @@ export async function withLifecycleExecutorSession<T>(
     const kvm = new Kvm(nc);
     return await fn(kvLifecycleTransport(await kvm.open(recordsBucket(args.space)), await kvm.open(epAuthBucket(args.space))));
   } finally {
-    await nc.drain().catch(() => nc.close());
+    await drainAndClose(nc);
+  }
+}
+
+/** One endpoint registration or serve-credential window on its own `endpoint-serve-executor`
+ *  connection, pinned to one (endpoint, instanceId). Hands the callback the records and auth KV
+ *  handles and the connection; it lives for the callback only. */
+export async function withEndpointServeExecutorSession<T>(
+  args: IssuerSessionArgs,
+  pin: { endpoint: string; instanceId: string },
+  fn: (s: { recordsKv: KV; authKv: KV; nc: NatsConnection }) => Promise<T>,
+): Promise<T> {
+  const creds = await mintCreds(args.auth, newIdentity(), "endpoint-serve-executor", { endpointServeExecutor: pin });
+  const nc = await dialerFor(args.servers)({ servers: args.servers, ...standaloneConnectOpts({ creds, tls: args.tls }), reconnect: false, maxReconnectAttempts: 0 });
+  try {
+    const kvm = new Kvm(nc);
+    return await fn({ recordsKv: await kvm.open(recordsBucket(args.space)), authKv: await kvm.open(epAuthBucket(args.space)), nc });
+  } finally {
+    await drainAndClose(nc);
   }
 }
 
@@ -93,7 +112,7 @@ export async function withIssuerSession<T>(args: IssuerSessionArgs, fn: (session
   try {
     return await fn(session);
   } finally {
-    await session.nc.drain().catch(() => session.nc.close());
+    await drainAndClose(session.nc);
   }
 }
 
@@ -128,7 +147,7 @@ export function holdIssuerSession(args: IssuerSessionArgs & { name: string; ttlS
     if (closed) throw new EpEnvelopeError("unavailable", `the issuer session for space "${args.space}" is closed`);
   };
   // Settles without rejecting: a teardown that fails leaves nothing this holder could do again.
-  const drain = (h: Held): Promise<void> => h.drained ??= h.session.nc.drain().catch(() => h.session.nc.close()).catch(() => {});
+  const drain = (h: Held): Promise<void> => h.drained ??= drainAndClose(h.session.nc).catch(() => {});
   const retire = (h: Held): void => {
     h.retired = true;
     h.cancel();

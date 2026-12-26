@@ -3,7 +3,9 @@
  * That authority, the person who decides there, native transcript/lifecycle inputs and the human
  * session are fixtures, not hosted acceptance. */
 import assert from "node:assert/strict";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { generateKeyPairSync } from "node:crypto";
+import { SMOKE_BROKER_TOKEN, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
+privateUserHome();
 
 if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ?? "")) {
   await import("@cotal-ai/auth");
@@ -18,7 +20,7 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
   }
 } else {
   const { spawn } = await import("node:child_process");
-  const { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = await import("node:fs");
   const { createServer } = await import("node:http");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -28,7 +30,7 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
   for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
   process.env.COTAL_HOME = home;
   const {
-    CotalEndpoint, createSpaceAuth, eventChannel, isReachable, mintCreds, mintLifecycleUid,
+    CotalEndpoint, conversationSelection, createSpaceAuth, eventChannel, isReachable, mintCreds, mintLifecycleUid,
     newIdentity, provisionAgent, serverConfig, setupSpaceStreams,
   } = await import("@cotal-ai/core");
   const { authDir, assertUserAuthInfo, recordMesh, saveSpaceAuth, userAuthStateDir, workspaceSecretStore } = await import("@cotal-ai/workspace");
@@ -50,7 +52,8 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
   const human = "isolated-human-session";
   const stateDir = userAuthStateDir(root, space);
   const store = workspaceSecretStore(root);
-  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"keys":[]}'); });
+  const jwks = JSON.stringify({ keys: [generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" })] });
+  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(jwks); });
   await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
   const idpUrl = `http://127.0.0.1:${(idp.address() as import("node:net").AddressInfo).port}/auth`;
   let broker: import("node:child_process").ChildProcess | undefined;
@@ -60,6 +63,8 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
   const authority = await startApprovalAuthority({ home, human });
   const childEnv = { ...process.env, COTAL_HOME: home, NODE_EXTRA_CA_CERTS: authority.caFile };
   let host: ReturnType<typeof createAppHost> | undefined;
+  let hermes: { close(): Promise<void> } | undefined;
+  const notices = new Map<string, import("../../../extensions/connector-claude-code/src/app-host.js").ApprovalNotice>();
   let complete = false;
   const nativeAcceptance = process.argv.includes("--native-acceptance");
   let checks = 0;
@@ -87,7 +92,8 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
       "--exchange-public-port", String(publicPort)], { cwd: root, env: childEnv, stdio: "ignore" });
     await until(async () => { try { return (await fetch(`http://127.0.0.1:${publicPort}/health`)).ok; } catch { return false; } }, "isolated real auth service did not become ready");
     check("actual user-auth service and broker are live", authService.exitCode === null && broker.exitCode === null);
-    host = createAppHost({ cotal: () => [process.execPath, ...process.execArgv, import.meta.filename], cwd: root, env: childEnv });
+    host = createAppHost({ cotal: () => [process.execPath, ...process.execArgv, import.meta.filename], cwd: root, env: childEnv,
+      watch: { pollMs: 100, graceMs: 10_000 }, notify: (session, notice) => { notices.set(session, notice); return true; } });
     await assert.rejects(host.open("local", "unbound", "native-unbound"), /not bound/);
     check("unbound native connect refuses before identity creation", !existsSync(join(home, "app-identities")));
     const paths = new Map<string, string>();
@@ -107,12 +113,13 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
     endpoints.push(provisioner);
     provisioner.on("error", () => {});
     await provisioner.start();
-    authority.addMesh({ space, server: servers, root, owner, userAuth: assertUserAuthInfo(prepared.publicAuth),
+    authority.addMesh({ space, server: servers, root, owner, selection: true, userAuth: assertUserAuthInfo(prepared.publicAuth),
       sentinelCreds: (await loadCalloutAuth(store, space))!.sentinelCreds, exchange: `http://127.0.0.1:${publicPort}/exchange`,
       local: { stateDir, provisioner, auth, servers } });
     // The connector's ApprovalRequired, by name: this package does not depend on the connector.
+    const proposal = conversationSelection({ channels: [{ channel: "team", access: "read" }] });
     const asking = async (name: string, session: string) => {
-      const error = await host!.open("local", name, session).then(() => undefined, (e: unknown) => e) as { name?: string; pending?: import("@cotal-ai/core").ConversationPending } | undefined;
+      const error = await host!.open("local", name, session, session === "native-b" ? proposal : undefined, undefined, space).then(() => undefined, (e: unknown) => e) as { name?: string; pending?: import("@cotal-ai/core").ConversationPending } | undefined;
       assert(error?.name === "ApprovalRequired" && error.pending, `expected the person's approval, got ${String(error)}`);
       return error.pending;
     };
@@ -124,10 +131,21 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
     appendFileSync(paths.get("native-a")!, JSON.stringify({ type: "user", uuid: "during-approval", message: { role: "user", content: "PRIVATE_DURING_APPROVAL" }, timestamp: new Date().toISOString() }) + "\n");
     check("connecting again before the decision replays the same request", (await asking("personal_a", "native-a")).requestId === pendingA.requestId && authority.counts.issues === 0);
     authority.decide(pendingA.requestId, { approve: EMPTY });
-    const a = await host.open("local", "personal_a", "native-a");
+    const finishNotice = async (session: string) => {
+      await until(() => notices.get(session)?.status === "approved", "the bound conversation received its decision");
+      const notice = notices.get(session)!;
+      const before = authority.counts.posts;
+      await assert.rejects(host!.open("local", notice.name, session, undefined, notice.id, "other_fixture"), /unchanged request/);
+      await assert.rejects(host!.open("local", notice.name, session, conversationSelection({ capabilities: ["run"] }), notice.id), /unchanged request/);
+      assert.equal(authority.counts.posts, before, "explicit changes never replay the saved request");
+      return host!.open("local", notice.name, session, undefined, notice.id);
+    };
+    const a = await finishNotice("native-a");
     const pendingB = await asking("personal_b", "native-b");
     authority.decide(pendingB.requestId, { approve: EMPTY });
-    const b = await host.open("local", "personal_b", "native-b");
+    const b = await finishNotice("native-b");
+    check("the approval notification finishes each original named-mesh request with the person's edited grant",
+      a.config.space === space && b.config.space === space && !b.config.allowSubscribe.length && authority.requests.size === 2 && authority.counts.issues === 2);
     check("two approved personal conversations join the real user-auth mesh", a.agent.connected && b.agent.connected && authority.counts.issues === 2);
     check("conversations have distinct actors and lifecycle UIDs", a.config.userAuth!.actor !== b.config.userAuth!.actor && a.config.lifecycleUid !== b.config.lifecycleUid);
     check("personal grants have no role, scope or ordinary channels", !a.config.role && !a.config.capabilities?.length && !a.config.subscribe.length && !a.config.allowSubscribe.length);
@@ -211,9 +229,64 @@ if (["agent-bearer", "auth-service", "app-identity"].includes(process.argv[2] ??
     check("disconnected actor has no remaining live grant", grant === undefined);
     await host.close("local", b.id);
     check("both personal connections can complete exact cleanup", !await host.find("local", b.id));
+    if (process.argv.includes("--hermes-connected")) {
+      const { connectedHermesHost } = await import("../../../extensions/connector-hermes/src/connected.js");
+      const { provisionUserApp } = await import("../../cli/src/lib/app-user-identity.js");
+      const { resolveTargetOrThrow } = await import("@cotal-ai/workspace");
+      const { cliVersion } = await import("../../cli/src/lib/version.js");
+      const { getCACertificates, setDefaultCACertificates } = await import("node:tls");
+      const profile = join(home, "hermes");
+      const journals = join(profile, "journals");
+      mkdirSync(journals, { recursive: true });
+      const priorRequests = authority.counts.posts;
+      // The unarmed control calls the identity client in this process, as the conversation identity smoke does.
+      const defaults = getCACertificates("default");
+      setDefaultCACertificates([...defaults, readFileSync(authority.caFile, "utf8")]);
+      try {
+        const target = await resolveTargetOrThrow({ space });
+        await assert.rejects(provisionUserApp(target, "hermes_fixture", "fixture-hermes", false), /real native conversation event source/);
+      } finally { setDefaultCACertificates(defaults); }
+      check("an events-required user-auth mesh refuses an unarmed Hermes identity before approval", authority.counts.posts === priorRequests);
+      const connected = connectedHermesHost({ home: profile, journalDir: journals, argv: [process.execPath, ...process.execArgv, import.meta.filename],
+        release: cliVersion() }, async (id, request) => {
+        assert.equal(request.kind, "binding");
+        if (id === "bad-directory") return { cwd: "relative", session_key: "fixture-route" };
+        if (id === "no-route") return { cwd: root };
+        assert.equal(id, "fixture-hermes");
+        return { cwd: null, session_key: "fixture-route" };
+      }, childEnv);
+      hermes = connected;
+      await assert.rejects(connected.host.open("bad-directory", "hermes_fixture"), /directory/);
+      await assert.rejects(connected.host.open("no-route", "hermes_fixture"), /route/);
+      check("Hermes rejects a relative directory or missing route before approval", authority.counts.posts === priorRequests);
+      const pending = await connected.host.open("fixture-hermes", "hermes_fixture", undefined, undefined, undefined, space)
+        .then(() => undefined, (e: unknown) => e) as { name?: string; pending?: import("@cotal-ai/core").ConversationPending } | undefined;
+      assert(pending?.name === "ApprovalRequired" && pending.pending, "Hermes must request human approval");
+      check("Hermes opens no event journal while approval is pending", readdirSync(journals).length === 0);
+      const { requestId } = pending.pending;
+      authority.decide(requestId, { approve: EMPTY });
+      await until(() => authority.requests.get(requestId)?.actor !== undefined, "Hermes approval did not issue the fixture identity");
+      const opened = await connected.host.open("fixture-hermes", "hermes_fixture", undefined, undefined, pending.pending.approval.id, space);
+      const journal = readdirSync(journals).find((file) => file.endsWith(".jsonl"));
+      assert(journal && opened.agent.connected && opened.config.eventsRequired, "Hermes must arm the required event source after approval");
+      check("approved Hermes joins the required-events mesh and arms its journal", true);
+      const channel = eventChannel(opened.config.userAuth!);
+      const eventObserver = new CotalEndpoint({ space, servers, creds: await mintCreds(auth, newIdentity(), "observer"), channels: [channel],
+        consume: false, registerPresence: false, card: { name: "hermes-event-observer", kind: "endpoint" } });
+      eventObserver.on("error", () => {});
+      endpoints.push(eventObserver);
+      await eventObserver.start();
+      const rows = [{ k: "start" }, { k: "user", content: "fixture input" }, { k: "assistant", content: "HERMES_APPROVED_EVENT" }, { k: "done", outcome: "success" }];
+      appendFileSync(join(journals, journal), rows.map((row, i) => JSON.stringify({ ...row, key: "fixture-turn", rid: `fixture-${i}`, ts: i + 1 })).join("\n") + "\n");
+      await until(async () => JSON.stringify(await eventObserver.channelHistory(channel, { limit: 30 })).includes("HERMES_APPROVED_EVENT"), "Hermes did not publish the approved event");
+      check("Hermes publishes its armed transcript on the real user-auth event channel", true);
+      await connected.host.close("fixture-hermes", opened.id);
+    }
     complete = true;
     console.log(`personal-native-auth: ${checks} focused real-broker checks passed; ${nativeAcceptance ? "intended native CLI also exercised" : "fixture lifecycle only"}; no hosted acceptance claimed`);
+    if (process.argv.includes("--hermes-connected")) console.log(`COTAL_SMOKE_SENTINEL cells=${checks} passed=${checks} failed=0`);
   } finally {
+    await hermes?.close().catch(() => {});
     await host?.closeAll().catch(() => {});
     for (const endpoint of endpoints.reverse()) await endpoint.stop().catch(() => {});
     await stopped(authService);

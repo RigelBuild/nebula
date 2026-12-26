@@ -6,29 +6,39 @@
  *  recorded as such under its definition's lock and is not stopped again, so a repeated stop is a
  *  no-op. Shared registry and credential cleanup follow only a complete confirmed stop. Nothing
  *  outside the recorded members is touched. The whole apply holds the root's maintenance lock. */
-import { accessSync, constants } from "node:fs";
-import { dirname } from "node:path";
+import { displayCmd } from "../lib/self-exec.js";
+import { reportKeptStopSeatRecords } from "../lib/held-seat-records.js";
+import { accessSync, constants, lstatSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import * as prompts from "../lib/prompts.js";
-import { CotalEndpoint, DEFAULT_SPACE, deliveryLeaseHolderFor, mintCreds, newIdentity, type ParsedArgs } from "@cotal-ai/core";
+import { CotalEndpoint, DEFAULT_SPACE, deliveryLeaseHolderFor, MANAGER_START_PAYLOAD_FLOOR, mintCreds, newIdentity, type ParsedArgs } from "@cotal-ai/core";
 import {
-  CommandFailure, ConfirmationRequired, canonicalRoot, deliveryCredsKey, findMesh, getSpaceAuth, homeCotalDir, isCommandFailure, isConnectRefusal, oneLine, presentationOf, processStopped, readBrokerPolicy, readNatsInfoGreeting, recordMesh, recordOperationSpace, recordPreparedSpace, releaseMaintenanceLock, removeMesh, removeMeshesByRoot, renderReport, resolveMeshTarget, stackHomeRemedy, stackRunsUnderOtherHome, workspaceSecretStore, writeResult,
-  type MaintenanceLock, type MeshEntry, type OutputWarning, type Presentation, type Report, type ServiceAdapterKernelStopPlan, type ServiceAdapterStopAbandonment, type ServiceAdapterStopPlan,
+  CommandFailure, ConfirmationRequired, assertRecordIdentity, canonicalRoot, codeSpan, commandFailureReport, commandIsCotalSupervisor, deliveryCredsKey, findMesh, getSpaceAuth, isCommandFailure, isConnectRefusal, oneLine, presentationOf, processStopped, readBrokerPolicy, readNatsInfoGreeting, readProcessCommand, recordMesh, recordOperationSpace, recordPreparedSpace, releaseMaintenanceLock, removeMesh, removeMeshesByRoot, renderReport, resolveMeshTarget, windowsShellWord, workspaceSecretStore, writeResult,
+  type MaintenanceLock, type MeshEntry, type OutputWarning, type Presentation, type Report, type ServiceAdapterKernelStopPlan, type ServiceAdapterStopPlan,
+  hasUserAuthState, localProcessPathCandidates, MANAGER_DELIVERY_AWARE_MARKER, MANAGER_LOGFILE, MANAGER_PIDFILE, MANAGER_SHUTDOWN_INTENT, MANAGER_SPARE_CAPABILITY, retainedLegacyBroker, stopReservationPath,
 } from "@cotal-ai/workspace";
 import { brokerLaunchAt } from "../lib/broker-service.js";
-import { fullStoreStopRefusal, jetStreamDisabled, jetStreamDisabledRefusal, readStoredBytes, recordedStore, storeFull, storeRefusedWrite } from "../lib/broker-store-health.js";
-import { yesRequired } from "../lib/confirmation-required.js";
+import { brokerStoreWrite, fullStoreStopRefusal, jetStreamDisabled, jetStreamDisabledRefusal, preparationTimeout, readStoredBytes, recordedStore, storeFull, storeRefusedWrite, storeWriteError, storeWriteFailedRefusal } from "../lib/broker-store-health.js";
+import { targetWords, yesRequired } from "../lib/confirmation-required.js";
 import { noticeOnInterrupt } from "../lib/interrupt-notice.js";
+import { cotalRoot } from "../lib/paths.js";
 import { releaseDeadForegroundHold } from "../lib/foreground-hold.js";
+import { removeAuthRelaunchRecord } from "../lib/auth-relaunch-record.js";
 import { shellWord } from "../lib/endpoint-errors.js";
+import { localDiagnostic, recordTelemetryFailure } from "../telemetry.js";
+import { stackStoreWarnings } from "../lib/store-identity.js";
 import { canPrompt } from "./meshes-wizard.js";
 import { nativeImpactView } from "./service-actions.js";
 import { serviceDefinitionStore, type ServiceDefinitionSnapshot } from "../lib/service-definitions.js";
 import { instanceProjection, observeServiceProcess, serviceInstances, serviceInstanceStore, serviceRecordsWriteProblem, type ServiceInstanceSnapshot } from "../lib/service-instances.js";
 import { abandonableSignalStop, assertNoServiceUnitAttempts, prepareKernelServiceStop, prepareNativeServiceStop, readinessAddressSurvivors, resumableSignalStop, retainedStopRequest, settleExitedInstance, PROCESS_STOP_GRACE_MS, stopProcessService } from "../lib/service-process.js";
-import { abandonLaunchRemedy, abandonRemedy, abandonRetainedStackStop, abandonUnresolvedStackLaunch, acquireStackOperationLock, interruptedUpLeftManagerOut, newStackOperation, localRecords, previewStackSettlement, processGone, readStackJournal, recordedProcessesUnder, recordedProcessLine, refuseControllerCut, refuseUnretainedStackStop, removeStaleLocalRecords, RESUME_REMEDY, runningStackRoles, settleRetainedStackStops, STACK_DEFINITION, STACK_ROLES, settleStackOperation, stackJournalPath, stackMaintenanceFence, stackNeverStarted, stackOperationUnsettled, stackScopeRefusals, stackSettlementNotice, staleRecordNotice, withSettledMembers, writeStackJournal, type LocalRecord, type StackJournal, type StackJournalSnapshot, type StackMember, type StackRole, type StackSettlement } from "../lib/stack-journal.js";
+import { abandonLaunchRemedy, abandonNotice, abandonRemedy, abandonRetainedStackStop, abandonUnresolvedStackLaunch, acquireStackOperationLock, interruptedUpLeftManagerOut, newStackOperation, localRecords, previewStackSettlement, processGone, readStackJournal, recordedProcessesUnder, recordedProcessLine, refuseControllerCut, refuseUnretainedStackStop, removeStaleLocalRecords, RESUME_REMEDY, runningStackRoles, settleRetainedStackStops, STACK_ADAPTER, STACK_DEFINITION, STACK_ROLES, settleStackOperation, stackJournalPath, stackMaintenanceFence, stackNeverStarted, stackOperationUnsettled, stackRootGone, stackScopeRefusals, stackSettlementNotice, stackStartedWithoutManager, staleRecordWarning, withSettledMembers, writeStackJournal, type LocalRecord, type StackJournal, type StackJournalSnapshot, type StackMember, type StackRole, type StackSettlement } from "../lib/stack-journal.js";
 import { readStackRuns } from "../lib/stack-runs.js";
 import { refuseLiveUnrecordedDaemons } from "./down-live-lease.js";
 import { localProcessSurface } from "../ext-loader.js";
+import { lostRecordsStackDown, stackRecordsLost } from "./stack-lost-records.js";
+import { blockedDownRootRemedy, goneRootStackDown, refuseInaccessibleDownRoot } from "./stack-gone.js";
 
 const STOP_ORDER: readonly StackRole[] = ["manager", "delivery", "auth", "broker"];
 
@@ -36,7 +46,7 @@ interface Member { role: StackRole; definition: ServiceDefinitionSnapshot; insta
 
 /** The controller route applies whenever the root has a stack journal. */
 export function controllerStackRecorded(root: string): boolean {
-  return readStackJournal(canonicalRoot(root)) !== undefined;
+  return readStackJournal(root, true) !== undefined;
 }
 
 /** The root of the stack this machine started for `space` in a folder other than `root`, or
@@ -53,8 +63,27 @@ export function stackRootElsewhere(space: string, root: string): string | undefi
 }
 
 /** The same `down`, without `--space`, for a refusal that names the folder to run it from. */
-export const sameDown = (values: ParsedArgs["values"]): string =>
-  ["cotal down", ...["dry-run", "with-agents", "preserve-state", "yes"].filter((flag) => values[flag] === true).map((flag) => `--${flag}`)].join(" ");
+export const sameDown = (values: ParsedArgs["values"], fromAnyFolder = false): string =>
+  [`${displayCmd({ fromAnyFolder })} down`, ...["dry-run", "with-agents", "preserve-state", "yes"].filter((flag) => values[flag] === true).map((flag) => `--${flag}`)].join(" ");
+
+/** A preview can keep its output format at either a legacy or controller stack's root. */
+export function downInOwningRoot(root: string | undefined, values: ParsedArgs["values"]): string {
+  const mode = values["dry-run"] === true ? presentationOf(values) : "rich";
+  const { "store-dir": store, "session-store": sessions } = values as { "store-dir"?: string; "session-store"?: string[] };
+  const words = [sameDown(values, store !== undefined || Boolean(sessions?.length))];
+  for (const [flag, paths] of [["store-dir", store === undefined ? [] : [store]], ["session-store", sessions ?? []]] as const) {
+    for (const path of paths) {
+      const absolute = path && resolve(path);
+      const word = oneLine(absolute) !== absolute ? undefined : process.platform === "win32" ? windowsShellWord(absolute) : shellWord(absolute);
+      if (word === undefined) return "verify the original project folder and repeat the request there with the same store selections as absolute paths; this path cannot be shown in a copyable command";
+      words.push(`--${flag}=${word}`);
+    }
+  }
+  if (mode !== "rich") words.push(`--${mode}`);
+  const retry = words.join(" ");
+  if (root === undefined) return `run ${codeSpan(retry)} in the project that started the stack`;
+  return blockedDownRootRemedy(root, retry) ?? `run ${codeSpan(retry)} from ${root}`;
+}
 
 /** A stop records each member's stop under the space's service instance records, so a folder there this
  *  account cannot write refuses before the plan, naming it, rather than leaving every member running
@@ -63,7 +92,7 @@ function assertServiceRecordsWritable(root: string, space: string, values: Parse
   const dir = serviceRecordsWriteProblem(space, ["instances"]);
   if (dir) throw new CommandFailure("refused", "PERMISSION_DENIED", `this account cannot write ${dir}, where down records each member's stop; no member was stopped`, {
     target: { root, space, path: dir },
-    remedy: `make it writable with chmod u+w ${dir}, then run \`${sameDown({ ...values, "dry-run": undefined, yes: true })}\``,
+    remedy: `make it writable with chmod u+w ${shellWord(dir)}, then run \`${sameDown({ ...values, "dry-run": undefined, yes: true })}\``,
   });
 }
 
@@ -92,7 +121,7 @@ export function validateStackDownArguments(root: string, values: ParsedArgs["val
     if (values.yes !== true) {
       // The ID is looked up first, with nothing written, so one no member retains is refused, naming
       // the stop request to abandon, before --yes is asked for.
-      const journal = readStackJournal(root)?.journal;
+      const journal = readStackJournal(root, true)?.journal;
       if (journal && typeof values["abandon-stop"] === "string" && (values.space === undefined || values.space === journal.space)) refuseUnretainedStackStop(journal, values["abandon-stop"]);
       throw new ConfirmationRequired("--abandon-stop needs --yes, because it gives up the only record of what that stop did", { remedy: `run \`cotal down --abandon-stop ${values["abandon-stop"]} --yes\` to give it up` });
     }
@@ -101,7 +130,7 @@ export function validateStackDownArguments(root: string, values: ParsedArgs["val
     if (values["dry-run"] === true) throw new CommandFailure("refused", "USAGE_INVALID", "--abandon-launch records a member launch failed, so a read-only preview cannot take it");
     if (values.yes !== true) throw new CommandFailure("refused", "USAGE_INVALID", "--abandon-launch needs --yes, because a process that launch started without recording it is not excluded");
   }
-  if (preserve) refuseControllerCut(root, "down --preserve-state");
+  if (preserve) refuseControllerCut(root, "down --preserve-state", true);
 }
 
 /** Each recorded member, read without writing. A live process is stopped by its own policy, whatever
@@ -134,19 +163,27 @@ function readMembers(journal: StackJournal): Member[] {
 /** A live manager's agent impact is read through the broker on an authenticated stack. When the
  *  stack's broker is gone that read cannot succeed, so the refusal names the command that brings
  *  the broker back while keeping the live manager. A broker whose process runs but sends no
- *  greeting, as a suspended one does, is named with its pid; the broker stops last, so it is not
- *  signalled here. */
-async function managerImpact(journal: StackJournal, members: readonly Member[], manager: Member, withAgents: boolean): Promise<ServiceAdapterStopPlan | undefined> {
-  try { return await prepareNativeServiceStop(manager.definition, manager.instance, withAgents); }
+ *  greeting is named with its pid; the broker stops last, so no stop signal is sent here. */
+async function managerImpact(journal: StackJournal, members: readonly Member[], manager: Member, values: ParsedArgs["values"]): Promise<ServiceAdapterStopPlan | undefined> {
+  try { return await prepareNativeServiceStop(manager.definition, manager.instance, values["with-agents"] === true); }
   catch (caught) {
     if (storeRefusedWrite(caught)) {
       let store: { path: string; cap?: number } | undefined;
       try { store = recordedStore(journal.root, journal.space); } catch { store = undefined; }
       throw fullStoreStop(journal, manager, store);
     }
+    // A credential that timed out before any request was sent is read as the broker's own timeout.
+    const issuance = preparationTimeout(caught) ?? caught;
     // Nothing was submitted: the stop's credential could not be recorded on a broker without JetStream.
     const disabled = jetStreamDisabled(journal.root, journal.space);
-    if (disabled && !(isCommandFailure(caught) && caught.outcome !== "unknown")) throw disabledJetStreamStop(journal, manager, disabled);
+    if (disabled && !(isCommandFailure(issuance) && issuance.outcome !== "unknown")) throw disabledJetStreamStop(journal, manager, disabled);
+    // A failed issuance may time out or return the broker's native store error. An explicit error
+    // must match the current broker log before it gains that log's recovery guidance.
+    if ((issuance as { name?: unknown } | undefined)?.name === "TimeoutError" || (isCommandFailure(issuance) && issuance.outcome === "unknown") || storeWriteError(issuance)) {
+      const write = brokerStoreWrite(journal.root, journal.space);
+      if (write.state === "write-failed" && (!storeWriteError(issuance) || write.cause === issuance.message))
+        throw storeWriteFailedRefusal(write, journal.root, journal.space, "the manager's stop", issuance, "no member was stopped", { root: journal.root, space: journal.space, manager: manager.instance.name }, manager.instance.record.value.process?.pid);
+    }
     // The read connects through the broker, so a gone broker surfaces as the connect refusal.
     const error = isConnectRefusal(caught) ? caught.failure() : caught;
     const broker = members.find((member) => member.role === "broker" && member.live);
@@ -155,7 +192,32 @@ async function managerImpact(journal: StackJournal, members: readonly Member[], 
       throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `the stack's broker runs as pid ${pid} but does not answer at ${journal.server}, so the live manager's agent impact cannot be read; no member was stopped`, { target: { root: journal.root, space: journal.space, broker: broker!.instance.name, pid, manager: manager.instance.name }, native: { code: error.code, outcome: error.outcome, detail: error.message }, remedy: `if pid ${pid} is suspended, resume it with kill -CONT ${pid} and run \`cotal down\` again; if it stays unresponsive, end it with kill -KILL ${pid}, then run \`cotal up --space ${journal.space}\` to restart the broker while the manager keeps running, then run \`cotal down\`` });
     }
     if (broker || !isCommandFailure(error)) throw caught;
-    throw new CommandFailure("refused", error.code, "the stack's broker is not running, so the live manager's agent impact cannot be read; no member was stopped", { target: { root: journal.root, space: journal.space, manager: manager.instance.name }, native: { code: error.code, outcome: error.outcome, detail: error.message }, remedy: `run \`cotal up --space ${journal.space}\` to restart the broker from its recorded inputs while the manager keeps running, then run \`cotal down\`` });
+    throw new CommandFailure("refused", error.code, "the stack's broker is not running, so the live manager's agent impact cannot be read; no member was stopped", { target: { root: journal.root, space: journal.space, manager: manager.instance.name }, native: { code: error.code, outcome: error.outcome, detail: error.message }, remedy: `from this stack's project folder, run ${scopedStackCommand(`${displayCmd()} up`, journal.space, values)} to restart the broker from its recorded inputs while the manager keeps running, then run ${scopedStackCommand(sameDown(values), journal.space, values)}` });
+  }
+}
+
+/** A stop queued during startup waits for native launch work and cleanup, not other stop blockers. */
+async function waitForLaunchImpact(journal: StackJournal, members: readonly Member[], manager: Member, values: ParsedArgs["values"]): Promise<ServiceAdapterStopPlan | undefined> {
+  const deadline = performance.now() + 40_000;
+  let waiting = false;
+  for (;;) {
+    try { return await managerImpact(journal, members, manager, values); }
+    catch (error) {
+      if (!isCommandFailure(error) || error.outcome !== "refused" || error.code !== "LIFECYCLE_BLOCKED") throw error;
+      const detail = error.native?.detail as { phase?: string; blockers?: unknown } | undefined;
+      const blockers = detail?.blockers;
+      if (detail?.phase !== "manager-stop-preflight" || !Array.isArray(blockers) || !blockers.length ||
+        !blockers.every((name) => name === "lifecycleInFlight" || name === "reservedLaunches" || name === "retirementsPending" || name === "deprovisioningInFlight")) throw error;
+      if (!waiting) process.stderr.write("Waiting for pending agent launches before stopping the stack\n");
+      waiting = true;
+      if (performance.now() + 1_000 >= deadline) {
+        throw new CommandFailure("refused", error.code, `${error.message}. The stack is still running`, {
+          target: { root: journal.root, space: journal.space }, native: error.native,
+          remedy: `run ${codeSpan(`${displayCmd()} down --yes`)} in ${journal.root} once the pending launches settle`,
+        });
+      }
+      await delay(1_000);
+    }
   }
 }
 
@@ -175,12 +237,17 @@ function disabledJetStreamStop(journal: StackJournal, manager: Member, write: No
     { root: journal.root, space: journal.space, manager: manager.instance.name }, manager.instance.record.value.process?.pid);
 }
 
+function scopedStackCommand(command: string, space: string, values: ParsedArgs["values"]): string {
+  const mode = presentationOf(values);
+  return codeSpan(command + targetWords({ space }) + (mode === "rich" ? "" : ` --${mode}`));
+}
+
 /** Everything outside the recorded members that would be cut off refuses before the first signal.
  *  Returns a settled active restore of this stack that was admitted, for the result to name. */
-function scopeRefusals(journal: StackJournal): string | undefined {
+function scopeRefusals(journal: StackJournal, values: ParsedArgs["values"]): string | undefined {
   const maintenance = stackMaintenanceFence(journal.root, journal);
   if (maintenance.fenced) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "this root retains a maintenance attempt; the controller stack was not stopped under it", { target: { root: journal.root } });
-  stackScopeRefusals(journal, "bare `cotal down`");
+  stackScopeRefusals(journal, `${scopedStackCommand(sameDown(values), journal.space, values)} from this stack's project folder`, { presentation: presentationOf(values) });
   return maintenance.admittedRestore;
 }
 
@@ -195,6 +262,31 @@ function alreadyStopped(journal: StackJournal, members: readonly Member[]): bool
   return !running;
 }
 
+/** A manager omitted by the last `up` may still have run earlier, either as a stack member or
+ *  outside the stack. A retained record is enough to keep the retirement guard. */
+function stoppedStackNeedsManager(journal: StackJournal): boolean {
+  if (journal.operation.withAgents) return false;
+  const manager = journal.members.find((row) => row.role === "manager")!;
+  const paths = (template: string) => localProcessPathCandidates(template, journal);
+  const retained = (path: string) => {
+    try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; }
+    catch { return true; } // An unreadable path does not prove the record absent.
+  };
+  return manager.state !== "not-attempted" || manager.instanceId !== null || manager.replacement !== undefined
+    || serviceDefinitionStore(journal.space).read(STACK_DEFINITION.manager) !== undefined
+    || serviceInstances(journal.space).some(({ record: { value } }) => value.definition === STACK_DEFINITION.manager || value.adapter?.name === STACK_ADAPTER.manager)
+    || Boolean(stackMaintenanceFence(journal.root, journal).admittedRestore)
+    || retained(join(journal.root, ".cotal", "seat-records"))
+    || [MANAGER_PIDFILE, MANAGER_LOGFILE, MANAGER_DELIVERY_AWARE_MARKER, MANAGER_SHUTDOWN_INTENT, MANAGER_SPARE_CAPABILITY].flatMap(paths)
+      .concat(paths(MANAGER_PIDFILE).map(stopReservationPath)).some(retained);
+}
+
+/** The same local manager requirement applies before a stop and in its read-only preview. */
+function missingStopManager(journal: StackJournal, target: { root: string; space: string; server: string }): CommandFailure {
+  if (stackStartedWithoutManager(journal)) return new CommandFailure("refused", "LIFECYCLE_BLOCKED", "this stack was started without a manager, so --with-agents cannot stop it. No member was stopped", { target, remedy: "run `cotal down --yes` to stop the stack without requesting agent retirement" });
+  return new CommandFailure("refused", "LIFECYCLE_BLOCKED", "--with-agents needs the stack's live manager and its native impact; no member was stopped", { target });
+}
+
 /** A bare down of a stack that is not running stops nothing. It answers with a no-op and writes
  *  nothing, so it needs no --yes, and its preview shows the same. Before it says so it reads the
  *  root's process records: every descriptor's for this stack's space, and a `{space}` descriptor's
@@ -202,14 +294,11 @@ function alreadyStopped(journal: StackJournal, members: readonly Member[]): bool
  *  record and its pid in the message and the remedy, because no command shows another space's
  *  records; nothing is stopped, adopted or removed. A real --with-agents refuses too, because no
  *  running manager can stop the agents, unless the caller knows none can remain: the last down took
- *  --with-agents, or the root never started a stack. Its `preview` shows the no-op and warns with that
+ *  --with-agents, or the recorded stack never ran a manager. Its `preview` shows the no-op and warns with that
  *  refusal. The legacy route answers the same way. `warnings` report what this command changed before
  *  it found nothing running. */
-export function nothingRunning(presentation: Presentation, target: { root: string; space?: string; server?: string }, withAgents: boolean, warnings: readonly OutputWarning[] = [], preview = false): void {
+export function nothingRunning(presentation: Presentation, target: { root: string; space?: string; server?: string }, withAgents: boolean, warnings: readonly OutputWarning[] = [], preview = false, journal?: StackJournal): void {
   // A root that names no space resolves to the default one, as `resolveSpace` answers.
-  // A killed foreground holder leaves its record, and a stopped stack has no holder. A preview
-  // removes nothing.
-  if (!preview) releaseDeadForegroundHold(target.root);
   const remaining = recordedProcessesUnder(target.root, [target.space ?? DEFAULT_SPACE]);
   if (remaining.length) {
     const lines = remaining.map(recordedProcessLine);
@@ -219,13 +308,42 @@ export function nothingRunning(presentation: Presentation, target: { root: strin
       remedy: `check ${checks.join(", ")}; stop each process where it was started, or remove a record whose process is gone, then run \`cotal down\` again`,
     });
   }
-  const agents = withAgents ? new CommandFailure("refused", "LIFECYCLE_BLOCKED", "--with-agents needs the stack's running manager, and this folder's stack is not running; nothing was stopped", { target, remedy: "start it with `cotal up`, then run `cotal down --with-agents`" }) : undefined;
+  const needsManager = withAgents && (!journal || stoppedStackNeedsManager(journal));
+  let payload: number | undefined;
+  let restart = true;
+  // Broker policy is not needed to confirm the stop. If it cannot be read, don't suggest a restart.
+  if (journal) {
+    try { payload = readBrokerPolicy(journal.root)?.maxPayload; }
+    catch { restart = false; }
+  }
+  const brokerOnly = payload !== undefined && payload < MANAGER_START_PAYLOAD_FLOOR;
+  const restartWithoutManager = brokerOnly || (journal?.operation.kind === "down" && journal.operation.phase === "completed" && journal.members.some((row) => row.role === "manager" && row.state === "not-attempted"));
+  const agents = needsManager ? new CommandFailure("refused", "LIFECYCLE_BLOCKED", "--with-agents needs the stack's running manager, and this folder's stack is not running; agents from an earlier manager may still be running. Nothing was stopped", { target, remedy: journal
+    ? `check for agents left by the earlier manager before restarting the stack${brokerOnly ? `. The recorded broker payload limit is ${payload} bytes. Starting the manager needs at least ${MANAGER_START_PAYLOAD_FLOOR} bytes` : ""}`
+    : "start it with `cotal up`, then run `cotal down --with-agents`" }) : undefined;
   if (agents && !preview) throw agents;
+  // A killed foreground holder leaves its record. A refusal or preview removes nothing.
+  if (!preview) releaseDeadForegroundHold(target.root);
   const shown = agents ? [...warnings, { code: agents.code, target, message: `the real stop would refuse: ${agents.message}; ${agents.remedy}` }] : warnings;
   writeResult(presentation, { command: "down", target, result: { kind: "stack-not-running", ...target }, noOp: true, ...(shown.length ? { warnings: shown } : {}) }, () => ({ sections: [
     { title: `The stack in ${target.root} is not running`, blocks: [{ kind: "lines", lines: ["Nothing was stopped."] }] },
-    { title: "Next", blocks: [{ kind: "commands", items: [{ command: "cotal up", description: "Start it" }] }] },
+    ...(restart && !agents ? [{ title: "Next", blocks: [{ kind: "commands" as const, items: [stoppedRestart(target, restartWithoutManager, journal)] }] }] : []),
   ] }));
+}
+
+function stoppedRestart(target: { root: string; space?: string }, noManager: boolean, journal?: StackJournal, description = noManager ? "Start the stack without a manager" : "Start it") {
+  const { root, space } = target, up = `${displayCmd()} up`;
+  const retained = !journal && space && hasUserAuthState(root, space, { readOnly: true }) ? retainedLegacyBroker(root) : undefined;
+  if (retained && !retained.open && space)
+    return { command: `${up} --foreground --no-manager --user-auth --space ${shellWord(space)} --server ${shellWord(retained.server)}`, description: "Start it with user auth" };
+  const command = `${up}${noManager ? " --no-manager" : ""}`;
+  if (journal && process.platform === "win32" && canonicalRoot(cotalRoot()) !== root) {
+    // A dollar sign before a path separator is literal in both Windows shells.
+    if (windowsShellWord(root.replace(/\$(?=\\)/g, "")) !== undefined)
+      return { command: `${command} --root "${root}"`, description };
+    return { command, description: `Run from the recorded project path: ${root}` };
+  }
+  return { command, description };
 }
 
 /** The registration `cotal up` wrote for this stack is how its members' stops reach it. An older
@@ -244,7 +362,7 @@ function strandedRegistration(journal: StackJournal, members: readonly Member[])
   if (journal.mode === "user") throw new CommandFailure("refused", "UNSUPPORTED", `"${journal.space}" ${what}, and a user-auth stack's registration holds sign-in settings its journal does not, so it was not rebuilt; nothing was stopped`, { target, remedy: `inspect the recorded members with \`cotal service --space ${journal.space}\`` });
   const broker = members.find((member) => member.role === "broker");
   if (!broker?.live || !brokerLaunchAt(journal.space, broker.instance.name, broker.instance.record.value.launchRequestId, journal.root, journal.server))
-    throw new CommandFailure("refused", "CONFLICT", `"${journal.space}" ${what}, and the stack's broker is not the launch its journal records at ${journal.server}, so its registration was not rebuilt; nothing was stopped`, { target, remedy: `inspect the recorded members with \`cotal service --space ${journal.space}\`` });
+    throw new CommandFailure("refused", "CONFLICT", `"${journal.space}" ${what}, and the stack's broker is not the launch its journal records at ${journal.server}, so its registration was not rebuilt; nothing was stopped`, { target, remedy: `read the recorded member roles and instance IDs in ${oneLine(stackJournalPath(journal.root))}; the journal does not establish which broker is running` });
   const tlsRequired = readBrokerPolicy(journal.root)?.transport.kind === "tls-required";
   return { previous: registered, entry: {
     space: journal.space, server: journal.server, root: journal.root, mode: journal.mode, origin: "up", ts: new Date().toISOString(),
@@ -253,25 +371,12 @@ function strandedRegistration(journal: StackJournal, members: readonly Member[])
   } };
 }
 
-/** A stale process record a complete stop removed, or for a preview, one it would remove. */
-function staleWarning(root: string, row: LocalRecord, preview = false): OutputWarning {
-  return { code: "STALE_PROCESS_RECORD", target: { root, path: row.path, pid: row.pid, state: row.state }, message: staleRecordNotice(row, preview) };
-}
-
 /** What a stop that rebuilt the registration says it did, or for a preview, what it would do. */
 function strandedNotice(journal: StackJournal, previous: MeshEntry | undefined, preview = false): OutputWarning {
   const used = preview ? "the stop would use" : "the stop used";
   return { code: "REGISTRATION_REBUILT", target: { root: journal.root, space: journal.space, server: journal.server }, message: previous
     ? `"${journal.space}" ${preview ? "is" : "was"} registered by hand at this stack's own root and broker; ${used} the registration \`cotal up\` writes for this stack, rebuilt from its journal, in its place`
     : `"${journal.space}" ${preview ? "has" : "had"} no registration; ${used} the one \`cotal up\` writes for this stack, rebuilt from its journal` };
-}
-
-/** What an abandoned member stop leaves unconfirmed. */
-function abandonNotice(role: StackRole, abandonment: ServiceAdapterStopAbandonment): string {
-  const receipts = abandonment.receipts.length ? `only ${abandonment.receipts.join(" and ")} receipts` : "no receipt";
-  const abandoned = `stop request ${abandonment.requestId} of the ${role} was abandoned: its process exited with ${receipts}, and the down that sent it has exited.`;
-  if (role !== "manager") return `${abandoned} Whether that stop caused the exit is not confirmed`;
-  return `${abandoned} Whether the ${role} ${abandonment.withAgents ? "stopped and deprovisioned its agents" : "stopped or released its agents' seats"} is not confirmed; a seat that runs outside the ${role} process may still run`;
 }
 
 /** The retained active restore an admitted stop names. */
@@ -293,12 +398,35 @@ function planView(journal: StackJournal, members: readonly Member[], withAgents:
   ] }] };
 }
 
-export async function stackDown(rootInput: string, values: ParsedArgs["values"]): Promise<void> {
+/** The retired instance id is gone because a later up replaced it. Missing-record recovery
+ *  refuses every journaled replacement, so it must not run when the replacement's own record
+ *  matches this operation. The normal stop adopts that record. A record that does not match,
+ *  or another missing member, stays on the recovery route. */
+function recordedReplacementSupersedesLostRecords(snapshot: StackJournalSnapshot): boolean {
+  const pending = snapshot.journal.members.filter((row) => row.replacement !== undefined && row.instanceId !== null);
+  if (pending.length === 0) return false;
+  let adopted: StackJournal;
+  try { adopted = withSettledMembers(snapshot.journal, undefined); }
+  catch (error) { if (isCommandFailure(error)) return false; throw error; }
+  const store = serviceInstanceStore(snapshot.journal.space);
+  for (const row of pending) {
+    const next = adopted.members.find((member) => member.role === row.role);
+    if (!next || next.instanceId === null || next.instanceId === row.instanceId) return false;
+    if (store.read(next.instanceId) === undefined) return false;
+  }
+  return !stackRecordsLost({ ...snapshot, journal: adopted });
+}
+
+export async function stackDown(rootInput: string, values: ParsedArgs["values"], waitForLaunch = false): Promise<void> {
   // It refuses --preserve-state on a controller root, so only a bare stop continues.
   validateStackDownArguments(rootInput, values);
   const presentation = presentationOf(values), interactive = canPrompt() && presentation !== "json";
   const withAgents = values["with-agents"] === true;
-  const root = canonicalRoot(rootInput);
+  const invoked = canonicalRoot(rootInput);
+  const recorded = readStackJournal(invoked, true);
+  // Keep the recorded spelling for the lock, registration and member ownership checks.
+  const root = recorded?.journal.root ?? invoked;
+  if (recorded && stackRecordsLost(recorded) && !recordedReplacementSupersedesLostRecords(recorded)) return lostRecordsStackDown(root, values);
   // The preview reads without the lock and writes nothing. The real stop holds the root's
   // maintenance lock from its first read to its last write, so no other whole-stack operation runs.
   if (values["dry-run"] === true) return await previewStackStop(root, values, presentation, withAgents);
@@ -307,12 +435,34 @@ export async function stackDown(rootInput: string, values: ParsedArgs["values"])
   const release = noticeOnInterrupt(() => stackStopInterruptNotice(root));
   try {
     // A busy root's refusal names the recorded space, as every refusal after the lock does.
-    const recorded = readStackJournal(root)?.journal.space;
-    if (recorded !== undefined) recordOperationSpace(recorded);
+    const space = recorded?.journal.space;
+    if (space !== undefined) recordOperationSpace(space);
     const lock = acquireStackOperationLock(root);
-    try { await applyStackStop(root, values, presentation, interactive, withAgents, lock); }
-    finally { releaseMaintenanceLock(lock); }
+    try {
+      if (root !== invoked && readStackJournal(invoked, true)?.journal.root !== root)
+        throw new CommandFailure("refused", "CONFLICT", "the stack journal changed during this operation; nothing was replaced");
+      await applyStackStop(root, values, presentation, interactive, withAgents, lock, waitForLaunch);
+    } finally { releaseMaintenanceLock(lock); }
   } finally { release(); }
+}
+
+/** A foreground signal runs the guarded whole-stack stop and supplies the terminal exit code. */
+export async function stopForegroundStack(root: string, signal: "SIGINT" | "SIGTERM", duringStartup = false, space?: string): Promise<void> {
+  const gone = space !== undefined && stackRootGone(space, root);
+  try {
+    if (space !== undefined) refuseInaccessibleDownRoot(root, space);
+    if (gone) await goneRootStackDown(space, root, { yes: true });
+    else await stackDown(root, { yes: true }, duringStartup);
+  } catch (error) {
+    const retry = gone ? `run \`cotal down --space ${shellWord(space)} --yes\` from another folder to finish the stop` : undefined;
+    const failure = isCommandFailure(error) ? error : new CommandFailure("unknown", "OPERATION_UNKNOWN", "the foreground stack stop did not confirm its outcome", { target: { space, root }, cause: error, remedy: retry });
+    // A cleanup refusal during startup must not hide the startup error.
+    if (!duringStartup && failure.outcome === "refused")
+      recordTelemetryFailure("partial", failure.code, "the guarded foreground stack stop was refused");
+    const report = commandFailureReport(failure);
+    const sections = retry && !failure.remedy ? [...report.sections, { title: "Next", blocks: [{ kind: "lines" as const, lines: [retry] }] }] : report.sections;
+    process.stderr.write(`${renderReport({ ...report, sections }, "rich", process.stderr)}\n`);
+  } finally { process.exitCode = signal === "SIGINT" ? 130 : 143; }
 }
 
 /** What an interrupted bare down left: the members still running, and the down that finishes it. A
@@ -346,13 +496,15 @@ function stopTarget(root: string, values: ParsedArgs["values"]) {
   if (values.space !== undefined && values.space !== journal0.space) {
     const space = String(values.space), elsewhere = stackRootElsewhere(space, root);
     recordOperationSpace(space);
-    throw new CommandFailure("refused", "CONFLICT", `--space ${space} ${elsewhere ? `names a stack rooted at ${elsewhere}` : "is not this folder's stack"}, and \`cotal down\` stops only the stack of the folder it runs in; this folder's stack is ${journal0.space}, so no member was stopped`, {
+    if (elsewhere !== undefined) refuseInaccessibleDownRoot(elsewhere, space);
+    throw localDiagnostic(new CommandFailure("refused", "CONFLICT", `--space ${space} ${elsewhere ? `names a stack rooted at ${elsewhere}` : "is not this folder's stack"}, and \`cotal down\` stops only the stack of the folder it runs in; this folder's stack is ${journal0.space}, so no member was stopped`, {
       target: { root, space, recordedSpace: journal0.space, ...(elsewhere ? { stackRoot: elsewhere } : {}) },
-      remedy: elsewhere ? `run \`${sameDown(values)}\` from ${elsewhere}` : `run \`${sameDown(values)}\` from the folder whose stack is ${space}, or drop --space to stop ${journal0.space} here`,
-    });
+      remedy: elsewhere ? downInOwningRoot(elsewhere, values)
+        : values["dry-run"] === true ? `locate the project folder for space ${JSON.stringify(space)}, then repeat the original preview there with the same options`
+        : `run \`${sameDown(values)}\` from the folder whose stack is ${space}, or drop --space to stop ${journal0.space} here`,
+    }));
   }
   recordOperationSpace(journal0.space);
-  if (stackRunsUnderOtherHome(root, journal0)) throw new CommandFailure("refused", "TARGET_UNAVAILABLE", "this root's controller stack runs under another Cotal home; this one holds no record of its members, so no member was stopped", { target: { root, space: journal0.space, cotalHome: homeCotalDir() }, remedy: stackHomeRemedy() });
   if (stackOperationUnsettled(journal0) && journal0.operation.kind !== "up" && journal0.operation.kind !== "down")
     throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "an earlier preserve or resume on this root has no settled outcome; it is decided by its own maintenance attempt and no member was stopped", { target: { root, operation: journal0.operation }, remedy: `inspect the root's maintenance attempt and the stack's members with \`cotal service --space ${journal0.space}\`` });
   const settlement = previewStackSettlement(journal0);
@@ -365,18 +517,23 @@ function stopTarget(root: string, values: ParsedArgs["values"]) {
 
 async function previewStackStop(root: string, values: ParsedArgs["values"], presentation: ReturnType<typeof presentationOf>, withAgents: boolean): Promise<void> {
   const { journal0, settlement, members, target } = stopTarget(root, values);
-  // As the real stop does, a stack its own down stopped refuses --with-agents unless that down took it.
   const stopped = alreadyStopped(journal0, members);
   if (stopped || stackNeverStarted(journal0)) {
     await refuseLiveUnrecordedDaemons(localProcessSurface(), { root, space: journal0.space });
-    return nothingRunning(presentation, target, stopped && withAgents && !journal0.operation.withAgents, [], true);
+    return nothingRunning(presentation, target, stopped && withAgents, stackStoreWarnings(journal0), true, journal0);
   }
   // A preview reports what would refuse the real stop instead of refusing itself.
   let blocked: CommandFailure | undefined, restore: string | undefined, stranded: ReturnType<typeof strandedRegistration>;
-  try { restore = scopeRefusals(journal0); stranded = strandedRegistration(journal0, members); assertJournalWritable(root, values); assertServiceRecordsWritable(root, journal0.space, values); }
+  const manager = members.find((member) => member.role === "manager" && member.live);
+  try {
+    restore = scopeRefusals(journal0, values);
+    assertJournalWritable(root, values);
+    assertServiceRecordsWritable(root, journal0.space, values);
+    if (withAgents && !manager) throw missingStopManager(journal0, target);
+    stranded = strandedRegistration(journal0, members);
+  }
   catch (error) { if (!isCommandFailure(error)) throw error; blocked = error; }
   // A live manager's stop needs room in the store, so the preview reads how much the space holds.
-  const manager = members.find((member) => member.role === "manager" && member.live);
   const brokerPid = members.find((member) => member.role === "broker" && member.live)?.instance.record.value.process?.pid;
   if (!blocked && manager && brokerPid !== undefined && !processStopped(brokerPid)) {
     // A broker that disabled JetStream answers no read of the store, so its own log decides first.
@@ -387,8 +544,8 @@ async function previewStackStop(root: string, values: ParsedArgs["values"], pres
     if (disabled) blocked = disabledJetStreamStop(journal0, manager, disabled);
     else if (full) blocked = fullStoreStop(journal0, manager, full);
   }
-  const warnings = blocked ? [{ code: blocked.code, target: blocked.target, message: `the real stop would refuse: ${blocked.message}${blocked.remedy ? `; ${blocked.remedy}` : ""}` }]
-    : [...stranded ? [strandedNotice(journal0, stranded.previous, true)] : [], ...localRecords(root, journal0.space).filter((row) => row.state !== "live").map((row) => staleWarning(root, row, true))];
+  const warnings = [...stackStoreWarnings(journal0), ...(blocked ? [{ code: blocked.code, target: blocked.target, message: `the real stop would refuse: ${blocked.message}${blocked.remedy ? `; ${blocked.remedy}` : ""}` }]
+    : [...stranded ? [strandedNotice(journal0, stranded.previous, true)] : [], ...localRecords(root, journal0.space).filter((row) => row.state !== "live").map((row) => staleRecordWarning(root, row, true))])];
   // A preview that changes nothing succeeds. It is partial only in what it read: no provider and
   // no manager impact, which the real stop reads and confirms before any signal.
   writeResult(presentation, { command: "down", target, result: { kind: "controller-stack-stop-preview", ...target, withAgents, members: members.map((member) => ({ role: member.role, definition: member.definition.name, instanceId: member.instance.name, process: member.live ? "running" : "gone" })), settlesOperation: settlement ?? null, blockedBy: blocked?.detail() ?? null, nativeImpactChecked: false, dryRun: true, signalled: false, admittedRestore: restore ?? null }, completeness: "partial", warnings }, () => {
@@ -422,7 +579,7 @@ export async function deliveryLeaseAfterStop(root: string, space: string, server
   }
 }
 
-async function applyStackStop(root: string, values: ParsedArgs["values"], presentation: ReturnType<typeof presentationOf>, interactive: boolean, withAgents: boolean, lock: MaintenanceLock): Promise<void> {
+async function applyStackStop(root: string, values: ParsedArgs["values"], presentation: ReturnType<typeof presentationOf>, interactive: boolean, withAgents: boolean, lock: MaintenanceLock, waitForLaunch: boolean): Promise<void> {
   // A member stop an earlier down could not confirm in time is settled from its own receipt first.
   const recorded = readStackJournal(root)?.journal;
   const ours = recorded && (values.space === undefined || values.space === recorded.space) ? recorded : undefined;
@@ -432,28 +589,31 @@ async function applyStackStop(root: string, values: ParsedArgs["values"], presen
   // So is a launch whose record names no process, when the operator names its instance.
   const launch = ours && typeof values["abandon-launch"] === "string" ? abandonUnresolvedStackLaunch(ours, values["abandon-launch"]) : undefined;
   const abandonWarnings: OutputWarning[] = [
-    ...(abandoned ? [{ code: "STOP_ABANDONED", target: { ...instanceProjection(abandoned.row), role: abandoned.role, requestId: abandoned.abandonment.requestId, receipts: abandoned.abandonment.receipts }, message: abandonNotice(abandoned.role, abandoned.abandonment) }] : []),
+    ...(abandoned ? [{ code: "STOP_ABANDONED", target: { ...instanceProjection(abandoned.row), role: abandoned.role, requestId: abandoned.abandonment.requestId, receipts: abandoned.abandonment.receipts }, message: abandonNotice(abandoned.role, abandoned.role === "manager", "down", abandoned.abandonment) }] : []),
     ...(launch ? [{ code: "LAUNCH_ABANDONED", target: { ...instanceProjection(launch.row), role: launch.role }, message: `the ${launch.role} launch ${launch.row.name} was recorded failed: the up that started it exited before it recorded a process. A process that launch started without recording it is not excluded, and this down does not stop it` }] : []),
   ];
   const { previous, journal0, settlement, members, target } = stopTarget(root, values);
-  // The completed down that stopped the stack also stopped its agents when it took --with-agents, so
-  // a repeat has nothing left to stop. A stack that never started has no agents either.
-  if (alreadyStopped(journal0, members) || stackNeverStarted(journal0)) {
+  const storeWarnings = stackStoreWarnings(journal0);
+  const stopped = alreadyStopped(journal0, members);
+  if (stopped || stackNeverStarted(journal0)) {
     // A controller stack with no recorded member can still have a manager or delivery daemon whose
     // pidfile was moved. Its lease is the evidence, read before this stop reports nothing running.
     await refuseLiveUnrecordedDaemons(localProcessSurface(), { root, space: journal0.space });
-    if (alreadyStopped(journal0, members)) return nothingRunning(presentation, target, withAgents && !journal0.operation.withAgents, [...abandonWarnings, ...await readinessAddressSurvivors(journal0.space)]);
-    return nothingRunning(presentation, target, false, abandonWarnings);
+    return nothingRunning(presentation, target, stopped && withAgents, [...storeWarnings, ...abandonWarnings, ...(stopped ? await readinessAddressSurvivors(journal0.space) : [])], false, journal0);
   }
-  // A stopped broker takes connections and never answers, so every read through it would wait out
-  // its budget and the broker's own stop would wait on a signal it cannot act on.
   const broker = members.find((member) => member.role === "broker" && member.live);
   const brokerPid = broker?.instance.record.value.process?.pid;
-  if (brokerPid !== undefined && processStopped(brokerPid)) throw new CommandFailure("refused", "TARGET_UNAVAILABLE", `the stack's broker, pid ${brokerPid}, is stopped, so it accepts connections at ${journal0.server} and never answers; no member was stopped`, { target: { ...target, broker: broker!.instance.name, pid: brokerPid }, remedy: `resume it with kill -CONT ${brokerPid} and run \`cotal down\` again` });
-  const admittedRestore = scopeRefusals(journal0);
+  const admittedRestore = scopeRefusals(journal0, values);
   assertJournalWritable(root, values);
   assertServiceRecordsWritable(root, journal0.space, values);
-  if (!values.yes && !interactive) throw new ConfirmationRequired(yesRequired("stopping the whole controller stack", presentation === "json"), { target, remedy: "run `cotal down --yes` to stop it; `cotal down --dry-run` shows what it stops" });
+  const manager = members.find((member) => member.role === "manager" && member.live);
+  if (withAgents && !manager) throw missingStopManager(journal0, target);
+  if (!values.yes && !interactive) {
+    const space = typeof values.space === "string" ? ` --space ${shellWord(values.space)}` : "";
+    const format = presentation === "rich" ? "" : ` --${presentation}`;
+    const command = `${displayCmd()} down${space}${withAgents ? " --with-agents" : ""}${format}`;
+    throw new ConfirmationRequired(yesRequired("stopping the whole controller stack", presentation === "json"), { target, remedy: `run ${codeSpan(`${command} --yes`)} to stop it. ${codeSpan(`${command} --dry-run`)} shows what it stops` });
+  }
   // A missing or hand-added registration is rebuilt from the journal before anything resolves the
   // members, and put back as it was when the stop ends before any member stops.
   const stranded = strandedRegistration(journal0, members);
@@ -465,12 +625,29 @@ async function applyStackStop(root: string, values: ParsedArgs["values"], presen
   };
   // Complete native impact before confirmation. The broker's own kernel scope cannot be prepared
   // while its dependants run; it is recomputed after they stop and refuses on any change then.
-  const manager = members.find((member) => member.role === "manager" && member.live);
   try {
+    // Resume the exact owned broker before reads through it. This is not its stop: manager impact
+    // and the broker's final dependant scope still pass their normal guards, and SIGTERM stays last.
+    if (broker && brokerPid !== undefined && processStopped(brokerPid)) {
+      if (!values.yes) {
+        const answer = await prompts.confirm({ message: `Resume ${oneLine(journal0.space)}'s suspended broker, pid ${brokerPid}, to review and stop its controller stack?`, initialValue: false });
+        if (prompts.isCancel(answer) || !answer) {
+          putBack();
+          writeResult(presentation, { command: "down", target, result: { kind: "controller-stack-stop", ...target, cancelled: true, members: journal0.members }, noOp: true, warnings: [{ code: "USER_CANCELLED", target, message: "no member was resumed or stopped" }] }, () => planView(journal0, members, withAgents, settlement));
+          return;
+        }
+      }
+      const pin = broker.instance.record.value.process!;
+      const role = readProcessCommand(brokerPid);
+      if (!brokerLaunchAt(journal0.space, broker.instance.name, broker.instance.record.value.launchRequestId, root, journal0.server) || role.kind !== "command" || commandIsCotalSupervisor(role.command) || assertRecordIdentity(pin).kind !== "match")
+        throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "the suspended broker's exact launch, process identity or role could not be re-established; no signal was sent", { target: instanceProjection(broker.instance) });
+      try { process.kill(brokerPid, "SIGCONT"); }
+      catch { throw new CommandFailure("refused", "TARGET_UNAVAILABLE", "the suspended broker could not be resumed; no member was stopped", { target: instanceProjection(broker.instance) }); }
+    }
     if (manager) {
-      manager.native = await managerImpact(journal0, members, manager, withAgents);
+      manager.native = await (waitForLaunch ? waitForLaunchImpact : managerImpact)(journal0, members, manager, values);
       if (!manager.native) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "the manager's native agent impact could not be established; no member was stopped", { target: instanceProjection(manager.instance) });
-    } else if (withAgents) throw new CommandFailure("refused", "LIFECYCLE_BLOCKED", "--with-agents needs the stack's live manager and its native impact; no member was stopped", { target });
+    }
     if (!values.yes) {
       // What the prompt asks to confirm. The receipt names the mesh, so the plan does not.
       if (presentation !== "json") {
@@ -528,12 +705,13 @@ async function applyStackStop(root: string, values: ParsedArgs["values"], presen
       let kernel: ServiceAdapterKernelStopPlan | undefined;
       if (role === "broker") {
         // Recheck the whole scope now that earlier members are confirmed stopped.
-        scopeRefusals(journal);
+        scopeRefusals(journal, values);
         kernel = await prepareKernelServiceStop(member.definition, current);
       }
       const stopped = await stopProcessService(member.definition, current, holds, { plan: role === "manager" ? member.native : undefined, withAgents: role === "manager" && withAgents }, { plan: kernel });
       mark(role, { state: stopped.noOp ? "already-stopped" : "stopped" });
       if (!stopped.noOp) changed.push(instanceProjection(stopped.instance));
+      if (role === "manager" && withAgents && !stopped.noOp && "nativeStop" in stopped && stopped.nativeStop?.nativeStop === "returned") reportKeptStopSeatRecords(target, member.native?.subjects ?? []);
       const stop = stopped.instance.record.value.processStop;
       if (!stopped.noOp && stop?.signal === "SIGKILL") killed.push({ role, instanceId: stopped.instance.record.value.instanceId, pid: stop.process.pid });
       if (role === "delivery" && !stopped.noOp) deliveryLease = await deliveryLeaseAfterStop(journal.root, journal.space, journal.server);
@@ -578,15 +756,17 @@ async function applyStackStop(root: string, values: ParsedArgs["values"], presen
     try { cleared = removeStaleLocalRecords(root, journal.space); }
     catch (error) { failure = new CommandFailure("partial", "OPERATION_PARTIAL", `every member stopped, but a stale process record under the root was not removed (${(error as Error).message})`, { target, changed, remedy: "inspect the process records under the root's .cotal; nothing was retried" }); }
   }
-  // A foreground holder that was killed leaves its record, and a stopped stack has no holder.
-  if (!failure) releaseDeadForegroundHold(root);
+  // A foreground holder that was killed leaves its record, and a stopped stack has no holder. A
+  // stopped stack's auth member starts with no relaunch history.
+  if (!failure) { releaseDeadForegroundHold(root); removeAuthRelaunchRecord(root, journal.space); }
   settle(failure ? (failure.outcome === "unknown" ? "unknown" : failure.outcome === "partial" ? "partial" : failure.outcome === "failed" ? "failed" : "refused") : "completed");
   const warnings: OutputWarning[] = [
+    ...storeWarnings,
     ...(settled || abandoned || stranded || cleared.length ? [
       ...abandonWarnings,
       ...(settled ? [{ code: "OPERATION_SETTLED", target: { ...target, operation: settled.operation.id }, message: stackSettlementNotice(settled) }] : []),
       ...(stranded ? [strandedNotice(journal0, stranded.previous)] : []),
-      ...cleared.map((row) => staleWarning(root, row)),
+      ...cleared.map((row) => staleRecordWarning(root, row)),
     ] : []),
     ...killed.map(({ role, instanceId, pid }) => ({ code: "STOP_ESCALATED", target: { ...target, role, instanceId, pid }, message: `the ${role} member, pid ${pid}, did not exit within ${PROCESS_STOP_GRACE_MS / 1000} s of SIGTERM, so it was stopped with SIGKILL` })),
     ...(deliveryLease === "unread" ? [{ code: "DELIVERY_LEASE_UNREAD", target, message: "the delivery lease could not be read after the delivery member stopped, so its credential was kept; the next up waits out a lease row that still names it" }] : []),
@@ -594,5 +774,5 @@ async function applyStackStop(root: string, values: ParsedArgs["values"], presen
   ];
   writeResult(presentation, { command: "down", target, result: { kind: "controller-stack-stop", ...target, operation: journal.operation, withAgents, members: journal.members, changed, managerImpact: manager?.native ?? null, atomic: false, cleanup: failure ? "not-confirmed" : journal.mode === "open" ? "registration-removed-no-delivery-credential" : deliveryCredentialKept ? "registration-removed-delivery-credential-kept" : "delivery-credential-and-registration-removed", admittedRestore: admittedRestore ?? null, settledOperation: settled ?? null }, ...(warnings.length ? { warnings } : {}), ...(failure ? { failure, completeness: "partial" as const } : changed.length ? {} : { noOp: true }) }, (result) => ({ sections: [...restoreNotice(admittedRestore), { title: failure ? "Controller stack stop incomplete" : changed.length ? "Controller stack stopped" : "Controller stack was not running; nothing was stopped", blocks: [
     { kind: "table", columns: [{ key: "role", label: "Member" }, { key: "instance", label: "Full instance" }, { key: "state", label: "Result" }], rows: result.members.filter((row) => row.instanceId !== null).sort((a, b) => STOP_ORDER.indexOf(a.role) - STOP_ORDER.indexOf(b.role)).map((row) => ({ role: row.role, instance: row.instanceId ?? "none", state: { text: killed.some((k) => k.role === row.role) ? "stopped with SIGKILL" : row.state.replaceAll("-", " "), tone: ["stopped", "already-stopped"].includes(row.state) ? "ok" as const : ["refused", "failed"].includes(row.state) ? "failed" as const : "waiting" as const } })) },
-  ] }, ...(failure ? [] : [{ title: "Next", blocks: [{ kind: "commands" as const, items: [{ command: `cotal up${interruptedUpLeftManagerOut(previous.journal) ? " --no-manager" : ""}`, description: "Start the stack again from its journal and saved definitions" }] }] }])] }));
+  ] }, ...(failure ? [] : [{ title: "Next", blocks: [{ kind: "commands" as const, items: [stoppedRestart(target, stackStartedWithoutManager(previous.journal) || interruptedUpLeftManagerOut(previous.journal), previous.journal, "Start the stack again from its journal and saved definitions")] }] }])] }));
 }

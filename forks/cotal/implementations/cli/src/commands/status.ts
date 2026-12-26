@@ -1,206 +1,158 @@
-import { accessSync, constants, existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { accessSync, constants, existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
   CotalEndpoint,
-  dialerFor,
-  EpEnvelopeError,
-  formatAge,
+  globalConfigDir,
   isReachable,
   mintCreds,
-  mintLifecycleUid,
-  resolveService,
   realDirNoSymlink,
-  invokeRepairingSplit,
-  standaloneConnectOpts,
   newIdentity,
-  idFromCreds,
-  principalKey,
-  DEV_OWNER,
-  unansweredRequest,
-  resolveAuthProvider,
   personaDir,
-  presenceText,
+  oneLine,
   type FlagValues,
   type ParsedArgs,
-  type SpaceAuth,
-  type UserAuthStatus,
 } from "@cotal-ai/core";
 import {
-  stoppedLoopbackListener,
+  UnreadableConnectorSelection, retainedConnectorNotes,
+  stackRunsUnderOtherHome,
   accountInventory,
-  assessMaintenanceClaim,
   authDir,
   isCommandFailure,
   readMaintenanceJournal,
   recordsElsewhereError,
-  recordsElsewhereText,
   restoreRolledBackRuns,
-  targetErrorSpace,
-  type RolledBackRun,
   brokerAddressForDisplay,
+  brokerUrlKey,
   canonicalRoot,
-  CLI_USER_ACTOR,
   codeSpan,
   CommandFailure,
-  deliveryCredsKey,
   DELIVERY_PIDFILE,
   extensionsDir,
   findCotalRoot,
-  folderSpaceOverSelection,
   meshesForRoot,
+  migrateProjectTrust,
   resolveReadsLiveness,
-  stoppedStack,
   unsettledStackOperation,
   withdrawOperationNote,
   hasUserAuthState,
   homeCotalDir,
+  installationWriter,
   cachedPreferences,
   resolvePreference,
-  isMeshRegistryError,
   isWorkspaceTargetError,
-  jsonFlag,
-  loadManagerInstanceIdentity,
   loadSoleSpaceAuth,
   localProcessPath,
   localProcessVisible,
-  MANAGER_PIDFILE,
-  oneLine,
   PREFERENCE_KEYS,
-  parsePid,
-  plainFlag,
-  preflightTarget,
+  preparedNeverStarted,
   presentationOf,
-  principalFromBearer,
-  probeLiveness,
-  probeWebReadiness,
-  readCurrent,
-  readMeshRegistry,
-  readPidfile,
-  preparedRecordSkipped,
-  readPreparedSpaces,
+  processStopped,
+  stackJournalPath,
   readRenewalRecord,
-  renderWorkspaceError,
+  recordOperationSpace,
   resolveMeshTarget,
-  serverFlag,
-  spaceFlag,
-  userAuthStateDir,
-  WEB_PIDFILE,
-  WEB_READINESS_HEADER,
-  workspaceSecretStore,
   writeResult,
-  workspaceErrorParts,
   preferencesPath,
   preferencesFolderWarning,
   cotalDirLink,
-  type Cell,
-  type LocalProcess,
   type LocalProcessContext,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   type MaintenanceClaim,
   type MaintenanceJournal,
+=======
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   type MeshEntry,
   type MeshTarget,
   type OutputWarning,
   type Preferences,
-  type Report,
-  type Section,
-  type Tone,
-  movedProject,
-  spaceStreamsAbsent,
-  spaceStreamsExpected,
-  resolveControlTarget,
 } from "@cotal-ai/workspace";
 import { localProcessSurface } from "../ext-loader.js";
-import { cliVersion, cliProvenance, readExtensionVersions, type CliProvenance } from "../lib/version.js";
+import { recordTelemetryError, recordTelemetryFailure } from "../telemetry.js";
+import { cliVersion, cliProvenance, readExtensionVersions } from "../lib/version.js";
 import { agentSkillsSkew } from "../lib/agent-skills.js";
 import { managerHasDeliveryMarker } from "../lib/manager-proc.js";
 import { signedInSpace } from "../lib/conversation-identity.js";
-import { connectorHarnesses, connectorStatusRows, machineStatus, recordedWebUrl, resolveRuntimeSpace, webBoundAddress, webInstalled, webSessionSource, type HarnessStatus, type MachineStatus } from "../lib/status.js";
-import { deliveryResponderFromLease, deliveryResponderState, deliveryRowSuffix, RESPONDER_STALE_TEXT, RESPONDER_UNBOUND_CONSEQUENCE, type DeliveryResponderState } from "../lib/delivery-responder.js";
-import { brokerStoreWrite, storeFull, storeWriteRepair, type StoreWriteObservation } from "../lib/broker-store-health.js";
-import { chatStreamGone, stackState } from "../lib/space-streams.js";
+import { clientStatusRows, connectorHarnesses, connectorStatusRows, machineStatus, recordedWebUrl, webInstalled, type HarnessStatus } from "../lib/status.js";
+import { legacyManagerStopped, statusRuntimeSpace, targetAtFolder, usesRecordedBroker } from "./status-legacy.js";
+import { deliveryResponderState, deliveryRowSuffix, type DeliveryResponderState } from "../lib/delivery-responder.js";
+import { brokerStoreWrite, storeFull } from "../lib/broker-store-health.js";
 import { pidfileState, type PidfileState } from "./down.js";
 import { selectResetTarget } from "./reset-store-apply.js";
-import { displayCmd } from "../lib/self-exec.js";
+import { displayCmd, serviceHiddenApplicationNames, serviceWorkflowUpdate } from "../lib/self-exec.js";
 import { shellWord } from "../lib/endpoint-errors.js";
-import { readPersonas, type PersonaEntry } from "../lib/personas.js";
-import { defaultPersonaFix } from "../lib/default-persona.js";
-import { c } from "../ui.js";
-import { preparedCatalogDiagnostics } from "./sync.js";
+import { readPersonas } from "../lib/personas.js";
+import { defaultPersonaPin, directPersonaPath } from "../lib/spawn-defaults.js";
 import { agentStatus } from "./agents.js";
 import { invalidEnvironmentValues } from "./config.js";
-import { cliControl, onInstance } from "../lib/control.js";
+import { canPrompt } from "./meshes-wizard.js";
+import { onInstance, onRerun } from "../lib/control.js";
+import { managerRosterHint } from "../lib/manager-choice.js";
 import { serviceDefinitionProjection, serviceDefinitionStore } from "../lib/service-definitions.js";
 import { instanceProjection, serviceInstances } from "../lib/service-instances.js";
 import { readinessAddressSurvivors } from "../lib/service-process.js";
 import { freshTeamAttemptSettled, listFreshTeamAttempts, listFreshTeamSummaries } from "../lib/team-fresh.js";
 import { additiveTeamRecordedState, listAdditiveTeamAttempts } from "../lib/team-additive-attempt.js";
-import { maintenanceNextStep, preservedSourceState, restoreNextStep, rolledBackNotes } from "../lib/restore.js";
-import { attemptProcessesGone } from "../lib/isolated-broker.js";
+import { maintenanceNextStep } from "../lib/restore.js";
 import {
   journalRecordedElsewhere,
   readStackJournal,
   serviceHeldRecords,
+  STACK_ADAPTER,
   STACK_DEFINITION,
-  stackStartedWithoutManager,
+  stackRecordedWithoutManager,
   stackOperationBlock,
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   goneStackRoot,
   unfinishedStackOperation,
   noManagerRefused,
+=======
+  unfinishedStackOperation, stackUpInProgress,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   type StackJournal,
   type StackOperationBlock,
-  type StackRole,
 } from "../lib/stack-journal.js";
-import { cotalLinkHere, homeHoldsStack, linkedCotalRemedy } from "../lib/paths.js";
-import { storeWriteProblem } from "../lib/store-dir.js";
-import { natsServerLabel } from "../lib/nats-bin.js";
-import { askManager } from "@cotal-ai/workspace/control";
+import { cotalLinkHere, linkedCotalRemedy } from "../lib/paths.js";
+import { rootStoreProblem } from "../lib/store-dir.js";
+import { lostRecordsRecovery } from "./stack-lost-records.js";
+import { readCursor } from "../seed/lock.js";
+import { reconcileCursorPath } from "../seed/paths.js";
+import {
+  statusFlags,
+  type Selected,
+  type SelectedPreflight,
+  UnregisteredRoot,
+  type ProcessRow,
+  type OwnedServiceStatus,
+  type StatusResult,
+  Gaps,
+  type ManagerObservation,
+} from "./status-model.js";
+import { servedStack, folderStack, backupRecovery, statusView } from "./status-render.js";
+import {
+  expectedDeliveryHolder,
+  localManagerInstanceId,
+  userManagerStatus,
+  managerNoService,
+  processRecord,
+  componentCredential,
+  staticServiceAuth,
+  type ManagerServiceStatus,
+  managerServiceHealth,
+  printComponentHealth,
+} from "./status-health.js";
+import { registryFallbackChecks, personaCatalog, readMeshes, readStackStoreWarnings, readSelected, readStatusPreflight, reportHeldRestartProblem, selectedRecovery, selectedStackStarting } from "./status-meshes.js";
 
-/** `--components` is the fail-loud health pass with a machine-readable EXIT DISPOSITION. Bare
- * `status` is a broad, recovery-oriented report: it exits 0, or 4 when it could not read part of what
- * it reports; this explicit mode is for an operator or monitor that needs a component state per
- * component and an exit code to branch on.
- *
- * THAT DIVISION IS ABOUT EXIT CODES AND COMPLETENESS, NOT ABOUT TRUTHFULNESS, and #1576 is where the
- * difference bit. Bare status printed `delivery  running (pid N)` over a daemon whose responder had
- * never bound — not a broad answer but a specific and wrong one, identical to the line it prints
- * when delivery is fully healthy, for 22 hours, while spawn/retirement/join all failed. A broad
- * diagnostic may omit an axis; it may not claim one it never checked. So bare status stays broad,
- * and the delivery row names the responder state it actually read (or says plainly that it did not
- * read it, and points here). */
-export const statusFlags = [
-  spaceFlag,
-  serverFlag,
-  { name: "on", type: "string", value: "<manager-instance>", description: "named agent: inspect one manager instance" },
-  { name: "creds", type: "string", value: "<file>", description: "named agent: use an explicit connection credential" },
-  { name: "all", type: "boolean", description: "check every recorded mesh, not only the selected one, and report every row in full" },
-  { name: "wide", type: "boolean", description: "report every row in full: each known agent application, each extension, and the spaces under their broker addresses" },
-  { name: "verbose", short: "v", type: "boolean", description: "include installation paths, local records and detailed diagnostics" },
-  { name: "components", type: "boolean", description: "probe manager, delivery, web, and registered broker component health (exit: 0 serving, or the optional dashboard not installed; 1 absent; 2 present but not serving; 3 probe refused)" },
-  jsonFlag,
-  plainFlag,
-] as const;
+export { managerNoService, deliveryLeaseAbsent } from "./status-health.js";
 
-/** The mesh `spawn` would load personas from, resolved ONCE for the whole run.
- *
- *  Two sections need this answer — "This Folder" (to say whether its catalog is the one that
- *  launches) and "Selected Mesh" — and resolution is NOT side-effect-free: `resolveMeshTarget`
- *  prunes a stale registry entry as it fails. Resolving twice would let the first call prune what
- *  the second then reports as simply absent, so the two sections would describe different worlds.
- *  Resolve once, share the outcome, including the failure. */
-type Selected = { ok: true; target: MeshTarget } | { ok: false; error: unknown };
+export { statusView } from "./status-render.js";
 
-/** A project root with no registration or prepared space here, such as one whose space was
- *  forgotten. The resolver gives it the default broker address, which any broker may hold, so
- *  status selects no space for it and dials nothing. */
-class UnregisteredRoot {
-  constructor(readonly root: string, readonly namesNoSpace: boolean) {}
-}
+export { statusFlags } from "./status-model.js";
+export type { StatusResult } from "./status-model.js";
 
 function resolveSelected(cwd: string, values: FlagValues<typeof statusFlags>, offline: readonly string[]): Selected {
   try {
     const target = resolveMeshTarget(cwd, { server: values.server, space: values.space, offline });
-    return target.source === "local-space" ? { ok: false, error: new UnregisteredRoot(target.root, target.namesNoSpace === true) } : { ok: true, target };
+    return target.source === "local-space" ? { ok: false, error: new UnregisteredRoot(target.root) } : { ok: true, target };
   } catch (e) {
     return { ok: false, error: e };
   }
@@ -222,6 +174,7 @@ async function folderSpacesOffline(cwd: string, values: FlagValues<typeof status
   return probed.filter((space): space is string => space !== undefined);
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** What a persona catalog holds: whether its `default` passes the loader spawn uses, and how many of
  *  the demo team's personas do. A catalog directory that exists and cannot be read is `unreadable`,
  *  with no demo count and the error. */
@@ -394,26 +347,48 @@ class Gaps {
   add(code: string, message: string, target: unknown = null): void {
     if (this.warnings.some((w) => w.code === code && w.message === message)) return;
     this.warnings.push({ code, target, message });
+=======
+/** Named-agent and infrastructure inputs choose different reads. */
+export function validateStatusArguments(args: ParsedArgs): void {
+  const values = args.values as FlagValues<typeof statusFlags>;
+  if (!args.positionals.length && values.components && (values.json || values.plain || values.all))
+    throw new CommandFailure("refused", "USAGE_INVALID", "--components checks the selected mesh and writes its own records - it takes no --json, --plain or --all", {
+      remedy: values.on !== undefined || values.creds !== undefined
+        ? "remove --json, --plain or --all from the original command without changing its target options. The component check also does not support --on or --creds"
+        : `run ${values.server !== undefined && brokerAddressForDisplay(values.server) !== values.server ? "the same command" : codeSpan(onRerun(`${displayCmd()} status --components`, values, [...(values.wide ? ["--wide"] : []), ...(values.verbose ? ["--verbose"] : [])]))} without --json, --plain or --all`,
+    });
+  const presentation = presentationOf(values);
+  if (args.positionals.length > 1 || args.positionals.length && !args.positionals[0]?.trim())
+    throw new CommandFailure("refused", "USAGE_INVALID", "status takes at most one agent name");
+  if (args.positionals.length && (args.values.all || args.values.components || args.values.wide || args.values.verbose))
+    throw new CommandFailure("refused", "USAGE_INVALID", "a named agent status takes no --all, --components, --wide or --verbose");
+  if (!args.positionals.length && values.on !== undefined)
+    throw new CommandFailure("refused", "USAGE_INVALID", "--on selects a named agent read, not infrastructure status");
+  if (typeof values.on === "string") onInstance(values.on, onRerun("cotal status", values, [...args.positionals, ...(presentation === "rich" ? [] : [`--${presentation}`])]), managerRosterHint(values));
+  if (!args.positionals.length && args.values.creds !== undefined) {
+    const space = typeof args.values.space === "string" && args.values.space.trim() ? args.values.space : undefined;
+    if (space !== undefined) recordOperationSpace(space);
+    throw new CommandFailure("refused", "UNSUPPORTED", "status does not accept --creds: infrastructure status reads local and registered meshes, and named agent status mints its own control caller", {
+      ...(space !== undefined ? { target: { space } } : {}),
+      remedy: "remove --creds and its value, then rerun the same command with the remaining arguments unchanged",
+    });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
 }
 
-/** Keep unsafe stored addresses explicit without exposing their original text. */
-function displayStatusBroker(server: string, space: string, gaps: Gaps): string | null {
-  const display = brokerAddressForDisplay(server);
-  if (display !== undefined) return display;
-  gaps.add("BROKER_ADDRESS_INVALID", `broker address for '${space}' cannot be displayed`, { space });
-  return null;
-}
-
-/** Named-agent and infrastructure inputs choose different reads. */
-export function validateStatusArguments(args: ParsedArgs): void {
-  if (args.positionals.length > 1 || args.positionals.length && !args.positionals[0]?.trim())
-    throw new CommandFailure("refused", "USAGE_INVALID", "status takes at most one agent name");
-  if (args.positionals.length && (args.values.all || args.values.components))
-    throw new CommandFailure("refused", "USAGE_INVALID", "a named agent status takes no --all or --components");
-  if (typeof args.values.on === "string") onInstance(args.values.on, "cotal status");
-  if (!args.positionals.length && (args.values.on !== undefined || args.values.creds !== undefined))
-    throw new CommandFailure("refused", "USAGE_INVALID", "--on and --creds select a named agent read, not infrastructure status");
+/** The connector seed cursor when its last run failed. A cursor that cannot be read is reported as a gap. */
+function readFailedSeed(gaps: Gaps): ReturnType<typeof readCursor> {
+  try {
+    const cursor = readCursor();
+    if (cursor?.failed !== undefined) return cursor;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!(error instanceof UnreadableConnectorSelection)) {
+      const path = reconcileCursorPath();
+      gaps.add("EXTENSIONS_UNREADABLE", `the connector seed cursor at ${path} could not be read${code ? ` (${code})` : ""}`, { path });
+    }
+  }
+  return undefined;
 }
 
 /** `cotal status` — detailed, read-only diagnostics for the local machine + selected mesh. */
@@ -422,51 +397,113 @@ export async function status(args: ParsedArgs): Promise<void> {
   if (args.positionals.length) return agentStatus(args);
   const values = args.values as FlagValues<typeof statusFlags>;
   const presentation = presentationOf(values);
-  if (values.components && (presentation !== "rich" || values.all))
-    throw new CommandFailure("refused", "USAGE_INVALID", "--components checks the selected mesh and writes its own records - it takes no --json, --plain or --all", {
-      remedy: `run \`${displayCmd()} status --components\` on its own`,
-    });
   const cwd = process.cwd();
   const root = findCotalRoot(cwd);
-  const offline = await folderSpacesOffline(cwd, values);
+  const checks = await registryFallbackChecks(root, values);
+  const offline = checks === undefined ? await folderSpacesOffline(cwd, values)
+    : [...checks.values()].flatMap(({ entry, check }) => check === "reachable" ? [] : [entry.space]);
   const selected = resolveSelected(cwd, values, offline);
   const gaps = new Gaps();
-  const hints: string[] = [];
+  const hints = [serviceWorkflowUpdate()].filter((hint): hint is string => hint !== undefined);
   // A folder this account cannot read hides everything in it, so that is the one gap reported for it.
   const blocked = folderReadProblem(root);
   if (blocked) {
     gaps.add("FOLDER_UNREADABLE", `this folder ${root} cannot be read by this account (${blocked}), so nothing in it was read`, { root });
-    hints.push(`make it readable by you, for example with chmod u+rx ${root}`);
+    hints.push(`make it readable by you, for example with chmod u+rx ${shellWord(root)}`);
   }
   // Every command warns about a preferences folder another account could write; status also lists its fix.
   const preferencesFolder = preferencesFolderWarning();
   if (preferencesFolder) hints.push(`protect the preferences folder: ${preferencesFolder.remedy}`);
-  const machine = await readMachine(selected, gaps, hints);
+  const machineHints = retainedConnectorNotes();
+  const machine = await readMachine(selected, gaps, machineHints);
+  hints.push(...machineHints);
+  const installationChanging = gaps.warnings.some((warning) => warning.code === "INSTALLATION_CHANGING");
   const extensions = readExtensions(gaps);
+  const seed = readFailedSeed(gaps);
+  const skewedExtensions = extensions.items?.filter((item) => item.package.startsWith("@cotal-ai/") && item.version !== machine.version) ?? [];
+  const extensionWarnings: OutputWarning[] = skewedExtensions.length ? [{
+    code: "EXTENSION_VERSION_SKEW",
+    target: { version: machine.version, packages: skewedExtensions.map((item) => item.package) },
+    message: `extension version skew: ${skewedExtensions.map((item) => `${item.package} is ${item.version}`).join(", ")}; this cotal is ${machine.version}. ${installationChanging
+      ? "These versions may change. Check again when that command finishes."
+      : `Run \`${displayCmd()} update --self\` to reconcile this installation.`}`,
+  }] : [];
+  if (extensionWarnings.length && !installationChanging) hints.push(`reconcile extension versions with \`${displayCmd()} update --self\``);
   // THE RESPONDER AXIS (#1576), read ONCE and threaded into the rows that would otherwise claim
   // health they never checked. It is read before the folder section because that section renders
   // the delivery process row, and a live pid means nothing without it.
-  const responder = await readResponderAxis(selected);
-  const folder = blocked ? unreadFolder(root, blocked) : await readFolder(root, selected, values, responder.state, gaps, hints);
-  const meshes = await readMeshes(cwd, selected, Boolean(values.all), gaps, offline);
-  const target = await readSelected(selected, responder, folder, gaps, hints);
-  // The note under the heading sends here for this folder's own stack cut off with no recorded
-  // outcome under another selection. A blocked one is named with its block under `This folder's
-  // space` and its step first in Next, so that note is left out here, with its --json warning. One
-  // that neither blocks nor stays part way settles from its members' processes when it starts.
+  const preflightReport = await readStatusPreflight(selected, gaps, hints);
+  const { preflight } = preflightReport;
+  const responder = await readResponderAxis(selected, preflight, gaps);
+  const { folder, stackStarting, recoveryBroker, recoveryMembers } = blocked ? { folder: unreadFolder(root, blocked), stackStarting: false, recoveryBroker: undefined, recoveryMembers: undefined } : await readFolder(root, selected, values, responder.state, gaps, hints);
+  if (selected.ok) {
+    try {
+      const renewal = readRenewalRecord(selected.target.root, selected.target.space);
+      if (renewal?.adoption?.ok === false) {
+        gaps.add("RENEWAL_ADOPTION_REFUSED", "the recorded renewal adoption was refused; a bound delivery responder does not clear that finding", { root: selected.target.root, space: selected.target.space });
+        hints.push("start or repair this space's manager, the renewal owner, so it re-signs the daemon credentials and the broker accepts them; do not respawn agents for this finding");
+      }
+    } catch (error) {
+      gaps.add("RENEWAL_RECORD_UNREADABLE", (error as Error).message, { root: selected.target.root, space: selected.target.space });
+      if (isCommandFailure(error) && error.remedy) hints.push(error.remedy);
+    }
+  }
+  const { meshes, currentJournalUnreadable } = await readMeshes(cwd, selected, Boolean(values.all), gaps, offline, preflight, checks);
+  const { maintenance, sourceMissing } = blocked
+    ? { maintenance: { root, space: null, state: "unreadable", attemptId: null, next: null }, sourceMissing: false }
+    : readMaintenance(root, gaps);
+  const recovery = backupRecovery(maintenance, sourceMissing);
+  const selectedHints: string[] = [], selectedStarting = selectedStackStarting(selected, folder, stackStarting);
+  const target = recoveryMembers !== undefined ? selectedRecovery(selectedHints, recoveryMembers) : await readSelected(selected, responder, folder, gaps, selectedHints, preflightReport, Boolean(values.all), selectedStarting);
+  const stoppedForeignListener = preflight?.ok === false && preflight.kind === "non-nats-listener" && preflight.pid !== undefined;
+  // Address, journal, channel seed, and store problems can block the conditional store reset.
+  if (!stoppedForeignListener && (target.resolved || target.code !== "SCHEMA_INVALID") && folder.storedState && folder.processSpace !== null && maintenance === null && !(target.channelSeedBlocksRestart && target.root === root) && !rootStoreProblem(root)) {
+    const reset = storeResetTarget(root, folder.processSpace);
+    // An explicit address is not evidence about a different broker's store.
+    if (values.server === undefined || (reset && selected.ok && selected.target.space === reset.space
+      && brokerUrlKey(selected.target.server) === brokerUrlKey(reset.server))) {
+      const cmd = displayCmd();
+      hints.push(reset !== undefined
+        ? `if the stored JetStream state is stale: ${codeSpan(`${cmd} reset store ${shellWord(reset.space)}`)}, then \`up\` with your usual flags`
+        : `if the stored JetStream state is stale: \`${cmd} clean store --force\`, then \`up\` with your usual flags (\`clean all\` also resets identity)`);
+    }
+  }
+  // A held backup or missing preserved store blocks startup. Keep the selection's diagnostics,
+  // but replace its ordinary restart advice with the journal's recovery step.
+  if (recovery) hints.unshift(recovery);
+  const recoveringOtherSpace = sourceMissing && maintenance !== null && (target.space !== maintenance.space || target.root !== undefined && !sameDir(target.root, maintenance.root));
+  if (!recovery || recoveringOtherSpace) hints.push(...selectedHints);
+  if (sourceMissing && maintenance?.space) withdrawOperationNote("FOLDER_SPACE_NOT_RUNNING", maintenance.space);
+  if (!blocked) readStackStoreWarnings(root, gaps, hints);
+  if (selected.ok && selected.target.origin === "up" && !sameDir(root, selected.target.root))
+    readStackStoreWarnings(selected.target.root, gaps, hints, selected.target.space);
+  // Replace the folder banner with the repair when startup is blocked under another selection.
+  // `This folder's space` names any unsettled stack work, with the recovery step in Next.
+  const heldRestartBlocked = !blocked && reportHeldRestartProblem(root, hints);
   const held = folderStack(folder, target);
   if (held && folder.stackBlock) withdrawOperationNote("FOLDER_SPACE_NOT_RUNNING", held.space);
-  if (held && !folder.stackBlock && !folder.stackUnfinished && unsettledStackOperation(held.root, held.space)) hints.push(`start it with \`cotal up\` in ${held.root}`);
+  if (!recovery && !heldRestartBlocked && held && !stackStarting && !folder.stackBlock && !folder.stackUnfinished && unsettledStackOperation(held.root, held.space)) hints.push(`start it with \`cotal up\` in ${held.root}`);
   const services = readOwnedServices(selected, gaps);
   const bootAttempts: StatusResult["bootAttempts"] = blocked ? { root, state: "partial", observedAt: new Date().toISOString(), unsettled: [], additive: [], unreadable: [], elsewhere: [] } : readBootAttempts(root, gaps);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const maintenance: StatusResult["maintenance"] = blocked ? { root, space: null, state: "unreadable", attemptId: null, next: null, noManagerRefused: true } : readMaintenance(root, gaps);
   const logged = selected.ok ? brokerStoreWrite(selected.target.root, selected.target.space) : undefined;
+=======
+  const storeTarget = selected.ok && usesRecordedBroker(selected.target) ? selected.target : undefined;
+  const logged = storeTarget ? brokerStoreWrite(storeTarget.root, storeTarget.space) : undefined;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   // A store write failure holds until the broker restarts, so it is named before a full store.
-  const full = selected.ok && target.resolved && target.storedBytes !== null && logged?.state !== "write-failed" ? storeFull(selected.target.root, selected.target.space, target.storedBytes) : undefined;
+  const full = storeTarget && target.resolved && target.storedBytes !== null && logged?.state !== "write-failed" ? storeFull(storeTarget.root, storeTarget.space, target.storedBytes) : undefined;
   const store = full ?? logged;
   const stackManager = selected.ok ? await readStackManager(selected.target, services) : undefined;
+  const outsideStackManager = selected.ok && target.resolved && servedStack(folder, target) && folder.noManager && !folder.managerService && !stackManager
+    && (target.connection === "ok" || target.connection === "reachable")
+    ? await managerEndpoint(selected.target)
+    : undefined;
   // Two readers can name the same unreadable record, so each hint is listed once.
-  const result: StatusResult = { kind: "infrastructure", machine, extensions, folder, meshes, selected: target, services, bootAttempts, maintenance, ...(store ? { store } : {}), ...(stackManager ? { stackManager } : {}), hints: [...new Set(hints)] };
+  const result: StatusResult = { kind: "infrastructure", machine, extensions, folder, meshes, selected: target, services, bootAttempts, maintenance, ...(store ? { store } : {}), ...(stackManager ? { stackManager } : {}), ...(outsideStackManager ? { outsideStackManager } : {}), hints: seed?.failed !== undefined
+    ? [`Fix the recorded cause first:\n${seed.failed}`, ...machineHints, `Then run \`${displayCmd()} ext seed --repair\` before starting a space`, ...(recovery ? [recovery] : [])]
+    : [...new Set(hints)] };
   const parts = gaps.warnings.length;
   // A preference variable `config set` would refuse is named, but it was read, so the run stays complete.
   // An unreadable preferences file is already a gap, so the variables are checked without it.
@@ -477,6 +514,7 @@ export async function status(args: ParsedArgs): Promise<void> {
   // An address a saved service's readiness checks that still answers with none of its instances
   // running is named, but it is not a part status failed to read, so the run stays complete.
   const survivors = selected.ok && services.state === "read" ? await readinessAddressSurvivors(selected.target.space) : [];
+  migrateProjectTrust();
   writeResult(
     presentation,
     {
@@ -485,12 +523,32 @@ export async function status(args: ParsedArgs): Promise<void> {
       target: { space: result.selected.space ?? null, scope: values.all ? "all" : "selected" },
       result,
       completeness: parts ? "partial" : "complete",
-      warnings: [...gaps.warnings, ...invalidValues, ...survivors],
+      warnings: [...gaps.warnings, ...extensionWarnings, ...invalidValues, ...survivors],
       ...(parts ? { partial: { message: `status could not read ${parts === 1 ? "one part" : `${parts} parts`} of what it reports; the warnings name ${parts === 1 ? "it" : "each"}` } } : {}),
     },
-    (result) => statusView(result, Boolean(values.verbose), Boolean(values.all) || Boolean(values.wide)),
+    (result) => statusView(result, Boolean(values.verbose), Boolean(values.all) || Boolean(values.wide), {
+      interactive: presentation === "rich" && canPrompt(),
+      preparedHarness: !selected.ok && isWorkspaceTargetError(selected.error) && selected.error.code === "not-started" && preparedNeverStarted(selected.error.details)
+        ? preferences.spaces[selected.error.details.space]?.harness : undefined,
+      seed, currentJournalUnreadable,
+      recovery, stoppedForeignListener, stackStarting, selectedStarting,
+      beyondService: serviceHiddenApplicationNames(),
+    }),
   );
-  if (values.components) await printComponentHealth(cwd, values);
+  if (values.components) return printComponentHealth(selected, preflight, store, target, meshes, recovery && !recoveringOtherSpace ? recovery : selectedHints[0], !target.resolved && selectedStarting ? target.message : undefined, recoveryBroker, recoveryMembers);
+  recordPartialStatus(gaps.warnings);
+}
+
+/** Report fixed text for an incomplete infrastructure read. Warning details stay local. */
+function recordPartialStatus(warnings: readonly { code: string }[]): void {
+  if (warnings.some((warning) => warning.code === "DEFAULT_PERSONA_UNREADABLE"))
+    recordTelemetryFailure("partial", "OPERATION_PARTIAL", "the default launch persona could not be read");
+  else if (warnings.some((warning) => warning.code === "PREFERENCES_UNREADABLE"))
+    recordTelemetryFailure("partial", "OPERATION_PARTIAL", "the saved agent defaults could not be read");
+  else if (warnings.length)
+    recordTelemetryError(warnings.some((warning) => warning.code === "MESH_REGISTRY_UNREADABLE")
+      ? "the mesh registry could not be read"
+      : "the infrastructure status report was incomplete");
 }
 
 /** Why this account cannot list or search `root`, or undefined when it can. */
@@ -505,10 +563,11 @@ function folderReadProblem(root: string): string | undefined {
 /** The folder section for a folder this account cannot read: every part of it is unread. */
 function unreadFolder(root: string, code: string): StatusResult["folder"] {
   const error = `${root} cannot be read by this account (${code})`;
-  return { root, auth: { state: "unreadable", spaces: [], userAuth: false, error }, personas: { root: personaDir(root), default: "unreadable", demo: null, error }, launches: null, processes: null, processSpace: null, storedState: false, controllerStack: false, noManager: false, stackBlock: null };
+  return { root, auth: { state: "unreadable", spaces: [], userAuth: false, error }, personas: { root: personaDir(root), default: "unreadable", demo: null, error }, launches: null, processes: null, processSpace: null, storedState: false, controllerStack: false, stackJournal: "unreadable", noManager: false, stackBlock: null };
 }
 
 /** The folder's maintenance journal, read only. An unreadable one is reported, never taken for none. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 function readMaintenance(root: string, gaps: Gaps): NonNullable<StatusResult["maintenance"]> | null {
   let journal: MaintenanceJournal | undefined;
   try {
@@ -516,6 +575,18 @@ function readMaintenance(root: string, gaps: Gaps): NonNullable<StatusResult["ma
   } catch {
     gaps.add("MAINTENANCE_JOURNAL_UNREADABLE", "this folder's maintenance journal could not be read; no absent or settled state was inferred", { root });
     return { root, space: null, state: "unreadable", attemptId: null, next: null, noManagerRefused: true };
+=======
+function readMaintenance(root: string, gaps: Gaps): { maintenance: NonNullable<StatusResult["maintenance"]> | null; sourceMissing: boolean } {
+  try {
+    const journal = readMaintenanceJournal(root);
+    if (!journal) return { maintenance: null, sourceMissing: false };
+    const rolledBack = "restore" in journal ? restoreRolledBackRuns(journal) : undefined;
+    const { attemptId, next, sourceMissing = false } = maintenanceNextStep(root, journal);
+    return { maintenance: { root, space: journal.space, state: journal.state, attemptId, next, ...(rolledBack?.runs.length ? { rolledBackRuns: rolledBack.runs, ...(rolledBack.more ? { rolledBackRunsMore: rolledBack.more } : {}) } : {}) }, sourceMissing };
+  } catch {
+    gaps.add("MAINTENANCE_JOURNAL_UNREADABLE", "this folder's maintenance journal could not be read; no absent or settled state was inferred", { root });
+    return { maintenance: { root, space: null, state: "unreadable", attemptId: null, next: null }, sourceMissing: false };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
   if (!journal) return null;
   let refused = true;
@@ -532,7 +603,7 @@ function readBootAttempts(root: string, gaps: Gaps): NonNullable<StatusResult["b
   // A `.cotal` link that leads nowhere leaves this folder no records of its own, and the walk to a
   // root passes over it.
   const here = cotalLinkHere();
-  if (here?.dangling) gaps.add("COTAL_DIR_DANGLING", `this folder's .cotal links to ${here.target}, which does not exist, so this folder has no records of its own; remove the link and prepare this folder with \`cotal space create <space> --root ${here.root}\``, { root: here.root, path: here.path, link: here.target });
+  if (here?.dangling) gaps.add("COTAL_DIR_DANGLING", `this folder's .cotal links to ${here.target}, which does not exist, so this folder has no records of its own; remove the link and prepare this folder with ${codeSpan(`cotal space create <space> --root ${shellWord(here.root)}`)}`, { root: here.root, path: here.path, link: here.target });
   // Neither inventory is read through a link; the folder it leads to reports its own.
   const link = cotalDirLink(root);
   if (link !== undefined) {
@@ -598,7 +669,20 @@ async function readMachine(selected: Selected, gaps: Gaps, hints: string[]): Pro
   let defaults: StatusResult["machine"]["defaults"] = null;
   try {
     const context = { preferences: cachedPreferences(), space: selected.ok ? selected.target.space : undefined };
-    defaults = { harness: resolvePreference("harness", context).value, persona: resolvePreference("persona", context).value };
+    const persona = resolvePreference("persona", context);
+    defaults = { harness: resolvePreference("harness", context).value, persona: persona.value };
+    if (selected.ok) {
+      let path: string | undefined;
+      try {
+        path = directPersonaPath(selected.target.root, persona.value!);
+        defaults.harness = resolvePreference("harness", { ...context, pin: defaultPersonaPin(path, persona.winner?.source === "default") }).value;
+      } catch (error) {
+        defaults.harness = null;
+        const reason = oneLine(error instanceof Error ? error.message : String(error));
+        gaps.add("DEFAULT_PERSONA_UNREADABLE", `the default launch persona could not be read and validated (${reason}); its effective harness is unknown`, { path: path ?? (error as NodeJS.ErrnoException).path });
+        hints.push("repair the selected default persona file or change the default setting that selected it");
+      }
+    }
   } catch (e) {
     // The refusal names the file and its problem, and its remedy is the next step.
     gaps.add("PREFERENCES_UNREADABLE", `the saved agent defaults could not be read: ${(e as Error).message}`, { path: preferencesPath() });
@@ -611,9 +695,16 @@ async function readMachine(selected: Selected, gaps: Gaps, hints: string[]): Pro
   } catch (e) {
     gaps.add("CONNECTORS_UNREADABLE", `the installed connectors could not be listed: ${(e as Error).message}`);
   }
-  if (connectors) {
+  // Loading a connector's provider waits for a command that is changing the installation. Status is
+  // a read: it reports that command and leaves the rows unread.
+  const writer = installationWriter();
+  if (writer) {
+    gaps.add("INSTALLATION_CHANGING", `another cotal command (pid ${writer.pid}) is changing this installation, so the application rows were not read`, { pid: writer.pid });
+    hints.push("run `cotal status` again when that command finishes");
+  } else if (connectors) {
     const signedIn = selected.ok && selected.target.mode === "user" ? await signedInSpace(selected.target) : undefined;
     for (const r of await connectorStatusRows(connectors, signedIn)) integrations.push({ name: r.label, state: r.state, text: r.text });
+    for (const r of await clientStatusRows(signedIn)) integrations.push({ name: r.label, state: r.state, text: r.text, client: true });
   }
   let installed: boolean | null = null;
   let installedError: string | null = null;
@@ -658,8 +749,9 @@ function readSkills(gaps: Gaps): StatusResult["machine"]["skills"] {
   try {
     skew = agentSkillsSkew();
   } catch (e) {
-    gaps.add("SKILLS_UNREADABLE", `the skills bundle could not be read: ${(e as Error).message}`);
-    return { state: "unreadable", total: 0, behind: 0, retired: 0, error: (e as Error).message };
+    const message = isCommandFailure(e) && e.remedy ? `${e.message}. ${e.remedy}` : (e as Error).message;
+    gaps.add("SKILLS_UNREADABLE", `the skills bundle could not be read: ${message}`);
+    return { state: "unreadable", total: 0, behind: 0, retired: 0, error: message };
   }
   const behind = skew.filter((s) => s.state !== "current");
   const retired = behind.filter((s) => s.state === "retired").length;
@@ -672,45 +764,18 @@ function readSkills(gaps: Gaps): StatusResult["machine"]["skills"] {
  *  installed", which is ambiguous on a fresh binary before its first seed. Versions are the manifest
  *  pin (add-time), not a live on-disk/host-compat check. */
 function readExtensions(gaps: Gaps): StatusResult["extensions"] {
-  const { versions, unreadable } = readExtensionVersions();
-  if (unreadable !== undefined) gaps.add("EXTENSIONS_UNREADABLE", `the extensions manifest could not be read: ${unreadable}`);
-  return { root: extensionsDir(), items: unreadable === undefined ? versions.map((e) => ({ package: e.pkg, label: e.label, version: e.version })) : null };
-}
-
-/** The lease `holder` the delivery daemon THIS WORKSPACE launched would write, or `undefined` when it
- *  cannot be known (#1576, and the reason is #837).
- *
- *  THE HOLDER IS A PRINCIPAL DOT-FORM, NOT THE RAW CREDS ID, and getting that wrong is a live-caught
- *  mistake rather than a hypothetical: the daemon builds its endpoint with
- *  `card.id = idFromCreds(creds)`, and the endpoint then REWRITES `card.id` to
- *  `principalKey(owner, actor).key` — `<owner>.<actor>` — which is what lands in the lease. Comparing
- *  against the bare id therefore mismatches EVERY healthy daemon, which would turn this check into
- *  the mirror of the bug it removes: a permanent false "stale" on a perfectly good mesh. A smoke cell
- *  reads the record a real holder wrote and pins the exact shape, so this cannot regress silently.
- *
- *  WHY IT MATTERS AT ALL. Without it, a `ready:true` record left by a daemon that has since died
- *  reads as health for the rest of the bucket TTL — measured against a real broker, not theorised —
- *  and a status command that exists to stop false green would print `responder bound` at a mesh that
- *  cannot spawn, retire or join. Core demands a named holder in `waitForDeliveryLease` for exactly
- *  this reason.
- *
- *  READ-ONLY AND BEST EFFORT. A workspace that never launched a daemon locally (an adopted or remote
- *  one) has no creds file, and that is not an error: the caller then does not check the holder, the
- *  same concession `waitForDeliveryLease` makes for an adopted daemon. Any failure yields `undefined`
- *  rather than a wrong id, because a WRONG expected holder is worse than an unchecked one. */
-async function expectedDeliveryHolder(target: MeshTarget): Promise<string | undefined> {
-  try {
-    const creds = await workspaceSecretStore(target.root).get(
-      deliveryCredsKey(target.space, { injected: false, root: target.root }),
-    );
-    if (!creds) return undefined;
-    // The daemon declares no owner/actor, so the endpoint falls back to DEV_OWNER for the owner and
-    // to the connection id for the actor: `local.<idFromCreds>`. Built through `principalKey` rather
-    // than string concatenation so this tracks the one definition of the dot-form.
-    return principalKey(DEV_OWNER, idFromCreds(creds)).key;
-  } catch {
-    return undefined;
+  let root: string;
+  try { root = extensionsDir(); }
+  catch (error) {
+    if (!(error instanceof UnreadableConnectorSelection)) throw error;
+    // The existing result requires a path. Use the containing config directory, not an invented
+    // extension prefix, and leave the inventory explicitly unknown.
+    gaps.add("EXTENSIONS_UNREADABLE", error.message);
+    return { root: globalConfigDir(), items: null };
   }
+  const { versions, unreadable, remedy } = readExtensionVersions();
+  if (unreadable !== undefined) gaps.add("EXTENSIONS_UNREADABLE", `the extensions manifest could not be read: ${unreadable}${remedy ? `. ${remedy}` : ""}`);
+  return { root, items: unreadable === undefined ? versions.map(({ pkg, ...entry }) => ({ package: pkg, ...entry })) : null };
 }
 
 /** Read the delivery responder axis for the bare-status rows (#1576).
@@ -728,14 +793,21 @@ async function expectedDeliveryHolder(target: MeshTarget): Promise<string | unde
  *
  *  `leased` says whether the read found a delivery lease record. An open mesh runs no delivery
  *  daemon, so there a missing lease is the normal state rather than an unbound responder. */
-async function readResponderAxis(selected: Selected): Promise<{ state: DeliveryResponderState; leased: boolean }> {
+async function readResponderAxis(selected: Selected, preflight: SelectedPreflight, gaps: Gaps): Promise<{ state: DeliveryResponderState; leased: boolean }> {
   let leased = false;
   if (!selected.ok) return { state: "unknown", leased };
   const target = selected.target;
   if (target.mode === "user") return { state: "unknown", leased };
+  const recordedBroker = usesRecordedBroker(target);
+  let holder: string | undefined;
+  try { if (recordedBroker) holder = await expectedDeliveryHolder(target); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    gaps.add("DELIVERY_CREDENTIAL_UNREADABLE", isCommandFailure(error) && error.remedy ? `${message}; ${error.remedy}` : message, { root: target.root, space: target.space });
+    return { state: "unknown", leased };
+  }
   try {
-    const preflight = await preflightTarget(target);
-    if (!preflight.ok) return { state: "unknown", leased };
+    if (!preflight?.ok) return { state: "unknown", leased };
     const id = newIdentity();
     const creds = target.auth ? await mintCreds(target.auth, id, "observer") : undefined;
     const ep = new CotalEndpoint({
@@ -769,15 +841,21 @@ async function readResponderAxis(selected: Selected): Promise<{ state: DeliveryR
       // `--components` surface deliberately does NOT use it: that surface must tell a missing lease
       // stream apart from a refused read, and flattening both to `unknown` would erase a
       // distinction it reports.
-      const holder = await expectedDeliveryHolder(target);
       const state = await deliveryResponderState(
         async () => { const lease = await ep.readDeliveryLease(0); leased = lease !== undefined; return lease; },
         holder,
       );
+      // Another broker's lease says nothing about the locally recorded Delivery process.
+      if (!recordedBroker) return { state, leased };
       // A daemon killed before it could release shard 0 leaves its ready row, which names this
       // folder's credential, until the bucket TTL removes it. When this folder's delivery pidfile
       // names a process that is gone, that row is the dead daemon's, the same rule `up` waits on.
-      return { state: state === "bound" && holder !== undefined && processRecord(DELIVERY_PIDFILE, { root: target.root, space: target.space }).kind === "dead" ? "stale" : state, leased };
+      const deadLocal = processRecord(DELIVERY_PIDFILE, { root: target.root, space: target.space }).kind === "dead";
+      const journal = readStackJournal(target.root)?.journal;
+      const member = journal?.space === target.space ? journal.members.find((row) => row.role === "delivery") : undefined;
+      const instance = member?.instanceId && serviceInstances(target.space, STACK_DEFINITION.delivery).find((row) => row.name === member.instanceId);
+      const deadInstance = instance && ["gone", "foreign-pid", "previous-boot"].includes(instanceProjection(instance).observedProcess);
+      return { state: state === "bound" && holder !== undefined && (deadLocal || deadInstance) ? "stale" : state, leased };
     } finally {
       await ep.stop().catch(() => {});
     }
@@ -786,8 +864,10 @@ async function readResponderAxis(selected: Selected): Promise<{ state: DeliveryR
   }
 }
 
-async function readFolder(root: string, selected: Selected, values: FlagValues<typeof statusFlags>, responder: DeliveryResponderState, gaps: Gaps, hints: string[]): Promise<StatusResult["folder"]> {
-  const cmd = displayCmd();
+async function readFolder(root: string, selected: Selected, values: FlagValues<typeof statusFlags>, responder: DeliveryResponderState, gaps: Gaps, hints: string[]): Promise<{ folder: StatusResult["folder"]; stackStarting: boolean; recoveryBroker?: number; recoveryMembers?: { role: string; pid: number }[] }> {
+  let stackJournal: NonNullable<StatusResult["folder"]["stackJournal"]>;
+  try { stackJournal = lstatSync(stackJournalPath(root), { throwIfNoEntry: false }) === undefined ? "absent" : "present"; }
+  catch { stackJournal = "unreadable"; }
   const folder = (auth: StatusResult["folder"]["auth"], processes: ProcessRow[] | null = null, storedState = false, processSpace: string | null = null, controllerStack = false, noManager = false, stackBlock: StackOperationBlock | null = null,
   stackUnfinished: StatusResult["folder"]["stackUnfinished"] = null): StatusResult["folder"] => ({
     root,
@@ -797,14 +877,15 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
     processSpace,
     storedState,
     controllerStack,
+    stackJournal,
     noManager,
     stackBlock,
     stackUnfinished,
   });
-  const unreadable = (error: string, hint: string): StatusResult["folder"] => {
+  const unreadable = (error: string, hint: string) => {
     gaps.add("AUTH_UNREADABLE", `this folder's trust material could not be read: ${error}`, { root });
     hints.push(hint);
-    return folder({ state: "unreadable", spaces: [], userAuth: false, error });
+    return { folder: folder({ state: "unreadable", spaces: [], userAuth: false, error }), stackStarting: false };
   };
   // The inventory READ itself can throw (an EACCES/ELOOP on `.cotal/auth`, not just a bad record):
   // `accountInventory` lets that propagate so the broker-wide guards fail CLOSED, but status is the
@@ -828,7 +909,7 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
     );
   // A root holding several accounts has no single "this folder's space", and the process rows below
   // are keyed by one. Report the tenant list instead of letting the space-blind read throw.
-  if (spaces.length > 1) return folder({ state: "spaces", spaces, userAuth: false, error: null });
+  if (spaces.length > 1) return { folder: folder({ state: "spaces", spaces, userAuth: false, error: null }), stackStarting: false };
   // The inventory shape-check is necessary but not sufficient: a record can carry non-empty
   // account fields yet fail COMPOSITION (a malformed account JWT, or one signed by a foreign
   // operator - `composeSpaceAuth` throws on both). Status is the recovery command the broker-wide
@@ -842,18 +923,42 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
     return unreadable(`unreadable trust material · ${(e as Error).message.split(" - ")[0]}`, (e as Error).message);
   }
   const userDisk = Boolean(auth && hasUserAuthState(root, auth.space));
-  // An open mesh has no account record to name its space, so the folder's space is read off its
-  // runtime records - and a root whose records show two spaces RUNNING has no single answer, the
+  let journal: StackJournal | undefined, elsewhere = false, unusable = false;
+  try { journal = readStackJournal(root)?.journal; }
+  catch (error) {
+    // A journal no command can use is named with its way out, in the warnings and under Next;
+    // the rest of the report still stands.
+    if (isCommandFailure(error) && (error.code === "SCHEMA_INVALID" || error.code === "PERMISSION_DENIED")) {
+      unusable = true;
+      stackJournal = "unreadable";
+      gaps.add(error.code === "PERMISSION_DENIED" ? "STACK_JOURNAL_UNREADABLE" : "STACK_JOURNAL_INVALID", error.remedy ? `${error.message}; ${error.remedy}` : error.message, { root });
+      if (error.remedy) hints.push(error.remedy);
+    }
+    // A journal another folder recorded, as a copy or a moved folder keeps it: clean store refuses here.
+    elsewhere = isCommandFailure(error) && error.code === "CONFLICT";
+  }
+  const activeStartup = journal !== undefined && stackUpInProgress(journal);
+  const recovered = journal ? lostRecordsRecovery(journal, selected.ok ? undefined : selected.error, root, values.server === undefined ? values.space : undefined) : undefined;
+  const verifiedMembers = recovered && recovered.length > 0 ? recovered : undefined;
+  const recoveryBroker = verifiedMembers?.find((row) => row.role === "broker")?.pid;
+  // A root whose records show two spaces running has no single answer, the
   // same shape as the multi-account case above. The process rows below are keyed by one space, so
   // report that state and stop rather than crashing in the recovery command that names it.
   let space: string;
   try {
-    space = auth?.space ?? resolveRuntimeSpace(root);
+    space = auth?.space ?? statusRuntimeSpace(root, selected.ok ? selected.target : undefined, journal?.mode === "open" && (activeStartup || recoveryBroker !== undefined) ? journal.space : undefined);
   } catch (e) {
+    // Several readable spaces can be ambiguous. A failed filesystem read leaves the inventory incomplete.
+    if (e instanceof Error && typeof ((e.cause ?? e) as NodeJS.ErrnoException).errno === "number")
+      gaps.add("FOLDER_RUNTIME_UNREADABLE", `could not read this folder's runtime space: ${e.message}`, { root });
     hints.push((e as Error).message);
-    return folder({ state: "none", spaces: [], userAuth: false, error: null });
+    return { folder: folder({ state: "none", spaces: [], userAuth: false, error: null }), stackStarting: false };
   }
   const context: LocalProcessContext = { root, space, userAuth: userDisk };
+  // The selected broker's health does not describe this folder's processes unless it serves this scope.
+  const folderTarget = selected.ok && selected.target.space === space && targetAtFolder(root, selected.target) ? selected.target : undefined;
+  const folderResponder = folderTarget ? responder : "unknown";
+  const checkSpace = selected.ok && !folderTarget ? space : undefined;
   const processes: ProcessRow[] = [];
   let nats: PidfileState | undefined;
   for (const component of localProcessSurface().filter((component) => localProcessVisible(component, context)).sort((a, b) => (a.order ?? 50) - (b.order ?? 50))) {
@@ -868,44 +973,45 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
       processes.push({ name: component.name, state: "unreadable", pid: null, detail: `pidfile unreadable · ${(e as Error).message}` });
       continue;
     }
+    if (state.liveness === "unknown") {
+      const path = localProcessPath(component.pidFile, context);
+      gaps.add("PIDFILE_UNATTRIBUTABLE", `the ${component.name} pidfile ${path} cannot establish process state: ${state.note ?? "pid liveness unknown"}`, { root, space, process: component.name });
+      hints.push(`inspect ${path} and its process before restoring or removing that pidfile; no stopped state was inferred`);
+    }
     if (component.name === "nats") nats = state;
     // #2073: a live manager pid used to print green `running` on the pidfile alone, which is how
     // a manager whose service rail had died read as healthy for hours. One probe of the service
     // endpoint now decides the row; see `managerProcess`.
-    if (component.name === "manager") processes.push(await managerProcess(selected.ok ? selected.target : undefined, state, context.space, gaps));
+    if (component.name === "manager") {
+      const pinned = verifiedMembers?.find((row) => row.role === "manager");
+      processes.push(pinned ? { name: "manager", state: "running", pid: pinned.pid, detail: "verified from the stack journal; service instance record missing" } : await managerProcess(folderTarget, state, space, gaps));
+    }
     // THE #1576 ROW. A live delivery PID is not the fact an operator needs; the responder is.
     // A live pid alone read as `delivery running (pid N)` identically over a bound responder and one
     // that never bound. The detail names which it is, and when unbound it names the CONSEQUENCE
     // rather than a reconcile that has not happened yet.
-    else processes.push(processRow(component.name, state, component.name === "delivery" ? deliveryDetail(state.liveness === "alive", responder) : null));
+    else processes.push(processRow(component.name, state, component.name === "delivery" ? deliveryDetail(state.liveness === "alive", folderResponder, checkSpace) : null));
   }
-  // A stopped mesh with a persisted store: name the reset verb. Stale state (e.g. durables from
-  // an older Cotal generation) is otherwise invisible until a spawn fails on it. The restart is
-  // "your usual flags": a stopped stack's flags are not all recorded. A static-auth broker that
-  // exited here is named the repair `up` first, under Next (see `nextActions`).
-  // A controller stack's broker has no legacy pidfile, so that heuristic says nothing about it.
-  let controllerStack = false, journal: StackJournal | undefined, elsewhere = false, unusable = false;
-  try { journal = readStackJournal(root)?.journal; controllerStack = journal?.space === space; }
-  catch (error) {
-    controllerStack = false;
-    // A journal no command can use is named with its way out, in the warnings and under Next; the
-    // rest of the report still stands.
-    if (isCommandFailure(error) && error.code === "SCHEMA_INVALID") {
-      unusable = true;
-      gaps.add("STACK_JOURNAL_INVALID", error.remedy ? `${error.message}; ${error.remedy}` : error.message, { root });
-      if (error.remedy) hints.push(error.remedy);
-    }
-    // A journal another folder recorded, as a copy or a moved folder keeps it: clean store refuses here.
-    elsewhere = isCommandFailure(error) && error.code === "CONFLICT";
-  }
-  const noManager = journal !== undefined && controllerStack && stackStartedWithoutManager(journal);
-  // An operation cut off with no recorded outcome can keep up and down from settling it; status names
-  // why and the way out their refusal names. A refusal of another kind is left to them.
+  // A legacy store can persist after its broker stops. A controller broker has no legacy pidfile.
+  // Only its instance record or verified recovery pin can establish that broker's state.
+  const controllerStack = journal?.space === space;
+  const brokerIndex = processes.findIndex((row) => row.name === "nats");
+  if (brokerIndex !== -1) processes[brokerIndex] = unusable
+    ? { name: "nats", state: "unreadable", pid: null, detail: "stack journal unreadable; no broker stopped state was inferred" }
+    : brokerProcess(processes[brokerIndex]!, controllerStack ? journal : undefined, gaps, recoveryBroker);
+  const managerIndex = !unusable && !controllerStack && (nats?.liveness === "alive" || nats?.liveness === "dead")
+    ? processes.findIndex((row) => row.name === "manager" && row.state === "stopped" && row.pid === null)
+    : -1;
+  if (managerIndex !== -1 && legacyManagerStopped(root, space, localManagerInstanceId(root, space)))
+    processes[managerIndex] = { ...processes[managerIndex]!, detail: "stopped" };
+  const noManager = journal !== undefined && controllerStack && stackRecordedWithoutManager(journal);
+  const stackStarting = controllerStack && activeStartup;
+  // Name settlement blocks only when no active startup writer holds the stack.
   let stackBlock: StackOperationBlock | null = null;
-  if (journal && controllerStack) try { stackBlock = stackOperationBlock(journal) ?? null; } catch { stackBlock = null; }
+  if (journal && controllerStack && !stackStarting) try { stackBlock = stackOperationBlock(journal) ?? null; } catch { stackBlock = null; }
   // One that left the stack part way is named with the command that finishes it.
   let stackUnfinished: StatusResult["folder"]["stackUnfinished"] = null;
-  if (journal && controllerStack && !stackBlock) try { stackUnfinished = unfinishedStackOperation(journal) ?? null; } catch { stackUnfinished = null; }
+  if (journal && controllerStack && !stackStarting && !stackBlock) try { stackUnfinished = unfinishedStackOperation(journal) ?? null; } catch { stackUnfinished = null; }
   // A copy or a moved folder keeps the stack journal another folder recorded, and its store is that
   // stack's. Clean store refuses there with the step the journal's refusal names.
   let copiedStack = false;
@@ -913,17 +1019,7 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
   // A legacy root keeps no journal, so its space registered for another folder says the same.
   let legacyElsewhere = false;
   if (!controllerStack && !elsewhere && !copiedStack) try { legacyElsewhere = recordsElsewhereError(root) !== undefined; } catch { legacyElsewhere = false; }
-  const storedState = !controllerStack && !elsewhere && !copiedStack && !legacyElsewhere && nats?.liveness !== "alive" && existsSync(join(root, ".cotal", "nats"));
-  // While a maintenance journal holds the store, clean store refuses, so it is not offered.
-  let maintained = false;
-  try { maintained = readMaintenanceJournal(root) !== undefined; } catch { maintained = true; }
-  // Its next step is the unusable journal's, which every stack command refuses until it is fixed.
-  if (storedState && !maintained && !unusable) {
-    const resetSpace = storeResetSpace(root, space);
-    hints.push(resetSpace !== undefined
-      ? `if the stored JetStream state is stale: \`${cmd} reset store ${resetSpace}\`, then \`up\` with your usual flags`
-      : `if the stored JetStream state is stale: \`${cmd} clean store --force\`, then \`up\` with your usual flags (\`clean all\` also resets identity)`);
-  }
+  const storedState = !unusable && !controllerStack && !elsewhere && !copiedStack && !legacyElsewhere && nats?.liveness !== "alive" && existsSync(join(root, ".cotal", "nats"));
   // A stack started with --no-manager can still have a manager: a `manager` preset service run here.
   let managerService: StatusResult["folder"]["managerService"] = null;
   if (noManager && journal) try {
@@ -934,7 +1030,7 @@ async function readFolder(root: string, selected: Selected, values: FlagValues<t
   if (controllerStack && journal) try {
     heldServices = serviceHeldRecords(root, journal.space).map((row) => ({ definition: row.definition, instanceId: row.instanceId, record: row.record.name, pid: row.record.pid! }));
   } catch { heldServices = null; }
-  return { ...folder({ state: auth ? "space" : "none", spaces: auth ? [auth.space] : [], userAuth: userDisk, error: null }, processes, storedState, space, controllerStack, noManager, stackBlock, stackUnfinished), managerService, heldServices };
+  return { folder: { ...folder({ state: auth ? "space" : "none", spaces: auth ? [auth.space] : [], userAuth: userDisk, error: null }, processes, storedState, space, controllerStack, noManager, stackBlock, stackUnfinished), managerService, heldServices }, stackStarting, ...(controllerStack && recoveryBroker !== undefined ? { recoveryBroker } : {}), ...(controllerStack && verifiedMembers !== undefined ? { recoveryMembers: verifiedMembers } : {}) };
 }
 
 /** The folder's persona catalog, which must never let a catalog imply a `spawn` the operator does
@@ -954,41 +1050,26 @@ function folderPersonas(root: string, selected: Selected, values: FlagValues<typ
   const personas = personaCatalog(root, gaps);
   if (!selected.ok) return { personas, launches: null };
   if (sameDir(personaDir(root), selected.target.personaRoot)) return { personas, launches: true };
-  hints.push(
+  let folderHasPersonas = false;
+  try { folderHasPersonas = readPersonas(root).length > 0; } catch { /* personaCatalog already reports the unreadable catalog */ }
+  if (folderHasPersonas) hints.push(
     `a bare \`${displayCmd()} spawn\` uses the selected mesh, NOT this folder - personas in ${personaDir(root)} will not launch until you run it from that mesh's root or select it (\`${displayCmd()} use <space>\`${values.space ? "" : ", or pass `--space`"})`,
   );
   return { personas, launches: false };
 }
 
-/** Summarize the catalog through the shipped loader. A file is launchable only when
- *  {@link readPersonas} parsed it with the same {@code loadAgentFile} path spawn uses. Only an absent
- *  directory is an empty catalog: one that cannot be read is a gap, not `missing`. */
-function personaCatalog(root: string, gaps: Gaps): PersonaCatalog {
-  let personas: PersonaEntry[];
-  try {
-    personas = readPersonas(root);
-  } catch (e) {
-    const error = (e as Error).message;
-    gaps.add("PERSONAS_UNREADABLE", `the persona catalog ${personaDir(root)} could not be read: ${error}`, { root: personaDir(root) });
-    return { root: personaDir(root), default: "unreadable", demo: null, error };
-  }
-  const byName = new Map(personas.map((persona) => [persona.name, persona]));
-  const def = byName.get("default");
-  return {
-    root: personaDir(root),
-    default: def?.def ? "valid" : def?.error ? "invalid" : "missing",
-    demo: ["david", "sven", "me"].filter((name) => byName.get(name)?.def !== undefined).length,
-    error: null,
-  };
-}
-
 /** The one space whose `reset store <space>` selects this root's store: the folder's own, or one this
  *  machine registered here, which a stopped folder no longer resolves to. A legacy root whose down
  *  removed that registration has none, and the reset's refusal names clean instead. */
-function storeResetSpace(root: string, space: string): string | undefined {
+function storeResetTarget(root: string, space: string): ReturnType<typeof selectResetTarget> | undefined {
   let names: string[];
   try { names = [...new Set([space, ...meshesForRoot(root).map((mesh) => mesh.space)])]; } catch { return undefined; }
-  const reached = names.filter((name) => { try { return sameDir(selectResetTarget(name, "reset store").root, root); } catch { return false; } });
+  const reached = names.flatMap((name) => {
+    try {
+      const target = selectResetTarget(name, "reset store");
+      return sameDir(target.root, root) ? [target] : [];
+    } catch { return []; }
+  });
   return reached.length === 1 ? reached[0] : undefined;
 }
 
@@ -1005,6 +1086,48 @@ function processRow(name: string, p: PidfileState, detail: string | null): Proce
   return { name, state: p.liveness === "unknown" ? "unknown" : "stopped", pid: p.pid ?? null, detail: p.note ?? null };
 }
 
+/** A controller broker has no legacy pidfile. Observe its saved process identity instead, keeping
+ *  the pidfile result as a separate fact. A failed owned-record read never selects the legacy row. */
+function brokerProcess(legacy: ProcessRow, journal: StackJournal | undefined, gaps: Gaps, recoveryBroker?: number): ProcessRow {
+  const { state, pid, detail } = legacy;
+  const row: ProcessRow = { ...legacy, source: journal ? "owned-service" : "legacy-pidfile", legacyPidfile: { state, pid, detail }, ownedService: null };
+  if (!journal) return row;
+  if (recoveryBroker !== undefined) return { ...row, state: "running", pid: recoveryBroker, detail: "verified from the stack journal; service instance record missing" };
+  const recordedHome = journal.recovery?.home;
+  if (recordedHome !== homeCotalDir() && stackRunsUnderOtherHome(journal.root, journal)) {
+    const detail = recordedHome === undefined ? "stack member records are missing from this Cotal home" : `stack member records belong to ${recordedHome}`;
+    if (recordedHome === undefined) gaps.add("FOLDER_BROKER_UNAVAILABLE", `owned broker observation unavailable · ${detail}`, { root: journal.root, space: journal.space });
+    return { ...row, state: "unknown", pid: null, detail };
+  }
+  try {
+    const instances = serviceInstances(journal.space, STACK_DEFINITION.broker);
+    if (instances.length === 0) {
+      if (journal.members.some((member) => member.role === "broker" && (member.instanceId !== null || member.replacement !== undefined)))
+        throw new Error("the stack's recorded broker instance is missing");
+      return { ...row, state: "stopped", pid: null, detail: "no owned broker instance" };
+    }
+    const definition = serviceDefinitionStore(journal.space).read(STACK_DEFINITION.broker)?.record.value;
+    const launch = definition?.launch;
+    if (launch?.type !== "adapter" || launch.adapter !== STACK_ADAPTER.broker || launch.options.root !== journal.root)
+      throw new Error("the owned broker definition does not name this folder");
+    if (instances.length !== 1) throw new Error(`expected one owned broker instance, found ${instances.length}`);
+    const owned = instanceProjection(instances[0]!);
+    row.ownedService = { definition: owned.definition, instanceId: owned.instanceId, observedProcess: owned.observedProcess, recordedState: owned.recordedState, pid: owned.pid };
+    row.state = owned.observedProcess === "running" ? "running"
+      : ["gone", "previous-boot", "foreign-pid"].includes(owned.observedProcess) ? "stopped"
+      : owned.observedProcess === "unreadable" ? "unreadable" : "unknown";
+    row.pid = owned.pid;
+    row.detail = `owned service ${owned.definition}: ${owned.observedProcess}`;
+    if (row.state === "unreadable") gaps.add("FOLDER_BROKER_UNAVAILABLE", row.detail, { root: journal.root, space: journal.space });
+  } catch (error) {
+    row.state = "unreadable";
+    row.pid = null;
+    row.detail = `owned broker observation unavailable · ${(error as Error).message}`;
+    gaps.add("FOLDER_BROKER_UNAVAILABLE", row.detail, { root: journal.root, space: journal.space });
+  }
+  return row;
+}
+
 /** Bare status's manager row, #2073: a live pid alone is not proof the manager serves — that was
  *  exactly the incident (a lease holder whose service rail had died stayed `running` for hours).
  *  So a live manager pid gets ONE probe of its own service endpoint before the row is reported. This
@@ -1012,8 +1135,8 @@ function processRow(name: string, p: PidfileState, detail: string | null): Proce
  *
  *  Three outcomes:
  *  - answered: `running` with the delivery-aware detail.
- *  - a DEFINITIVE no-answer — `managerNoService`, the predicate `managerHealth`'s not-serving branch also uses
- *    (`unansweredRequest`, or the service-registry-missing text): `not-serving` with
+ *  - a DEFINITIVE no-answer: `managerNoService`, the predicate `managerHealth`'s not-serving branch also uses
+ *    (`unansweredRequest`, or an `EpEnvelopeError` whose `cause` satisfies `isStreamNotFound`): `not-serving` with
  *    `service endpoint not answering`, plus the marker error when the marker could not be read.
  *  - any other failure (a refused probe, an `unavailable` user-mode credential): `running` with
  *    `service unchecked`, so a failed probe never reads as a dead rail.
@@ -1034,66 +1157,14 @@ async function managerProcess(target: MeshTarget | undefined, state: PidfileStat
     gaps.add("MARKER_UNREADABLE", `the manager's delivery-aware marker could not be read: ${(e as Error).message}`, { space, process: "manager" });
   }
   const running = (extra?: string): ProcessRow => ({ name: "manager", state: "running", pid: state.pid ?? null, detail: [...details, ...(extra ? [extra] : [])].join(" · ") });
-  if (!target) return running();
+  if (!target) return running("service unchecked");
   const localId = target.mode === "user" ? localManagerInstanceId(target.root, space) : undefined;
   // A live pid whose instance is not on this root must not take an unpinned answer.
   if (target.mode === "user" && localId === undefined) return running("service unchecked");
-  const endpoint = await managerEndpoint(target, localId);
+  const { endpoint } = await managerEndpoint(target, localId);
   if (endpoint === "not-answering")
     return { name: "manager", state: "not-serving", pid: state.pid ?? null, detail: ["service endpoint not answering", ...details.filter((d) => d.startsWith("delivery-aware marker unreadable"))].join(" · ") };
   return running(endpoint === "unchecked" ? "service unchecked" : undefined);
-}
-
-type ManagerEndpoint = "answered" | "not-answering" | "unchecked";
-
-/** The instance id this workspace root persisted for `space`. That is the id the manager's
- *  own status reports. Absent when this root has never registered a manager. A malformed
- *  record is not an id: status must not invent one. */
-function localManagerInstanceId(root: string, space: string): string | undefined {
-  try {
-    const id = loadManagerInstanceIdentity(root, space)?.instanceId;
-    return typeof id === "string" && id.length > 0 ? id : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** User-mode manager status goes through the same control call `cotal spawn` uses. `instanceId`
- *  pins that call to this machine's manager. Without it, the exchange may select another live
- *  manager of the same owner. */
-async function userManagerStatus(target: MeshTarget, instanceId?: string): Promise<ManagerServiceStatus> {
-  const control = await resolveControlTarget(
-    { space: target.space, server: target.server },
-    "control-caller-privileged",
-    instanceId,
-    { onRefusal: "throw" },
-  );
-  const reply = await askManager(
-    cliControl,
-    control.space,
-    control.server,
-    "managerStatus",
-    undefined,
-    control.auth,
-    "owner",
-    3_000,
-  );
-  if (reply.ok !== true) {
-    const message = "error" in reply && typeof reply.error === "string" ? reply.error : "manager status refused";
-    // `unavailable` stays a reachability failure, as the static probe does. Anything else, including
-    // a manager that answered and refused, is a precondition. The reply's details stay on the error:
-    // a real no-answer carries the unanswered marker, and dropping it would report silence as a refusal.
-    const code = reply.code === "unavailable" ? "unavailable" : "failed-precondition";
-    throw new EpEnvelopeError(code, message, reply.details);
-  }
-  if (reply.data === undefined) throw new EpEnvelopeError("unavailable", "the manager status reply carried no data");
-  return reply.data as ManagerServiceStatus;
-}
-
-/** A no-responder service rail or an absent manager registry: the definitive no-service evidence
- *  that both the manager row and the manager health check grade on, kept in one place (#3046). */
-function managerNoService(e: unknown): boolean {
-  return e instanceof EpEnvelopeError && (unansweredRequest(e) || /service registry.*stream not found/i.test(e.message));
 }
 
 /** One probe of the space's manager service endpoint. Only a definitive no-answer is
@@ -1101,19 +1172,20 @@ function managerNoService(e: unknown): boolean {
  *  failed probe never reads as a dead rail. The operator's credential calls the class rail, so with
  *  `instanceId` an answer from another manager instance is `unchecked` too. Omitting
  *  `instanceId` leaves the answer unpinned, for a probe that is not attributing a local process. */
-async function managerEndpoint(target: MeshTarget, instanceId?: string): Promise<ManagerEndpoint> {
+async function managerEndpoint(target: MeshTarget, instanceId?: string): Promise<ManagerObservation> {
   try {
     let status: ManagerServiceStatus;
     if (target.mode === "user") {
       const credential = await componentCredential(target);
-      if (credential.kind !== "user") return "unchecked";
+      if (credential.kind !== "user") return { endpoint: "unchecked" };
       status = await userManagerStatus(target, instanceId);
     } else {
       status = await managerServiceHealth(target, await staticServiceAuth(target.auth));
     }
-    return instanceId === undefined || status.instanceId === instanceId ? "answered" : "unchecked";
+    if (instanceId !== undefined && status.instanceId !== instanceId) return { endpoint: "unchecked" };
+    return { endpoint: "answered", ...(typeof status.instanceId === "string" && status.instanceId ? { instanceId: status.instanceId } : {}) };
   } catch (e) {
-    return managerNoService(e) ? "not-answering" : "unchecked";
+    return { endpoint: managerNoService(e) ? "not-answering" : "unchecked" };
   }
 }
 
@@ -1123,15 +1195,20 @@ async function managerEndpoint(target: MeshTarget, instanceId?: string): Promise
 async function readStackManager(target: MeshTarget, services: OwnedServiceStatus): Promise<StatusResult["stackManager"]> {
   const row = services.instances?.find((item) => item.definition === STACK_DEFINITION.manager && item.observedProcess === "running");
   if (!row?.pid) return undefined;
+  const unchecked = { instanceId: row.instanceId, pid: row.pid, endpoint: "unchecked" } as const;
+  if (!usesRecordedBroker(target)) return unchecked;
   const pin = target.mode === "user" ? localManagerInstanceId(target.root, target.space) : row.nativeEndpoint?.instanceId;
-  if (target.mode === "user" && pin === undefined) return { instanceId: row.instanceId, pid: row.pid, endpoint: "unchecked" };
-  return { instanceId: row.instanceId, pid: row.pid, endpoint: await managerEndpoint(target, pin) };
+  if (target.mode === "user" && pin === undefined) return unchecked;
+  const suspended = processStopped(row.pid);
+  const { endpoint } = await managerEndpoint(target, pin);
+  return { instanceId: row.instanceId, pid: row.pid, endpoint, ...(suspended && endpoint === "not-answering" && processStopped(row.pid) ? { suspended: true } : {}) };
 }
 
 /** The delivery row's responder detail (#1576). An unbound responder is not a footnote about a
  *  component: while it holds, the mesh cannot spawn, retire or accept a join, and the whole reported
  *  incident is that this read as ordinary. `unknown` names `--components`, because an unchecked axis
  *  must not look like a diagnosis in either direction. */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 function deliveryDetail(live: boolean, responder: DeliveryResponderState): string | null {
   return deliveryRowSuffix(live, responder, `${displayCmd()} status --components`).replace(/^ · /, "") || null;
 }
@@ -2654,4 +2731,9 @@ async function printComponentHealth(cwd: string, values: FlagValues<typeof statu
   ]);
   for (const component of components) printComponent(component);
   process.exitCode = componentExit(components);
+=======
+function deliveryDetail(live: boolean, responder: DeliveryResponderState, space?: string): string | null {
+  const scope = space === undefined ? "" : ` --space ${shellWord(space)}`;
+  return deliveryRowSuffix(live, responder, `${displayCmd()} status --components${scope}`).replace(/^ · /, "") || null;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }

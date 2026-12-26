@@ -1,21 +1,18 @@
-/** Render the shipped console components and drive their real Ink key handlers. */
+/**
+ * Render the shipped console components and drive their real Ink key handlers.
+ * (the one scenario that needs a real broker — SpacePicker's native `listSpaces` refresh — runs
+ * separately as `smoke:console-cursor:live`, `console-cursor-live.smoke.tsx`)
+ */
 import assertBase from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import React, { act, StrictMode } from "react";
 import { render, Text, useInput } from "ink";
-import { connect, type NatsConnection } from "@nats-io/transport-node";
-import { jetstreamManager } from "@nats-io/jetstream";
 import type { Presence } from "@cotal-ai/core";
-import { awaitBrokerReady, countedAssert, emitSentinel, freePort, killAndAwaitExit, SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { countedAssert, emitSentinel } from "@cotal-ai/smoke-kit";
 import { useListCursor } from "../dist/console/ui/useListCursor.js";
 import { CommandPalette } from "../dist/console/ui/CommandPalette.js";
 import { Roster } from "../dist/console/ui/Roster.js";
 import { NeedsYou } from "../dist/console/ui/NeedsYou.js";
-import { SpacePicker } from "../dist/console/ui/SpacePicker.js";
 import { Sequence } from "../dist/console/ui/topo/Sequence.js";
 import { foldTopo } from "../dist/console/ui/topo/model.js";
 import type { FeedEntry, MeshSnapshot } from "@cotal-ai/workspace/view";
@@ -52,8 +49,13 @@ async function terminal(element: React.ReactElement) {
   });
   return {
     key: async (value: string) => { await act(async () => { stdin.write(value); }); await pause(); },
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     pressOn: (marker: string, value: string) => { pending = { marker, value }; },
     screen: (marker: string) => until(() => frame.includes(marker), `Expected ${marker}; saw: ${frame}`),
+=======
+    screen: (marker: string | RegExp) => until(
+      () => typeof marker === "string" ? frame.includes(marker) : marker.test(frame), `Expected ${marker}; saw: ${frame}`),
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     rerender: async (next: React.ReactElement) => {
       frame = "";
       await act(async () => { app.rerender(<StrictMode>{next}</StrictMode>); });
@@ -139,7 +141,7 @@ const snapshot = (rows: Presence[]) => ({ agents: rows, endpoints: [], channels:
 const palette = (rows: Presence[], query = "dm ") => <CommandPalette active query={query}
   snapshot={snapshot(rows)} canWrite canControl width={120} onChange={(query) => { changed = query; }}
   onRun={(line) => runs.push(line)} onCancel={() => {}} onNewAgent={() => {}}
-  readManaged={async () => ({ ok: true, rows: [], silent: [], failed: [], answered: [] })} />;
+  readManaged={async () => ({ ok: true, rows: [], silent: [], gone: [], failed: [], answered: [] })} />;
 {
   const term = await terminal(palette([]));
   try {
@@ -184,6 +186,7 @@ const feed: FeedEntry[] = Array.from({ length: 5 }, (_, i) => ({
   } finally { await term.close(); }
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 // SpacePicker gets its rows through the real listSpaces API, not a replaced module or hook.
 const port = await freePort();
 const servers = `nats://127.0.0.1:${port}`;
@@ -225,5 +228,10 @@ try {
   assert.ok(broker.exitCode !== null || broker.signalCode !== null, "Owned broker has exited");
   console.log(`Retained cursor broker evidence: ${store}`);
 }
+=======
+// SpacePicker gets its rows through the real listSpaces API, not a replaced module or hook; that
+// one scenario needs a real broker and runs separately as `smoke:console-cursor:live`
+// (`console-cursor-live.smoke.tsx`).
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 console.log("CONSOLE CURSOR SMOKE OK");
 emitSentinel({ passed: cells(), failed: 0 });

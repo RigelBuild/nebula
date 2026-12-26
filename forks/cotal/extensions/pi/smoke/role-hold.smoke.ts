@@ -86,7 +86,13 @@ function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = {
     subscribe: [], allowSubscribe: [], allowPublish: [], tls: false, ackWaitMs: ACK_WAIT_MS,
   });
   mesh.on("error", () => {});
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   const driver = new PiDriver(mesh, startTimeoutMs);
+=======
+  const driver = new PiDriver(mesh);
+  const ctx: PiContextLike = { isIdle: () => !turnOpen, hasUI: false, ui: { notify: () => {} }, shutdown: () => {}, abort: () => {} };
+  const received: string[] = [];
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   let turnOpen = false;
   const ctx: PiContextLike = { isIdle: () => !turnOpen, hasPendingMessages: () => false, hasUI: false, ui: { notify: () => {} }, shutdown: () => {} };
   const received: string[] = [];

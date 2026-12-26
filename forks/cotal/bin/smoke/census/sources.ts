@@ -47,6 +47,7 @@ const ENDPOINT_CONTRACTS = [
   { endpoint: "auth", file: "implementations/auth/dist/auth-service-contract.js", doc: "authClusterDocument", values: "authContractArtifactValues" },
   { endpoint: "linear", file: "implementations/linear/dist/contract.js", doc: "linearClusterDocument", values: "linearContractArtifactValues" },
   { endpoint: "registry", file: "packages/core/dist/registry-contract.js", doc: "registryClusterDocument", values: "registryContractArtifactValues" },
+  { endpoint: "artifacts", file: "packages/core/dist/artifacts-contract.js", doc: "artifactsClusterDocument", values: "artifactsContractArtifactValues" },
 ] as const;
 
 /** Every input field of a schema, nested object fields included, as dotted paths. */
@@ -104,7 +105,9 @@ const COMMAND_SURFACES = [
   "@cotal-ai/auth",
   "@cotal-ai/web",
   "@cotal-ai/linear",
+  "@cotal-ai/acp",
   "../../docs.js",
+  "../../mcp.js",
 ];
 
 /** Split `text` on `|` that sits outside any `<…>`, `[…]` or `(…)` group. */
@@ -216,7 +219,7 @@ export function modelItems(): CensusItem[] {
 
 /** The keys a manager roster file accepts: the top-level list and each entry's keys. */
 export function rosterItems(): CensusItem[] {
-  const file = "implementations/manager/src/roster.ts";
+  const file = "packages/workspace/src/manager-roster.ts";
   const sf = ts.createSourceFile(file, readFileSync(join(REPO, file), "utf8"), ts.ScriptTarget.Latest, true);
   let keys: string[] | undefined;
   sf.forEachChild((node) => {

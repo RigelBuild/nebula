@@ -1,24 +1,47 @@
-import { existsSync, renameSync } from "node:fs";
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
+  CommandFailure,
+  assertConnectorWriteGeneration,
+  claimUpdateClosureAccess,
+  waitForUpdateClosure,
+  waitForLocalLaunchClosure,
   CorruptExtensionPackageError,
+  CorruptExtensionsManifestError,
   SEEDED_EXTENSIONS,
   bindExtensionPeers,
+  connectorConfigDir,
+  downgradeConnectorSource,
   connectorMetadataStale,
   extensionPackageDir,
   extensionsDir,
+  extensionsManifestPath,
   installedExtensionPackage,
+  resolveExtensionEntry,
+  inheritConnectorConfig,
+  pruneRetainedConnectorConfig,
+  pruneRetainedConnectorNotes,
+  isBundledDesktopRuntime,
+  isCommandFailure,
   loadExtensionsManifest,
+  saveExtensionsManifest,
   provenance,
   quarantineExtensionsManifest,
+  repairConnectorSelection,
+  withConnectorWrite,
   type InstalledExtension,
+  type InstalledExtensionPackage,
 } from "@cotal-ai/workspace";
 import { c } from "../ui.js";
-import { selfArgv, verifiedCotalExecutables } from "../lib/self-exec.js";
+import type { ExtensionInstallRequest } from "../commands/ext.js";
+import { displayCmd, displayRemedy, selfArgv, verifiedCotalExecutables } from "../lib/self-exec.js";
 import { claimExtensionMutation } from "../lib/ext-mutation.js";
-import { assertReleasedSeedWriter, entryScript, isValidSemver, parseSemver, SEED_BUILTINS, seedDir, seedGeneration, stampPath, type Semver } from "./paths.js";
+import { recoverExtensionPromotion, refuseLinkedExtensions } from "../lib/extension-stage.js";
+import { exitInterrupted, handOverStartupNotice, INTERRUPT_SIGNALS, type InterruptSignal } from "../lib/interrupt-notice.js";
+import { completeSurface } from "../lib/surface-completion.js";
+import { assertReleasedSeedWriter, entryScript, extensionsInventoryMissing, isValidSemver, parseSemver, SEED_BUILTINS, seedDir, seedGeneration, seedStoreDir, seedStorePath, seedWriterKind, stampPath, writeJsonAtomic } from "./paths.js";
 import {
   acquireReconcileLock,
   clearChildMarker,
@@ -33,7 +56,6 @@ import {
   seedChildStatus,
   type ReconcileCursor,
   writeCursor,
-  writePendingChildMarker,
   writeRecovery,
 } from "./lock.js";
 import {
@@ -49,7 +71,8 @@ import {
   type Stamp,
 } from "./authority.js";
 import { gcSeedStore, stageSeedPayload } from "./store.js";
-import { prefixLockDiffers, seededInstallDiffers } from "./verify.js";
+import { builtInLockDiffers, prefixLockDiffers, recoverableSeedCopy, seededInstallDiffers, operatorInstallDiffers, operatorUpdateSpec, reconcilesOperatorExtension, seededPeerLinksCurrent } from "./verify.js";
+import { assertAutomaticSeedManagers } from "./manager-guard.js";
 
 /**
  * The connector seeding reconcile: makes the four first-party connectors present on a fresh install
@@ -64,13 +87,14 @@ import { prefixLockDiffers, seededInstallDiffers } from "./verify.js";
  *  - a crash cursor journaled before every mutation and kept until the FINAL commit, so a SIGKILL
  *    mid-run is detected on the next boot (fail loud + `--repair`) and `--repair` actually re-installs
  *    the interrupted connector before it clears the evidence — never a success reported over torn files.
- *  - a seed-child liveness marker, so a reclaim/repair after a parent SIGKILL refuses to race an
- *    orphaned installer still mutating the prefix.
+ *  - ONE set per run: the connectors to install are built and verified beside the installed ones and
+ *    replace them together, so a failed or interrupted seed never leaves half of them changed.
+ *  - the seed-child marker of an older release is honored, so a run never races an installer it left.
  *  - a health preamble BEFORE the stamp fast path, so a lost authority can't hide behind a current
  *    stamp; the ever-seeded authority (unioned with its monotonic backup on read) is the sole arbiter
  *    of removed-vs-never-seeded.
- *  - refresh gated on the manifest entry's `source`: only connectors WE seeded auto-refresh on an
- *    upgrade; an operator-managed official entry (a manual `ext add` at a chosen version) is left alone.
+ *  - reconcile first-party extensions to the running generation. Automatic reconciliation can leave
+ *    an optional package pending with a warning when npm cannot fetch it. Explicit repair stays strict.
  */
 
 /** `verify` is `cotal update`'s mode: every built-in is reconciled under the locks like `force`, but a
@@ -80,6 +104,8 @@ type Mode = "auto" | "force" | "repair" | "reset" | "verify";
 
 export interface SeedFlags {
   readonly repair?: boolean;
+  /** Automatic inventory repair must never fall back to writing the live connector tree. */
+  readonly repairOnSeparateCopy?: boolean;
   readonly reset?: boolean;
   readonly force?: boolean;
   /** Reinstall only a built-in whose installed copy differs from the shipped payload. */
@@ -94,15 +120,62 @@ export interface ReconcileResult {
   readonly removedKept: string[];
 }
 
+export class SeedChildFailure extends Error {
+  constructor(readonly summary: string, readonly lines: readonly string[]) {
+    super(`${summary}: ${lines.join("\n")}`);
+  }
+}
+
 /** Auto reconcile for the boot gate: silent no-op when the stamp is current and healthy. */
-export async function reconcileSeededConnectors(): Promise<void> {
-  await reconcile("auto");
+export async function reconcileSeededConnectors(resumeFirstSeed = false, retryFailed = false, localLaunch?: () => boolean): Promise<ReconcileResult> {
+  return reconcile("auto", true, resumeFirstSeed, false, retryFailed, localLaunch);
+}
+
+/** Whether the seed journal, authority, installed built-in payloads and shared peers need no repair. */
+export function seedInstallationCurrent(): boolean {
+  try {
+    const generation = seedGeneration();
+    if (readCursor() || readRecovery() || seedChildStatus().kind !== "none" || reconcileLockActive()) return false;
+    if (!readWitness() || !authorityIntact() || !builtinsAccounted() || !builtinsMetadataCurrent() || readStamp()?.generation !== generation) return false;
+    if (extensionsInventoryMissing()) return false;
+    const entries = SEED_BUILTINS.map(name => ({ name, entry: installedEntry(name) }));
+    if (entries.some(({ entry }) => entry !== undefined) && prefixLockDiffers() !== undefined) return false;
+    return entries.every(({ name, entry }) => entry === undefined ||
+      (seededInstallDiffers(name, generation, entry) === undefined && seededPeerLinksCurrent(entry.pkg)));
+  } catch {
+    return false;
+  }
+}
+
+/** Validate persisted seed journals without repairing them or rejecting valid recovery obligations. */
+export function assertReadableSeedState(): void {
+  readCursor();
+  readRecovery();
+}
+
+/** Read the refusal for an unfinished seed that needs manual repair, without running reconcile. */
+export function readSeedRepairRefusal(generation: string): Error | undefined {
+  const cursor = readCursor();
+  if ((!cursor && !readRecovery()) || reconcileLockActive()) return;
+  const child = seedChildStatus();
+  if (child.kind === "ambiguous") return ambiguousSeedChild(child.path);
+  if (child.kind !== "none") return;
+  if (cursor && (olderFailedSeed(cursor, generation) || interruptedUpgrade(cursor, generation))) return;
+  return seedRepairRefusal(cursor, generation);
+}
+
+/** Under the extension writer lock, do not remove files an orphaned seed child might still write. */
+export function assertSeedRemovalIdle(): void {
+  const child = seedChildStatus();
+  if (child.kind === "live") throw new Error(`a connector seed child (pid ${child.pid}) is still installing - retry once it finishes`);
+  if (child.kind === "ambiguous") throw ambiguousSeedChild(child.path);
 }
 
 /** `cotal ext seed [--repair|--reset|--force]`: the maintenance entry. Prints a summary. */
-export async function runSeed(flags: SeedFlags): Promise<void> {
+export async function runSeed(flags: SeedFlags, selfUpdate = false, retryFailed = false): Promise<void> {
   const mode: Mode = flags.reset ? "reset" : flags.repair ? "repair" : flags.force ? "force" : flags.verify ? "verify" : "auto";
-  const result = await reconcile(mode);
+  const result = await reconcile(mode, false, false, selfUpdate, retryFailed, undefined, flags.repairOnSeparateCopy);
+  if (!flags.verify) for (const note of pruneRetainedConnectorNotes()) console.error(note);
   if (result.noop) {
     console.log(c.green("✓ built-in connectors up to date"));
     return;
@@ -117,8 +190,110 @@ export async function runSeed(flags: SeedFlags): Promise<void> {
 
 const NOOP: ReconcileResult = { noop: true, seeded: [], refreshed: [], verified: [], removedKept: [] };
 
-async function reconcile(mode: Mode): Promise<ReconcileResult> {
+async function reconcile(mode: Mode, automatic = false, resumeFirstSeed = false, selfUpdate = false, retryFailed = false, localLaunch?: () => boolean, repairOnSeparateCopy = false): Promise<ReconcileResult> {
+  let readOnlyLaunch = false;
+  const waited = localLaunch ? waitForLocalLaunchClosure(() => {
+    readOnlyLaunch = localLaunch() && seedInstallationCurrent() && officialExtensionsCurrent(seedGeneration());
+    return readOnlyLaunch;
+  }) : waitForUpdateClosure();
+  if (waited) {
+    if (process.env.COTAL_UPDATE_REEXEC === "1") throw new Error("another Cotal update finished while this command waited; run the command again");
+    console.error("Cotal update finished; restarting command with the installed CLI");
+    const child = spawn(process.execPath, process.argv.slice(1), { env: { ...process.env, COTAL_UPDATE_REEXEC: "1" }, stdio: retryFailed && process.connected ? ["inherit", "inherit", "inherit", "ipc"] : "inherit", windowsHide: true });
+    const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    const onInt = () => forward("SIGINT"), onTerm = () => forward("SIGTERM");
+    process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
+    const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+    process.off("SIGINT", onInt); process.off("SIGTERM", onTerm);
+    if (result.signal) { process.kill(process.pid, result.signal); await new Promise(() => {}); }
+    process.exit(result.code ?? 1);
+  }
+  if (readOnlyLaunch) return NOOP;
+  return reconcileUnderClosure(mode, automatic, resumeFirstSeed, selfUpdate, retryFailed, repairOnSeparateCopy);
+}
+
+async function reconcileUnderClosure(mode: Mode, automatic: boolean, resumeFirstSeed: boolean, selfUpdate: boolean, retryFailed: boolean, repairOnSeparateCopy: boolean): Promise<ReconcileResult> {
+  assertConnectorWriteGeneration();
   const generation = seedGeneration();
+  if (repairOnSeparateCopy) return withConnectorWrite(async () => {
+    let witnessed = false;
+    try { witnessed = readWitness() !== undefined; }
+    catch { /* An unreadable witness cannot establish prior setup. */ }
+    if (!witnessed) throw new Error("Cotal can't tell which built-in connectors were removed from this computer, so it didn't rebuild the extensions list. Run `cotal ext seed --repair` to rebuild it yourself.");
+    await completeSurface();
+    const result = await reconcileWriting("repair", generation, false, false, selfUpdate, retryFailed);
+    // The loader accepts an absent inventory as empty. Persist that result when all built-ins were removed.
+    const inventory = loadExtensionsManifest();
+    if (!existsSync(extensionsManifestPath())) saveExtensionsManifest(inventory);
+    return result;
+  }, false, true);
+  const downgrade = seedDowngradeRefusal(generation, true);
+  if (downgrade) throw downgrade;
+  const previous = newerSeedGeneration(generation);
+  if (previous && downgradeConnectorSource()) return reconcileDowngradedSeed(previous, generation, selfUpdate);
+  if (mode === "repair" && !automatic) {
+    assertReleasedSeedWriter(generation, "reconcile");
+    const release = claimUpdateClosureAccess();
+    try {
+      repairConnectorSelection(() => {
+        const sourceDowngrade = seedDowngradeRefusal(generation);
+        if (sourceDowngrade) throw sourceDowngrade;
+      });
+      recoverExtensionPromotion();
+    } finally { release(); }
+  }
+  inheritConnectorConfig();
+  // The steady state returns before any write, so an ordinary command never copies the connectors. A write runs on
+  // its own working copy, which new launches switch to only when it finishes: running agents keep theirs.
+  if (mode === "auto" && steadyState(generation)) return NOOP;
+  await completeSurface();
+  return withConnectorWrite(() => reconcileWriting(mode, generation, automatic, resumeFirstSeed, selfUpdate, retryFailed));
+}
+
+function newerSeedGeneration(generation: string): string | undefined {
+  try {
+    const previous = readStamp()?.generation;
+    return previous && isValidSemver(previous) && isStrictlyNewer(previous, generation) ? previous : undefined;
+  } catch { return; }
+}
+
+async function reconcileDowngradedSeed(previous: string, generation: string, selfUpdate: boolean): Promise<ReconcileResult> {
+  await completeSurface();
+  const release = claimUpdateClosureAccess();
+  try {
+    const result = await withConnectorWrite(async () => {
+      // The downgrade is confined to an unpublished copy. The normal verify path installs the
+      // actual shipped payloads and checks them before it writes the new generation stamp.
+      const result = await reconcileWriting("verify", generation, false, false, selfUpdate, false, true);
+      if (readStamp()?.generation !== generation) throw new Error("the older connector generation was not verified");
+      return result;
+    }, true);
+    console.error(`Reconciled connectors from ${previous} to installed release ${generation} in a separate connector set.`);
+    return result;
+  } finally { release(); }
+}
+
+/** Whether a plain automatic reconcile has nothing to do: no crash state to resume, and a current, healthy stamp. */
+function steadyState(generation: string): boolean {
+  if (readCursor() || recoveryPending()) return false;
+  // Steady state AND no reconcile in flight. The lock check is LAST (immediately before NOOP) so it is the
+  // linearization point: a `--force` that link-publishes the lock during the slower health/stamp reads is still
+  // caught here, and we fall through to acquire/wait rather than racing past into the command while it mutates.
+  return readWitness() !== undefined && authorityIntact() && builtinsAccounted() && builtinsMetadataCurrent() && !extensionsInventoryMissing() && officialExtensionsCurrent(generation) && readStamp()?.generation === generation && !reconcileLockActive();
+}
+
+/** Hold back the signal listeners of the command an automatic seed runs ahead of or within: one that ends the process
+ *  would leave npm running and the stage behind. `restore` puts them back. */
+function holdSignalListeners(): { restore(): void } {
+  const held = INTERRUPT_SIGNALS.map((signal) => [signal, process.rawListeners(signal) as (() => void)[]] as const);
+  for (const [signal, listeners] of held) for (const listener of listeners) process.off(signal, listener);
+  return { restore: () => { for (const [signal, listeners] of held) for (const listener of listeners.splice(0)) process.on(signal, listener); } };
+}
+
+async function reconcileWriting(mode: Mode, generation: string, automatic: boolean, resumeFirstSeed: boolean, selfUpdate: boolean, retryFailed: boolean, downgrade = false): Promise<ReconcileResult> {
   // Cheap lock-free pre-check: the steady state (stamp current, authority intact) is the common case
   // on EVERY command and must not pay a lock acquire. Health checks run FIRST so a lost authority or a
   // crashed reconcile is caught before the stamp is trusted.
@@ -133,25 +308,36 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
         if (child.kind === "live")
           throw new Error(`a connector seed child (pid ${child.pid}) is still installing - retry once it finishes`);
         if (child.kind === "ambiguous")
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
           throw new Error(`a connector seed may be mid-flight (marker ${child.path}) - if no cotal process is running, remove it, then run \`cotal ext seed --repair\``);
         if (child.kind === "orphaned" && cursor) {
           // The reconcile was killed while it spawned a seed child. Repair takes the lock, under which
           // no child of the dead parent can authenticate, so the same verified repair runs unattended.
           console.error(c.dim(`resuming a connector seed whose reconcile was killed (package "${cursor.package}", phase ${cursor.phase}) …`));
           await reconcile("repair");
+=======
+          throw ambiguousSeedChild(child.path);
+        if (automatic && extensionsInventoryMissing()) {
+          console.error(`the extensions inventory is missing. Run \`${displayCmd()} ext seed --repair\` to preserve the damaged file and rebuild the built-in inventory.`);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
           return NOOP;
         }
         const migration = cursor ? interruptedUpgrade(cursor, generation) : undefined;
+        if (child.kind === "stale") {
+          await reconcile("repair", automatic);
+          return NOOP;
+        }
         if (migration && cursor) {
-          console.error(
+          if (!automatic) console.error(
             c.dim(
               `resuming ${cursor.failed ? "a failed" : "an interrupted"} connector upgrade (seed store ${migration.from} -> ${generation}; ` +
                 `package "${cursor.package}", phase ${cursor.phase}) …`,
             ),
           );
-          await reconcile("repair");
+          await reconcile("repair", automatic);
           return NOOP;
         }
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
         // The run that wrote this cursor failed and released the lock. Retry its seed as repair under the
         // locks, as an interrupted upgrade is resumed above, instead of refusing until `--repair` is run.
         if (cursor?.failed) {
@@ -170,8 +356,14 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
           "a previous connector repair was interrupted (recovery journal present; no live reconcile or seed child found) - " +
             "run `cotal ext seed --repair`",
         );
+=======
+        if (!canResumeSeed(cursor, generation, resumeFirstSeed, retryFailed)) throw seedRepairRefusal(cursor, generation);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       }
-    } else if (readWitness() && authorityIntact() && builtinsAccounted() && builtinsMetadataCurrent() && readStamp()?.generation === generation && !reconcileLockActive()) {
+    } else if (automatic && extensionsInventoryMissing() && !reconcileLockActive()) {
+      console.error(`the extensions inventory is missing. Run \`${displayCmd()} ext seed --repair\` to preserve the damaged file and rebuild the built-in inventory.`);
+      return NOOP;
+    } else if (readWitness() && authorityIntact() && builtinsAccounted() && builtinsMetadataCurrent() && !extensionsInventoryMissing() && officialExtensionsCurrent(generation) && readStamp()?.generation === generation && !reconcileLockActive()) {
       // Steady state AND no reconcile in flight. The lock check is LAST (immediately before NOOP) so
       // it is the linearization point: a `--force` that link-publishes the lock during the slower
       // health/stamp reads is still caught here, and we fall through to acquire/wait rather than
@@ -179,7 +371,38 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
       return NOOP;
     }
   }
+  const releaseClosure = claimUpdateClosureAccess();
+  let interrupted: InterruptSignal | undefined, held: ReturnType<typeof holdSignalListeners> | undefined;
+  const onInterrupt = (signal: InterruptSignal): void => { interrupted ??= signal; };
+  const cancelled = new Error("connector seed interrupted");
+  let retryMode = mode;
+  const checkInterrupted = async (whole: boolean, signal?: InterruptSignal): Promise<void> => {
+    if (signal !== undefined) interrupted ??= signal;
+    else if (mode === "verify") return;
+    // Staging a payload cannot dispatch a signal. Poll before looking at it or starting another step.
+    for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
+    if (interrupted === undefined) return;
+    // An ordinary seed that stops with every connector whole needs no crash recovery. Maintenance can have
+    // an earlier recovery obligation, so keep its journals for a retry of that maintenance command.
+    if (mode === "auto") {
+      if (whole) clearCursor();
+      else retryMode = "repair";
+    }
+    throw cancelled;
+  };
+  try {
   assertReleasedSeedWriter(generation, "reconcile");
+  if ((mode === "auto" || automatic) && readStamp()?.generation !== undefined && readStamp()?.generation !== generation) {
+    // Validate the selected prefix before treating a Manager observation failure as a hold.
+    connectorConfigDir();
+    try { await assertAutomaticSeedManagers(generation); }
+    catch (error) {
+      if (!automatic) throw error;
+      const detail = (error instanceof Error ? error.message : String(error)).split(/[\r\n;]/, 1)[0]!.trim();
+      console.error(`${detail || "A local Manager could not be identified"}; its connectors stay at their existing version until the Manager is restarted`);
+      return NOOP;
+    }
+  }
   const lock = acquireReconcileLock();
   try {
     // Claim the mutation lock INSIDE the reconcile lock's finally: if it throws (an operator `cotal
@@ -188,23 +411,45 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
     // themselves fail fast.
     let releaseMutation = claimExtensionMutation({ waitMs: 30000 });
     try {
-      return await runUnderLocks(mode, generation, lock.nonce, async () => {
+      if (automatic || mode !== "verify") {
+        if (automatic) held = holdSignalListeners();
+        for (const signal of INTERRUPT_SIGNALS) process.on(signal, onInterrupt);
+        if (!automatic) handOverStartupNotice();
+      }
+      const result = await runUnderLocks(mode, generation, lock.nonce, async () => {
         // Provider imports take their own extension lock. Keep the reconcile lock and unfinished
         // cursor, but release our writer while the harness refresh uses the normal loader.
         const before = JSON.stringify(loadExtensionsManifest());
         releaseMutation();
         releaseMutation = () => {};
         const { refreshConnectorInstalls } = await import("../commands/setup.js");
-        for (const line of await refreshConnectorInstalls()) console.error(c.dim(`→ ${line}`));
+        const pass = await refreshConnectorInstalls(undefined, selfUpdate);
+        for (const line of pass.lines) console.error(c.dim(`→ ${line}`));
+        for (const deferral of pass.deferred) console.error(c.yellow(deferral.message));
         releaseMutation = claimExtensionMutation({ waitMs: 30000 });
         if (JSON.stringify(loadExtensionsManifest()) !== before)
           throw new Error("installed extensions changed during connector refresh; retry the upgrade before committing its generation");
-      });
+      }, checkInterrupted, resumeFirstSeed, retryFailed, automatic, downgrade);
+      if (automatic) {
+        if (!result.noop) pruneRetainedConnectorConfig();
+        // The invoking command must not go on after a signal that arrived during the commit.
+        await checkInterrupted(true);
+      }
+      return result;
     } catch (e) {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
       // This process is alive to see the failure, so the cursor it leaves says so: the next command retries
       // the seed under the locks instead of reporting an interruption. Failing to note it leaves that cursor
       // as an interruption, and the seed's own error is still the one reported.
       try { markCursorFailed(lock.nonce, e instanceof Error ? e.message : String(e)); } catch { /* reported below */ }
+=======
+      // This process is alive to see the failure, so the cursor it leaves says so: the next run
+      // reports why the seed failed, not an interruption. Failing to note it leaves that cursor as an
+      // interruption, and the seed's own error is still the one reported.
+      if (e !== cancelled) {
+        try { markCursorFailed(lock.nonce, `seed generation ${generation}\n${e instanceof Error ? e.message : String(e)}`); } catch { /* reported below */ }
+      }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
       throw e;
     } finally {
       releaseMutation();
@@ -212,6 +457,21 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
   } finally {
     lock.release();
   }
+  } catch (e) {
+    if (e !== cancelled || interrupted === undefined) throw e;
+  } finally {
+    for (const signal of INTERRUPT_SIGNALS) process.off(signal, onInterrupt);
+    held?.restore();
+    releaseClosure();
+  }
+  const retry = retryMode === "auto" ? "cotal ext seed" : `cotal ext seed --${retryMode}`;
+  if (!automatic) exitInterrupted(interrupted, `Connector seed interrupted. Run \`${retry}\` to finish seeding.`);
+  // Cleaned up, so the command's own listeners decide how it ends. One that only takes note, as `up` does to stop
+  // the stack it started, gets this as the failure of its step.
+  const stopped = "the install of Cotal's connectors was interrupted";
+  console.error(`! ${stopped}`);
+  if (process.emit(interrupted, interrupted)) throw new Error(stopped);
+  exitInterrupted(interrupted, "Run the command again.");
 }
 
 /** A cursor left while the durable stamp still names an older generation is evidence that this
@@ -221,9 +481,52 @@ async function reconcile(mode: Mode): Promise<ReconcileResult> {
  * maintenance command is safe to resume unattended. A same-generation (or unstamped/corrupt-stamp)
  * cursor is not attributed to an upgrade and remains fail-loud. */
 function interruptedUpgrade(cursor: ReconcileCursor, generation: string): { readonly from: string } | undefined {
+  if (recordedFailureGeneration(cursor)) return undefined;
   const stamp = readStamp();
   if (!stamp || !isValidSemver(stamp.generation) || !isStrictlyNewer(generation, stamp.generation)) return undefined;
   return { from: stamp.generation };
+}
+
+const FAILURE_GENERATION = /^seed generation ([^\r\n]+)\n/;
+
+function recordedFailureGeneration(cursor: ReconcileCursor): string | undefined {
+  const generation = FAILURE_GENERATION.exec(cursor.failed ?? "")?.[1];
+  return generation && isValidSemver(generation) ? generation : undefined;
+}
+
+function failedSeedGeneration(cursor: ReconcileCursor): string | undefined {
+  const generation = recordedFailureGeneration(cursor);
+  if (generation) return generation;
+  const prefix = `failed to seed connector "${cursor.package}" from `;
+  if (!cursor.failed?.startsWith(prefix)) return;
+  // Legacy add failures record the staged payload path before the child diagnostic.
+  const path = cursor.failed.slice(prefix.length).split(`: `, 1)[0]?.replaceAll("\\", "/");
+  const source = path && /\/seed\/store\/([^/]+)\/([^/]+)$/.exec(path);
+  if (source && source[2] === cursor.package && source[1] && isValidSemver(source[1])) return source[1];
+}
+
+function olderFailedSeed(cursor: ReconcileCursor, generation: string): boolean {
+  const failed = cursor.failed && failedSeedGeneration(cursor);
+  return !!failed && isStrictlyNewer(generation, failed);
+}
+
+function canResumeSeed(cursor: ReconcileCursor | undefined, generation: string, resumeFirstSeed: boolean, retryFailed: boolean): boolean {
+  if (!cursor?.failed) return resumeFirstSeed && interruptedFirstSeed(cursor, generation);
+  const failed = failedSeedGeneration(cursor);
+  return olderFailedSeed(cursor, generation) || (retryFailed && (failed === undefined || !isStrictlyNewer(failed, generation)));
+}
+
+/** An absent stamp is not enough: look for the current staged add and rule out a prior seed or repair. */
+function interruptedFirstSeed(cursor: ReconcileCursor | undefined, generation: string): boolean {
+  if (!cursor || cursor.phase !== "add" || cursor.failed !== undefined ||
+      readStamp() || readWitness() || everSeededUnion() || recoveryPending() ||
+      !existsSync(join(seedStorePath(generation, cursor.package), "package.json"))) return false;
+  return readdirSync(seedStoreDir()).every((entry) => entry === generation) &&
+    loadExtensionsManifest().extensions.every((entry) => {
+      const name = officialNameOfPkg(entry.pkg);
+      return name !== undefined && entry.source === "seeded" && entry.version === generation &&
+        entry.spec === seedStorePath(generation, name);
+    });
 }
 
 /** Authority present, readable, and structurally valid (a corrupt one is NOT intact — it routes to
@@ -252,29 +555,93 @@ function builtinsAccounted(): boolean {
   }
 }
 
+/** Operator packages still installed after a missing inventory is rebuilt. Their registration was in that
+ *  inventory, so their files stay on disk and are named rather than registered from the package alone. */
+function unregisteredOperatorPackages(builtIns: ReadonlySet<string>): string[] {
+  const root = join(extensionsDir(), "node_modules", "@cotal-ai");
+  let names: string[] = [];
+  try { names = readdirSync(root); } catch { return []; }
+  return names.filter((name) => !builtIns.has(`@cotal-ai/${name}`) && lstatSync(join(root, name), { throwIfNoEntry: false })?.isDirectory() === true)
+    .map((name) => `@cotal-ai/${name}`).sort();
+}
+
+/** After a verify rebuild, an inventory that is still absent gets the recovered fact written before the
+ *  commit. Built-ins staged above already write their entries. Leftover operator packages stay on disk. */
+function writeRecoveredInventory(staged: readonly unknown[], unregistered: readonly string[]): void {
+  if (!staged.length && extensionsInventoryMissing()) saveExtensionsManifest({ extensions: [] });
+  console.log(`the extensions inventory was missing. Built-in packages still on disk are registered again.${unregistered.length ? ` ${unregistered.join(", ")} remain on disk but are not registered. Run \`${displayCmd()} ext add\` with the original spec to register one.` : ""}`);
+}
+
 /** A package can add a registry provider without changing the seed generation in a source checkout.
  * The fast path must not preserve an older manifest that advertises only a subset of what the packed
  * built-in now registers, or lazy materialization of the new provider can never find its owner. An
  * entry whose connector metadata predates the cached setup ref is that older manifest. */
-function builtinsMetadataCurrent(): boolean {
+function builtinsMetadataCurrent(generation: string = seedGeneration()): boolean {
   for (const name of SEED_BUILTINS) {
     const entry = installedEntry(name);
-    if (entry?.source === "seeded" && connectorMetadataStale(entry)) return false;
+    if (entry && (entry.source !== "seeded" || entry.version !== generation || connectorMetadataStale(entry))) return false;
   }
   return true;
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 async function runUnderLocks(requested: Mode, generation: string, nonce: string, refreshInstalls: () => Promise<void>): Promise<ReconcileResult> {
   // Refuse to touch the prefix while an orphaned seed child (a crashed parent's still-running
   // installer) is mutating it — reclaiming the lock does not stop that process. A pending marker whose
   // parent died is cleared: this lock is now live, so that parent's children refuse before installing.
   // A corrupt marker is fail-loud: we cannot prove no installer is running.
+=======
+/** Why an operator-installed official extension needs to be brought to `generation`, or undefined when
+ *  it is recorded and installed on disk at `generation` with its entry present. */
+function operatorPackageDiffers(entry: InstalledExtension, generation: string): string | undefined {
+  if (entry.version !== generation) return `recorded at ${entry.version}, not ${generation}`;
+  let installed: ReturnType<typeof installedExtensionPackage>;
+  try {
+    installed = installedExtensionPackage(entry.pkg);
+  } catch {
+    return "corrupt package metadata on disk";
+  }
+  if (!installed) return "not installed on disk";
+  if (installed.version !== generation) return `installed at ${installed.version}, not ${generation}`;
+  if (!entryPresent(entry.pkg, installed)) return "entry file is missing";
+  return undefined;
+}
+
+/** Whether every operator extension eligible for reconciliation is on disk at `generation`. */
+function officialExtensionsCurrent(generation: string): boolean {
+  try {
+    const builtIns = new Set(Object.values(SEEDED_EXTENSIONS).map((entry) => entry.pkg));
+    return loadExtensionsManifest().extensions.every(
+      (entry) => !reconcilesOperatorExtension(entry, generation) || builtIns.has(entry.pkg) || operatorPackageDiffers(entry, generation) === undefined,
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function runUnderLocks(mode: Mode, generation: string, nonce: string, refreshInstalls: () => Promise<void>, checkInterrupted: (whole: boolean, signal?: InterruptSignal) => Promise<void>, resumeFirstSeed: boolean, retryFailed: boolean, automatic: boolean, downgrade = false): Promise<ReconcileResult> {
+  // Refuse to touch the prefix while an orphaned seed child (a crashed parent's still-running
+  // installer) is mutating it. Reclaiming the lock does not stop that process. An unprovable
+  // pending marker or corrupt record stays fail-loud.
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   const child = seedChildStatus();
   if (child.kind === "live")
     throw new Error(`a connector seed child (pid ${child.pid}) is still installing - retry once it finishes`);
   if (child.kind === "ambiguous")
     throw new Error(`a connector seed may be mid-flight (marker ${child.path}) - if no cotal process is running, remove it and retry`);
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   if (child.kind === "orphaned") clearChildMarker(child.nonce);
+=======
+  if (child.kind === "stale") {
+    clearChildMarker();
+    console.error(c.dim("cleared an interrupted connector seed child marker: parent and installer are gone"));
+  }
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
+=======
+  clearChildMarker();
+  if (child.kind === "stale") console.error(c.dim("cleared an interrupted connector seed child marker: parent and installer are gone"));
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
 
   // REFUSE TO WRITE A GENERATION OLDER THAN THE STORE'S. An older binary run against a store stamped
   // newer misses the fast path (its generation is not the stamp), refreshes NOTHING (the refresh below
@@ -289,8 +656,11 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
   //
   // Every mode refuses a backward migration, including force/reset. A shadowed older executable
   // must not replace a newer machine-wide generation. Check before any maintenance quarantine.
-  const downgrade = seedDowngradeRefusal(generation);
-  if (downgrade) throw downgrade;
+  const refusal = downgrade ? undefined : seedDowngradeRefusal(generation, false);
+  if (refusal) throw refusal;
+
+  // A competing writer may have changed the cursor or committed while setup waited for the locks.
+  if (mode === "auto" && canResumeSeed(readCursor(), generation, resumeFirstSeed, retryFailed)) mode = "repair";
 
   // An auto run that waited on a live reconcile can reach the lock just after that run failed. Retry the
   // failed seed as repair here: this lock is already held, so the retry cannot call reconcile() again.
@@ -299,24 +669,37 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
   // Maintenance modes must survive a corrupt manifest / corrupt seed state: quarantine the unreadable
   // file(s) aside so the reads below (and the commit) can't wedge on them. `manifestRebuilt` ⇒ reconcile
   // against ON-DISK truth (a quarantined manifest has no reliable "removed" record); `repairAllSeeded`
-  // ⇒ an unidentifiable interrupted install → reinstall every seeded built-in. Both obligations are
+  // ⇒ an unidentifiable interrupted install → check every seeded built-in. Both obligations are
   // journaled durably by prepareMaintenanceState (recovery marker) so a repair SIGKILL after the
   // quarantine still honors them on the next run.
   let manifestRebuilt = false;
   let repairAllSeeded = false;
+  const inventoryMissingAtStart = extensionsInventoryMissing();
   if (mode === "repair" || mode === "reset") {
+    // The inventory it may set aside is inside this folder.
+    refuseLinkedExtensions(`, then run \`${displayCmd()} ext seed --${mode}\``);
     ({ manifestRebuilt, repairAllSeeded } = prepareMaintenanceState(mode));
+  } else if (mode === "verify" && inventoryMissingAtStart) {
+    writeRecovery({ rebuildFromDisk: true });
+    manifestRebuilt = true;
   }
 
   // Health preamble — BEFORE the stamp fast path. A cursor OR a recovery obligation means a prior
   // seed/repair was interrupted. In maintenance mode they are kept and cleared only at the final commit.
   const cursor = readCursor();
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   if (cursor) {
+=======
+  if (cursor && mode === "verify" && extensionsInventoryMissing()) {
+    clearCursor();
+  } else if (cursor) {
+    if (mode === "auto" && cursor.failed) throw failedSeed(cursor);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     if (mode === "auto")
       throw new Error(
-        `a previous connector seed was interrupted (package "${cursor.package}", phase ${cursor.phase}) - run \`cotal ext seed --repair\``,
+        `a previous connector seed was interrupted (${cursorTarget(cursor)}, phase ${cursor.phase}) - run \`cotal ext seed --repair\``,
       );
-    console.error(c.dim(`recovering from ${cursor.failed ? "a failed" : "an interrupted"} seed (package "${cursor.package}") …`));
+    console.error(c.dim(`recovering from ${cursor.failed ? "a failed" : "an interrupted"} seed (${cursorTarget(cursor)}) …`));
   }
   if (mode === "auto" && !cursor && recoveryPending())
     throw new Error("a previous connector repair was interrupted - run `cotal ext seed --repair`");
@@ -333,12 +716,14 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
     !recoveryPending() &&
     readWitness() &&
     builtinsMetadataCurrent() &&
+    officialExtensionsCurrent(generation) &&
     readStamp()?.generation === generation &&
     SEED_BUILTINS.every((name) => everSeeded.has(name))
   )
     return NOOP;
 
   const stampGen = readStamp()?.generation;
+  const quietFirstUse = automatic && mode === "auto" && stampGen === undefined && everSeeded.size === 0 && seedWriterKind() === "released";
   const migrationFrom =
     mode !== "reset" &&
     stampGen !== undefined &&
@@ -346,11 +731,27 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
     isStrictlyNewer(generation, stampGen)
       ? stampGen
       : undefined;
-  const repairTarget = mode === "repair" ? cursor?.package : undefined;
+  // A release that installed one package at a time could leave that package torn. A set replaces its
+  // packages together, so an interrupted one left each as it was, still to be refreshed.
+  const repairTarget = mode === "repair" && !cursor?.packages ? cursor?.package : undefined;
+  const unfinished = new Set(cursor && (cursor.packages ?? [cursor.package]));
   const seeded: string[] = [];
   const refreshed: string[] = [];
   const verified: string[] = [];
   const removedKept: string[] = [];
+  const staged: { name: string; pkg: string; spec: string; version: string; source: "seeded" }[] = [];
+  // What a repair owes if this run ends early: what the cursor it found names, and what it staged itself.
+  const journal = (name: string, phase: ReconcileCursor["phase"]): void =>
+    writeCursor({ nonce, package: name, packages: [...new Set([...unfinished, ...staged.map((entry) => entry.name), name])], phase });
+  const install = async (name: string, force: boolean): Promise<void> => {
+    // The verifier is this CLI run again. An entry that cannot be refuses before anything is journaled (#1629).
+    selfArgv();
+    console.error(c.dim(`Reconciling built-in ${name}@${generation}`));
+    journal(name, "copy");
+    const spec = stageSeedPayload(generation, name, { force, quiet: quietFirstUse });
+    staged.push({ name, pkg: SEEDED_EXTENSIONS[name].pkg, spec, version: generation, source: "seeded" });
+    await checkInterrupted(!cursor);
+  };
   // A verify run keeps a built-in only on proof. An interrupted or failed earlier run and a prefix
   // that is not the tree its lock records each void that proof for every built-in at once, so the run
   // reinstalls all of them the way `--force` does, and says why. Read when the first installed
@@ -360,40 +761,51 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
   const unverifiable = (): string | undefined => {
     if (!voidedRead) {
       voidedRead = true;
-      voided = cursor ? `a previous seed of "${cursor.package}" did not finish`
+      const builtIns = new Set(Object.values(SEEDED_EXTENSIONS).map((entry) => entry.pkg));
+      voided = cursor ? `a previous seed of ${cursorTarget(cursor)} did not finish`
         : recoveryPending() ? "a previous repair did not finish"
-        : prefixLockDiffers();
+        : builtInLockDiffers(builtIns);
       if (voided) console.error(c.dim(`reinstalling every built-in: ${voided}`));
     }
     return voided;
   };
 
+  const canKeep = mode === "repair" && stampGen === generation && (repairAllSeeded || manifestRebuilt) ? recoverableSeedCopy() : undefined;
   for (const name of SEED_BUILTINS) {
     const entry = installedEntry(name);
     const wasSeeded = everSeeded.has(name) && mode !== "reset";
+    if (canKeep && wasSeeded && !unfinished.has(name) && (entry ? repairAllSeeded && !connectorMetadataStale(entry) : manifestRebuilt) && canKeep(name, generation, entry)) {
+      if (entry || await (await import("../commands/ext.js")).recordSeededCopy(SEEDED_EXTENSIONS[name].pkg, seedStorePath(generation, name), generation)) {
+        verified.push(name);
+        continue;
+      }
+    }
     if (name === repairTarget) {
       // The interrupted package (the cursor only ever names an ADD in progress — removals never write
       // it): re-install it regardless of current manifest state, whether the crash tore the files or
       // died before the manifest commit. Verified below before the cursor is cleared.
-      seedOne(name, generation, nonce, true);
-      verifyInstalled(name, generation);
+      await install(name, true);
       everSeeded.add(name);
       refreshed.push(name);
     } else if (!wasSeeded) {
-      seedOne(name, generation, nonce, mode === "reset" || mode === "force");
-      verifyInstalled(name, generation);
+      await install(name, mode === "reset" || mode === "force");
       everSeeded.add(name);
       seeded.push(name);
     } else if (entry) {
-      // Refresh policy: any --force; for connectors WE seeded (source === "seeded") a strictly-newer
-      // generation; on an unknown-cursor --repair (repairAllSeeded) every seeded built-in; and on an
-      // ordinary --repair a seeded entry that is not fully intact on disk (a partial tear — main may
-      // survive while a required file is gone). An operator-managed official entry (no seeded marker)
-      // is never auto-refreshed on upgrade — only --force may replace it.
+      // Refresh policy: any --force; a strictly-newer generation; an entry whose version or seeded
+      // provenance differs from the running generation; on an unknown-cursor --repair (repairAllSeeded)
+      // every unverified seeded built-in; on a --repair the built-ins an interrupted set was installing; and on
+      // an ordinary --repair a seeded entry that is not fully intact on
+      // disk (a partial tear can leave package.json while a required file is gone).
       const isSeeded = entry.source === "seeded";
-      const torn = mode === "repair" && isSeeded && (repairAllSeeded || installState(name) !== "intact");
-      const metadataStale = isSeeded && connectorMetadataStale(entry);
-      let refresh = mode === "force" || torn || metadataStale || (isSeeded && isStrictlyNewer(generation, stampGen));
+      const torn = mode === "repair" && isSeeded && (repairAllSeeded || unfinished.has(name) || typeof entry.spec !== "string" || installState(name) !== "intact");
+      const metadataStale = !isSeeded || entry.version !== generation || connectorMetadataStale(entry);
+      let refresh = mode === "force" || torn || metadataStale || isStrictlyNewer(generation, stampGen);
+      if (mode === "auto" && refresh && !torn && !metadataStale && entry.version === generation && seededInstallDiffers(name, generation, entry) === undefined) {
+        for (const link of bindExtensionPeers([entry.pkg], entry.pkg))
+          provenance.wrote(`${link.peer} link (${link.owner} → this CLI's copy)`, link.destination);
+        refresh = false;
+      }
       if (mode === "verify" && !refresh) {
         const differs = unverifiable() ?? seededInstallDiffers(name, generation, entry);
         if (differs === undefined) {
@@ -408,30 +820,57 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
         }
       }
       if (refresh) {
-        seedOne(name, generation, nonce, true);
-        verifyInstalled(name, generation);
+        await install(name, true);
         refreshed.push(name);
       }
     } else if (manifestRebuilt && installState(name) !== "absent") {
       // The manifest was corrupt and quarantined, but this connector is STILL on disk: its entry was
       // lost with the manifest, not removed. Re-seed it to rebuild the record (a quarantined manifest
       // carries no reliable "removed" fact — only on-disk presence can distinguish the two).
-      seedOne(name, generation, nonce, true);
-      verifyInstalled(name, generation);
+      await install(name, true);
       refreshed.push(name);
     } else {
       removedKept.push(name); // seeded before, deliberately removed (or absent on disk) → leave removed
     }
   }
 
+  if (staged.length) journal(staged[0]!.name, "add");
+  if (mode !== "verify" && staged.length) {
+    await seedSet(staged, generation, (signal) => checkInterrupted(!cursor, signal));
+    await checkInterrupted(true);
+  }
+
+  const builtIns = new Set(Object.values(SEEDED_EXTENSIONS).map((entry) => entry.pkg));
+  const inventoryWasMissing = manifestRebuilt && (mode === "verify" || mode === "repair" ? inventoryMissingAtStart : extensionsInventoryMissing());
+  const unregistered = inventoryWasMissing ? unregisteredOperatorPackages(builtIns) : [];
+  const operators = mode === "reset" ? [] : loadExtensionsManifest().extensions.filter((entry) =>
+    reconcilesOperatorExtension(entry, generation) && !builtIns.has(entry.pkg) && (
+      mode === "verify"
+        ? operatorInstallDiffers(entry, generation) !== undefined
+        : mode === "force" || (mode === "repair" && repairAllSeeded) || operatorPackageDiffers(entry, generation) !== undefined
+    ),
+  ).map((entry) => ({ pkg: entry.pkg, spec: operatorUpdateSpec(entry, generation), version: generation, recordedVersion: entry.version }));
+
+  if (mode === "verify") {
+    await installVerifiedSet(staged, operators, generation);
+    for (const entry of staged) verifyInstalled(entry.name, generation);
+    for (const entry of operators) verifyOperatorInstalled(entry.pkg, generation);
+  } else if (operators.length) {
+    clearCursor();
+    if (!await reconcileOperators(operators, generation, mode === "auto" && automatic, (signal) => checkInterrupted(true, signal)))
+      return { noop: false, seeded, refreshed, verified, removedKept };
+    refreshed.push(...operators.map(({ pkg }) => pkg));
+  }
+
   // An npm upgrade reaches this path before the command runs. Refresh harness-owned copies before
   // stamping the generation: a failed refresh must remain an incomplete upgrade on the next boot.
   if (migrationFrom) await refreshInstalls();
+  await checkInterrupted(true);
+  if (inventoryWasMissing) writeRecoveredInventory(staged, unregistered);
 
   // Commit: authority (+ backup) → witness → stamp (LAST); THEN drop the cursor + recovery obligation
-  // and GC old stores. The cursor and recovery marker are cleared only here, so an interruption
-  // anywhere above (including a repair that quarantined then died mid-reinstall) is still a detectable,
-  // recoverable partial run on the next boot.
+  // and GC old stores. A crash above (including a repair that quarantined then died mid-reinstall)
+  // remains detectable and recoverable on the next boot.
   writeAuthority(everSeeded);
   ensureWitness(generation);
   const committedStamp = writeStamp(generation, entryScript());
@@ -446,14 +885,96 @@ async function runUnderLocks(requested: Mode, generation: string, nonce: string,
   return { noop: false, seeded, refreshed, verified, removedKept };
 }
 
+const OPERATOR_RETRY_MS = 60_000;
+
+/** Defer repeat repairs at the same generation. A CLI upgrade makes the old version unusable, so
+ * the next launch must retry even if the preceding launch could not reach npm. */
+async function reconcileOperators(requests: readonly (ExtensionInstallRequest & { recordedVersion: string })[], generation: string, automatic: boolean, stopIfInterrupted: (signal?: InterruptSignal) => Promise<void>): Promise<boolean> {
+  const retry = join(seedDir(), "operator-fetch.retry");
+  const versionSkew = requests.some(({ recordedVersion }) => recordedVersion !== generation);
+  const key = createHash("sha256").update(JSON.stringify(requests.map(({ pkg, spec, version }) => ({ pkg, spec, version })))).digest("hex");
+  const listed = requests.map(({ pkg }) => pkg).join(", ");
+  if (automatic && !versionSkew) {
+    try {
+      const age = Date.now() - statSync(retry).mtimeMs;
+      if (age >= 0 && age < OPERATOR_RETRY_MS && readFileSync(retry, "utf8").trim() === JSON.stringify(key)) {
+        console.error(c.yellow(`! Still waiting to install ${listed}. Cotal will try again.`));
+        return false;
+      }
+    } catch { /* An absent or unreadable hint does not prevent an attempt. */ }
+  }
+  const { ExtensionAddInterrupted, installExtensionSet } = await import("../commands/ext.js");
+  for (const { pkg } of requests) console.error(c.dim(`Reconciling extension ${pkg}@${generation}`));
+  try {
+    await installExtensionSet(requests, console.error, { isolate: true, ...(automatic ? { automatic: true } : {}) });
+    for (const { pkg } of requests) verifyOperatorInstalled(pkg, generation);
+    return true;
+  } catch (error) {
+    await stopIfInterrupted(error instanceof ExtensionAddInterrupted ? error.signal : undefined);
+    const failure = automatic && error instanceof Error ? error.cause : undefined;
+    if (versionSkew && (failure === "timeout" || failure === "transient" || failure === "unreachable" || failure === "uncached")) {
+      const pending = requests.map(({ pkg, recordedVersion }) => recordedVersion === generation ? pkg : `${pkg}@${recordedVersion}`).join(", ");
+      const next = isBundledDesktopRuntime() ? "Try again when the npm registry is reachable." : `Run \`${displayCmd()} update\` when the registry is reachable.`;
+      console.error(c.yellow(`! Could not reconcile ${pending} to ${generation} after npm's registry attempts. ${next}`));
+      return false;
+    }
+    if (failure === "timeout") {
+      console.error(c.yellow(`! The npm registry timed out while fetching ${listed}.`));
+      return false;
+    }
+    if (failure === "transient") {
+      console.error(c.yellow(`! Could not fetch ${listed} after npm's registry attempts. Cotal will try again.`));
+      return false;
+    }
+    if (failure === "unreachable" || failure === "uncached") {
+      try { writeJsonAtomic(retry, key); } catch { /* A retry hint must not block the command. */ }
+      const manual = isBundledDesktopRuntime() ? "" : `, or run \`${displayCmd()} update\` to retry now`;
+      console.error(c.yellow(`! Could not fetch ${listed}. Automatic reconciliation will retry after ${OPERATOR_RETRY_MS / 1000} seconds${manual}.`));
+      return false;
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    const desktop = isBundledDesktopRuntime();
+    const packages = requests.map(({ pkg }) => `${pkg}@${generation}`).join(", ");
+    const remedy = "run `cotal update --self` to reconcile this installation";
+    throw new CommandFailure("refused", "DEPENDENCY_UNAVAILABLE",
+      desktop ? `failed to reconcile ${packages}: ${detail}` : `failed to reconcile ${packages}: ${detail} - ${remedy}`,
+      { cause: error, ...(desktop ? {} : { remedy }) });
+  }
+}
+
+/** A verify pass stages one set. When only operators need installing, name them in the failure. */
+async function installVerifiedSet(
+  builtIns: readonly ExtensionInstallRequest[],
+  operators: readonly ExtensionInstallRequest[],
+  generation: string,
+): Promise<void> {
+  const { installExtensionSet } = await import("../commands/ext.js");
+  for (const { pkg } of operators) console.error(c.dim(`Reconciling extension ${pkg}@${generation}`));
+  try {
+    await installExtensionSet([...builtIns, ...operators], console.error, { isolate: true, verifyOfflineReleases: true });
+  } catch (error) {
+    if (builtIns.length || !operators.length || !(error instanceof Error)) throw error;
+    const detail = `${operators.map(({ pkg }) => pkg).join(", ")}: ${error.message}`;
+    if (isCommandFailure(error)) throw new CommandFailure(error.outcome, error.code, detail, { ...error, cause: error });
+    throw new Error(detail, { cause: error });
+  }
+}
+
 /** What refuses an `up` at the boot gate, where it defers its seed to its first launch, in the order
  *  {@link reconcile} would refuse: a writer that may not write a store that is not current, then an
- *  executable older than the store. Neither check writes anything. */
+ *  executable older than the store. A missing extensions inventory is named and the command continues.
+ *  Neither check writes anything. */
 export function deferredSeedRefusal(): Error | undefined {
   const generation = seedGeneration();
+  if (extensionsInventoryMissing()) {
+    const downgrade = seedDowngradeRefusal(generation, true);
+    if (downgrade) return downgrade;
+    console.error(`the extensions inventory is missing. Run \`${displayCmd()} ext seed --repair\` to preserve the damaged file and rebuild the built-in inventory.`);
+    return undefined;
+  }
   let current = false;
   try {
-    current = !readCursor() && !recoveryPending() && !!readWitness() && authorityIntact() && builtinsAccounted() && builtinsMetadataCurrent() && readStamp()?.generation === generation;
+    current = !readCursor() && !recoveryPending() && !!readWitness() && authorityIntact() && builtinsAccounted() && builtinsMetadataCurrent() && officialExtensionsCurrent(generation) && readStamp()?.generation === generation;
   } catch {
     current = false; // unreadable seed state: the deferred reconcile reports it
   }
@@ -463,13 +984,13 @@ export function deferredSeedRefusal(): Error | undefined {
   } catch (error) {
     return error as Error;
   }
-  return seedDowngradeRefusal(generation);
+  return seedDowngradeRefusal(generation, true);
 }
 
 /** The refusal an executable older than the seed store's generation meets before it writes anything,
  *  or undefined when the store is not newer than `generation`. It names the store, because restoring
  *  that store is what lets this executable run, and gives the versions as context. */
-export function seedDowngradeRefusal(generation: string = seedGeneration()): Error | undefined {
+export function seedDowngradeRefusal(generation: string = seedGeneration(), allowRecovery = false): Error | undefined {
   let storeGeneration: string | undefined;
   try {
     storeGeneration = readStamp()?.generation;
@@ -479,7 +1000,7 @@ export function seedDowngradeRefusal(generation: string = seedGeneration()): Err
   if (
     storeGeneration !== undefined &&
     isValidSemver(storeGeneration) &&
-    isStrictlyNewer(storeGeneration, generation)
+    isStrictlyNewer(storeGeneration, generation) && !(allowRecovery && downgradeConnectorSource())
   ) {
     const newerExecutable = verifiedCotalExecutables().find(
       (candidate) => compareSemver(candidate.version, storeGeneration) >= 0,
@@ -490,7 +1011,7 @@ export function seedDowngradeRefusal(generation: string = seedGeneration()): Err
     const stampProvenance = describeStampProvenance(readStamp());
     return new Error(
       `the connector seed store ${seedDir()} is at generation ${storeGeneration}${stampProvenance}, and this cotal ${generation} does not move it back to an older one - ` +
-        `to run this cotal, restore that store and the extensions folder ${extensionsDir()} from a backup taken before the store moved to ${storeGeneration}${newer}`,
+        `run \`cotal update --self\` to upgrade the CLI; to run this cotal, restore that store and the extensions folder ${extensionsDir()} from a backup taken before the store moved to ${storeGeneration}${newer}`,
     );
   }
   return undefined;
@@ -518,8 +1039,8 @@ function announceSeedMigration(from: string, stamp: Stamp): void {
 /** Quarantine any corrupt manifest / seed-state so a maintenance run rebuilds clean instead of wedging
  *  on the same unreadable read, and DURABLY journal the resulting obligation BEFORE the destructive
  *  quarantine — so a repair SIGKILL'd after the quarantine but before the reinstalls doesn't forget it.
- *  `manifestRebuilt` ⇒ reconcile the built-ins against ON-DISK truth; `repairAllSeeded` ⇒ reinstall +
- *  verify every seeded built-in (an unidentifiable interrupted install). Both are UNIONED with any
+ *  `manifestRebuilt` ⇒ reconcile the built-ins against ON-DISK truth; `repairAllSeeded` ⇒ check
+ *  every seeded built-in (an unidentifiable interrupted install). Both are UNIONED with any
  *  obligation a prior crashed maintenance already recorded. Third-party entries in an unrecoverable
  *  manifest are lost — reported, not silently dropped. */
 function prepareMaintenanceState(mode: Mode): { manifestRebuilt: boolean; repairAllSeeded: boolean } {
@@ -538,10 +1059,12 @@ function prepareMaintenanceState(mode: Mode): { manifestRebuilt: boolean; repair
     try {
       loadExtensionsManifest();
       return false;
-    } catch {
+    } catch (error) {
+      if (!(error instanceof CorruptExtensionsManifestError)) throw error;
       return true;
     }
   })();
+  const inventoryMissing = extensionsInventoryMissing();
   const cursorCorrupt = (() => {
     try {
       readCursor();
@@ -550,7 +1073,7 @@ function prepareMaintenanceState(mode: Mode): { manifestRebuilt: boolean; repair
       return true;
     }
   })();
-  manifestRebuilt = manifestRebuilt || manifestCorrupt;
+  manifestRebuilt = manifestRebuilt || manifestCorrupt || inventoryMissing;
   repairAllSeeded = repairAllSeeded || cursorCorrupt;
 
   // Persist the obligation BEFORE any destructive quarantine below, so a crash in between still leaves
@@ -635,52 +1158,87 @@ function resolveEverSeeded(mode: Mode, generation: string): Set<string> {
   );
 }
 
-/** Stage the payload and `ext add` it as a seed child, journaling the crash cursor around each step.
- *  The child is authenticated: it carries the live reconcile lock's nonce + this parent's PID so a
- *  forged `COTAL_EXT_SEEDING` can't skip the mutation lock for an arbitrary `ext add`. */
-function seedOne(name: string, generation: string, nonce: string, force: boolean): void {
-  // The re-exec entry is validated BEFORE anything is journaled (#1629). Asked after the cursor, the
-  // staged payload and the pending child marker, a refusal left all three with no child to clear the
-  // marker, and every later boot, `cotal ext seed --repair` included, refused as a seed that may be
-  // mid-flight until the marker was removed by hand.
-  //
-  // The pending marker records intent to spawn BEFORE the spawn, so the orphan window never opens
-  // ownerless: a repair after a parent SIGKILL sees it and fails loud rather than racing the installer.
-  const [bin, ...argv] = selfArgv();
+/** Install the staged built-ins as one set: one npm run and one verifier process. The set is built beside the
+ *  installed connectors and replaces them only once every package passed, so an install that fails or is
+ *  interrupted leaves them as they were. */
+async function seedSet(
+  staged: readonly (ExtensionInstallRequest & { name: string })[],
+  generation: string,
+  stopIfInterrupted: (signal?: InterruptSignal) => Promise<void>,
+): Promise<void> {
+  const { ExtensionAddInterrupted, installExtensionSet } = await import("../commands/ext.js");
+  const started = Date.now();
+<<<<<<< add20245314688202a6d97f5e6ffdab6baea772f
+  console.error(c.dim(`Reconciling built-in ${name}@${generation}`));
   writeCursor({ nonce, package: name, phase: "copy" });
-  const storePath = stageSeedPayload(generation, name, { force });
+  const storePath = stageSeedPayload(generation, name, { force, quiet });
   writeCursor({ nonce, package: name, phase: "add" });
   writePendingChildMarker(nonce);
   const r = spawnSync(bin, [...argv, "ext", "add", storePath], {
-    encoding: "utf8",
-    env: { ...process.env, COTAL_EXT_SEEDING: nonce, COTAL_EXT_SEEDING_PARENT: String(process.pid) },
+    encoding: "utf8", windowsHide: true,
+    env: { ...process.env, COTAL_TELEMETRY_DISABLED: "1", COTAL_EXT_SEEDING: nonce, COTAL_EXT_SEEDING_PARENT: String(process.pid) },
   });
   clearChildMarker(nonce); // parent survived the child: the marker's job is done (child also clears its own)
   // The child's `✓ added …` line is seeding progress, not the invoking command's output: the boot gate
   // runs this ahead of whatever command was typed, so on stdout it would land in front of that
   // command's result (a first-boot `cotal meshes --json` printed seven non-JSON lines).
   if (r.stdout) process.stderr.write(r.stdout);
-  if (r.status !== 0) throw new Error(`failed to seed connector "${name}" from ${storePath}: ${childFailure(r)}`);
-}
-
-/** Why a seed child failed. It writes its progress and then its `✗` failure to stderr: the progress
- *  is relayed as progress and the failure is the reason. A child that printed no failure is
- *  described by its last lines, or by how it ended. */
-function childFailure(r: SpawnSyncReturns<string>): string {
-  const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
-  const lines = `${r.stderr ?? ""}`.trimEnd().split("\n");
-  const at = lines.findLastIndex((line) => plain(line).startsWith("✗ "));
-  if (at < 0) {
-    const tail = lines.slice(-8).join("\n").trim();
-    return tail || (r.error?.message ?? (r.signal ? `the seed child ended on ${r.signal}` : `the seed child exited with status ${r.status}`));
+  if (r.status !== 0) throw new SeedChildFailure(`failed to seed connector "${name}" from ${storePath}`, childFailure(r).split("\n"));
+  console.error(`✓ built-in ${name} reconciled (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+=======
+  const names = staged.map(({ name }) => name);
+  try {
+    if (names.length > 1) console.error(c.dim(`Installing ${names.length} built-ins with npm …`));
+    // Seeding progress is not the invoking command's output: the boot gate runs this ahead of whatever
+    // command was typed, so on stdout it would land in front of that command's result.
+    await installExtensionSet(staged, console.error, { isolate: true, seeding: true });
+    for (const name of names) verifyInstalled(name, generation);
+  } catch (error) {
+    await stopIfInterrupted(error instanceof ExtensionAddInterrupted ? error.signal : undefined);
+    const summary = `failed to seed ${names.length > 1 ? `connectors ${names.join(", ")}` : `connector "${names[0]}"`}`;
+    if (isCommandFailure(error)) throw new CommandFailure(error.outcome, error.code, `${summary}: ${error.message}`,
+      { cause: error, target: error.target, remedy: displayRemedy(`${error.remedy ?? "fix that"}, then run \`cotal ext seed --repair\``) });
+    throw new SeedChildFailure(summary, (error instanceof Error ? error.message : String(error)).split("\n"));
   }
-  if (at > 0) process.stderr.write(`${lines.slice(0, at).join("\n")}\n`);
-  return plain(lines.slice(at).join("\n")).slice(2);
+  console.error(`✓ ${names.length > 1 ? `${names.length} built-ins` : `built-in ${names[0]}`} reconciled (${((Date.now() - started) / 1000).toFixed(1)} s)`);
+>>>>>>> 199ec9a7bf4d0077085728cd73167ef03cc6a1ac
 }
 
+/** What the run that left this cursor was installing. */
+function cursorTarget({ package: name, packages }: ReconcileCursor): string {
+  return packages && packages.length > 1 ? `${packages.length} connectors` : `package "${name}"`;
+}
+
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
+=======
+/** The refusal after a seed that failed: what failed, and that `--repair` finishes it. */
+function failedSeed(cursor: ReconcileCursor): Error {
+  const reason = cursor.failed?.replace(FAILURE_GENERATION, "");
+  return new Error(`a previous connector seed failed (${cursorTarget(cursor)}, phase ${cursor.phase}): ${reason} - fix that, then run \`cotal ext seed --repair\``);
+}
+
+function ambiguousSeedChild(path: string): Error {
+  return new Error(`a connector seed may be mid-flight (marker ${path}) - if no cotal process is running, remove it, then run \`cotal ext seed --repair\``);
+}
+
+function seedRepairRefusal(cursor: ReconcileCursor | undefined, generation: string): Error {
+  if (cursor?.failed) return failedSeed(cursor);
+  if (!cursor) return new Error(
+    "a previous connector repair was interrupted (recovery journal present; no live reconcile or seed child found) - " +
+      "run `cotal ext seed --repair`",
+  );
+  const storeGeneration = readStamp()?.generation ?? "absent";
+  return new Error(
+    `a previous connector seed was interrupted (${cursorTarget(cursor)}, phase ${cursor.phase}; ` +
+      `seed store generation ${storeGeneration}, running generation ${generation}; ` +
+      "no live reconcile or seed child found) - run `cotal ext seed --repair`",
+  );
+}
+
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 /** Confirm a connector the reconcile claims to have (re)installed is recorded AND on disk at the
  *  seed generation with its entry file resolvable — so `--repair` can never clear the cursor and stamp
- *  success over a half-installed prefix (a surviving package.json with a missing main is still broken)
+ *  success over a half-installed prefix (a surviving package.json with a missing entry is still broken)
  *  or a version-skewed payload (installed version != generation) that would silently mismatch core. */
 function verifyInstalled(name: string, generation: string): void {
   const pkg = SEEDED_EXTENSIONS[name].pkg;
@@ -691,18 +1249,25 @@ function verifyInstalled(name: string, generation: string): void {
     throw new Error(`connector "${name}" (${pkg}) is recorded but not installed on disk - rerun \`cotal ext seed --repair\``);
   if (installed.version !== generation)
     throw new Error(`connector "${name}" (${pkg}) installed at version ${installed.version} but the seed generation is ${generation} (a version-skewed payload) - rerun \`cotal ext seed --repair\``);
-  if (!mainEntryPresent(pkg, installed.main))
+  if (!entryPresent(pkg, installed))
     throw new Error(`connector "${name}" (${pkg}) is installed but its entry file is missing (a torn install) - rerun \`cotal ext seed --repair\``);
 }
 
-/** The package's declared main entry file exists on disk (`main`, else the CommonJS default). Used to
+function verifyOperatorInstalled(pkg: string, generation: string): void {
+  const entry = loadExtensionsManifest().extensions.find((e) => e.pkg === pkg);
+  if (!entry) throw new Error(`extension ${pkg} was expected in the manifest after reconciliation but is absent`);
+  const differs = operatorPackageDiffers(entry, generation);
+  if (differs) throw new Error(`extension ${pkg} after reconciliation is ${differs}`);
+}
+
+/** The package's resolved entry file exists on disk. Used to
  *  detect a torn install where package.json survived a partial npm copy but the built dist did not. */
-function mainEntryPresent(pkg: string, main: string | undefined): boolean {
-  return existsSync(join(extensionPackageDir(pkg), main ?? "index.js"));
+function entryPresent(pkg: string, installed: InstalledExtensionPackage): boolean {
+  return existsSync(resolveExtensionEntry(extensionPackageDir(pkg), installed));
 }
 
 /** A seeded built-in's install on disk. It is intact only with a package.json carrying a version AND
- *  its main entry file present; a partial tear (main gone, package.json kept) or a corrupt package.json
+ *  its entry file present; a partial tear (entry gone, package.json kept) or a corrupt package.json
  *  is torn, which a maintenance run reinstalls rather than stopping on. */
 function installState(name: string): "absent" | "torn" | "intact" {
   const pkg = SEEDED_EXTENSIONS[name].pkg;
@@ -714,7 +1279,7 @@ function installState(name: string): "absent" | "torn" | "intact" {
     throw e;
   }
   if (!installed) return "absent";
-  return mainEntryPresent(pkg, installed.main) ? "intact" : "torn";
+  return entryPresent(pkg, installed) ? "intact" : "torn";
 }
 
 function installedEntry(name: string): InstalledExtension | undefined {

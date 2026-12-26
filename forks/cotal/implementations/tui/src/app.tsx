@@ -1,6 +1,6 @@
 import { TextAttributes, type InputRenderable, type KeyEvent, type RGBA, type ScrollBoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch } from "solid-js"
+import { type Accessor, createEffect, createMemo, createRoot, createSignal, For, Index, Match, on, onCleanup, Show, Switch } from "solid-js"
 import type { ManagedRow } from "@cotal-ai/workspace/control"
 import { COMMAND_PALETTE_COMMAND, Keymap } from "../vendor/opencode/packages/tui/src/context/keymap"
 import { useTheme } from "../vendor/opencode/packages/tui/src/context/theme"
@@ -11,8 +11,12 @@ import { useToast } from "../vendor/opencode/packages/tui/src/ui/toast"
 import type { Catalog, Entry } from "./catalog.js"
 import type { ComposerState } from "./compose.js"
 import { layoutFor } from "./layout.js"
-import type { Conn, FeedEntry, Managed, Mesh, Presence, Session } from "./live.js"
-import { type Card, cardsFor, clock, conversationFeed, conversationKey, type DraftKey, draftKey, entryKey, type Mark, meshOf, type Open, openRowKey, overview, peerKey, peerOf, route, type Row, STATUS, treeItems } from "./screen.js"
+import type { Attached, Conn, FeedEntry, Managed, Mesh, Presence, Session } from "./live.js"
+import { endedText, TerminalPane } from "./pane.js"
+import { safe } from "./safe.js"
+import { type Card, cardsFor, clock, conversationFeed, conversationKey, type DraftKey, draftKey, entryKey, type Mark, meshOf, type Open, openRowKey, overview, peerKey, peerOf, route, type Row, STATUS, treeItems, tuiName, type Unread, unreadBySender } from "./screen.js"
+import type { SpawnRequest, SpawnState } from "./spawn.js"
+import { PersonaDialog, SpawnForm } from "./spawn-form.js"
 import type { Talk } from "./talk.js"
 
 type ComposerModule = typeof import("./composer.js")
@@ -32,9 +36,14 @@ type Line = { text: string; fg: RGBA }
  *  has them, and the inspector only while it is on screen. */
 type Focus = "box" | "tree" | "inspector"
 
-/** An item of the inspector: a waiting agent, or a reply or mention card with the message that
- *  opening it quotes. `key` stays with the item while others arrive above it. */
-type Need = { key: string; open: Open; quote?: FeedEntry }
+/** An item of the inspector: a waiting agent, a sender's unread direct messages, or a reply or
+ *  mention card with the message that opening it quotes. `key` stays with the item while others
+ *  arrive above it. `dismiss` is what `x` does to it, if anything. */
+type Need = { key: string; open: Open; quote?: FeedEntry; dismiss?: () => void; row: { kind: "waiting"; agent: Presence } | { kind: "unread"; unread: Unread } | { kind: "card"; card: Card } }
+
+/** One group of the inspector, in the order it lists them: its title, its items from `start` on in
+ *  the inspector's numbering, its words in the one-line summary, and why it may be missing some. */
+type Group = { title: string; count: number; needs: Need[]; start: number; summary: string[]; problem?: string }
 
 /** One space's replies and mentions by message id, the ids of the messages the human replied to, and
  *  the ids of the messages the human sent. */
@@ -44,11 +53,20 @@ type Queue = { cards: ReadonlyMap<string, Card>; answered: ReadonlySet<string>; 
 type Stop = { phase: "idle" } | { phase: "confirm"; name: string } | { phase: "stopping"; name: string; force: boolean } | { phase: "done"; text: string; tone: "success" | "error" }
 type Answer = "graceful" | "force" | "cancel"
 
+/** The attach pane over the middle column: opening while the manager grants the session, then open
+ *  on it, with the size its terminal was laid out at. The session says itself when it has ended. */
+type Pane = { phase: "opening"; name: string } | { phase: "open"; name: string; attached: Attached; size?: readonly [number, number] }
+
+/** A spawn the notice line follows. `from` is the conversation that was open when it began; the new
+ *  agent's conversation opens only if it still is. */
+type Spawning = { state: Accessor<SpawnState>; from: string }
+
 const FEED_ROWS = 200
 // The channel a space opens on, as `cotal join` defaults to it.
 const DEFAULT_CHANNEL = "general"
-const STOP_NOTICE_MS = 8000
+const NOTICE_MS = 8000
 
+const settled = (s: SpawnState) => s.phase === "joined" || s.phase === "exited" || s.phase === "refused"
 const fit = (s: string, n: number) => (n <= 0 ? "" : s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s)
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p
 // Workspace messages start with the file they name, which the row already shows.
@@ -69,8 +87,17 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
   const [marks, setMarks] = createSignal<ReadonlyMap<string, Mark>>(new Map())
   const [now, setNow] = createSignal(Date.now())
   const [stop, setStop] = createSignal<Stop>({ phase: "idle" })
+  const [spawns, setSpawns] = createSignal<readonly Spawning[]>([])
+  // The personas spawned from this app, the latest first, which the persona list shows first.
+  const [recent, setRecent] = createSignal<readonly string[]>([])
   const [composer, setComposer] = createSignal<ComposerState>({ drafts: {}, sending: {} })
   const [focus, setFocus] = createSignal<Focus>("box")
+  const [pane, setPane] = createSignal<Pane>()
+  const closePane = () => {
+    const p = pane()
+    setPane(undefined)
+    if (p?.phase === "open") void p.attached.close()
+  }
   // The space a switch opens, and the one it leaves until that one's chat session has closed.
   const [switching, setSwitching] = createSignal<{ to?: string; from?: string }>({})
   // The composer imports the chat library, a few hundred milliseconds of loading, so it loads once a
@@ -95,9 +122,9 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
   const waiting = () => mesh()?.signals.waiting ?? []
   const feed = createMemo(() => {
     const m = mesh()
-    return m ? conversationFeed(m, open(), talk()?.own() ?? { received: [], sent: [] }, FEED_ROWS) : []
+    return m ? conversationFeed(m, open(), talk()?.own() ?? { received: [], sent: [], earlier: [] }, FEED_ROWS) : []
   })
-  const senders = createMemo(() => new Map(feed().map((e) => [e.id, e.from.name])))
+  const senders = createMemo(() => new Map(feed().map((e) => [e.id, tuiName(e.from.name, e.from.id)])))
   // Each space's cards, gathered from every snapshot of it in this app run. A card stays until a reply
   // to it shows, so it outlives its message leaving the recent rows a snapshot's cards are read from.
   // The human's sent ids are kept the same way, so a reply to a post that has left those rows still
@@ -107,7 +134,11 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     const t = talk()
     if (!m || !t) return prev
     const was = prev.get(m.status.space)
-    const found = cardsFor(conversationFeed(m, { kind: "channel" }, t.own(), FEED_ROWS), t.you(), t.mentionsYou, was?.sent ?? new Set())
+    // The earlier sessions' direct messages arrive once, when the space opens, so all of them make
+    // cards, however much traffic is newer.
+    const recent = conversationFeed(m, { kind: "channel" }, t.own(), FEED_ROWS)
+    const ids = new Set(recent.map((e) => e.id))
+    const found = cardsFor([...t.own().earlier.filter((e) => !ids.has(e.id)), ...recent], t.you(), t.mentionsYou, was?.sent ?? new Set())
     const answered = new Set([...(was?.answered ?? []), ...found.answered])
     const sent = new Set([...(was?.sent ?? []), ...found.sent])
     const cards = new Map(was?.cards)
@@ -115,19 +146,51 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     for (const id of found.answered) cards.delete(id)
     return new Map(prev).set(m.status.space, { cards, answered, sent })
   }, new Map())
-  // The open space's cards, newest first, less the ones dismissed. The map holds them in arrival
-  // order, so reversing it first keeps cards that share a timestamp newest first.
-  const cards = createMemo((): Card[] => {
+  // The open space's cards, newest first. The map holds them in arrival order, so reversing it first
+  // keeps cards that share a timestamp newest first.
+  const queued = createMemo((): Card[] => {
     const m = mesh()
     const q = m && queues().get(m.status.space)
-    return q ? [...q.cards.values()].filter((c) => marks().get(c.entry.id) !== "dismissed").reverse().sort((a, b) => b.entry.ts - a.entry.ts) : []
+    return q ? [...q.cards.values()].reverse().sort((a, b) => b.entry.ts - a.entry.ts) : []
   })
+  const cards = createMemo(() => queued().filter((c) => c.kind !== "dm" && marks().get(c.entry.id) !== "dismissed"))
+  const unread = createMemo(() => unreadBySender(queued(), talk()?.read() ?? new Set()))
   const seenCard = (c: Card) => marks().get(c.entry.id) === "seen"
+  const plural = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : "")
   // What the inspector lists, in its order: the keys `w` and `1`-`9` open these at every width.
-  const needs = createMemo((): Need[] => [
-    ...waiting().map((p): Need => ({ key: peerKey(p.card.id), open: { kind: "peer", id: p.card.id } })),
-    ...cards().map((c): Need => ({ key: `msg:${c.entry.id}`, open: c.open, quote: c.entry })),
-  ])
+  const groups = createMemo((): Group[] => {
+    const replies = cards().filter((c) => c.kind === "reply").length
+    const messages = unread().reduce((n, u) => n + u.messages.length, 0)
+    const missing = talk()?.unread()
+    const listed: Omit<Group, "start">[] = [
+      {
+        title: "NEEDS YOU",
+        count: waiting().length,
+        needs: waiting().map((p) => ({ key: peerKey(p.card.id), open: { kind: "peer", id: p.card.id }, row: { kind: "waiting", agent: p } })),
+        summary: [plural(waiting().length, "needs you", "need you")],
+      },
+      {
+        title: "UNREAD DMS",
+        count: messages,
+        needs: unread().map((u) => ({ key: `dm:${conversationKey(u.open)}`, open: u.open, dismiss: () => talk()?.markRead(u.messages), row: { kind: "unread", unread: u } })),
+        summary: [messages ? `${messages} unread` : "", missing ? "DMs missing" : ""],
+        ...(missing ? { problem: missing } : {}),
+      },
+      {
+        title: "REPLIES AND MENTIONS",
+        count: cards().length,
+        needs: cards().map((c) => ({ key: `msg:${c.entry.id}`, open: c.open, quote: c.entry, dismiss: () => mark([c.entry.id], "dismissed"), row: { kind: "card", card: c } })),
+        summary: [plural(replies, "reply", "replies"), plural(cards().length - replies, "mention", "mentions")],
+      },
+    ]
+    let start = 0
+    return listed.map((g) => {
+      const at = start
+      start += g.needs.length
+      return { ...g, start: at }
+    })
+  })
+  const needs = createMemo(() => groups().flatMap((g) => g.needs))
   // The inspector's highlight, by key. Once its item leaves the list, the item that slides into the
   // slot has it.
   const [needKey, setNeedKey] = createSignal<string>()
@@ -222,10 +285,12 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     const old = session()
     const was = conn().space
     setSwitching({ to: space, from: old && was })
+    closePane()
     setSession(undefined)
     setOpen({ kind: "channel", channel: DEFAULT_CHANNEL })
     setSeen({})
     setStop({ phase: "idle" })
+    setSpawns([])
     const chat = await old?.close()
     if (mine === switches) setSwitching({ to: space })
     if (chat && !chat.clean) toast.show({ variant: "warning", message: `your session on ${was} did not close cleanly: ${chat.summary}` })
@@ -237,6 +302,7 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
   void switchTo()
   onCleanup(() => {
     switches++
+    closePane()
     void session()?.close()
   })
 
@@ -298,29 +364,41 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     const list = needs()
     if (list.length) setNeedKey(list[Math.max(0, Math.min(list.length - 1, needAt() + by))]!.key)
   }
-  // `x` in the inspector dismisses the highlighted card without a reply. A waiting agent stays.
+  // `x` in the inspector dismisses the highlighted card without a reply, and marks a sender's direct
+  // messages read without opening them. A waiting agent stays.
   const dismissNeed = () => {
-    const item = needs()[needAt()]
-    if (keysAt() === "inspector" && item?.quote) mark([item.quote.id], "dismissed")
+    if (keysAt() === "inspector") needs()[needAt()]?.dismiss?.()
   }
   // What the arrows and enter do in the column that has the keys.
   const column = () => (keysAt() === "inspector" ? { move: moveNeed, open: () => answerNeed(needAt()) } : { move, open: openRow })
 
-  // The shared-name warning, once per session that finds its name taken.
-  createEffect(
-    on(
-      () => {
-        const p = talk()?.phase()
-        return p?.phase === "open" ? p.shared : undefined
-      },
-      (shared) => shared && toast.show({ variant: "warning", message: shared, duration: 10_000 }),
-    ),
-  )
+  // The shared-name warning, once per session that finds its name taken, and the warning for a session
+  // the app could not remember.
+  for (const key of ["shared", "unremembered"] as const)
+    createEffect(
+      on(
+        () => {
+          const p = talk()?.phase()
+          return p?.phase === "open" ? p[key] : undefined
+        },
+        (line) => line && toast.show({ variant: "warning", message: line, duration: 10_000 }),
+      ),
+    )
+  // Why earlier direct messages are missing, once per space. An agent's conversation keeps saying it.
+  // The same for the read marks.
+  for (const why of [() => talk()?.unread(), () => talk()?.readProblem()]) createEffect(on(why, (line) => line && toast.show({ variant: "warning", message: line, duration: 10_000 })))
+  // An agent's direct messages are read while its conversation is open, the ones arriving then too.
+  createEffect(() => {
+    const o = open()
+    const here = o.kind === "peer" ? unread().find((u) => conversationKey(u.open) === conversationKey(o)) : undefined
+    if (here) talk()?.markRead(here.messages)
+  })
 
   const unsent = () => Object.values(composer().drafts).filter((d) => d.text.trim()).length
   // Quitting closes the chat session first, as `cotal chat` does, and prints how it closed.
   const quit = async () => {
     dialog.clear()
+    closePane()
     switches++
     const s = session()
     const space = conn().space
@@ -349,7 +427,7 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     if (r?.kind !== "peer" || r.presence.card.kind !== "agent") return toast.show({ variant: "info", message: "Select an agent to stop it" })
     const m = managed()
     const row = m.phase === "rows" ? m.byId.get(r.presence.card.id) : undefined
-    if (!row || m.phase !== "rows") return toast.show({ variant: "info", message: `No manager on this space reports running ${r.presence.card.name}` })
+    if (!row || m.phase !== "rows") return toast.show({ variant: "info", message: `No manager on this space reports running ${tuiName(r.presence.card.name, r.presence.card.id)}` })
     const name = row.name
     const held = [...m.byId.values()].filter((o) => o.name === name).length
     if (held > 1) return toast.show({ variant: "warning", message: `${held} managed agents are named ${name}, and the app stops an agent by name, so it cannot pick one` })
@@ -372,7 +450,70 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     if (session() !== s) return
     const done: Stop = r.ok ? { phase: "done", text: `${force ? "force-killed" : "stopped"} ${name}`, tone: "success" } : { phase: "done", text: `stop: ${r.error}`, tone: "error" }
     setStop(done)
-    setTimeout(() => setStop((cur) => (cur === done ? { phase: "idle" } : cur)), STOP_NOTICE_MS)
+    setTimeout(() => setStop((cur) => (cur === done ? { phase: "idle" } : cur)), NOTICE_MS)
+  }
+
+  // A spawn that failed stays on the notice line until the next one starts; one that joined leaves
+  // after a while.
+  const askSpawn = async () => {
+    const s = session()
+    if (!s || !talk()) return toast.show({ variant: "info", message: "No space is open" })
+    let setup: Awaited<ReturnType<Session["spawnSetup"]>>
+    try {
+      setup = await s.spawnSetup()
+    } catch (e) {
+      return toast.show({ variant: "error", message: `Spawning is not available: ${safe((e as Error).message)}` })
+    }
+    if (session() !== s) return
+    const large = { size: "large" as const }
+    const list = (at?: string) =>
+      dialog.replace(
+        () => (
+          <PersonaDialog
+            setup={setup}
+            recent={recent()}
+            at={at}
+            pick={(persona) =>
+              dialog.replace(
+                () => (
+                  <SpawnForm
+                    setup={setup}
+                    persona={persona}
+                    nameError={s.nameError}
+                    back={() => list(persona.name)}
+                    launch={(req) => {
+                      dialog.clear()
+                      setRecent((all) => [req.persona, ...all.filter((n) => n !== req.persona)])
+                      runSpawn(s, req)
+                    }}
+                  />
+                ),
+                undefined,
+                large,
+              )
+            }
+          />
+        ),
+        undefined,
+        large,
+      )
+    list()
+  }
+  const runSpawn = (s: Session, req: SpawnRequest) => {
+    const spawn: Spawning = { state: s.spawn(req), from: conversationKey(open()) }
+    setSpawns((all) => [...all.filter((x) => !settled(x.state())), spawn])
+    createRoot((dispose) =>
+      createEffect(() => {
+        const st = spawn.state()
+        if (!settled(st)) return
+        dispose()
+        if (st.phase !== "joined") return
+        setTimeout(() => setSpawns((all) => all.filter((x) => x !== spawn)), NOTICE_MS)
+        if (session() !== s || conversationKey(open()) !== spawn.from) return
+        setOpen({ kind: "peer", id: st.id })
+        setCursor(peerKey(st.id))
+      }),
+    )
   }
 
   const sendToRole = () => {
@@ -388,6 +529,35 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
       />
     ))
   }
+
+  // Attach is pinned to the run the overview shows, as a stop is.
+  const askAttach = async () => {
+    const r = selection()
+    if (r?.kind !== "peer" || r.presence.card.kind !== "agent") return toast.show({ variant: "info", message: "Select an agent to attach to it" })
+    const m = managed()
+    const row = m.phase === "rows" ? m.byId.get(r.presence.card.id) : undefined
+    const s = session()
+    if (!row || !s) return toast.show({ variant: "info", message: `No manager on this space reports running ${tuiName(r.presence.card.name, r.presence.card.id)}` })
+    const opening: Pane = { phase: "opening", name: row.name }
+    setPane(opening)
+    const a = await s.attach(row, (line) => toast.show({ variant: "warning", message: line, duration: 10_000 }))
+    if (pane() !== opening) return a.ok ? void a.attached.close() : undefined
+    if (!a.ok) {
+      setPane(undefined)
+      return toast.show({ variant: "error", message: `attach: ${a.error}` })
+    }
+    setPane({ phase: "open", name: row.name, attached: a.attached })
+  }
+  const attached = createMemo(() => {
+    const p = pane()
+    return p?.phase === "open" ? p.attached : undefined
+  })
+  // While the pane is up every key goes to the agent, ctrl+c and ctrl+p included. The pane keeps esc
+  // esc for itself; until it is on screen, esc stops the attach.
+  createEffect(() => {
+    if (pane()) onCleanup(keymap.mode.push("attached"))
+  })
+  Keymap.createLayer(() => ({ mode: "attached", commands: pane()?.phase === "opening" ? [{ id: "cotal.attach.cancel", bind: "escape", title: "Stop attaching", group: "Agents", run: closePane }] : [] }))
 
   // Letter keys belong to the tree and the inspector. In the box they are text; `tab` there is bound
   // by the composer.
@@ -406,6 +576,9 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     { id: "cotal.quit", bind: "q", keys: "q ctrl+c", title: "Quit", group: "System", palette: true, run: requestQuit },
     { id: "cotal.quit-anywhere", bind: "ctrl+c", title: "Quit", group: "System", global: true, run: requestQuit },
     { id: "cotal.stop", bind: "shift+d", keys: "D", title: "Stop the selected agent", group: "Agents", palette: true, run: askStop },
+    { id: "cotal.spawn", bind: "shift+s", keys: "S", title: "Spawn agent", group: "Agents", palette: true, run: () => void askSpawn() },
+    { id: "cotal.attach", bind: "a", keys: "a", title: "Attach to the selected agent's terminal", group: "Agents", palette: true, run: () => void askAttach() },
+    { id: "cotal.detach", keys: "esc esc", title: "Leave the agent's terminal; one esc goes to the agent", group: "Agents" },
     { id: "cotal.reply.quote", keys: "↑ ↓ click", title: "Quote a message to reply to; ↑ ↓ on an empty box", group: "Reply" },
     { id: "cotal.reply.drop", keys: "esc", title: "Drop the quote and keep the text", group: "Reply" },
     // Last, so the palette at 80x24 still opens on the commands above.
@@ -415,10 +588,10 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
   ]
   const toLayer = (c: Command) => ({ ...c, run: (_input?: string, event?: KeyEvent) => c.run?.(event) })
   Keymap.createLayer(() => ({ commands: commands.filter((c) => !c.global && c.bind).map(toLayer) }))
-  Keymap.createLayer(() => ({ mode: "global", commands: commands.filter((c) => c.global).map(toLayer) }))
+  Keymap.createLayer(() => ({ mode: "global", commands: pane() ? [] : commands.filter((c) => c.global).map(toLayer) }))
 
   const statusFg = (p: Presence) =>
-    ({ working: theme.text.feedback.success.base, waiting: theme.text.feedback.warning.base, idle: theme.text.muted, offline: theme.text.faint })[p.status]
+    ({ working: theme.text.feedback.success.base, waiting: theme.text.feedback.warning.base, idle: theme.text.muted, asleep: theme.text.muted, offline: theme.text.faint })[p.status]
 
   // A name keeps the color it got first. A new name starts at its hash and takes the next color no
   // name holds yet, so a few agents never share one. You are gold.
@@ -472,7 +645,7 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
       const mark = p.card.kind === "agent" ? STATUS[p.status].mark : "⚙"
       const tag = p.card.role ?? ""
       const fg = p.status === "offline" ? theme.text.faint : p.card.kind === "agent" ? nameFg(p.card) : theme.text.base
-      return { mark, markFg: statusFg(p), name: fit(p.card.name, width - tag.length - 5), tag: fit(tag, Math.max(0, width - 12)), fg }
+      return { mark, markFg: statusFg(p), name: fit(tuiName(p.card.name, p.card.id), width - tag.length - 5), tag: fit(tag, Math.max(0, width - 12)), fg }
     }
     const e = r.entry
     if (e.kind === "unusable") return { mark: "✗", markFg: theme.text.feedback.error.base, name: fit(baseName(e.source), width - 4), tag: "", fg: theme.text.feedback.error.base }
@@ -609,7 +782,7 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
       >
         <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
           <text wrapMode="none" fg={lit() ? theme.text.base : nameFg(p.entry.from)} attributes={TextAttributes.BOLD}>
-            {p.entry.from.name}
+            {tuiName(p.entry.from.name, p.entry.from.id)}
             <span style={{ fg: lit() ? theme.hue.neutral[300] : theme.text.faint }}>{to() ? ` ${to()}` : ""}</span>
             <span style={{ fg: lit() ? theme.hue.neutral[300] : theme.text.muted }}>{answers()}</span>
             <span style={{ fg: mark() }}>{talk()?.mentionsYou(p.entry) ? "  @you" : ""}</span>
@@ -637,7 +810,8 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
       if (c) return c.channel === undefined ? "all traffic" : `#${c.channel}`
       const o = open()
       if (o.kind === "role") return `role:${o.role}`
-      return peer()?.card.name ?? "gone from the roster"
+      const card = peer()?.card
+      return card ? tuiName(card.name, card.id) : "gone from the roster"
     }
     return (
       <>
@@ -648,11 +822,18 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
           </text>
         </box>
         <box height={1} flexShrink={0} />
+        <Show when={open().kind === "peer" && talk()?.unread()}>
+          {(why) => (
+            <text fg={theme.text.feedback.warning.base} flexShrink={0} marginBottom={1}>
+              {why()}
+            </text>
+          )}
+        </Show>
         <Show when={peer()}>
           {(pr) => (
             <box flexShrink={0} marginBottom={1}>
               <Show when={pr().status === "waiting"}>
-                <text fg={theme.text.feedback.warning.base}>{`◐ ${pr().card.name} is waiting`}</text>
+                <text fg={theme.text.feedback.warning.base}>{`◐ ${tuiName(pr().card.name, pr().card.id)} is waiting`}</text>
                 <text fg={theme.text.base}>{pr().activity ? `“${pr().activity}”` : "It reported no question."}</text>
               </Show>
               <Show when={layout().kind === "two" && !composing()}>
@@ -685,37 +866,56 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
   })
   Keymap.createLayer(() => ({ mode: "hold", commands: [{ id: "cotal.hold.tree", bind: "tab", title: "Move to the tree", group: "Move", run: () => void setFocus("tree") }] }))
 
-  /** The inspector as one line, for a screen too narrow for it, such as `1 needs you · 2 mentions`. */
-  const summary = () => {
-    const n = waiting().length
-    const replies = cards().filter((c) => c.kind === "reply").length
-    const mentions = cards().length - replies
-    const parts = [n ? `${n} need${n === 1 ? "s" : ""} you` : "", replies ? `${replies} repl${replies === 1 ? "y" : "ies"}` : "", mentions ? `${mentions} mention${mentions === 1 ? "" : "s"}` : ""]
-    return parts.filter(Boolean).join(" · ")
+  /** The inspector as one line, for a screen too narrow for it, such as `1 needs you · 3 unread · 2 mentions`. */
+  const summary = () => groups().flatMap((g) => g.summary).filter(Boolean).join(" · ")
+
+  const middleWidth = () => dims().width - layout().tree - (inspectorWidth() ?? 0) - 4
+  const paneHeader = (): Line => {
+    const p = pane()!
+    if (p.phase === "opening") return { text: `attaching to ${p.name}…`, fg: theme.text.muted }
+    const ended = p.attached.ended()
+    if (ended !== undefined) return { text: `${p.name} · session ended: ${endedText(ended)} · esc closes`, fg: theme.text.feedback.warning.base }
+    return { text: `${p.name} · ${p.size ? `${p.size[0]}x${p.size[1]}` : "…"} · keys go to ${p.name}`, fg: theme.text.feedback.success.base }
   }
+  const sized = (cols: number, rows: number) => setPane((p) => (p?.phase === "open" ? { ...p, size: [cols, rows] } : p))
+  const PaneView = () => (
+    <>
+      <text wrapMode="none" fg={paneHeader().fg} attributes={TextAttributes.BOLD} flexShrink={0}>
+        {fit(paneHeader().text, middleWidth())}
+      </text>
+      <Show when={attached()} keyed>
+        {(a) => <TerminalPane attached={a} onSize={sized} leave={closePane} />}
+      </Show>
+      <Show when={!attached()}>
+        <box flexGrow={1} />
+      </Show>
+    </>
+  )
 
   const Middle = () => (
     <box flexGrow={1} flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} minWidth={0} minHeight={0}>
-      <Show
-        when={notice()}
-        fallback={<Show when={mesh()}>{(m) => <Conversation mesh={m()} />}</Show>}
-      >
-        {(n) => (
-          <>
-            <text wrapMode="none" fg={theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
-              {n().title}
-            </text>
-            <box height={1} flexShrink={0} />
-            <For each={n().lines}>
-              {(line) => (
-                <text fg={line.fg} flexShrink={0}>
-                  {line.text}
-                </text>
-              )}
-            </For>
-            <box flexGrow={1} />
-          </>
-        )}
+      <Show when={!pane()} fallback={<PaneView />}>
+        <Show
+          when={notice()}
+          fallback={<Show when={mesh()}>{(m) => <Conversation mesh={m()} />}</Show>}
+        >
+          {(n) => (
+            <>
+              <text wrapMode="none" fg={theme.text.base} attributes={TextAttributes.BOLD} flexShrink={0}>
+                {n().title}
+              </text>
+              <box height={1} flexShrink={0} />
+              <For each={n().lines}>
+                {(line) => (
+                  <text fg={line.fg} flexShrink={0}>
+                    {line.text}
+                  </text>
+                )}
+              </For>
+              <box flexGrow={1} />
+            </>
+          )}
+        </Show>
       </Show>
       <Show when={layout().kind === "two" && summary()}>
         {(line) => (
@@ -724,7 +924,7 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
           </text>
         )}
       </Show>
-      <Show when={box()}>
+      <Show when={!pane() && box()}>
         {(b) => {
           const Composer = b().Composer
           return (
@@ -766,13 +966,51 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
         <text wrapMode="none" fg={dim() ?? gold()}>
           <span style={{ fg: dim() ?? theme.text.base }}>{`${p.n + 1} `}</span>
           {p.card.kind === "reply" ? "↩ " : "@ "}
-          <span style={{ fg: dim() ?? nameFg(e().from) }}>{fit(e().from.name, p.width - 8 - where().length)}</span>
+          <span style={{ fg: dim() ?? nameFg(e().from) }}>{fit(tuiName(e().from.name, e().from.id), p.width - 8 - where().length)}</span>
           <span style={{ fg: theme.text.faint }}>{`  ${where()}`}</span>
         </text>
         <text fg={dim() ?? theme.text.muted}>{fit(e().text.split("\n")[0]!, (p.width - 4) * 2)}</text>
       </box>
     )
   }
+
+  /** A sender's unread direct messages: who, how many when more than one, and the start of the
+   *  newest. A click opens their conversation, as enter does. */
+  const UnreadRow = (p: { unread: Unread; n: number; width: number }) => {
+    const newest = () => p.unread.messages[0]!
+    const more = () => (p.unread.messages.length > 1 ? `${p.unread.messages.length} new` : "")
+    return (
+      <box id={`need-${p.n}`} flexShrink={0} marginBottom={1} backgroundColor={needBg(p.n, false)} onMouseDown={() => answerNeed(p.n)}>
+        <text wrapMode="none" fg={gold()}>
+          <span style={{ fg: theme.text.base }}>{`${p.n + 1} `}</span>
+          {"• "}
+          <span style={{ fg: nameFg(newest().from) }}>{fit(tuiName(newest().from.name, newest().from.id), p.width - 8 - more().length)}</span>
+          <span style={{ fg: theme.text.faint }}>{more() ? `  ${more()}` : ""}</span>
+        </text>
+        <text fg={theme.text.muted}>{fit(newest().text.split("\n")[0]!, (p.width - 4) * 2)}</text>
+      </box>
+    )
+  }
+
+  const WaitingRow = (p: { agent: Presence; n: number; width: number }) => (
+    <box id={`need-${p.n}`} flexShrink={0} marginBottom={1} backgroundColor={needBg(p.n, openPeer() === p.agent.card.id)} onMouseDown={() => answerNeed(p.n)}>
+      <text wrapMode="none" fg={theme.text.feedback.warning.base}>
+        <span style={{ fg: theme.text.base }}>{`${p.n + 1} `}</span>
+        {"◐ "}
+        <span style={{ fg: nameFg(p.agent.card) }}>{fit(tuiName(p.agent.card.name, p.agent.card.id), p.width - 8 - (p.agent.card.role?.length ?? 0))}</span>
+        <span style={{ fg: theme.text.faint }}>{p.agent.card.role ? `  ${p.agent.card.role}` : ""}</span>
+      </text>
+      <text fg={theme.text.muted}>{fit(p.agent.activity ?? "reported no question", (p.width - 4) * 3)}</text>
+    </box>
+  )
+
+  const NeedRow = (p: { need: Need; n: number; width: number }) => (
+    <Switch>
+      <Match when={p.need.row.kind === "waiting" && p.need.row}>{(r) => <WaitingRow agent={r().agent} n={p.n} width={p.width} />}</Match>
+      <Match when={p.need.row.kind === "unread" && p.need.row}>{(r) => <UnreadRow unread={r().unread} n={p.n} width={p.width} />}</Match>
+      <Match when={p.need.row.kind === "card" && p.need.row}>{(r) => <CardRow card={r().card} n={p.n} width={p.width} />}</Match>
+    </Switch>
+  )
 
   // The highlight stays on screen as it moves and as items arrive above it.
   let needScroller: ScrollBoxRenderable | undefined
@@ -792,37 +1030,31 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     return (
       <box width={p.width} flexShrink={0} flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} backgroundColor={theme.background.raised.base}>
         <scrollbox ref={(r: ScrollBoxRenderable) => (needScroller = r)} flexGrow={1} minHeight={0} scrollbarOptions={{ visible: false }}>
-          <Show when={waiting().length || !cards().length}>
-            <Section title={`NEEDS YOU · ${waiting().length}`} />
+          <Index each={groups()}>
+            {(g) => (
+              <Show when={g().needs.length || g().problem}>
+                <Section title={`${g().title} · ${g().count}`} />
+                <box height={1} flexShrink={0} />
+                <Show when={g().problem}>
+                  {(why) => (
+                    <text fg={theme.text.feedback.warning.base} flexShrink={0} marginBottom={1}>
+                      {fit(why(), (p.width - 4) * 4)}
+                    </text>
+                  )}
+                </Show>
+                <Index each={g().needs}>{(n, i) => <NeedRow need={n()} n={g().start + i} width={p.width} />}</Index>
+              </Show>
+            )}
+          </Index>
+          <Show when={groups().every((g) => !g.needs.length && !g.problem)}>
+            <Section title="NEEDS YOU · 0" />
             <box height={1} flexShrink={0} />
-          </Show>
-          <Show
-            when={waiting().length}
-            fallback={<Show when={!cards().length}><text fg={theme.text.muted}>Nothing needs you.</text></Show>}
-          >
-            <Index each={waiting()}>
-              {(a, i) => (
-                <box id={`need-${i}`} flexShrink={0} marginBottom={1} backgroundColor={needBg(i, openPeer() === a().card.id)} onMouseDown={() => answerNeed(i)}>
-                  <text wrapMode="none" fg={theme.text.feedback.warning.base}>
-                    <span style={{ fg: theme.text.base }}>{`${i + 1} `}</span>
-                    {"◐ "}
-                    <span style={{ fg: nameFg(a().card) }}>{fit(a().card.name, p.width - 8 - (a().card.role?.length ?? 0))}</span>
-                    <span style={{ fg: theme.text.faint }}>{a().card.role ? `  ${a().card.role}` : ""}</span>
-                  </text>
-                  <text fg={theme.text.muted}>{fit(a().activity ?? "reported no question", (p.width - 4) * 3)}</text>
-                </box>
-              )}
-            </Index>
-          </Show>
-          <Show when={cards().length}>
-            <Section title={`REPLIES AND MENTIONS · ${cards().length}`} />
-            <box height={1} flexShrink={0} />
-            <Index each={cards()}>{(c, i) => <CardRow card={c()} n={waiting().length + i} width={p.width} />}</Index>
+            <text fg={theme.text.muted}>Nothing needs you.</text>
           </Show>
           <Show when={selected()}>
             {(a) => (
               <box flexShrink={0} marginTop={1}>
-                <Section title={a().card.kind === "agent" ? "AGENT" : "ENDPOINT"} right={fit(a().card.name, p.width - 16)} />
+                <Section title={a().card.kind === "agent" ? "AGENT" : "ENDPOINT"} right={fit(tuiName(a().card.name, a().card.id), p.width - 16)} />
                 <box height={1} flexShrink={0} />
                 <For each={overview(a(), now(), managed())}>{(f) => <Field label={f.label} value={f.value} fg={theme.text.base} />}</For>
               </box>
@@ -841,21 +1073,54 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
     return undefined
   }
 
+  const toneFg = (tone: "success" | "warning" | "error") => theme.text.feedback[tone].base
   const stopLine = (): Line | undefined => {
     const s = stop()
     if (s.phase === "stopping") return { text: `${s.force ? "force-killing" : "stopping"} ${s.name}…`, fg: theme.text.muted }
-    if (s.phase === "done") return { text: s.text, fg: s.tone === "success" ? theme.text.feedback.success.base : theme.text.feedback.error.base }
+    if (s.phase === "done") return { text: s.text, fg: toneFg(s.tone) }
     return undefined
   }
+  const ago = (since: number) => {
+    const s = Math.max(0, Math.round((now() - since) / 1000))
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`
+  }
+  const spawnLine = (st: SpawnState): Line => {
+    switch (st.phase) {
+      case "launching":
+        return { text: `spawning ${st.label}… · ${ago(st.since)}`, fg: theme.text.muted }
+      case "waiting":
+        if (st.late) return { text: `${st.name} is running but has not joined yet; following it · ${ago(st.since)}`, fg: toneFg("warning") }
+        if (st.waitingFor) return { text: `${st.name} waits for you at ${st.waitingFor}; \`cotal attach ${st.name}\` opens it`, fg: toneFg("warning") }
+        return { text: `the manager started ${st.name}; waiting for it on the roster…${st.notice ? ` · ${st.notice}` : ""}`, fg: theme.text.muted }
+      case "joined":
+        return st.notice ? { text: `${st.name} joined · ${st.notice}`, fg: toneFg("warning") } : { text: `${st.name} joined`, fg: toneFg("success") }
+      case "exited":
+        return { text: st.reason, fg: toneFg("error") }
+      case "refused":
+        return { text: `spawn: ${st.error}`, fg: toneFg("error") }
+    }
+  }
+  const noticeLines = () => [stopLine(), ...spawns().map((x) => spawnLine(x.state()))].filter((l): l is Line => l !== undefined)
 
+  // While the pane is up the footer says how to leave it, and the app's own keys are the agent's.
+  const paneHint = (): Line | undefined => {
+    const p = pane()
+    if (!p) return undefined
+    if (p.phase === "opening") return { text: `attaching to ${p.name} · esc back`, fg: theme.text.muted }
+    if (p.attached.ended() !== undefined) return { text: `${p.name} session ended · esc back`, fg: theme.text.feedback.warning.base }
+    return { text: `${p.name} attached · esc esc back`, fg: theme.text.feedback.success.base }
+  }
   const StatusBar = () => (
     <box flexShrink={0} flexDirection="row" justifyContent="space-between" paddingLeft={1} paddingRight={1} backgroundColor={theme.background.raised.high}>
       <text wrapMode="none" fg={indicator()?.fg ?? theme.text.faint} flexShrink={1}>
         {indicator()?.text ?? ""}
+        <span style={{ fg: paneHint()?.fg ?? theme.text.faint }}>{paneHint() ? `${indicator() ? " · " : ""}${paneHint()!.text}` : ""}</span>
       </text>
-      <text wrapMode="none" fg={theme.text.faint} flexShrink={0}>
-        ? help · ctrl+p commands
-      </text>
+      <Show when={!pane()}>
+        <text wrapMode="none" fg={theme.text.faint} flexShrink={0}>
+          ? help · ctrl+p commands
+        </text>
+      </Show>
     </box>
   )
 
@@ -866,13 +1131,13 @@ export function Shell(props: { quit: (farewell?: string) => void; readCatalog: (
         <Middle />
         <Show when={inspectorWidth()}>{(width) => <Inspector width={width()} />}</Show>
       </box>
-      <Show when={stopLine()}>
+      <For each={noticeLines()}>
         {(line) => (
           <box flexShrink={0} paddingLeft={1} paddingRight={1} backgroundColor={theme.background.raised.base}>
-            <text fg={line().fg}>{fit(line().text, dims().width - 2)}</text>
+            <text fg={line.fg}>{fit(line.text, dims().width - 2)}</text>
           </box>
         )}
-      </Show>
+      </For>
       <StatusBar />
     </box>
   )

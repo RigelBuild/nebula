@@ -1,9 +1,13 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { shellPath } from "./local-record-source.js";
+import { codeSpan, windowsShellWord } from "./text-wrap.js";
+import { CommandFailure } from "./output.js";
 import { fileURLToPath } from "node:url";
-import type { Command, CommandExample, Connector, Extension, ExtensionRef, FlagSpec, OutputMode, Subcommand } from "@cotal-ai/core";
-import { globalConfigDir } from "@cotal-ai/core";
+import { oneLine, type Command, type CommandExample, type Connector, type Extension, type ExtensionRef, type FlagSpec, type HarnessInstall, type OutputMode, type Subcommand } from "@cotal-ai/core";
+import { checkedHarnessInstall } from "./harness-install.js";
+import { connectorConfigDir } from "./connector-retention.js";
 import { inspectLock } from "./advisory-lock.js";
 import { globalConfigDirProblem } from "./cotal-config.js";
 import { canonicalLocalProcessPath, localProcessPath, type LocalProcess } from "./local-process.js";
@@ -57,9 +61,20 @@ export interface CachedConnector {
   /** Whether the connector publishes the AG-UI event plane. Cached explicitly so a manager can
    *  report the fact before importing the connector. Never inferred true from its name. */
   readonly eventPlane: boolean;
+  /** Whether a session the connector launches serves its harness's tool permissions on the agent
+   *  endpoint. Absent in a manifest written before this was cached, which reads as false: no launch
+   *  menu offers prompts on a guess. */
+  readonly prompts?: boolean;
+  /** Whether the connector honors `askPermissions` and `reasoningEvents` at launch. Absent in a
+   *  manifest written before these were cached, which reads as false. */
+  readonly askPermissions?: boolean;
+  readonly reasoningEvents?: boolean;
   /** The connector's declared setup provider, `null` when it declares none. Absent only in a
    *  manifest written before this was cached. */
   readonly setup?: ExtensionRef | null;
+  /** How a person installs what `requires` names, from its maker. Absent when the connector declares
+   *  none, and in a manifest written before this was cached: no app offers an install on a guess. */
+  readonly install?: HarnessInstall;
 }
 
 export interface InstalledExtension {
@@ -67,8 +82,8 @@ export interface InstalledExtension {
   readonly pkg: string;
   /** Exact installed version, pinned at add time and verified at run-import. */
   readonly version: string;
-  /** The spec the operator passed to `ext add` (registry range, file:, tarball…) — for re-adds. */
-  readonly spec: string;
+  /** The original install spec, when recorded. */
+  readonly spec?: string;
   /** `"seeded"` iff installed by the built-in-connector reconcile (not an operator `ext add`). Keys
    *  refresh-gating and import-failure hints on the marker rather than trusting the spec path. */
   readonly source?: "seeded";
@@ -89,9 +104,52 @@ export interface ExtensionsManifest {
   readonly extensions: readonly InstalledExtension[];
 }
 
+/** A dot-relative or native absolute package path, including drive and UNC paths on Windows. */
+export function isExtensionPathSpec(spec: string, absolute: (p: string) => boolean = isAbsolute): boolean {
+  return spec.startsWith(".") || absolute(spec);
+}
+
+const FIRST_PARTY_PACKAGE = /^@cotal-ai\/[a-zA-Z0-9._~-]+$/;
+const REGISTRY_SELECTOR = /^[a-z0-9._~^*<>=|+ -]+$/i;
+
+/** Whether an inventory entry is a registry-managed first-party release package rather than a local, tarball, Git, or URL install. */
+export function isReleaseExtension(entry: { readonly pkg: string; readonly source?: "seeded"; readonly spec?: unknown }): boolean {
+  if (!FIRST_PARTY_PACKAGE.test(entry.pkg)) return false;
+  if (entry.source === "seeded" || typeof entry.spec !== "string") return true;
+  const spec = entry.spec.trim();
+  if (spec === entry.pkg || spec === `${entry.pkg}@`) return true;
+  const aliasTail = spec.startsWith(`${entry.pkg}@npm:${entry.pkg}`)
+    ? spec.slice(`${entry.pkg}@npm:${entry.pkg}`.length)
+    : spec.startsWith(`npm:${entry.pkg}`)
+      ? spec.slice(`npm:${entry.pkg}`.length)
+      : undefined;
+  if (aliasTail !== undefined && aliasTail !== "" && !aliasTail.startsWith("@")) return false;
+  const rawSelector = aliasTail !== undefined
+    ? aliasTail.replace(/^@/, "").trim()
+    : spec.startsWith(`${entry.pkg}@`)
+      ? spec.slice(entry.pkg.length + 1).trim()
+      : undefined;
+  if (rawSelector === undefined) return false;
+  if (!rawSelector) return true;
+  return rawSelector !== "." && rawSelector !== ".." && REGISTRY_SELECTOR.test(rawSelector) && !/\.(?:tgz|tar(?:\.gz)?)$/i.test(rawSelector);
+}
+
+/** Recovery for a recorded extension. Do not echo a registry URL or opaque selector in advice. */
+export function extensionReinstallAdvice(entry: InstalledExtension): string {
+  if (entry.source === "seeded") return "Run `cotal ext seed --repair` to reinstall it.";
+  const { spec } = entry;
+  if (typeof spec !== "string" && /^@cotal-ai\/[a-zA-Z0-9._~-]+$/.test(entry.pkg)) {
+    const pkg = process.platform === "win32" ? windowsShellWord(entry.pkg) : shellPath(entry.pkg);
+    if (pkg) return `Run ${codeSpan(`cotal ext add ${pkg}`)} to reinstall it.`;
+  }
+  if (typeof spec === "string" && (isExtensionPathSpec(spec) || /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+(?:@[a-z0-9._~^*<>=|+ -]+)?$/i.test(spec)))
+    return `Run ${codeSpan(`cotal ext add ${shellPath(spec)}`)} to reinstall it.`;
+  return `Run ${codeSpan(`cotal ext remove ${shellPath(entry.pkg)}`)} to drop the record, or reinstall with the original spec.`;
+}
+
 /** The extensions prefix: `<config>/cotal/extensions` — its own npm installation root. */
 export function extensionsDir(): string {
-  return join(globalConfigDir(), "extensions");
+  return join(connectorConfigDir(), "extensions");
 }
 
 export function extensionsManifestPath(): string {
@@ -114,22 +172,90 @@ export function extensionMutationLockState(): ExtensionMutationLockState {
   return found.state === "active" ? { state: "active", owner: found.owner.pid } : { state: found.state };
 }
 
+/** The extensions folder cannot be traversed to read its inventory. */
+export class BlockedExtensionsDirectoryError extends CommandFailure {
+  constructor(dir: string, kind: "file" | "link" = "file") {
+    super("refused", "CONFLICT", kind === "link" ? "the extensions folder link does not resolve to a directory" : "a file occupies the extensions folder", {
+      target: { path: dir }, remedy: kind === "link" ? `restore the directory that ${oneLine(dir)} links to, or correct the link, then retry`
+        : `move ${oneLine(dir)} aside to an unused name, restore the original extensions folder if one existed, then retry`,
+    });
+  }
+}
+
+export class CorruptExtensionsManifestError extends Error {
+  readonly diagnosis: string;
+  readonly remedy: string;
+
+  constructor(path: string, reason: string) {
+    const diagnosis = `corrupt extensions manifest ${path}: ${reason}`;
+    const remedy = "run `cotal ext seed --repair` to preserve the damaged file and rebuild the built-in inventory";
+    super(`${diagnosis}. ${remedy}`);
+    this.diagnosis = diagnosis;
+    this.remedy = remedy;
+  }
+}
+
 /** Load the manifest. Missing file → no extensions, and so is a config folder that is a file, which
  *  can hold none (every command that would use that folder is refused, naming it). A CORRUPT or
  *  unreachable file is a loud error (never treat installed extensions as absent — commands would
  *  silently vanish from help). */
 export function loadExtensionsManifest(): ExtensionsManifest {
   const p = extensionsManifestPath();
-  let parsed: unknown;
+  let bytes: Buffer;
   try {
-    parsed = JSON.parse(readFileSync(p, "utf8"));
+    if (!statSync(p).isFile()) throw new Error("not a regular file");
+    const fd = openSync(p, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
+      bytes = readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { extensions: [] };
-    if ((e as NodeJS.ErrnoException).code === "ENOTDIR" && globalConfigDirProblem()) return { extensions: [] };
-    throw new Error(`corrupt extensions manifest ${p}: ${(e as Error).message} - fix or delete it, then \`cotal ext add\` again`);
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM") throw new CommandFailure("refused", "PERMISSION_DENIED", `cannot read the extensions manifest at ${p} (${code})`, {
+      target: { path: p }, remedy: "restore this account's read access to the extensions manifest and its path, then retry", cause: e,
+    });
+    if (code === "ELOOP") {
+      const dir = dirname(p);
+      try { statSync(dir); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ELOOP") throw error;
+        throw new BlockedExtensionsDirectoryError(dir, "link");
+      }
+      // The directory resolved, so the manifest itself needs repair.
+    }
+    if (code === "ENOTDIR" && globalConfigDirProblem()) return { extensions: [] };
+    if (code === "ENOTDIR" || code === "ENOENT") {
+      const dir = dirname(p);
+      const folder = lstatSync(dir, { throwIfNoEntry: false });
+      if (folder?.isFile()) throw new BlockedExtensionsDirectoryError(dir);
+      if (folder?.isSymbolicLink() && !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new BlockedExtensionsDirectoryError(dir, "link");
+      if (code === "ENOENT" && !lstatSync(p, { throwIfNoEntry: false })) return { extensions: [] };
+    }
+    throw new CorruptExtensionsManifestError(p, (e as Error).message);
   }
-  const m = parsed as ExtensionsManifest;
-  if (!Array.isArray(m.extensions)) throw new Error(`corrupt extensions manifest ${p}: no "extensions" array`);
+  return parseExtensionsManifestBytes(bytes, p);
+}
+
+/** The inventory's bytes as a manifest, or CorruptExtensionsManifestError: strict UTF-8 JSON with an extensions
+ *  array whose every entry is well formed. Repair quarantines what this refuses, byte for byte. */
+export function parseExtensionsManifestBytes(bytes: Buffer, p: string): ExtensionsManifest {
+  let m: ExtensionsManifest | null;
+  try {
+    // Keep a leading BOM visible to JSON.parse, as it was before strict decoding.
+    m = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    throw new CorruptExtensionsManifestError(p, "not valid UTF-8 JSON");
+  }
+  if (!Array.isArray(m?.extensions)) throw new CorruptExtensionsManifestError(p, 'no "extensions" array');
+  const nonblank = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  const invalid = m.extensions.findIndex((entry) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return true;
+    const { pkg, version, commands, provides } = entry;
+    return !nonblank(pkg) || !nonblank(version) || !Array.isArray(commands) || commands.some((cmd) => !nonblank(cmd?.name))
+      || (provides != null && (!Array.isArray(provides) || provides.some((ref) => !nonblank(ref?.kind) || !nonblank(ref?.name))));
+  });
+  if (invalid !== -1) throw new CorruptExtensionsManifestError(p, `invalid extension inventory entry at index ${invalid}`);
   return m;
 }
 
@@ -148,7 +274,7 @@ export function saveExtensionsManifest(m: ExtensionsManifest): void {
  *  of wedging on the same unreadable read. Returns the quarantine path, or undefined if none existed. */
 export function quarantineExtensionsManifest(): string | undefined {
   const path = extensionsManifestPath();
-  if (!existsSync(path)) return undefined;
+  if (!lstatSync(path, { throwIfNoEntry: false })) return undefined;
   const aside = `${path}.corrupt.${randomBytes(4).toString("hex")}`;
   renameSync(path, aside);
   return aside;
@@ -178,7 +304,11 @@ export function cacheConnector(connector: Connector): CachedConnector {
     name: connector.name,
     requires: [...(connector.requires ?? [])],
     eventPlane: connector.eventChannel !== undefined,
+    prompts: connector.prompts === true,
+    askPermissions: connector.supportsAskPermissions === true,
+    reasoningEvents: connector.supportsReasoningEvents === true,
     setup: connector.setup ? { kind: connector.setup.kind, name: connector.setup.name } : null,
+    ...(connector.install === undefined ? {} : { install: checkedHarnessInstall(connector.name, connector.requires ?? [], connector.install) }),
   };
 }
 

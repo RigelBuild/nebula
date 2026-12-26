@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { validator } from '@exodus/schemasafe';
 import { SMOKE_BROKER_TOKEN, emitSentinel, freePort, killAndAwaitExit, teardownOnSignal, teardownPathOnSignal } from '@cotal-ai/smoke-kit';
-import { createSpaceAuth, isReachable, mintCreds, mintLifecycleUid, newIdentity, serverConfig, setupSpaceStreams } from '@cotal-ai/core';
+import { createSpaceAuth, isReachable, mintCreds, mintLifecycleUid, newIdentity, serverConfig, setupSpaceStreams, singleDocumentClosure, VOID_SCHEMA_DIGEST } from '@cotal-ai/core';
 import { authDir, saveSpaceAuth, userAuthStateDir, workspaceSecretStore } from '@cotal-ai/workspace';
 import { cotalAuthProvider, deriveOwnerForIdpSubject, fetchIdpJwt, grantActor, loadAuthServiceInfo, loadOwnerSecret } from '@cotal-ai/auth';
 import { betterAuth } from 'better-auth';
@@ -30,10 +30,10 @@ const spec = JSON.parse(readFileSync(new URL('../openapi.json', import.meta.url)
   components: { schemas: Record<string, Schema>; responses: Record<string, ResponseEntry> };
 };
 assert.equal(spec.openapi, '3.1.0');
-assert.equal(Object.keys(spec.paths).length, 11);
+assert.equal(Object.keys(spec.paths).length, 12);
 const operations = Object.values(spec.paths).flatMap(Object.values);
-assert.equal(operations.length, 12);
-assert.equal(new Set(operations.map(op => op.operationId)).size, 12);
+assert.equal(operations.length, 13);
+assert.equal(new Set(operations.map(op => op.operationId)).size, 13);
 for (const op of operations) assert.match(op.operationId, /^[a-z][a-z0-9-]*$/);
 // @exodus/schemasafe uses draft-07; this contract uses its shared JSON Schema
 // subset. No OpenAPI-specific nullable keyword or remote schema loading is used.
@@ -59,6 +59,37 @@ function schemaFor(path: string, method: string, status: number): Schema {
   const response = entry.$ref ? spec.components.responses[entry.$ref.split('/').at(-1)!] : entry;
   return response.content!['application/json'].schema;
 }
+
+const keeper = {
+  id: newIdentity().id,
+  target: { owner: `u_${'a'.repeat(26)}`, actor: 'sleeper', lifecycleUid: mintLifecycleUid() },
+};
+const keepPresence = {
+  kind: 'manager-service-authority', v: 1, actor: 'cli', operation: 'keepPresence',
+  registrationProof: `sha256:${'a'.repeat(64)}`, serveEpoch: 0, keeper,
+};
+const managerRequest = spec.paths['/manager-service-authority'].post.requestBody!.content['application/json'].schema;
+conforms(managerRequest, { idpToken: 'proof', request: keepPresence });
+for (const request of [
+  { ...keepPresence, operation: 'unknown' },
+  { ...keepPresence, operation: 'renew' },
+  { ...keepPresence, registrationProof: undefined },
+  { ...keepPresence, serveEpoch: undefined },
+  { ...keepPresence, serveEpoch: Number.MAX_SAFE_INTEGER + 1 },
+  { ...keepPresence, keeper: undefined },
+  { ...keepPresence, keeper: { ...keeper, target: { ...keeper.target, unexpected: true } } },
+]) rejects(managerRequest, JSON.parse(JSON.stringify({ idpToken: 'proof', request })));
+const managerResult = schemaFor('/manager-service-authority', 'post', 200);
+const presenceKeeper = { jwt: 'signed', exp: 1 };
+const keeperResult = {
+  v: 1, kind: keepPresence.kind, operation: keepPresence.operation, requestId: 'keeper-request',
+  serveEpoch: 0, keeper, credentials: { presenceKeeper },
+};
+conforms(managerResult, keeperResult);
+rejects(managerResult, { ...keeperResult, credentials: {} });
+rejects(managerResult, { ...keeperResult, credentials: { presenceKeeper, serve: presenceKeeper } });
+rejects(managerResult, { ...keeperResult, credentials: { presenceKeeper: { jwt: 'signed' } } });
+
 const coverage = new Set<string>();
 const success = new Set<string>();
 async function request(base: string, path: string, method: string, status: number, body?: unknown,
@@ -155,7 +186,7 @@ try {
   assert.equal(keyResponse.headers.get('cache-control'), 'max-age=300');
   await request(base, '/.well-known/cotal-mesh', 'GET', 200);
   for (const path of ['/health', '/jwks', '/.well-known/cotal-mesh']) await request(base, path, 'POST', 405);
-  for (const path of ['/exchange', '/manager-service-authority', '/manager-instances', '/chat-session/open', '/chat-session/bearer', '/chat-session/retire']) {
+  for (const path of ['/exchange', '/manager-service-authority', '/endpoint-deregister', '/manager-instances', '/chat-session/open', '/chat-session/bearer', '/chat-session/retire']) {
     await request(base, path, 'GET', 405);
     await request(base, path, 'POST', 403, '{}', { origin: 'https://other.invalid' }, true);
     await request(base, path, 'POST', 415, '{}', { 'content-type': 'text/plain' }, true);
@@ -188,6 +219,13 @@ try {
   assert.deepEqual(catalog.instances, []);
   rejects(spec.components.schemas.ManagerCatalog, { ...catalog, complete: false });
   await request(base, '/manager-instances', 'POST', 401, { idpToken: 'invalid' });
+  const deregister = { v: 1, kind: 'endpoint-deregister', space, endpoint: 'manager', instanceId: mintLifecycleUid() };
+  const notRegistered = await request(base, '/endpoint-deregister', 'POST', 200, { idpToken, request: deregister });
+  assert.equal(notRegistered.state, 'refused');
+  assert.equal(notRegistered.condition, 'not-registered');
+  rejects(spec.components.schemas.EndpointDeregisterResult, { ...notRegistered, state: 'removed' });
+  rejects(spec.components.schemas.EndpointDeregisterResult, { ...notRegistered, removedSpecRevision: 1 });
+  await request(base, '/endpoint-deregister', 'POST', 403, { idpToken: 'invalid', request: deregister });
   const identities = Object.fromEntries(['supervisor', 'executor', 'serve', 'goalWriter', 'sessionLedger'].map(name => [name, { id: newIdentity().id }]));
   const authority = await request(base, '/manager-service-authority', 'POST', 200, { idpToken, request: {
     v: 1, kind: 'manager-service-authority', operation: 'prepare', space, actor: 'cli', instanceId: mintLifecycleUid(), managerLifecycleUid: mintLifecycleUid(), requestId: `req${mintLifecycleUid()}`, identities,
@@ -229,6 +267,31 @@ try {
   rejects(spec.components.schemas.ServiceResult, missingReason);
   const absent = await request(base, '/service-endpoint-authority', 'POST', 403, { request: nativeRequest, proof: { kind: 'idp', token: idpToken } });
   assert.equal(absent.reason, 'not-found');
+  const document = { urn: 'org.example.contract', revision: 1, attributes: [], events: [], commands: [
+    { name: 'read', class: 'ephemeral', targeted: false, capability: 'read', inputDigest: VOID_SCHEMA_DIGEST, outputDigest: VOID_SCHEMA_DIGEST },
+  ] };
+  const closure = singleDocumentClosure(document);
+  const proposed = await request(base, '/service-endpoint-authority', 'POST', 202, {
+    request: { v: 1, kind: 'service-endpoint-authority', space, accountPublicKey: auth.account.pub,
+      endpoint: nativeRequest.endpoint, instanceId: nativeRequest.instanceId, operation: 'register', requestId: 'e'.repeat(32),
+      registration: { clusterDigests: [closure.closureDigest], contractArtifacts: [closure.manifest, document] },
+      expected: { state: 'unregistered' } },
+    proof: { kind: 'idp', token: idpToken },
+  });
+  assert.equal(proposed.state, 'approval-required');
+  assert.equal(proposed.operation, 'register');
+  assert.match(String(proposed.proposalId), /^[0-9a-f]{64}$/);
+  assert.match(String(proposed.proposalDigest), /^sha256:[0-9a-f]{64}$/);
+  const proposalStatus = await request(base, '/service-endpoint-authority', 'POST', 200, {
+    request: { ...nativeRequest, requestId: 'f'.repeat(32),
+      target: { kind: 'operation', operation: 'register', requestId: 'e'.repeat(32) } },
+    proof: { kind: 'idp', token: idpToken },
+  });
+  assert.equal(proposalStatus.state, 'status');
+  const status = proposalStatus.status as Record<string, unknown>;
+  assert.equal(status.state, 'proposed');
+  assert.equal(status.proposalId, proposed.proposalId);
+  assert.equal(status.proposalDigest, proposed.proposalDigest);
   await request(base, '/service-endpoint-host', 'GET', 405);
   await request(base, '/service-endpoint-host', 'POST', 403, '{}', { origin: 'https://other.invalid' }, true);
   await request(base, '/service-endpoint-host', 'POST', 415, '{}', { 'content-type': 'text/plain' }, true);
@@ -256,9 +319,10 @@ try {
   }
   assert(nativeThrottles > 0, 'Native dispatch failures after a valid proof must consume the public refusal budget');
   await request(base, '/exchange', 'POST', 200, { idpToken, actor: 'cli' });
-  assert.equal(coverage.size, 12, 'Every documented operation must receive an actual HTTP request');
-  console.log(`auth openapi smoke: ${checks} schema checks; ${coverage.size}/12 operations exercised; ${success.size}/12 success shapes exercised`);
-  console.log('Not exercised: complete chat retirement; service authority successful registration/activation/renewal/ready and their native effect states; manager phases after prepare; admission saturation; deadline cutoff. Dedicated native suites own those paths.');
+  assert.equal(coverage.size, 13, 'Every documented operation must receive an actual HTTP request');
+  assert.equal(success.size, 13, 'Every documented operation must produce a schema-valid HTTP 200 response');
+  console.log(`auth openapi smoke: ${checks} schema checks; ${coverage.size}/13 operations exercised; ${success.size}/13 success shapes exercised`);
+  console.log('Not exercised: complete chat retirement; service authority approved registration/activation/renewal/ready and their native effect states; manager phases after prepare; admission saturation; deadline cutoff. Dedicated native suites own those paths.');
 } finally {
   if (daemon) await killAndAwaitExit(daemon, 'SIGTERM');
   releaseDaemon?.();

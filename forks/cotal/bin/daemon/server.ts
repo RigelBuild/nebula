@@ -9,29 +9,33 @@
  * created first-instance-only, so a name anything else already serves is refused. A peer whose
  * kernel-reported user differs is dropped before one byte of its input is decoded.
  *
- * A restarted daemon comes back by itself. The lifetime lock is kernel-held, so a predecessor
- * killed with SIGKILL has already released it, and the record it left names the socket it published
- * by `(dev, ino)`. Holding the lock, this daemon removes that exact socket and no other (a Windows
- * pipe name dies with its holder), then resumes the service connections its predecessor held (see
- * lifetime.ts, service.ts).
+ * A restarted daemon comes back by itself. The endpoint lock serializes Unix socket recovery
+ * across daemon homes. A socket owned by this uid that no process listens on can be recovered;
+ * the per-home lifetime record still identifies the daemon to clients.
  */
 import { chmodSync, closeSync, linkSync, unlinkSync, lstatSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { createServer, type Server, type Socket } from "node:net";
-import { listenPipe, windowsUserSid, type PipeListener, type PipePeer, type PipeRefused } from "@cotal-ai/seat";
-import { DAEMON_PROTOCOL_VERSION, MAX_LINE_BYTES, EndpointRefusal, adoptPipe, assertSocketPathFits, assertSupportedPlatform, checkSocket, defaultPeerUid, ensureDir, ensureStateDir, type DaemonPaths, type PeerUid } from "./endpoint.js";
-import { claimSocketPath, generationOf, holdLifetime, type HeldLifetime } from "./lifetime.js";
-import { encode, parseRequest, type ConnectCheckResult, type DaemonResponse, type DaemonStatus, type RegisterResult, type ServiceConnectionResult } from "./protocol.js";
-import { createLoginCoordinator, type LoginCoordinator } from "./login.js";
-import { connectCheck } from "./connect.js";
-import { registerDaemon } from "./register.js";
-import { createServiceConnections } from "./service.js";
+import { localPeerCredentials, listenPipe, windowsUserSid, type PipeListener, type PipePeer, type PipeRefused } from "@cotal-ai/seat";
+import { DAEMON_PROTOCOL_VERSION, MAX_LINE_BYTES, EndpointRefusal, adoptPipe, assertSocketPathFits, assertSupportedPlatform, checkDir, checkSocket, defaultPeerUid, ensureDir, ensureStateDir, type DaemonPaths, type PeerUid } from "./endpoint.js";
+import { generationOf, holdLifetime, holdSocketEndpoint, processBirth, reclaimSocket, type DaemonPeerLifetime, type HeldLifetime } from "./lifetime.js";
+import { encode, parseRequest, type DaemonGenerationMeta, type DaemonResponse, type DaemonStatus, type ParsedDaemonRequest } from "./protocol.js";
+import type { LoginCoordinator } from "./login.js";
+import { createServiceConnections, type ServiceConnections } from "./service.js";
 import { homeCotalDir } from "@cotal-ai/workspace";
-import { desktopSpaces } from "./desktop-state.js";
+import { idpTimeoutMs, withIdpSessionDir } from "@cotal-ai/auth";
+import { createDiskFullState } from "./disk-state.js";
+import type { ObserveWrite } from "./write-observation.js";
+import { tryServiceAdmission } from "./agent-app-admission.js";
+import { createAckLedger, type AckConnection } from "./ack-ledger.js";
+import { createDaemonWorker, managerResultError } from "./worker.js";
+import { createRetainStop } from "./retain-stop.js";
+import { holdRetainStopDomains, retainedStopActivity } from "./retain-admission.js";
+import { DAEMON_OWNER_PROTOCOLS } from "./worker-protocol.js";
 
 /** Requests one connection may send. A sign-in needs two (start, cancel); status polling a few. */
-export const MAX_REQUESTS_PER_CONNECTION = 64;
+const MAX_REQUESTS_PER_CONNECTION = 64;
 
 /** Counters a test or `status` can read. Every security decision increments exactly one. */
 export interface ServerCounters {
@@ -47,7 +51,7 @@ export interface ServerCounters {
   connectChecksAnswered: number;
   registersAnswered: number;
   serviceAnswered: number;
-  /** Sockets a dead predecessor left that this start recovered: 0 or 1. */
+  /** Dead sockets this start recovered on its selected endpoint: 0 or 1. */
   socketsRecovered: number;
   /** Service connections this start resumed from a recorded intent. */
   connectionsResumed: number;
@@ -59,7 +63,16 @@ export interface RunningDaemon {
   /** Whether the socket directory was created by this start; `none` for a Windows pipe. */
   readonly dirOutcome: "created" | "existing" | "none";
   status(): DaemonStatus;
-  close(): Promise<void>;
+  readonly observeDiskFull: ObserveWrite;
+  generationSeats(): Promise<{ space: string; seats: number }[]>;
+  generationPending(installed: string | undefined, waiting?: string, meta?: DaemonGenerationMeta): void;
+  prepareGenerationRestart(): Promise<void>;
+  prepareHostedHandoff(): Promise<boolean>;
+  abortHostedHandoff(): void;
+  abortGenerationRestart(): Promise<void>;
+  close(retainManagers?: boolean): Promise<void>;
+  readonly stopped: Promise<void>;
+  readonly workerReady?: Promise<void>;
 }
 
 export interface ServeOptions {
@@ -74,9 +87,27 @@ export interface ServeOptions {
    *  machine-home Cotal directory, where `cotal login` keeps the session. An explicit `--daemon-home`
    *  passes its directory here together with {@link DaemonPaths.lock}. */
   readonly sessionDir?: string;
+  readonly updateCheck?: () => Promise<NonNullable<DaemonStatus["update"]>>;
+  readonly updateStatus?: () => NonNullable<DaemonStatus["update"]>;
   /** Test hook: the stock sign-in to drive. */
   readonly login?: LoginCoordinator;
+  /** Shipped serve entry's receipt-verified native launch provenance. Foreground servers refuse stop. */
+  readonly stopAllowed?: (peer?: DaemonPeerLifetime) => Promise<boolean | { state: "owned" | "not-owned" | "unknown" }>;
+  /** Native startup admission, checked under the lifetime lock before publishing an endpoint. */
+  readonly admit?: () => void;
+  readonly independentManagerUnits?: boolean;
+  /** Test hook: the platform `daemon-retain-stop` answers for. Defaults to this process's. */
+  readonly retainPlatform?: string;
+  readonly holdRetainStopUpdate?: () => () => void;
+  readonly runtimeNotice?: string;
+  readonly worker?: (opts: ServeOptions, home: string, services: ServiceConnections, notify: () => void) => Promise<DaemonRequestWorker>;
 }
+
+export type DaemonRequestWorker = Pick<Awaited<ReturnType<typeof createDaemonWorker>>,
+  "status" | "snapshotStatus" | "handle" | "cancelLogin" | "holdServiceAdmission" |
+  "generationSeats" | "prepareHostedHandoff" | "abortHostedHandoff" | "generationPending" |
+  "prepareGenerationRestart" | "abortGenerationRestart" | "start" | "close" | "settled">
+  & Partial<Pick<Awaited<ReturnType<typeof createDaemonWorker>>, "verifyHeldHandoff" | "holdHandoffSeats" | "releaseHandoffSeats" | "holdRetainStopChanges">>;
 
 /** A published endpoint: closing it stops new connections and removes only what it published. */
 interface Endpoint {
@@ -101,44 +132,150 @@ function listen(server: Server, path: string): Promise<void> {
 
 export async function serveDaemon(opts: ServeOptions): Promise<RunningDaemon> {
   assertSupportedPlatform();
+  // Refuse local IdP configuration before publishing readiness or resuming any connection.
+  idpTimeoutMs();
   const uid = process.platform === "win32" ? undefined : (opts.uid ?? process.geteuid!());
   const { paths } = opts;
-  // The lifetime lock comes before any endpoint path, for both daemon forms. A second serve for the
-  // same daemon refuses here and never reaches the socket; and because publishing the socket needs
-  // this lock, holding it is what makes removing a dead predecessor's socket safe below.
+  // The home lock comes first. A second serve for the same home never reaches the endpoint.
   ensureStateDir(paths, uid);
   const lock = holdLifetime(paths.lock);
+  let releaseSocket: (() => void) | undefined;
   try {
-    return await serveLocked(opts, uid, lock);
+    opts.admit?.();
+    let dirOutcome: RunningDaemon["dirOutcome"] = "none";
+    if (paths.dir !== undefined) {
+      if (paths.parent !== undefined) ensureDir(paths.parent, uid);
+      dirOutcome = ensureDir(paths.dir, uid);
+      // Worker setup can use a sibling socket. Exclude another home before initializing it.
+      releaseSocket = holdSocketEndpoint(paths.dir, uid!);
+    }
+    const socketRecovered = paths.dir === undefined ? 0 : await prepareSocket(paths, uid!, lock, opts.log);
+    return await serveLocked(opts, uid, lock, dirOutcome, socketRecovered, releaseSocket);
   } catch (e) {
-    // Every failed start releases the lock it took. A started daemon releases it only in close().
-    lock.release();
+    // A failed start keeps any predecessor socket evidence it has not consumed or rejected.
+    // A started daemon releases the lock only in close(), clearing its own record.
+    try { lock.release({ preservePrevious: true }); }
+    finally { releaseSocket?.(); }
     throw e;
   }
 }
 
-async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: HeldLifetime): Promise<RunningDaemon> {
+/** The live hold: who placed it, on which connection, for what, and the token only that connection was given. */
+interface LiveHold {
+  readonly sock: Socket;
+  readonly owner: string;
+  readonly kind: "service" | "handoff";
+  readonly token: string;
+  readonly peer: string | number | undefined;
+}
+
+/** Answer an ack or the handoff request here, before any worker, and say whether it was answered. An accepted ack
+ *  gets no reply, since an answer to it would need its own acknowledgement. Any other request that asked for an
+ *  acknowledgement is recorded on its connection by workerWrite before it is handed on. */
+function answerAckOrHandoff(req: ParsedDaemonRequest, connection: AckConnection, counters: ServerCounters, reply: (frame: DaemonResponse) => void): req is Extract<ParsedDaemonRequest, { op: "ack" | "daemon-handoff" }> {
+  if (req.op === "ack") {
+    const refusal = connection.ack(req.of);
+    if (refusal !== undefined) {
+      counters.requestsRefused++;
+      reply({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "BAD_FIELD", message: refusal } });
+    }
+    return true;
+  }
+  if (req.op === "daemon-handoff") {
+    counters.requestsRefused++;
+    reply({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "UNKNOWN_OP", message: "daemon-handoff is not served by this daemon" } });
+    return true;
+  }
+  return false;
+}
+
+/** The write the worker gets for one request. A request that asked for an acknowledgement is recorded on its
+ *  connection and gets a write bound to that record, so only its own final frame opens its window; every other
+ *  request gets the plain write. Undefined when the request is refused, before any worker call, because its id is
+ *  already awaiting an acknowledgement on this connection. */
+function workerWrite(req: ParsedDaemonRequest, connection: AckConnection, counters: ServerCounters, write: (frame: DaemonResponse) => Promise<void>, reply: (frame: DaemonResponse) => void): ((frame: DaemonResponse) => Promise<void>) | undefined {
+  if (!req.ack) return write;
+  const accepted = connection.accepted(req.id, write);
+  if ("write" in accepted) return accepted.write;
+  counters.requestsRefused++;
+  reply({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "BAD_FIELD", message: accepted.refusal } });
+  return undefined;
+}
+
+async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: HeldLifetime, dirOutcome: RunningDaemon["dirOutcome"], socketRecovered: number, releaseSocket?: () => void): Promise<RunningDaemon> {
+  let resolveStopped!: () => void;
+  const stopped = new Promise<void>(resolve => { resolveStopped = resolve; });
   const log = opts.log ?? (() => {});
   const { paths } = opts;
-  let dirOutcome: RunningDaemon["dirOutcome"] = "none";
-  if (paths.dir !== undefined) {
-    if (paths.parent !== undefined) ensureDir(paths.parent, uid);
-    dirOutcome = ensureDir(paths.dir, uid);
-  }
 
-  const counters: ServerCounters = { accepted: 0, peerRejected: 0, framesDecoded: 0, requestsRefused: 0, statusAnswered: 0, spacesAnswered: 0, loginsStarted: 0, loginsRefused: 0, cancelsAnswered: 0, connectChecksAnswered: 0, registersAnswered: 0, serviceAnswered: 0, socketsRecovered: 0, connectionsResumed: 0 };
+  const counters: ServerCounters = { accepted: 0, peerRejected: 0, framesDecoded: 0, requestsRefused: 0, statusAnswered: 0, spacesAnswered: 0, loginsStarted: 0, loginsRefused: 0, cancelsAnswered: 0, connectChecksAnswered: 0, registersAnswered: 0, serviceAnswered: 0, socketsRecovered: socketRecovered, connectionsResumed: 0 };
   const machineHome = opts.sessionDir ?? homeCotalDir();
-  const login = opts.login ?? createLoginCoordinator({ sessionDir: machineHome });
-  const services = createServiceConnections(machineHome);
-  const startedAt = new Date();
-  const status = (): DaemonStatus => ({
-    state: "ready",
-    protocol: DAEMON_PROTOCOL_VERSION,
-    version: opts.version,
-    pid: process.pid,
-    startedAt: startedAt.toISOString(),
-    uptimeMs: Date.now() - startedAt.getTime(),
-  });
+  const diskFull = createDiskFullState(() => notifyStatusWatchers());
+  const observeDiskFull = diskFull.observe;
+  interface StatusWatcher {
+    id: string;
+    sock: Socket;
+    write: (r: DaemonResponse) => Promise<void>;
+    lastKey: string;
+  }
+  const watchers = new Set<StatusWatcher>();
+  let watchNotifying = false;
+  let watchNotifyQueued = false;
+  let notifyStatusWatchers = (): void => {};
+  let restoreLifetime: (() => boolean) | undefined;
+  const services = createServiceConnections(machineHome, observeDiskFull);
+  const notify = () => notifyStatusWatchers();
+  const worker = opts.worker ? await opts.worker(opts, machineHome, services, notify)
+    : await createDaemonWorker(DAEMON_OWNER_PROTOCOLS, { opts, machineHome, services, diskFull, counters, notifyStatusWatchers: notify });
+  const acks = createAckLedger();
+  const status = () => acks.status(worker.status()), snapshotStatus = async (cached: boolean) => acks.status(await worker.snapshotStatus(cached));
+  const statusWatchKey = (s: DaemonStatus): string => {
+    const normAccount = (a: DaemonStatus["account"]) => a ? {
+      ...a,
+      lastRegistration: Boolean(a.lastRegistration),
+      accounts: a.accounts?.map(item => ({ ...item, lastRegistration: Boolean(item.lastRegistration) })),
+    } : undefined;
+    return JSON.stringify({
+      computer: s.computer,
+      computerNameWarning: s.computerNameWarning,
+      diskFull: s.diskFull,
+      state: s.state,
+      protocol: s.protocol,
+      version: s.version,
+      pid: s.pid,
+      startedAt: s.startedAt,
+      managers: s.managers?.map(({ observedAt: _o, startup, ...m }) => ({ ...m, startup: startup && { progress: startup.progress, lastLine: startup.lastLine } })),
+      account: normAccount(s.account),
+      reconnectNotSaved: s.reconnectNotSaved,
+      agents: s.agents?.map(({ observedAt: _o, ...a }) => a),
+      update: s.update,
+      generation: s.generation,
+    });
+  };
+  notifyStatusWatchers = (): void => {
+    if (watchers.size === 0) return;
+    if (watchNotifying) { watchNotifyQueued = true; return; }
+    watchNotifying = true;
+    void (async () => {
+      try {
+        do {
+          watchNotifyQueued = false;
+          if (watchers.size === 0) break;
+          const snap = await snapshotStatus(true);
+          const key = statusWatchKey(snap);
+          await Promise.all([...watchers].map(async (w) => {
+            if (w.sock.destroyed || !w.sock.writable) { watchers.delete(w); return; }
+            if (w.lastKey === key) return;
+            w.lastKey = key;
+            await w.write({ v: DAEMON_PROTOCOL_VERSION, id: w.id, ok: true, event: "status", result: snap });
+          }));
+        } while (watchNotifyQueued && watchers.size > 0);
+      } catch {
+      } finally {
+        watchNotifying = false;
+      }
+    })();
+  };
 
   const sockets = new Set<Socket>();
   const track = (sock: Socket): void => {
@@ -147,7 +284,24 @@ async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: He
     sock.on("error", () => {});
   };
   // One connection whose peer the kernel already reported as this user: decode its requests.
-  const serveConnection = (sock: Socket): void => {
+  const daemonRestartOwner = `daemon:${process.pid}:${processBirth(process.pid)}`;
+  // The one live hold. Its token reaches only the connection that placed it and ends with that connection.
+  let liveHold: LiveHold | undefined;
+  const { verifyHeldHandoff: verifyHeld, holdHandoffSeats: holdSeats, releaseHandoffSeats: releaseSeats } = worker;
+  let retainedClose = false;
+  let retainedStopCommitted = false;
+  let retainGate = false;
+  const holdRetainStopChanges = () => holdRetainStopDomains({
+    busy: () => !!(liveHold || closed || explicitShutdown),
+    holdService: services.holdRetainStop!, holdUpdate: opts.holdRetainStopUpdate, holdWorker: worker.holdRetainStopChanges!,
+    gate: held => { retainGate = held; },
+  });
+  const retainStop = createRetainStop({ prepare: () => worker.prepareHostedHandoff(), verify: verifyHeld && (() => verifyHeld()),
+    holdSeats: holdSeats && (() => holdSeats()), releaseSeats: releaseSeats && (() => releaseSeats()), platform: opts.retainPlatform ?? process.platform,
+    holdChanges: services.holdRetainStop && worker.holdRetainStopChanges ? holdRetainStopChanges : undefined,
+    abort: () => worker.abortHostedHandoff(), committing: () => { retainedStopCommitted = true; },
+    close: () => { retainedClose = true; return close(true); }, status, refused: () => { counters.requestsRefused++; }, log });
+  const serveConnection = (sock: Socket, restartOwner: (connection?: string) => string, peerLifetime?: DaemonPeerLifetime, peer?: string | number): void => {
     counters.accepted++;
     let buf = "";
     let bufBytes = 0;
@@ -157,17 +311,65 @@ async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: He
     // requester that went away. Once the result is delivered the attempt is no longer here, so a
     // close after it changes nothing.
     const owned = new Set<string>();
+    const disconnectObservers = new Set<() => void>();
+    const disconnect = {
+      closed: () => sock.destroyed || sock.readableEnded,
+      watch(callback: () => void) {
+        disconnectObservers.add(callback);
+        return () => { disconnectObservers.delete(callback); };
+      },
+    };
+    const ackConnection = acks.connection();
     const write = (r: DaemonResponse): Promise<void> => new Promise((resolve) => {
       if (sock.destroyed || !sock.writable) return resolve();
       sock.write(encode(r), () => resolve());
     });
-    const refuse = (id: string | null, code: "LOGIN_IN_PROGRESS" | "TOO_MANY_REQUESTS", message: string) => {
+    const pendingReplies = new Set<Promise<unknown>>();
+    const replyTask = (task: Promise<unknown>): void => {
+      pendingReplies.add(task);
+      void task.finally(() => pendingReplies.delete(task)).catch(() => {});
+    };
+    const closeAfterReplies = async (): Promise<void> => {
+      // Stop parsing immediately, but let already accepted finite operations flush their answers.
+      // Device sign-in streams are not finite replies and are cancelled when this socket closes.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([...pendingReplies]),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, 5000); }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      sock.end();
+      sock.destroySoon();
+    };
+    const refuse = (id: string | null, code: "TOO_MANY_REQUESTS", message: string) => {
       counters.requestsRefused++;
       return write({ v: DAEMON_PROTOCOL_VERSION, id, ok: false, error: { code, message } });
     };
     sock.once("close", () => {
-      for (const attempt of owned) void login.cancel(attempt);
+      ackConnection.closed();
+      for (const observe of disconnectObservers) observe();
+      disconnectObservers.clear();
+      for (const attempt of owned) void worker.cancelLogin(attempt);
       owned.clear();
+    });
+    let stopPrepared = false;
+    const retaining = retainStop.connection(sock, async () => await opts.stopAllowed?.(peerLifetime), () => sock.destroyed, write);
+    sock.once("close", () => retaining.closed());
+    let serviceAdmission: Promise<void> | undefined;
+    let admissionOwner: string | undefined;
+    sock.once("close", () => {
+      const owner = admissionOwner;
+      if (liveHold?.sock === sock) liveHold = undefined;
+      if (owner && serviceAdmission) void serviceAdmission.catch(() => {}).then(async () => {
+        while (!closed) {
+          const release = tryServiceAdmission(paths);
+          if (release) { release(); await worker.abortGenerationRestart(owner); return; }
+          await new Promise<void>(resolve => setTimeout(resolve, 250).unref());
+        }
+      }).catch(() => {});
     });
     const handle = (line: string): void => {
       counters.framesDecoded++;
@@ -178,98 +380,117 @@ async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: He
         return;
       }
       const req = parsed.request;
-      if (req.op === "status") {
-        counters.statusAnswered++;
-        void write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result: status() });
+      if (retainGate && retainedStopActivity(req)) {
+        counters.requestsRefused++;
+        void write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "HANDOFF_BUSY", message: "The background service is preparing a handover. Try again when it finishes." } });
         return;
       }
-      if (req.op === "spaces") {
-        void desktopSpaces(machineHome, req.refresh === true).then((result) => {
-          counters.spacesAnswered++;
+      if (req.op === "restore-lifetime") {
+        replyTask(Promise.resolve().then(() => !closed && restoreLifetime?.() === true).catch(() => false).then(restored => write(restored
+          ? { v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result: status() }
+          : { v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "CONFLICT", message: "The running background service could not restore its lifetime lock." } })));
+        return;
+      }
+      if (req.op === "daemon-stop") {
+        // The reply acknowledges the request, not completed shutdown. The uninstaller
+        // independently waits for this process and endpoint to disappear.
+        void (async () => {
+          const observation = req.commit ? stopPrepared : await opts.stopAllowed?.(peerLifetime);
+          const allowed = typeof observation === "object" ? observation.state === "owned" : observation === true;
+          if (!allowed) {
+            const unknown = typeof observation === "object" && observation.state === "unknown";
+            await write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "DEPENDENCY_UNAVAILABLE", message: unknown
+              ? "the daemon native launch provenance is still unknown; it was not stopped"
+              : "the daemon has no verified native launch provenance; it was not stopped" } });
+            return;
+          }
+          // Only an explicit commit on this prepared connection follows native removal.
+          // A dropped connection or failed native step must leave the daemon running.
+          stopPrepared = true;
+          if (req.commit) explicitShutdown = true;
+          await write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result: status() });
+          if (req.commit) await close();
+        })().catch(error => log(`daemon: shutdown failed: ${String(error)}`));
+        return;
+      }
+      if (req.op === "daemon-retain-stop") { retaining.handle(req); return; }
+      if (req.op === "service-hold-admission") {
+        replyTask(Promise.resolve().then(async () => {
+          if (sock.destroyed) throw new Error("the service request connection closed");
+          const owner = admissionOwner ??= restartOwner(randomUUID());
+          serviceAdmission ??= worker.holdServiceAdmission(owner, () => sock.destroyed);
+          await serviceAdmission;
+          if (sock.destroyed) throw new Error("the service request connection closed");
+          const hold: LiveHold = liveHold?.sock === sock ? liveHold : { sock, owner, kind: "service", token: randomBytes(16).toString("hex"), peer };
+          liveHold = hold;
+          return { ...(await snapshotStatus(false)), holdToken: hold.token };
+        }).then(result => {
+          notifyStatusWatchers();
           return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result });
-        }, () => {
+        }, (error: unknown) => {
           counters.requestsRefused++;
-          return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: { code: "SPACES_UNAVAILABLE", message: "the daemon could not read its spaces" } });
-        });
+          return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: false, error: managerResultError(req.op, error, log) });
+        }));
         return;
       }
-      if (req.op === "connect-check") {
-        void connectCheck(req.space, machineHome).catch((): ConnectCheckResult => ({ outcome: "refused", space: req.space, message: "the daemon could not complete the check" }))
-          .then((result) => {
-            counters.connectChecksAnswered++;
-            return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result });
-          });
+      if (req.op === "status-watch") {
+        counters.statusAnswered++;
+        diskFull.recheck();
+        const watcher: StatusWatcher = { id: req.id, sock, write, lastKey: "" };
+        watchers.add(watcher);
+        sock.once("close", () => watchers.delete(watcher));
+        replyTask(snapshotStatus(true).then((initial) => {
+          if (!watchers.has(watcher)) return;
+          watcher.lastKey = statusWatchKey(initial);
+          return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, event: "status", result: initial });
+        }).catch(() => { watchers.delete(watcher); }));
         return;
       }
-      if (req.op === "register") {
-        void registerDaemon(req.space, machineHome).catch((): RegisterResult => ({ outcome: "refused", space: req.space, message: "the daemon could not complete the registration request; nothing is connected" }))
-          .then((result) => {
-            counters.registersAnswered++;
-            return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result });
-          });
-        return;
-      }
-      if (req.op === "service-connect" || req.op === "service-disconnect" || req.op === "service-status") {
-        const run = req.op === "service-status" ? Promise.resolve(services.status(req.space))
-          : (req.op === "service-connect" ? services.connect(req.space) : services.disconnect(req.space))
-            .catch((): ServiceConnectionResult => ({ space: req.space, state: "unavailable", message: "the daemon could not complete the request; nothing is connected" }));
-        void run.then((result) => {
-          counters.serviceAnswered++;
-          return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result });
-        });
-        return;
-      }
-      if (req.op === "login-cancel") {
-        void login.cancel(req.attempt).then((result) => {
-          counters.cancelsAnswered++;
-          return write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, result });
-        });
-        return;
-      }
-      const started = login.start({
-        idp: req.idp,
-        ...(req.clientId !== undefined ? { clientId: req.clientId } : {}),
-        onPrompt: (attempt, prompt) => void write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, event: "login-prompt", attempt, prompt }),
-        onResult: async (attempt, result) => {
-          owned.delete(attempt);
-          await write({ v: DAEMON_PROTOCOL_VERSION, id: req.id, ok: true, event: "login-result", attempt, result });
+      if (answerAckOrHandoff(req, ackConnection, counters, frame => replyTask(write(frame)))) return;
+      const handed = workerWrite(req, ackConnection, counters, write, frame => replyTask(write(frame)));
+      if (!handed) return;
+      // The worker answers `status` from its own snapshot; the acknowledgement counts are the server's to add.
+      const reply = req.op === "status" ? (frame: DaemonResponse) => handed(frame.ok && "result" in frame ? { ...frame, result: acks.status(frame.result as DaemonStatus) } : frame) : handed;
+      worker.handle(req, { write: reply, replyTask, restartOwner, disconnect,
+        loginStarted: attempt => {
+          if (sock.destroyed) void worker.cancelLogin(attempt).catch(() => {});
+          else owned.add(attempt);
         },
+        loginFinished: attempt => { owned.delete(attempt); },
       });
-      if (!started) {
-        counters.loginsRefused++;
-        void refuse(req.id, "LOGIN_IN_PROGRESS", "a sign-in is already in progress on this daemon; cancel it or wait for its result");
-        return;
-      }
-      counters.loginsStarted++;
-      owned.add(started.attempt);
     };
     sock.setEncoding("utf8");
     sock.on("data", (chunk: string) => {
-      buf += chunk;
-      bufBytes += Buffer.byteLength(chunk, "utf8");
-      // Enforce the line limit while buffering: an unterminated stream is cut off at the limit,
-      // never accumulated.
-      if (bufBytes > MAX_LINE_BYTES && !buf.includes("\n")) {
-        counters.requestsRefused++;
-        const r: DaemonResponse = { v: DAEMON_PROTOCOL_VERSION, id: null, ok: false, error: { code: "LINE_TOO_LONG", message: `request exceeds ${MAX_LINE_BYTES} bytes` } };
-        sock.removeAllListeners("data");
-        sock.end(encode(r));
-        sock.destroySoon();
+      let offset = 0;
+      while (offset < chunk.length) {
+        const nl = chunk.indexOf("\n", offset);
+        const part = chunk.slice(offset, nl === -1 ? chunk.length : nl);
+        const bytes = Buffer.byteLength(part, "utf8");
+        // Check this line before appending, reserving its newline even while it is incomplete.
+        if (bufBytes + bytes + 1 > MAX_LINE_BYTES) {
+          counters.requestsRefused++;
+          const r: DaemonResponse = { v: DAEMON_PROTOCOL_VERSION, id: null, ok: false, error: { code: "LINE_TOO_LONG", message: `request exceeds ${MAX_LINE_BYTES} bytes` } };
+          sock.removeAllListeners("data");
+          replyTask(write(r));
+          void closeAfterReplies();
+          buf = "";
+          bufBytes = 0;
+          return;
+        }
+        buf += part;
+        bufBytes += bytes;
+        if (nl === -1) return;
+        const line = buf;
         buf = "";
         bufBytes = 0;
-        return;
-      }
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        bufBytes = Buffer.byteLength(buf, "utf8");
+        offset = nl + 1;
         if (++requests > MAX_REQUESTS_PER_CONNECTION) {
           // Bounded per connection: one refusal, then the connection closes and its unread input is dropped.
           sock.removeAllListeners("data");
           buf = "";
           bufBytes = 0;
-          void refuse(null, "TOO_MANY_REQUESTS", `a connection may send at most ${MAX_REQUESTS_PER_CONNECTION} requests`).then(() => sock.end());
+          replyTask(refuse(null, "TOO_MANY_REQUESTS", `a connection may send at most ${MAX_REQUESTS_PER_CONNECTION} requests`));
+          void closeAfterReplies();
           return;
         }
         handle(line);
@@ -280,10 +501,16 @@ async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: He
 
   let endpoint: Endpoint;
   if (paths.dir === undefined) {
-    endpoint = publishPipe(paths, counters, log, (sock) => { track(sock); serveConnection(sock); });
+    endpoint = publishPipe(paths, counters, log, (sock, peer) => {
+      track(sock);
+      serveConnection(sock, (connection) => {
+        if (!Number.isSafeInteger(peer.pid) || peer.pid <= 0 || !peer.birth) throw new Error("restart owner process identity is unavailable");
+        return JSON.stringify(["peer", peer.user, peer.pid, peer.birth, ...(connection ? [connection] : [])]);
+      }, undefined, peer.user);
+    });
   } else {
     const peerUid = opts.peerUid ?? defaultPeerUid;
-    endpoint = await publishSocket(paths, uid!, lock, counters, log, (sock) => {
+    endpoint = await bindSocket(paths, uid!, lock, (sock) => {
       track(sock);
       let peer: number;
       try {
@@ -300,58 +527,119 @@ async function serveLocked(opts: ServeOptions, uid: number | undefined, lock: He
         sock.destroy();
         return;
       }
-      serveConnection(sock);
+      let lifetime: DaemonPeerLifetime | undefined;
+      try {
+        const identity = localPeerCredentials(sock);
+        const birth = processBirth(identity.pid);
+        if (identity.uid === uid && Number.isSafeInteger(identity.pid) && identity.pid > 0 && birth) {
+          lifetime = { pid: identity.pid, birth };
+        }
+      } catch { /* Ordinary requests do not require restart ownership. */ }
+      serveConnection(sock, (connection) => {
+        if (!lifetime) throw new Error("restart owner process identity is unavailable");
+        return JSON.stringify(["peer", uid, lifetime.pid, lifetime.birth, ...(connection ? [connection] : [])]);
+      }, lifetime, peer);
     });
+    if (process.platform === "linux") {
+      const published = generationOf(paths.socket);
+      restoreLifetime = () => {
+        checkDir(paths.state, uid);
+        checkSocket(paths.socket, uid);
+        const current = generationOf(paths.socket);
+        return current.dev === published.dev && current.ino === published.ino && lock.restoreUnlinked(published);
+      };
+    }
   }
 
-  // Resume what this daemon home was connected to before it stopped. This runs after the endpoint
-  // is published, so a space that is slow or unreachable never delays readiness; `service-status`
-  // reports each one's real state. A space with no recorded intent is not connected.
-  const resumed = services.resume().then((spaces) => {
+  let closed: Promise<void> | undefined;
+  let explicitShutdown = false;
+  // Read current account intent before resuming saved hosting. A successful reconciliation
+  // removes withdrawn intents; an unavailable account leaves them intact for offline recovery.
+  // The endpoint is already published, so account or space latency never delays local readiness.
+  worker.start(() => closed !== undefined, progress => withIdpSessionDir(machineHome, () => services.resume(progress)).then((spaces) => {
     counters.connectionsResumed = spaces.length;
     if (spaces.length) log(`daemon: resumed ${spaces.length} recorded service connection(s)`);
-  }, () => {});
+  }, () => {}));
+  const stopDiskFullRecheck = diskFull.startRecheck();
 
-  let closed: Promise<void> | undefined;
-  const close = (): Promise<void> => {
+  const close = (retainManagers = false): Promise<void> => {
+    if (retainManagers) retainStop.closing();
+    if (!retainManagers && !retainedClose && !retainedStopCommitted) explicitShutdown = true;
     closed ??= (async () => {
-      // A resume still in flight is awaited first, so a stop never races a connect it started.
-      await resumed;
-      // An in-flight sign-in is cancelled through the stock fence before the listener goes away.
-      await login.close();
+      stopDiskFullRecheck();
+      acks.close();
+      const servicesClosed = services.close();
+      await worker.close(() => !explicitShutdown, retainedStopCommitted);
       // Every service connection, its endpoint and its renewal source close before the socket does.
-      await services.close();
+      await servicesClosed;
+      await worker.settled().catch(error => { if (!opts.worker) throw error; });
+      if (opts.independentManagerUnits && explicitShutdown) await (await import("./manager-unit-offline.js")).stopIndependentManagers(paths, opts.sessionDir);
       for (const s of sockets) s.destroy();
       await endpoint.close();
       // The lock is released only once this daemon's own endpoint is gone. If its socket is still
       // published (its removal threw), the lock stays held until this process exits, so no other
       // serve can start beside a live endpoint.
-      lock.release();
+      try { lock.release(); }
+      finally { releaseSocket?.(); }
+      resolveStopped();
     })();
     return closed;
   };
 
-  return { paths, counters, dirOutcome, status, close };
+  return { paths, counters, dirOutcome, status, close, stopped, observeDiskFull,
+    ...(opts.worker ? { workerReady: worker.settled() } : {}),
+    generationSeats: worker.generationSeats,
+    prepareHostedHandoff: worker.prepareHostedHandoff,
+    abortHostedHandoff: worker.abortHostedHandoff,
+    generationPending: worker.generationPending,
+    prepareGenerationRestart: () => worker.prepareGenerationRestart(daemonRestartOwner),
+    abortGenerationRestart: () => worker.abortGenerationRestart(daemonRestartOwner).finally(notifyStatusWatchers),
+  };
 }
 
-/** Linux and macOS: publish the unix socket, and on close remove it only if it is still ours. */
-async function publishSocket(paths: DaemonPaths, uid: number, lock: HeldLifetime, counters: ServerCounters, log: (line: string) => void, accept: (sock: Socket) => void): Promise<Endpoint> {
-  const server = createServer({ allowHalfOpen: false, pauseOnConnect: true }, accept);
-  // Clear the public path. The lifetime lock is held, so nobody else can be publishing there, and
-  // the only socket this may remove is the exact inode the dead predecessor's record names, once a
-  // connect to it is refused.
-  if (await claimSocketPath(paths.socket, lock.previous?.socket) === "recover") {
-    unlinkSync(paths.socket);
-    counters.socketsRecovered++;
-    log(`daemon: recovered the socket its predecessor left at ${paths.socket} (its lifetime lock was already released)`);
+/** Recover a predecessor's socket before a different Linux runtime replaces its record. */
+async function recoverPreviousRuntime(paths: DaemonPaths, uid: number, previous: HeldLifetime["previous"]): Promise<void> {
+  const socket = previous?.socket;
+  if (process.platform !== "linux" || !socket || socket.path === paths.socket || !isAbsolute(socket.path)) return;
+  const dir = dirname(socket.path);
+  const parent = dirname(dir);
+  if (basename(socket.path) !== basename(paths.socket) || basename(dir) !== basename(paths.dir!)
+    || (paths.parent !== undefined && basename(parent) !== basename(paths.parent))) return;
+  try {
+    const runtime = lstatSync(paths.parent === undefined ? parent : dirname(parent));
+    if (!runtime.isDirectory() || runtime.uid !== uid || (runtime.mode & 0o022) !== 0) return;
+    if (paths.parent !== undefined) checkDir(parent, uid);
+    checkDir(dir, uid);
+    checkSocket(socket.path, uid);
+    const release = holdSocketEndpoint(dir, uid);
+    try { await reclaimSocket(socket.path, uid, socket); }
+    finally { release(); }
+  } catch {
+    // The old runtime may be gone or inaccessible. It cannot block serving in the selected runtime.
   }
+}
 
+async function prepareSocket(paths: DaemonPaths, uid: number, lock: HeldLifetime, log?: (line: string) => void): Promise<number> {
+  const recovered = await reclaimSocket(paths.socket, uid);
+  if (recovered) {
+    lock.discardPrevious();
+    log?.(`daemon: recovered the stale socket at ${paths.socket} (${recovered.ageSeconds}s old): it belonged to this user and no process was listening`);
+  }
+  await recoverPreviousRuntime(paths, uid, lock.previous);
+  lock.discardPrevious();
+  return recovered ? 1 : 0;
+}
+
+/** Publish the Unix socket without replacing another name, and only remove our inode on close. */
+async function bindSocket(paths: DaemonPaths, uid: number, lock: HeldLifetime, accept: (sock: Socket) => void): Promise<Endpoint> {
+  const server = createServer({ allowHalfOpen: false, pauseOnConnect: true }, accept);
   // Bind on a private name inside the verified 0700 directory, then publish it at the fixed path
   // with link(2), which refuses to replace anything already there. Node's server.close() unlinks
   // whatever sits at the path it bound (measured on Node 24), so binding the private name means
   // close() can only ever remove that name, never a socket another process later put at the
   // public path. The private name is removed as soon as the link exists.
-  const bindPath = join(paths.dir!, `.bind-${process.pid}-${randomBytes(6).toString("hex")}`);
+  // The temporary basename is 11 ASCII bytes, the same length as daemon.sock.
+  const bindPath = join(paths.dir!, `.${randomBytes(7).toString("base64url")}`);
   assertSocketPathFits(bindPath);
   // umask is process-wide; it is narrowed only around listen() and restored in `finally`. The
   // directory is already verified 0700 and the bound socket is chmod-ed and re-checked below, so
@@ -410,7 +698,7 @@ async function publishSocket(paths: DaemonPaths, uid: number, lock: HeldLifetime
  * client process token it read; this keeps those whose user is this one. The name needs no cleanup:
  * it ends when the last instance closes.
  */
-function publishPipe(paths: DaemonPaths, counters: ServerCounters, log: (line: string) => void, accept: (sock: Socket) => void): Endpoint {
+function publishPipe(paths: DaemonPaths, counters: ServerCounters, log: (line: string) => void, accept: (sock: Socket, peer: PipePeer) => void): Endpoint {
   let listener: PipeListener;
   try {
     listener = listenPipe(paths.socket);
@@ -451,7 +739,7 @@ function publishPipe(paths: DaemonPaths, counters: ServerCounters, log: (line: s
         log(`daemon: could not adopt an authenticated pipe connection (${(e as Error).message}); dropped`);
         continue;
       }
-      accept(sock);
+      accept(sock, peer);
     }
   })();
   return {

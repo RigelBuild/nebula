@@ -29,14 +29,20 @@ const c = (label: string, cond: boolean, detail?: unknown): void => {
 const pending = (what: string): void => console.log(`  ⏳ PENDING (blocked on the spec changes this depends on): ${what}`);
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "manager.ts");
-const src = readFileSync(SRC, "utf8");
+const src = readFileSync(SRC, "utf8") + "\n" + readFileSync(join(dirname(SRC), "turn-relay.ts"), "utf8") + "\n" + readFileSync(join(dirname(SRC), "goal-writer.ts"), "utf8") + "\n" + readFileSync(join(dirname(SRC), "command-dispatch.ts"), "utf8") + "\n" + readFileSync(join(dirname(SRC), "spawn-goal.ts"), "utf8");
 const count = (needle: string): number => src.split(needle).length - 1;
 
+const coverageDoc = readFileSync(join(dirname(SRC), "..", "..", "..", "docs", "control-discovery.mdx"), "utf8");
+c("the discovery reference distinguishes function coverage from a shipped journal action path",
+  coverageDoc.includes("## Journal action coverage")
+    && coverageDoc.includes("Passing them does not prove")
+    && coverageDoc.includes("not a journal cutover"));
+console.log("\nCoverage scope: source wiring only, not a shipped journal action path. See docs/control-discovery.mdx#journal-action-coverage.");
 console.log("\n── the span this suite reads, asserted rather than assumed ──");
 // Every cell below is a count over this text. A file that moved, or an anchor that was renamed,
 // would make the counts trivially zero and several claims vacuously true.
 c("manager.ts is readable and is the file carrying the serve wiring",
-  src.length > 10_000 && count("private async reconcileGoalIndex") === 1 && count("serveSpawnGoal") > 0,
+  src.length > 10_000 && count("async reconcileGoalIndex") === 1 && count("serveSpawnGoal") > 0,
   { bytes: src.length });
 
 console.log("\n── WRONG-TODAY (1/2): both action commands are served by the Model-B goal path ──");
@@ -51,23 +57,48 @@ c("WRONG-TODAY: `launch` is wired through the SAME serveSpawnGoal chokepoint",
   count("launch: (ctx) => this.serveGated(ctx, () => this.serveSpawnGoal(") === 1);
 // The count is the point: it pins TWO and only two. A third action command wired the same way
 // later would be a third thing the flip has to move, and a per-name cell would not notice it.
+// The command table reaches the chokepoint through one dependency arrow, which is wiring, not a command.
+const spawnGoalSites = count("this.serveSpawnGoal(") - count("serveSpawnGoal: (...args) => this.serveSpawnGoal(...args),");
 c("WRONG-TODAY: EXACTLY two commands route through it — a third would be a third thing to move",
-  count("this.serveSpawnGoal(") === 2, { sites: count("this.serveSpawnGoal(") });
+  spawnGoalSites === 2, { sites: spawnGoalSites });
 c("WRONG-TODAY: the chokepoint itself still exists",
-  count("private async serveSpawnGoal(") === 1);
+  count("\n  async serveSpawnGoal(") === 1);
 pending("both commands accept through the journal rail (submission → decision fact → goal bind) and serveSpawnGoal is DELETED");
 
 console.log("\n── WRONG-TODAY (2/2): the reconcile index is written and filtered by the Model-B accept path ──");
-// TWO sites, not one: the spawn/launch chokepoint and the turn relay's serve path both write the
-// row from a live manager's memory. The count pins both so a third such writer is noticed, and
-// the flip has to move both.
-c("WRONG-TODAY: the manager's own serve paths write the goalidx row (`recordGoalIndex`): spawn and turn",
-  count("await recordGoalIndex(") === 2, { sites: count("await recordGoalIndex(") });
+// Three paths write from a live manager's memory: spawn/launch, the turn relay, and
+// the once task accepted inside spawn. Pin each writer and its index-before-bind ordering,
+// as well as the total, so a missing path cannot be hidden by a duplicate elsewhere.
+const methodBody = (name: string): string => {
+  const start = src.indexOf(`async ${name}(`);
+  const end = src.indexOf("\n  private ", start + 1);
+  const nextPublic = src.indexOf("\n  async ", start + 1);
+  const boundary = nextPublic < 0 ? end : end < 0 ? nextPublic : Math.min(end, nextPublic);
+  return start < 0 || boundary < 0 ? "" : src.slice(start, boundary);
+};
+for (const [name, writer] of [
+  ["serveSpawnGoal", "recordGoalIndex(gw.ctx, ref, executor.lifecycleUid, { name, owner: agentTriple.owner"],
+  ["serveTurnGoal", "recordGoalIndex(gw.ctx, ref, executor.lifecycleUid, { name, owner: t.owner"],
+  ["acceptOnceTurn", "recordGoalIndex(gw.ctx, ref, o.executor.lifecycleUid, { name: seat.name, owner: seat.owner"],
+] as const) {
+  const body = methodBody(name);
+  const index = body.indexOf("await recordGoalIndex(");
+  const bind = body.indexOf("await bindGoal(");
+  c(`WRONG-TODAY: ${name} writes its own goalidx acceptance before binding`,
+    body.includes(writer) && body.split("await recordGoalIndex(").length - 1 === 1
+      && index >= 0 && bind > index,
+    { bytes: body.length, index, bind });
+}
+c("WRONG-TODAY: spawn accepts the once task through acceptOnceTurn",
+  methodBody("serveSpawnGoal").includes("await this.acceptOnceTurn({ spawnRef: ref, fingerprint, command: ctx.subject.command, executor, acceptedAt, ...task })")
+    && count("this.acceptOnceTurn(") - count("acceptOnceTurn: (...args) => this.acceptOnceTurn(...args),") === 1);
+c("WRONG-TODAY: only spawn, turn, and once-task acceptance write goalidx",
+  count("await recordGoalIndex(") === 3, { sites: count("await recordGoalIndex(") });
 // The sweep's skip reads two in-memory maps now (the turn relay keeps its own twin); both are the
 // same Model-B dependence on a live incarnation's memory, and both go when the flip lands.
 c("WRONG-TODAY: the boot sweep skips goals via `goalAcceptances` (and its turn twin), IN-MEMORY maps the serve paths fill",
-  count("this.goalAcceptances.has(key) || this.turnAcceptances.has(key)") === 1
-    && count("this.goalAcceptances.set(") === 1);
+  count("this.goalAcceptances.has(key) || this.turnRelay.hasAcceptance(key)") === 1
+    && count("this.parts.goalWriter.goalAcceptances.set(") === 1);
 pending("the CANONICALIZER writes goalidx create-only BEFORE the bind (step 4a), so the index no longer depends on a live manager's memory");
 
 console.log("\n── THE MECHANISM THAT MUST LIVE — read this before deleting anything ──");
@@ -79,7 +110,7 @@ console.log("\n── THE MECHANISM THAT MUST LIVE — read this before deleting
 // `"provisioner"` appeared exactly once in `manager.ts`; it appears six times, all legitimate, and
 // the cell failed on a claim that was simply false rather than on the property it names. Slicing
 // the method body ties the credential to THIS sweep, which is what the assertion was always about.
-const sweepStart = src.indexOf("private async reconcileGoalIndex");
+const sweepStart = src.indexOf("async reconcileGoalIndex");
 const sweepBody = sweepStart < 0 ? "" : src.slice(sweepStart, src.indexOf("\n  private ", sweepStart + 1));
 c("the sweep body was located and is non-trivial (so the cell below reads something)",
   sweepBody.length > 500, { bytes: sweepBody.length });

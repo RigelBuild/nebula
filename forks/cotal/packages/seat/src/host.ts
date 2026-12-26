@@ -49,6 +49,7 @@ export interface WindowsDirSecurity {
  *  dictionary carries it readably. Apple documents those contents as not wholly representative of
  *  the on-disk plist and not stable between releases, so an absent field proves nothing. */
 export interface DarwinLaunchdJob {
+  readonly pid?: number;
   readonly label?: string;
   readonly program?: string;
   readonly programArguments?: readonly string[];
@@ -63,6 +64,7 @@ export type DarwinLaunchdLookup =
   | { readonly state: "unavailable"; readonly reason: string };
 
 type HostNative = {
+  execCurrentProcess?: (args: string[]) => never;
   peercred?: (fd: number) => PeerCredentials;
   flockExclusiveNb?: (fd: number) => boolean;
   lockExclusiveNb?: (fd: number) => boolean;
@@ -81,6 +83,11 @@ function native<K extends keyof HostNative>(name: K): NonNullable<HostNative[K]>
   const fn = loadNativeHelper<HostNative>()[name];
   if (typeof fn !== "function") throw new Error(`@cotal-ai/seat: ${name} is not available on ${process.platform}`);
   return fn as NonNullable<HostNative[K]>;
+}
+
+/** Replace the Linux process without changing its systemd MainPID. */
+export function execCurrentProcess(args: string[]): never {
+  return native("execCurrentProcess")(args);
 }
 
 /** The kernel's credentials for the peer of a connected unix socket: `SO_PEERCRED` on Linux,

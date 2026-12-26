@@ -89,16 +89,18 @@ type Handles = {
 };
 const snapshot = (endpoint: CotalEndpoint): Handles => {
   const e = endpoint as unknown as {
-    nc?: unknown;
-    deliveryServeSub?: unknown;
-    deliveryAdminServeSub?: unknown;
-    subs?: unknown[];
+    conn: { nc?: unknown };
+    deliveryPlane: { deliveryServeSub?: unknown; deliveryAdminServeSub?: unknown };
+    delivery: { subs?: unknown[] };
   };
+  // A path that does not reach the endpoint's subscription list must fail here, not read as cleared.
+  const subs = e.delivery?.subs;
+  if (!Array.isArray(subs)) throw new Error("failed-bind-cleanup: the endpoint's subscription list (delivery.subs) is not an array; the reflection path is wrong");
   return {
-    nc: e.nc !== undefined,
-    deliveryServeSub: e.deliveryServeSub !== undefined,
-    deliveryAdminServeSub: e.deliveryAdminServeSub !== undefined,
-    subsLen: Array.isArray(e.subs) ? e.subs.length : 0,
+    nc: e.conn.nc !== undefined,
+    deliveryServeSub: e.deliveryPlane.deliveryServeSub !== undefined,
+    deliveryAdminServeSub: e.deliveryPlane.deliveryAdminServeSub !== undefined,
+    subsLen: subs.length,
   };
 };
 
@@ -114,6 +116,35 @@ try {
   }
   if (!up) throw new Error(`fixture broker never came up on ${SERVERS}`);
 
+  // An awaited admission refusal must precede readiness and retain the original error.
+  {
+    const refusal = new Error("fixture admission refusal");
+    let transportOpened = false;
+    let admissionRan = false;
+    let ready = false;
+    const endpoint = new CotalEndpoint({
+      space: "admission-refusal", servers: SERVERS,
+      card: { name: "admission-client", kind: "endpoint" },
+      onConnection: () => { transportOpened = true; },
+      beforeBind: async () => {
+        await wait(20);
+        admissionRan = transportOpened;
+        throw refusal;
+      },
+    });
+    endpointHandle = endpoint;
+    endpoint.on("error", () => {});
+    endpoint.on("connection", (state) => { if (state.connected) ready = true; });
+    let rejected: unknown;
+    try { await endpoint.start(); } catch (error) { rejected = error; }
+    await wait(100);
+    check("ADMISSION: asynchronous refusal precedes readiness and preserves its error",
+      admissionRan && !ready && rejected === refusal, { admissionRan, ready });
+    check("ADMISSION: refused bind closes the real transport", await connectionCount() === 0);
+    await endpoint.stop();
+    endpointHandle = undefined;
+  }
+
   // --- Cell 1: the presence-watch stub is REACHED, and the retry loop closes the transport ---
   //
   // Two named cells share the same three attempts. Splitting them makes the CONTROL failure mode
@@ -127,7 +158,7 @@ try {
     endpoint.on("error", () => {});
     let stubHits = 0;
     const stubMsg = "fixture post-connect bind failure";
-    (endpoint as unknown as { startPresenceWatch: () => Promise<void> }).startPresenceWatch = async () => {
+    (endpoint as unknown as { presence: { startPresenceWatch: () => Promise<void> } }).presence.startPresenceWatch = async () => {
       stubHits++;
       throw new Error(stubMsg);
     };
@@ -169,7 +200,7 @@ try {
     endpoint.on("transport", (state) => transportEdges.push(state.connected));
     endpoint.on("connection", (state) => connectionEdges.push(state.connected));
     const bindMsg = "fixture post-connect bind failure";
-    (endpoint as unknown as { startPresenceWatch: () => Promise<void> }).startPresenceWatch = async () => {
+    (endpoint as unknown as { presence: { startPresenceWatch: () => Promise<void> } }).presence.startPresenceWatch = async () => {
       throw new Error(bindMsg);
     };
     let thrownMessage = "";
@@ -202,8 +233,8 @@ try {
     endpointHandle = endpoint;
     endpoint.on("error", () => {});
     const bindMsg = "fixture close-throws bind failure";
-    (endpoint as unknown as { startPresenceWatch: () => Promise<void> }).startPresenceWatch = async () => {
-      const nc = (endpoint as unknown as { nc?: { close: () => Promise<void> } }).nc;
+    (endpoint as unknown as { presence: { startPresenceWatch: () => Promise<void> } }).presence.startPresenceWatch = async () => {
+      const nc = (endpoint as unknown as { conn: { nc?: { close: () => Promise<void> } } }).conn.nc;
       if (!nc) throw new Error("expected live nc before presence watch");
       nc.close = async () => {
         throw new Error("injected close failure");

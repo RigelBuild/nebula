@@ -45,6 +45,38 @@ const deliveryCreds = await mintCreds(auth, newIdentity(), "delivery");
 await store.put(deliveryCredsKey(space, { injected: true }), deliveryCreds);
 ```
 
+When it runs on a space that already exists, `setupSpaceStreams` checks every stream and bucket against
+its definition and changes nothing that is already right. For such a space it sends 34 JetStream
+requests: one account check and one read of each stream. A host that sets up many spaces before it
+listens pays that once per space.
+
+`setupSpaceStreams` creates the derived `cotal_membership_<space>` bucket in Memory. It refuses an
+existing File-backed membership bucket because changing storage requires deletion. Stop every
+membership writer and reader, mint the exact one-shot recreation credential, and opt in:
+
+```ts
+import { mintCreds, newIdentity, setupSpaceStreams } from "@cotal-ai/core";
+
+const recreateCreds = await mintCreds(auth, newIdentity(), "membership-store-recreate");
+await setupSpaceStreams({
+	servers: brokerUrl,
+	space,
+	creds: provisionerCreds,
+	recreateFileMembership: { creds: recreateCreds },
+});
+```
+
+The recreation credential can inspect and delete only `KV_cotal_membership_<space>`. The ordinary
+provisioner creates and verifies the empty Memory replacement. The membership feed is derived and
+stays stale until its writer finishes a complete authoritative rebuild and stamps a fresh heartbeat.
+The host must call `reconcileSpaceMemoryBuckets` with provisioner authority after a wake or broker
+restart, before treating presence or membership as ready. The call recreates their missing Memory
+buckets. A transport reconnect alone does not restore them. It refuses a missing File delivery or
+manager lease bucket and does not widen any standing credential.
+`startMembershipFeed` requires this host provisioning before startup; it cannot create stores with
+its scoped writer credential. Starting it against a missing membership store refuses with the
+privileged recovery command and API named in the error.
+
 [SPEC §4](../SPEC.md#4-delivery-modes) requires the creation-time delivery class to be discoverable on the wire.
 A daemon-backed space records `durable`; it does not rely on a receiver's fallback policy.
 The delivery credential key is per-space. The bare `delivery.creds` kind is not its store key.
@@ -55,6 +87,57 @@ The host must provision auth material and its IdP pin and ledger before starting
 
 `maxFileStore` is an optional positive integer cap in bytes.
 Other values throw.
+
+For channel-less agents, `provisionAgentDurables` creates DM but omits DLV when the resolved
+`allowSubscribe` is empty. Pass that full resolved ACL to `CotalEndpoint` as `allowSubscribe`;
+active `channels: []` alone does not establish an empty read ACL. An explicit empty ACL skips the
+DLV bind. A denied bind without that evidence refuses startup. Re-granting channel reads creates
+DLV with its existing `DeliverPolicy.All` policy; the new endpoint uses the updated resolved ACL.
+The auth service applies the same conditional DLV readback when admitting chat sessions.
+
+#### Editing the grant of a living agent
+
+A host that edits the grant of a living agent calls `narrowGrantedReads` on its provisioner endpoint
+right after the edit. The call names the agent's lifecycle and passes a function that reads the
+committed grant. It cuts the agent's read record down to that grant. Files, durable joins, mediated
+history and durable copies then refuse a removed channel in every check that starts after the write. The
+call never adds a channel, creates a record or provisions a consumer.
+
+The host owns the edit until the call has answered:
+
+- `narrowed` confirms every edit committed before the call. A later edit needs a call of its own.
+- `absent` means that the agent had no record when the call read it.
+- A throw means the result is unconfirmed, for example because the record can't be read. Keep the edit
+  pending where a restart finds it, and call again.
+
+Until the call has written, the old list applies. The call is not the policy enforcement of
+[SPEC §15](../SPEC.md): the agent's broker connection keeps its rights until its next connect, a file link
+already handed out works until it expires, and a durable copy already queued for the agent still arrives.
+
+A host that provisions an agent while its grant can be edited passes `currentReads`, which returns the
+committed read list and throws when the grant is gone or belongs to another lifecycle.
+`provisionAgentDurables` then records only what the request and that list share, and returns that list. A
+delayed call can't write back a channel that a completed `narrowed` took away. A call without
+`currentReads` can. A channel in `subscribe` that the grant lacks is refused. Where the agent has no record
+yet, a closed one is written first, so a call that stops halfway leaves the agent without channels until
+it is provisioned again. A live-only agent has no record, and `provisionAgent` takes no `currentReads`.
+
+A removed channel stays out only while your host keeps two conditions. Cotal checks neither of them:
+
+- **Every writer of the agent's read record follows the committed grant.** Each process that provisions the
+  same lifecycle passes `currentReads`, or can't run while the edit is made. One that doesn't, such as an
+  older version of your host during a rolling update, writes its own list over a narrowed record. So does a
+  call that began before the edit and finishes after it.
+- **A restore is reconciled before anything serves.** The restored record and the restored grant can come
+  from different moments, with no edit marked as pending. Call `narrowGrantedReads` for each living agent
+  before a delivery daemon or your host serves the space again.
+
+Cotal's auth service passes `currentReads` when it enrolls an agent for a Manager. Cotal's own commands,
+and a Manager that holds the space's signing key, pass none. Nothing in Cotal calls `narrowGrantedReads`. A
+host that does neither writes the same records as before.
+
+Both keep plugin channels apart from chat wildcards. In a space whose plugin route is off, pass
+`pluginChannelsEnabled: false`.
 
 ### Multiple spaces on a broker
 
@@ -67,7 +150,91 @@ the broker trusting its siblings, and it refuses to render at all while any acco
 unreadable. The rest of the CLI lifecycle is still broker-wide: `down`, `clean` and `backup` refuse
 on a multi-space root rather than scoping to one tenant, and the per-space lifecycle is the
 remaining multi-space operator layer. See
-[Known gaps](embedding.mdx#hosted-composition-gaps).
+[Known gaps](embedding-reference.mdx#hosted-composition-gaps).
+
+#### Space accounts without a reload
+
+With the default MEMORY resolver, the broker learns accounts only from its config, so every added
+or removed space means rendering the whole config again and reloading the broker. A reload takes
+longer with every account already on it, and it re-runs auth callout for live callout sessions.
+
+A host can render the broker with `accountResolver: { kind: "full", directory, limit, intervalMs }`
+instead. nats-server then keeps each account's signed claim in `directory`, and a space account is
+added at run time:
+
+```ts
+import {
+  createSpaceAccountAuth,
+  hibernateAccountClaim,
+  pushAccountClaim,
+  retireAccountClaim,
+  wakeAccountClaim,
+} from "@cotal-ai/core";
+
+const space = await createSpaceAccountAuth(broker, "acme");
+// `system` is a connection as a system-account user allowed to publish $SYS.REQ.ACCOUNT.*.CLAIMS.UPDATE.
+await pushAccountClaim(system, { accountJwt: space.account.jwt, expectedServerIds: [system.info!.server_id], maxWaitMs: 5000 });
+
+// Later, to stop the space: its live connections close and its users are refused.
+const retired = await retireAccountClaim(broker, space.account.jwt, Math.floor(Date.now() / 1000));
+await pushAccountClaim(system, { accountJwt: retired, expectedServerIds: [system.info!.server_id], maxWaitMs: 5000 });
+```
+
+Before unloading an account, stop new work and check for pending work again. The ordinary
+`observeSpaceQuiescence` reader cannot inspect plugin delivery. If plugin channels are enabled
+or the routing record cannot be verified, it returns `unknown`. Treat that result as a reason
+to keep the account loaded. After switch-off, retained plugin history is dormant.
+
+A host can temporarily unload an inactive full-resolver account without classifying it as retired.
+Keep the active template in durable host state, choose an `iat` newer than that template, and push
+the hibernated claim. Wake by re-signing the saved active template at another newer `iat`.
+
+```ts
+const sleeping = await hibernateAccountClaim(broker, activeTemplateJwt, hibernateIat);
+await pushAccountClaim(system, { accountJwt: sleeping, expectedServerIds, maxWaitMs: 5000 });
+
+const awake = await wakeAccountClaim(broker, activeTemplateJwt, wakeIat);
+await pushAccountClaim(system, { accountJwt: awake, expectedServerIds, maxWaitMs: 5000 });
+```
+
+Hibernation preserves the account identity, signing keys, account authorization, and every
+per-user revocation. It removes JetStream limits, sets connection and leaf limits to zero, and
+omits the wildcard retirement revocation. The same helpers accept the dedicated auth-callout
+account even though that account has no JetStream allocation. Wake refuses a hibernated or retired
+claim as its template. Persist the active template separately and serialize claim updates per
+account.
+
+For a dedicated auth-callout account, persist each pushed transition with
+`saveCalloutAccountJwt(store, space, accountJwt)`. This updates the versioned callout document
+without making the host restate its private JSON shape. Before restarting a callout service after a
+long sleep, `renewCalloutCredentials(store, space)` re-signs the callout and sentinel credentials
+for their existing user nkeys and stores both bounded generations together. It does not rotate the
+account identity, signing key, xkey, or user identities.
+
+- **A stock root records the choice.** `cotal up --account-resolver full` starts the broker on the
+  full resolver at `<root>/.cotal/account-jwts` and records it in `.cotal/broker-policy.json`. A host
+  that renders the same broker passes `brokerAccountResolver(root, readBrokerPolicy(root)?.accountResolver)`
+  from `@cotal-ai/workspace`, so both renders name the same directory and limit. nats-server switches
+  resolvers only at start, so a reload that changes the resolver is refused.
+- **The directory is broker state.** It sits beside `store_dir`: give it the same ownership and
+  backup coverage. A pushed claim survives a restart there even when the config does not list it.
+- **Keep rendering the config.** List every active space in the preloads as before, so a fresh
+  directory boots complete. nats-server keeps a newer pushed claim over an older preload.
+- **Removal is a retired claim.** Dropping a space from the preloads does not remove it: its last
+  pushed claim stays in the directory and loads again at the next start. Native deletion stays off. The retired claim keeps the account's
+  JetStream data in place; deleting the space's streams is a separate step.
+- **One writer per account.** The host orders the pushes for one account and owns the set of
+  servers it expects to answer. `pushAccountClaim` refuses an answer other than "jwt updated", an
+  unexpected server, or a missing answer.
+- **Switching resolvers is a restart.** nats-server refuses to change resolvers on a reload. `cotal up`
+  keeps using MEMORY.
+
+## Run admission storage
+
+`ensureAdmissionStore` creates the admission bucket with its write-once, no-rollup, no-delete
+and no-purge policy in the initial native stream CREATE. Creation needs INFO and CREATE authority
+for that stream, but no UPDATE grant. An existing store is verified without changing its policy;
+a malformed store or a denied inspection refuses. This does not make workflow storage lazy.
 
 ## Issued-authority stores from before 0.111.0
 
@@ -113,7 +280,14 @@ low-level operator primitives. Handle them as account-authority material:
 - Never log signer material or export it into env. Do not co-locate signer access with an untrusted
   connector/runtime process at the same OS uid (file permissions do not contain a same-uid reader;
   see the manager's isolation note). Segregate per tenant; rotate on compromise
-  (`rotateDataAccountSigningKey`).
+  (`rotateDataAccountSigningKey`). A rotation replaces the account's signing keys and keeps the rest of
+  its claim, so the account's connection and leaf-node limits and its revocations still hold after it.
+  It ends users a signing key issued, not users the account's own identity key signed.
+  Persist the rotated record with `replaceSpaceAccountAuth(store, { space, account })` from
+  `@cotal-ai/workspace`. It writes that space's account record and nothing else, so the broker
+  record the spaces share is not rewritten. Keep the record you replace: putting it back is the
+  same call. A `SecretStore` has no compare-and-swap, so keep other writers of the space's trust
+  records out while the call runs.
 
 ## Hosted composition gaps [#hosted-composition-gaps]
 
@@ -138,7 +312,9 @@ issuer and scope at 75% of its lifetime.
    (`createBrokerAuth` + `createSpaceAccountAuth` + N-space `serverConfig`, persisted as
    `broker.json` + `account.<key>.json`) and `cotal up` renders the whole tenant list. The CLI
    still lacks tenant-account provisioning and per-space teardown/backup/restore on that
-   broker. Its broker-wide lifecycle verbs refuse on a multi-space root, naming the tenants.
+   broker. A host composition can add and retire space accounts without a reload through the full
+   resolver ([above](#space-accounts-without-a-reload)). Its broker-wide lifecycle verbs refuse
+   on a multi-space root, naming the tenants.
    The existing `cotal space add` registers a connection, and `space delete` removes a
    space's streams; neither supplies that tenant-account lifecycle.
 3. **A non-Better-Auth production IdP.** The exchange core (`createIdpBridge`) is EdDSA-generic, but
@@ -146,7 +322,7 @@ issuer and scope at 75% of its lifetime.
    self-registers on import (colliding with a host-owned provider under `resolveAuthProvider`), and
    the login flow speaks Better Auth's device-code endpoints. A different IdP is a host-built auth
    composition on the low-level primitives, not a configuration change (see
-   [the IdP callout contract](identity-and-auth.mdx#the-idp-callout-contract)).
+   [the IdP callout contract](identity-authority.mdx)).
 
 ## Hosted durability [#hosted-durability]
 

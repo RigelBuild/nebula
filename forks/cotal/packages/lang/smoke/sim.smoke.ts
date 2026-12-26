@@ -75,6 +75,20 @@ const ctxFor = (key: StepKey, attempt = 0): EffectContext => ({
   ok("and tells the author exactly what to add", err?.message.includes('{ turns: { "verify"') === true, err?.message);
 }
 
+// ---- 2b) an inherited name is not a script entry (#7050) ------------------------------------------
+
+{
+  // Parsed JSON, as `--handler <file>` gives it: an ordinary object whose `constructor` is inherited.
+  const sim = new SimHandler(JSON.parse('{"checkpoints": {}}'));
+  let err: SimUnscriptedError | null = null;
+  try {
+    await sim.checkpoint({ prompt: "Approve deployment?" }, ctxFor(new KeyScope().nextEffect("checkpoint", "constructor")));
+  } catch (e) {
+    err = e as SimUnscriptedError;
+  }
+  ok("a checkpoint named `constructor` with an empty table is unscripted, L6001", err?.code === "L6001", err?.code);
+}
+
 // ---- 3) running past the end of a scripted list also fails --------------------------------------
 
 {
@@ -483,6 +497,25 @@ const ctxFor = (key: StepKey, attempt = 0): EffectContext => ({
   // Usually a renamed step. A script that silently stops matching is a test that silently stops
   // testing, which is the failure this reports.
   ok("script entries the run never reached are named", unused.length === 1 && unused[0] === "turns.verify-it", unused);
+}
+
+{
+  // A fault keyed by a step's old name never fires: the run completes, and the fault is named as
+  // unused rather than passing for a clean no-fault run. The fault that did fire is not listed.
+  const sim = new SimHandler({
+    faults: [
+      { at: "/sleep:typo#0", kind: "error", code: "L4002" },
+      { at: "sleep:other#0", kind: "error" },
+    ],
+  });
+  const s = new KeyScope();
+  await sim.sleep({ duration: "1s" }, ctxFor(s.nextEffect("sleep", "timer")));
+  let threw: unknown;
+  await sim.sleep({ duration: "1s" }, ctxFor(s.nextEffect("sleep", "other"))).catch((e: unknown) => (threw = e));
+  const unused = sim.unusedScript();
+  ok("a fault on the step that ran is injected", threw instanceof EffectError, threw);
+  ok("a fault whose step was never reached is named as unused, the injected one is not",
+    unused.length === 1 && unused[0] === "faults./sleep:typo#0", unused);
 }
 
 // ---- 10) the event queue: parked effects deliver in wake order, each stamping its own clock ----

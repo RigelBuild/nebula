@@ -16,9 +16,9 @@
  */
 import type { ToolDefinition } from "@opencode-ai/plugin";
 import { cotalToolSpecs, parseToolArgs, type MeshAgent, type AgentConfig } from "@cotal-ai/connector-core";
-import type { OpenCode2ToolEditor } from "./opencode2-types.js";
+import { CODE_MODE_WITHHELD, type OpenCode2ToolEditor } from "./opencode2-types.js";
 
-const INBOX_DESCRIPTION =
+export const INBOX_DESCRIPTION =
   "Pull and clear quiet-channel ambient waiting for you. Connector-managed automatic traffic stays queued; in focus mode, normal channel recall is also shown read-only. With peek, also shows the queued automatic messages without clearing anything; they still arrive at the end of your turn.";
 
 /** Build the cotal_* tool map wired to one mesh agent, rendered from the shared specs. */
@@ -75,13 +75,19 @@ export function buildCotalTools(agent: MeshAgent, config: AgentConfig): Record<s
  *  schema goes across unmodified; there is no 1.x-style raw-shape flattening needed here. The
  *  closed-object refusal at dispatch is the same guard as {@link buildCotalTools} keeps: this host
  *  also hands `execute` the caller's object UNVALIDATED, so a stray `owner`/`actor` is refused by
- *  name here too, never silently reaching `run`. */
-export function buildCotalTools2(agent: MeshAgent, config: AgentConfig): Parameters<OpenCode2ToolEditor["add"]>[0][] {
+ *  name here too, never silently reaching `run`. `succeeded` hears each tool that returns without
+ *  an error. */
+export function buildCotalTools2(
+  agent: MeshAgent,
+  config: AgentConfig,
+  succeeded: (tool: string) => void,
+): Parameters<OpenCode2ToolEditor["add"]>[0][] {
   const defs: Parameters<OpenCode2ToolEditor["add"]>[0][] = [];
   for (const spec of cotalToolSpecs(config, "opencode")) {
     if (spec.name === "cotal_inbox") {
       defs.push({
         name: "cotal_inbox",
+        options: CODE_MODE_WITHHELD,
         description: INBOX_DESCRIPTION,
         input: spec.schema,
         async execute(args: unknown) {
@@ -99,6 +105,7 @@ export function buildCotalTools2(agent: MeshAgent, config: AgentConfig): Paramet
     }
     defs.push({
       name: spec.name,
+      options: CODE_MODE_WITHHELD,
       description: spec.description,
       input: spec.schema,
       async execute(args: unknown) {
@@ -109,6 +116,7 @@ export function buildCotalTools2(agent: MeshAgent, config: AgentConfig): Paramet
           return { content: `⚠ ${(e as Error).message}` };
         }
         const r = await spec.run(agent, config, parsed);
+        if (!r.isError) succeeded(spec.name);
         return { content: r.isError ? `⚠ ${r.text}` : r.text };
       },
     });

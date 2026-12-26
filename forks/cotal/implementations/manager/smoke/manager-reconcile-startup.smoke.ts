@@ -1,3 +1,5 @@
+const turnRelayOf = <T extends { turnRelay: unknown }>(manager: T): T["turnRelay"] => manager.turnRelay;
+
 /**
  * STARTUP RECONCILE availability smoke (#755) — a real JWT broker, real durable orphan slot
  * rows, and a real Manager process. It proves the manager's typed control service is registered
@@ -34,7 +36,6 @@ import {
   mintCreds,
   mintMembershipObserverCreds,
   newIdentity,
-  deliveryBucket,
   leaseKey,
   principalKey,
   mintCheckpoint,
@@ -43,12 +44,13 @@ import {
   standaloneConnectOpts,
   DEV_OWNER,
   recordsBucket,
-  actionContext,
   bindGoal,
   createGoal,
   digestIdToken,
   recordGoalIndex,
+  readGoalIndex,
   readGoalResult,
+  resumeCheckpoint,
   clearGoalIndex,
   type GoalRef,
   epAuthBucket,
@@ -59,11 +61,12 @@ import {
   type ControlReply,
   type EpCaller,
   type LaunchSpec,
-} from "@cotal-ai/core";
+} from "../../../packages/core/dist/index.js";
 import { authDir, createManagerInstanceIdentity, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
 import { Manager } from "../src/manager.js";
 import { LegacyPtyRuntime } from "../src/runtime/pty.js";
 import { MANAGER_ENDPOINT, MANAGER_CONTRACTS } from "../src/manager-service-contract.js";
+import { TURN_ANSWER_RETENTION_MS } from "../src/turn-relay.js";
 import { activateStaticLifecycle, casStaticSlot, readStaticSlot, staticLifecycleTransport } from "../src/static-lifecycle.js";
 import { bootBroker } from "./_boot-broker.js";
 
@@ -192,7 +195,7 @@ try {
       return {
         ok: true,
         data: await evictDeniedPrincipalsWithCreds({
-          servers: broker.servers,
+          servers: broker.servers, tls: false,
           observerCreds,
           evictorCreds,
           accountId: auth.account.pub,
@@ -205,7 +208,7 @@ try {
     return {
       ok: true,
       data: await evictDeniedPrincipalWithCreds({
-        servers: broker.servers,
+        servers: broker.servers, tls: false,
         observerCreds,
         evictorCreds,
         accountId: auth.account.pub,
@@ -236,14 +239,18 @@ try {
   });
 
   manager = new Manager({ space, servers: broker.servers, runtime: "pty", workspaceRoot });
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   // These orphan rows carry no custody reference; a custodial runtime would rightly retain them as
   // `no-reference` (custody-fail-closed covers that). This suite tests reconcile mechanics, so it
   // runs the non-custodial pty runtime, whose reap has nothing to prove.
   (manager as unknown as { runtime: LegacyPtyRuntime }).runtime = new LegacyPtyRuntime();
   const retirement = manager as unknown as {
+=======
+  const retirement = (manager as unknown as { staticLifecycle: {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     driveStaticRetirement(agent: { id: string; name: string; lifecycleUid: string }, orphan: boolean): Promise<void>;
-  };
-  const driveStaticRetirement = retirement.driveStaticRetirement.bind(manager);
+  } }).staticLifecycle;
+  const driveStaticRetirement = retirement.driveStaticRetirement.bind(retirement);
   let heldAfterFirst = false;
   retirement.driveStaticRetirement = async (agent, orphan) => {
     await driveStaticRetirement(agent, orphan);
@@ -322,18 +329,20 @@ try {
     // seat: its own run has already thrown from its pause and its hold is expirable, so the seat
     // would be sent work whose yield is refused, and the live turn behind it would never surface.
     const seeded = booting as unknown as {
-      goalReconcileDone: boolean;
-      pendingTurns: Map<string, Record<string, unknown>>;
+      turnRelay: {
+        pendingTurns: Map<string, Record<string, unknown>>;
+      };
+      goalWriterComponent: { goalReconcileDone: boolean; };
     };
-    seeded.goalReconcileDone = true;
+    seeded.goalWriterComponent.goalReconcileDone = true;
     const turnRow = (goalId: string, acceptedAt: number, deadlineAt: number) => ({
       ref: { endpoint: "m", caller: { owner: seat.owner, actor: seat.actor, uid: seat.uid }, goalId },
       goalId, seat: { name: "s", ...seat }, payload: goalId, acceptedAt, deadlineAt,
       holdToken: goalId.padEnd(20, "0"), holdEpoch: 0,
     });
     const t0 = Date.now();
-    seeded.pendingTurns.set("stale", turnRow("stale", t0 - 60_000, t0 - 1_000));
-    seeded.pendingTurns.set("live", turnRow("live", t0 - 30_000, t0 + 60_000));
+    turnRelayOf(seeded).pendingTurns.set("stale", turnRow("stale", t0 - 60_000, t0 - 1_000));
+    turnRelayOf(seeded).pendingTurns.set("live", turnRow("live", t0 - 30_000, t0 + 60_000));
     const served = doors.turnPendingFor(seat) as { turns: { goalId: string }[] };
     check("an ELAPSED turn is not served and does not dam the seat's queue: the live one behind it surfaces",
       served.turns.length === 1 && served.turns[0]?.goalId === "live", served);
@@ -342,14 +351,16 @@ try {
     // nothing and heard `not-found` — which a seat reads as "drop it", reporting failure for work
     // the run already has. The answer the first reply carried is served again instead.
     const retryDoors = seeded as unknown as {
-      goalWriter?: unknown;
-      turnAcceptances: Map<string, { acceptance: Record<string, unknown>; leftoverSince?: number; settled?: { state: string; at: number } }>;
-      sweepTurnDeadlines: () => Promise<void>;
+      turnRelay: {
+        turnAcceptances: Map<string, { acceptance: Record<string, unknown>; leftoverSince?: number; settled?: { state: string; at: number } }>;
+        sweepTurnDeadlines: () => Promise<void>;
+      };
+      goalWriterComponent: { goalWriter?: unknown; };
     };
-    retryDoors.goalWriter = { ctx: {} };
-    seeded.pendingTurns.delete("stale");
-    seeded.pendingTurns.delete("live");
-    retryDoors.turnAcceptances.set("done-already", {
+    retryDoors.goalWriterComponent.goalWriter = { ctx: {} };
+    turnRelayOf(seeded).pendingTurns.delete("stale");
+    turnRelayOf(seeded).pendingTurns.delete("live");
+    turnRelayOf(retryDoors).turnAcceptances.set("done-already", {
       acceptance: { name: "s", owner: seat.owner, actor: seat.actor, uid: seat.uid, goalId: "done-already", fingerprint: "f", deadlineAt: t0 + 60_000, executor: { lifecycleUid: "x", epoch: 0 } },
       settled: { state: "succeeded", at: Date.now() },
     });
@@ -366,47 +377,70 @@ try {
     // AND THE ANSWER IS NOT KEPT FOREVER. It exists for the window a lost reply is retried in;
     // holding it past that is one entry per turn for the process lifetime, which is what the map
     // used to be. The sweep is what drops it.
-    retryDoors.turnAcceptances.set("long-done", {
+    turnRelayOf(retryDoors).turnAcceptances.set("long-done", {
       acceptance: { name: "s", owner: seat.owner, actor: seat.actor, uid: seat.uid, goalId: "long-done", fingerprint: "f", deadlineAt: t0, executor: { lifecycleUid: "x", epoch: 0 } },
       settled: { state: "succeeded", at: Date.now() - 10 * 60_000 },
     });
-    await retryDoors.sweepTurnDeadlines();
+    await turnRelayOf(retryDoors).sweepTurnDeadlines();
     check("the sweep drops a settled answer once its retry window has passed, and keeps a fresh one",
-      !retryDoors.turnAcceptances.has("long-done") && retryDoors.turnAcceptances.has("done-already"),
-      [...retryDoors.turnAcceptances.keys()]);
+      !turnRelayOf(retryDoors).turnAcceptances.has("long-done") && turnRelayOf(retryDoors).turnAcceptances.has("done-already"),
+      [...turnRelayOf(retryDoors).turnAcceptances.keys()]);
     // A FAILED DEADLINE COMMIT leaves an acceptance with no `settled` (pending was the latch
     // and is already gone). That entry used to pin the sweep forever once maybeStopTurnSweep
     // stopped wiping the map. Age it off leftoverSince (when the latch dropped), NEVER off
     // deadlineAt: a turn that expired after a long outage would otherwise be pruned on the
     // first tick and take the GoalRef with it. The two clocks are inverted so aging off
     // deadlineAt cannot pass.
-    retryDoors.turnAcceptances.set("stale-unsettled", {
+    turnRelayOf(retryDoors).turnAcceptances.set("stale-unsettled", {
       acceptance: { name: "s", owner: seat.owner, actor: seat.actor, uid: seat.uid, goalId: "stale-unsettled", fingerprint: "f", deadlineAt: Date.now() + 60_000, executor: { lifecycleUid: "x", epoch: 0 } },
       leftoverSince: Date.now() - 10 * 60_000,
     });
-    retryDoors.turnAcceptances.set("fresh-unsettled", {
+    turnRelayOf(retryDoors).turnAcceptances.set("fresh-unsettled", {
       acceptance: { name: "s", owner: seat.owner, actor: seat.actor, uid: seat.uid, goalId: "fresh-unsettled", fingerprint: "f", deadlineAt: t0 - 10 * 60_000, executor: { lifecycleUid: "x", epoch: 0 } },
       leftoverSince: Date.now(),
     });
-    await retryDoors.sweepTurnDeadlines();
+    await turnRelayOf(retryDoors).sweepTurnDeadlines();
     check("the sweep drops a stale unsettled acceptance once its retry window has passed, and keeps a fresh one",
-      !retryDoors.turnAcceptances.has("stale-unsettled") && retryDoors.turnAcceptances.has("fresh-unsettled"),
-      [...retryDoors.turnAcceptances.keys()]);
-    retryDoors.turnAcceptances.delete("fresh-unsettled");
+      !turnRelayOf(retryDoors).turnAcceptances.has("stale-unsettled") && turnRelayOf(retryDoors).turnAcceptances.has("fresh-unsettled"),
+      [...turnRelayOf(retryDoors).turnAcceptances.keys()]);
+    turnRelayOf(retryDoors).turnAcceptances.delete("fresh-unsettled");
     // AND THE SWEEP STOPS ONCE THE LAST ANSWER IS GONE. The settle-time callers of the stop check
     // run when an answer has just been remembered, so they never see the map empty; the prune is
     // the one event after which nothing is owed, and it is the sweep's own to notice.
-    const sweepDoors = seeded as unknown as { turnSweepTimer?: unknown; ensureTurnSweep: () => void };
-    retryDoors.turnAcceptances.set("done-already", {
-      acceptance: retryDoors.turnAcceptances.get("done-already")!.acceptance,
+    const sweepDoors = seeded as unknown as {
+      turnRelay: {
+        turnSweepTimer?: unknown;
+        ensureTurnSweep: () => void;
+      };
+    };
+    turnRelayOf(retryDoors).turnAcceptances.set("done-already", {
+      acceptance: turnRelayOf(retryDoors).turnAcceptances.get("done-already")!.acceptance,
       settled: { state: "succeeded", at: Date.now() - 10 * 60_000 },
     });
-    sweepDoors.ensureTurnSweep();
-    check("the sweep runs while a settled answer is still within its window", sweepDoors.turnSweepTimer !== undefined);
-    await retryDoors.sweepTurnDeadlines();
+    turnRelayOf(sweepDoors).ensureTurnSweep();
+    check("the sweep runs while a settled answer is still within its window", turnRelayOf(sweepDoors).turnSweepTimer !== undefined);
+    await turnRelayOf(retryDoors).sweepTurnDeadlines();
     check("and stops itself once the prune leaves it nothing to do: no pending turn, no answer to serve",
-      sweepDoors.turnSweepTimer === undefined && retryDoors.turnAcceptances.size === 0,
-      { timer: sweepDoors.turnSweepTimer !== undefined, answers: retryDoors.turnAcceptances.size });
+      turnRelayOf(sweepDoors).turnSweepTimer === undefined && turnRelayOf(retryDoors).turnAcceptances.size === 0,
+      { timer: turnRelayOf(sweepDoors).turnSweepTimer !== undefined, answers: turnRelayOf(retryDoors).turnAcceptances.size });
+    // AND ONE PASS SETTLES AT A TIME. Each elapsed turn costs reads over the goal-writer connection,
+    // so over a slow link a pass outlasts the sweep interval. Overlapping passes repeated each
+    // other's reads, and the connection was never idle long enough to take a renewed credential.
+    const slowDoors = seeded as unknown as { turnRelay: { expireTurnHold: () => Promise<undefined>; sweepTurnDeadlines: () => Promise<void> } };
+    const expireTurnHold = turnRelayOf(slowDoors).expireTurnHold;
+    let reading = 0, most = 0, reads = 0;
+    turnRelayOf(slowDoors).expireTurnHold = async () => {
+      reads++;
+      most = Math.max(most, ++reading);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      reading--;
+      return undefined;
+    };
+    for (const id of ["slow-a", "slow-b"]) turnRelayOf(seeded).pendingTurns.set(id, turnRow(id, t0 - 60_000, t0 - 1_000));
+    await Promise.all([turnRelayOf(slowDoors).sweepTurnDeadlines(), turnRelayOf(slowDoors).sweepTurnDeadlines()]);
+    check("a sweep that starts during another joins its pass instead of reading the same turns beside it", most === 1 && reads === 2, { most, reads });
+    turnRelayOf(slowDoors).expireTurnHold = expireTurnHold;
+    for (const id of ["slow-a", "slow-b"]) turnRelayOf(seeded).pendingTurns.delete(id);
   }
 
   await starting;
@@ -424,18 +458,20 @@ try {
     const adopting = new Manager({ space, servers: broker.servers, runtime: "pty", workspaceRoot });
     (adopting as unknown as { runtime: LegacyPtyRuntime }).runtime = new LegacyPtyRuntime();
     const doors = adopting as unknown as {
+      turnRelay: {
+        pendingTurns: Map<string, { acceptedAt: number; seatDiedAt?: number; seat: { name: string } }>;
+      };
       managerInstanceId: string;
-      goalWriter?: unknown;
-      pendingTurns: Map<string, { acceptedAt: number; seatDiedAt?: number; seat: { name: string } }>;
       adoptTurnGoal: (e: { ref: GoalRef; iid: string; allocated?: { name: string; owner?: string; actor: string; uid: string }; note?: string }) => Promise<void>;
+      goalWriterComponent: { goalWriter?: unknown; };
     };
     // The fixture writes through the LIVE manager's own goal-writer connection: these records are
     // the ones a manager writes, and no other credential in this suite may write them.
-    const live = manager as unknown as { goalWriter?: { nc: unknown; ctx: Parameters<typeof bindGoal>[0]; identity: unknown } };
-    const gw = live.goalWriter;
+    const live = manager as unknown as { goalWriterComponent: { goalWriter?: { nc: unknown; ctx: Parameters<typeof bindGoal>[0]; identity: unknown }; } };
+    const gw = live.goalWriterComponent.goalWriter;
     if (gw === undefined) throw new Error("the live manager has no goal-writer connection; the adoption fixture cannot write its goal");
     const actx = gw.ctx;
-    doors.goalWriter = gw;
+    doors.goalWriterComponent.goalWriter = gw;
     // An unstarted Manager has no instance id yet (start() mints or restores one). The hold below
     // is minted under an instance id, and the goal-writer cred may schedule only under the LIVE
     // manager's, so the adopting incarnation presents as that instance: the shape a restart has,
@@ -444,7 +480,7 @@ try {
     // The schedule publish is pinned to the serving instance's EPOCH as well as its id (the
     // goal-writer's egress rows), so the hold is minted under the live manager's serve epoch,
     // exactly what the accept path stamps as `holdEpoch`.
-    const serveEpoch = (manager as unknown as { serviceServe?: { grant: { epoch: number } } }).serviceServe?.grant.epoch ?? 0;
+    const serveEpoch = (manager as unknown as { servePlane: { serviceServe?: { grant: { epoch: number } }; } }).servePlane.serviceServe?.grant.epoch ?? 0;
     const seatUid = mintLifecycleUid();
     const runner: EpCaller = { owner: "local", actor: "runner", uid: mintLifecycleUid() };
     // The manager keys a relay, and derives its hold, by the caller triple plus the goal id.
@@ -474,7 +510,7 @@ try {
     // KV, the `.schedule` request over the SERVE connection (the timer row is the serving instance's
     // own, SPEC 13.9; the goal-writer holds none, and minting over it is broker-denied). The yield
     // claims the hold, so a fixture without it is a turn no seat could ever yield.
-    const serveJs = jetstream((manager as unknown as { serviceServe: { nc: Parameters<typeof jetstream>[0] } }).serviceServe.nc);
+    const serveJs = jetstream((manager as unknown as { servePlane: { serviceServe: { nc: Parameters<typeof jetstream>[0] }; } }).servePlane.serviceServe.nc);
     await mintCheckpoint(actx.kv, serveJs, space, {
       ref: { endpoint: MANAGER_ENDPOINT, token: holdTokenOf(goalId) },
       instanceId: doors.managerInstanceId, epoch: serveEpoch,
@@ -484,7 +520,7 @@ try {
     });
 
     await doors.adoptTurnGoal({ ref, iid: doors.managerInstanceId, allocated, note });
-    const adopted = doors.pendingTurns.get(relayKey(goalId));
+    const adopted = turnRelayOf(doors).pendingTurns.get(relayKey(goalId));
     check("the boot sweep adopts a predecessor's accepted turn back into the pending index",
       adopted !== undefined && adopted.seat.name === "adopted-seat", adopted);
     check("stamped with the acceptance time its goal RECORDS, never the instant the manager booted",
@@ -497,9 +533,9 @@ try {
     // reply is "lost"), then retries the same goal and must hear the answer it earned.
     const adoptDoors = adopting as unknown as {
       serveTurnYield: (c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>) => Promise<{ goalId: string; state: string }>;
-      goalReconcileDone: boolean;
+      goalWriterComponent: { goalReconcileDone: boolean; };
     };
-    adoptDoors.goalReconcileDone = true;
+    adoptDoors.goalWriterComponent.goalReconcileDone = true;
     // The yield's commit proves the executor's LIVE currency against the agents map (a seat that
     // died between its yield and the commit refuses `expired`); the adopting manager here never
     // started, so its map is empty and the fixture registers the seat the way a resume would.
@@ -553,8 +589,8 @@ try {
     await recordGoalIndex(actx, holdlessRef, doors.managerInstanceId, allocated, noteOf(holdless));
     await doors.adoptTurnGoal({ ref: holdlessRef, iid: doors.managerInstanceId, allocated, note: noteOf(holdless) });
     check("a turn whose hold was never minted is not adopted as pending: nothing could settle it",
-      !doors.pendingTurns.has(relayKey(holdless)) && !(adopting as unknown as { turnAcceptances: Map<string, unknown> }).turnAcceptances.has(relayKey(holdless)),
-      { pending: doors.pendingTurns.has(relayKey(holdless)) });
+      !turnRelayOf(doors).pendingTurns.has(relayKey(holdless)) && !turnRelayOf(adopting as unknown as { turnRelay: { turnAcceptances: Map<string, unknown> } }).turnAcceptances.has(relayKey(holdless)),
+      { pending: turnRelayOf(doors).pendingTurns.has(relayKey(holdless)) });
 
     // A FLOOR THAT NAMES NO OWNER, the record an older manager wrote with the owner in its note.
     // The seat is read from the floor alone, so this relay is garbled and left, hold and all.
@@ -579,7 +615,7 @@ try {
     });
     await doors.adoptTurnGoal({ ref: ownerlessRef, iid: doors.managerInstanceId, allocated: ownerlessFloor, note: olderNote });
     check("a turn whose floor names no owner is not adopted, even with an owner in its note",
-      !doors.pendingTurns.has(relayKey(ownerless)), { pending: doors.pendingTurns.get(relayKey(ownerless)) });
+      !turnRelayOf(doors).pendingTurns.has(relayKey(ownerless)), { pending: turnRelayOf(doors).pendingTurns.get(relayKey(ownerless)) });
 
     // #1262: a late yield after the deadline committed. The CI flake is not "the deny lost to a
     // success" — the deny held — and it is not the durable goal-index drop itself: the yield path
@@ -600,28 +636,29 @@ try {
     // perturbation: the hold is minted already-due so expireCheckpoint is the shipped owner
     // expiry, and commitTurnDeadline is the shipped deny. Two goal ids, because the index
     // entry is create-only and cannot be restored after a clear.
-    const LATE_ACCEPTED = Date.now() - 5_000;
-    const LATE_DEADLINE = Date.now() - 1_000;
     const lateDoors = adopting as unknown as {
-      pendingTurns: Map<string, {
-        ref: GoalRef; goalId: string;
-        seat: { name: string; owner: string; actor: string; uid: string };
-        payload: string; acceptedAt: number; deadlineAt: number;
-        holdToken: string; holdEpoch: number;
-      }>;
-      turnAcceptances: Map<string, { acceptance: Record<string, unknown>; ref?: GoalRef; leftoverSince?: number; settled?: { state: string; at: number } }>;
-      expireTurnHold: (p: { ref: GoalRef; goalId: string; holdToken: string }) => Promise<{ settle?: string } | undefined>;
-      commitTurnDeadline: (p: { ref: GoalRef; goalId: string; holdToken: string; seat: { name: string; owner: string; actor: string; uid: string }; payload: string; acceptedAt: number; deadlineAt: number; holdEpoch: number }) => Promise<void>;
+      turnRelay: {
+        pendingTurns: Map<string, {
+          ref: GoalRef; goalId: string;
+          seat: { name: string; owner: string; actor: string; uid: string };
+          payload: string; acceptedAt: number; deadlineAt: number;
+          holdToken: string; holdEpoch: number;
+        }>;
+        turnAcceptances: Map<string, { acceptance: Record<string, unknown>; ref?: GoalRef; leftoverSince?: number; settled?: { state: string; at: number } }>;
+        expireTurnHold: (p: { ref: GoalRef; goalId: string; holdToken: string }) => Promise<{ settle?: string } | undefined>;
+        commitTurnDeadline: (p: { ref: GoalRef; goalId: string; holdToken: string; seat: { name: string; owner: string; actor: string; uid: string }; payload: string; acceptedAt: number; deadlineAt: number; holdEpoch: number }) => Promise<void>;
+      };
       serveTurnYield: (c: { owner: string; actor: string; uid: string }, raw: Record<string, unknown>) => Promise<{ goalId: string; state: string }>;
     };
-    const armLate = async (goalId: string, fingerprint: string) => {
+    const armLate = async (goalId: string, fingerprint: string, deadlineAt = Date.now() - 1_000) => {
+      const acceptedAt = deadlineAt - 4_000;
       const ref: GoalRef = { endpoint: MANAGER_ENDPOINT, caller: runner, goalId };
-      const lateNote = JSON.stringify({ payload: "too late", deadlineAt: LATE_DEADLINE, holdEpoch: serveEpoch });
+      const lateNote = JSON.stringify({ payload: "too late", deadlineAt, holdEpoch: serveEpoch });
       await bindGoal(actx, ref, fingerprint);
       await createGoal(actx, ref, {
         fingerprint, command: "turn",
         caller: { id: `${runner.owner}.${runner.actor}`, lifecycleUid: runner.uid },
-        acceptedEpoch: 0, requestId: goalId, sourceSeq: 0, acceptedAt: LATE_ACCEPTED, readinessDeadlineMs: 1_000,
+        acceptedEpoch: 0, requestId: goalId, sourceSeq: 0, acceptedAt, readinessDeadlineMs: 1_000,
         target: { owner: "local", actor: allocated.actor, lifecycleUid: seatUid, mappingRevision: 0 },
       });
       await recordGoalIndex(actx, ref, doors.managerInstanceId, allocated, lateNote);
@@ -631,19 +668,19 @@ try {
         instanceId: doors.managerInstanceId, epoch: serveEpoch,
         goal: { caller: runner, goalId },
         holder: { id: MANAGER_ENDPOINT, lifecycleUid: doors.managerInstanceId },
-        deadline: LATE_DEADLINE, now: LATE_ACCEPTED,
+        deadline: deadlineAt, now: acceptedAt,
       });
       const pending = {
         ref, goalId,
         seat: { name: allocated.name, owner: "local" as const, actor: allocated.actor, uid: seatUid },
-        payload: "too late", acceptedAt: LATE_ACCEPTED, deadlineAt: LATE_DEADLINE,
+        payload: "too late", acceptedAt, deadlineAt,
         holdToken, holdEpoch: serveEpoch,
       };
-      lateDoors.pendingTurns.set(relayKey(goalId), pending);
-      lateDoors.turnAcceptances.set(relayKey(goalId), {
+      turnRelayOf(lateDoors).pendingTurns.set(relayKey(goalId), pending);
+      turnRelayOf(lateDoors).turnAcceptances.set(relayKey(goalId), {
         acceptance: {
           name: allocated.name, owner: "local", actor: allocated.actor, uid: seatUid, goalId,
-          fingerprint, deadlineAt: LATE_DEADLINE,
+          fingerprint, deadlineAt,
           executor: { lifecycleUid: doors.managerInstanceId, epoch: serveEpoch },
         },
         ref,
@@ -654,24 +691,24 @@ try {
     {
       const lateId = "d".repeat(43);
       const { ref, pending } = await armLate(lateId, "fp-late-1");
-      const expired = await lateDoors.expireTurnHold(pending);
+      const expired = await turnRelayOf(lateDoors).expireTurnHold(pending);
       check("a due hold the manager owns expires as `expired` (the deny's predicate)",
         expired?.settle === "expired", expired);
-      await lateDoors.commitTurnDeadline(pending);
+      await turnRelayOf(lateDoors).commitTurnDeadline(pending);
       const deniedLate = await readGoalResult(actx, ref);
       check("the deadline deny is the goal's terminal, reason `turn-deadline`; no success over it",
         deniedLate?.state === "failed" && (deniedLate.data as { reason?: string } | undefined)?.reason === "turn-deadline",
         deniedLate);
-      const stamped = lateDoors.turnAcceptances.get(relayKey(lateId));
+      const stamped = turnRelayOf(lateDoors).turnAcceptances.get(relayKey(lateId));
       check("commitTurnDeadline stamps leftoverSince when the pending latch drops, not the original deadline",
-        typeof stamped?.leftoverSince === "number" && stamped.leftoverSince > LATE_DEADLINE,
+        typeof stamped?.leftoverSince === "number" && stamped.leftoverSince > pending.deadlineAt,
         stamped);
       // Ordering 1: terminal committed, index still present (we skip the clear), settled
       // answer not remembered. This is the window between pendingTurns.delete and
       // rememberSettledTurn (and the window a concurrent sweep's maybeStopTurnSweep can
       // drop the settled field while leaving the acceptance the yield still addresses).
-      lateDoors.pendingTurns.delete(relayKey(lateId));
-      const kept1 = lateDoors.turnAcceptances.get(relayKey(lateId));
+      turnRelayOf(lateDoors).pendingTurns.delete(relayKey(lateId));
+      const kept1 = turnRelayOf(lateDoors).turnAcceptances.get(relayKey(lateId));
       if (kept1) delete kept1.settled;
       const afterCommitBeforeIndexDrop = await lateDoors.serveTurnYield(adoptedSeat, { goalId: lateId, status: "done" }).then((r) => r, asValue);
       check("a yield after the deny committed, before the index drop, is told the turn ended failed, never `not-found`",
@@ -685,13 +722,13 @@ try {
     {
       const lateId = "e".repeat(43);
       const { ref, pending } = await armLate(lateId, "fp-late-2");
-      await lateDoors.expireTurnHold(pending);
-      await lateDoors.commitTurnDeadline(pending);
+      await turnRelayOf(lateDoors).expireTurnHold(pending);
+      await turnRelayOf(lateDoors).commitTurnDeadline(pending);
       // Ordering 2: terminal committed AND the index already cleared — the auth-mesh smoke's
       // observed state when it yields after resultOf returns the deny.
       await clearGoalIndex(actx, ref);
-      lateDoors.pendingTurns.delete(relayKey(lateId));
-      const kept2 = lateDoors.turnAcceptances.get(relayKey(lateId));
+      turnRelayOf(lateDoors).pendingTurns.delete(relayKey(lateId));
+      const kept2 = turnRelayOf(lateDoors).turnAcceptances.get(relayKey(lateId));
       if (kept2) delete kept2.settled;
       const afterIndexDrop = await lateDoors.serveTurnYield(adoptedSeat, { goalId: lateId, status: "done" }).then((r) => r, asValue);
       check("a yield after the deny committed AND the index dropped is still told the turn ended failed, never `not-found`",
@@ -700,6 +737,42 @@ try {
         afterIndexDrop);
       check("and that late yield did not record a success over the deny either",
         (await readGoalResult(actx, ref))?.state === "failed", await readGoalResult(actx, ref));
+    }
+
+    // AN ANSWER THAT CLAIMED THE HOLD AND WAS NEVER SAVED. The manager died, or its save was
+    // refused, between the claim and the terminal. A claimed hold never expires, so the deadline
+    // deny can never end this turn; without an ending of its own it is pending for good, under this
+    // manager and every later one that adopts it.
+    {
+      const sweeper = adopting as unknown as { turnRelay: { sweepTurnDeadlines: () => Promise<void> } };
+      const claim = (p: { holdToken: string; deadlineAt: number }) => resumeCheckpoint(actx.kv, actx.js, actx.jsm, space, {
+        ref: { endpoint: MANAGER_ENDPOINT, token: p.holdToken },
+        presenter: { id: MANAGER_ENDPOINT, lifecycleUid: doors.managerInstanceId }, now: p.deadlineAt - 2_000,
+      });
+      const oldId = "u".repeat(43), freshId = "v".repeat(43);
+      const old = await armLate(oldId, "fp-unsaved-1", Date.now() - TURN_ANSWER_RETENTION_MS - 1_000);
+      const fresh = await armLate(freshId, "fp-unsaved-2");
+      await claim(old.pending);
+      await claim(fresh.pending);
+      const relay = turnRelayOf(lateDoors);
+      const expireTurnHold = relay.expireTurnHold;
+      const reads: string[] = [];
+      relay.expireTurnHold = function (p) { reads.push(p.goalId); return expireTurnHold.call(this, p); };
+      await turnRelayOf(sweeper).sweepTurnDeadlines();
+      await turnRelayOf(sweeper).sweepTurnDeadlines();
+      relay.expireTurnHold = expireTurnHold;
+      const ended = await readGoalResult(actx, old.ref);
+      check("a turn whose answer was claimed but never saved ends `uncertain` once a retry can no longer save it",
+        ended?.state === "uncertain" && String((ended.data as { reason?: string } | undefined)?.reason).includes("not saved")
+          && !relay.pendingTurns.has(relayKey(oldId)) && (await readGoalIndex(actx, old.ref)) === undefined, ended);
+      const lateRetry = await lateDoors.serveTurnYield(adoptedSeat, { goalId: oldId, status: "done" }).then((r) => r, asValue);
+      check("and a yield after that is told the turn ended uncertain", (lateRetry as { state?: string }).state === "uncertain", lateRetry);
+      check("inside that window the turn stays pending, and its claimed hold is read only once",
+        relay.pendingTurns.has(relayKey(freshId)) && (await readGoalResult(actx, fresh.ref)) === undefined
+          && reads.filter((id) => id === freshId).length === 1, reads);
+      const saved = await lateDoors.serveTurnYield(adoptedSeat, { goalId: freshId, status: "done" }).then((r) => r, asValue);
+      check("so the seat's retried yield still saves its answer",
+        (saved as { state?: string }).state === "succeeded" && (await readGoalResult(actx, fresh.ref))?.state === "succeeded", saved);
     }
 
     await adopting.stop({ withAgents: true }).catch(() => {});
@@ -741,7 +814,7 @@ try {
         return {
           ok: true,
           data: await evictDeniedPrincipalsWithCreds({
-            servers: broker.servers, observerCreds, evictorCreds, accountId: auth.account.pub, principals,
+            servers: broker.servers, tls: false, observerCreds, evictorCreds, accountId: auth.account.pub, principals,
           }),
         };
       }
@@ -750,7 +823,7 @@ try {
       return {
         ok: true,
         data: await evictDeniedPrincipalWithCreds({
-          servers: broker.servers, observerCreds, evictorCreds, accountId: auth.account.pub, principal,
+          servers: broker.servers, tls: false, observerCreds, evictorCreds, accountId: auth.account.pub, principal,
         }),
       };
     };
@@ -794,8 +867,8 @@ try {
     const sr1 = new Manager({ space, servers: broker.servers, runtime: "pty", workspaceRoot });
     await sr1.start();
     const doors = sr1 as unknown as {
-      daemonRenewalOwner: boolean;
       renewDaemonCreds: () => Promise<void>;
+      credentialRenewal: { daemonRenewalOwner: boolean; };
     };
 
     // THE NON-HOLDER: same rail, no lease, names the MANAGER'S OWN store — the answer a bare
@@ -831,8 +904,8 @@ try {
       await until(async () => { await doors.renewDaemonCreds(); return nonHolderAnswers > 0; }, 30_000),
       { nonHolderAnswers, holderAnswers });
     check("a NON-HOLDER answer with the manager's own store is REFUSED: the manager does not take the renewal lease (#1694)",
-      doors.daemonRenewalOwner === false,
-      { daemonRenewalOwner: doors.daemonRenewalOwner, nonHolderAnswers, holderAnswers });
+      doors.credentialRenewal.daemonRenewalOwner === false,
+      { daemonRenewalOwner: doors.credentialRenewal.daemonRenewalOwner, nonHolderAnswers, holderAnswers });
 
     // ROUND 2, blocker 2 REPRODUCTION SHAPE: a manager that already HELD the renewal lease must
     // LOSE it when a later pass refuses. This manager started while the holder answered with a
@@ -851,9 +924,9 @@ try {
     // manager's root and drives a pass while the holder still answers, so the pass reads "shared"
     // and takes the lease; THEN the responders come off the rail for the refusal.
     holderStore = "manager-own";
-    const tookLease = await until(async () => { await doors.renewDaemonCreds(); return doors.daemonRenewalOwner === true; }, 30_000);
+    const tookLease = await until(async () => { await doors.renewDaemonCreds(); return doors.credentialRenewal.daemonRenewalOwner === true; }, 30_000);
     check("the manager held the renewal lease before the refusal (started shared, then the responder answered its store)",
-      tookLease && doors.daemonRenewalOwner === true, { daemonRenewalOwner: doors.daemonRenewalOwner });
+      tookLease && doors.credentialRenewal.daemonRenewalOwner === true, { daemonRenewalOwner: doors.credentialRenewal.daemonRenewalOwner });
 
     await nonHolder.stop().catch(() => {});
     try { holderSub.unsubscribe(); } catch { /* already closed */ }
@@ -874,8 +947,8 @@ try {
     finally { console.error = origSay; }
     const passLog = said.join("\n");
     check("a no-responder rail while the row names a holder REFUSES (undetermined, never absent) and the manager holds no renewal lease",
-      (refusal.includes("names a holder") || passLog.includes("names a holder")) && doors.daemonRenewalOwner === false,
-      { refusal, passLog, daemonRenewalOwner: doors.daemonRenewalOwner });
+      (refusal.includes("names a holder") || passLog.includes("names a holder")) && doors.credentialRenewal.daemonRenewalOwner === false,
+      { refusal, passLog, daemonRenewalOwner: doors.credentialRenewal.daemonRenewalOwner });
 
     // ROUND 2, blocker 1: the row EXISTS (a live PUT) but its bytes do not parse. The core reader
     // swallows the parse failure into `undefined`, so this reads as no-row → "absent" → the manager
@@ -884,8 +957,8 @@ try {
     // writer), then driving the same public pass.
     {
       const bucket = await (holder as unknown as {
-        deliveryRegistry(): Promise<{ update(k: string, v: Uint8Array, rev: number): Promise<number>; get(k: string): Promise<{ revision: number } | undefined> }>;
-      }).deliveryRegistry();
+        deliveryLease: { deliveryRegistry(): Promise<{ update(k: string, v: Uint8Array, rev: number): Promise<number>; get(k: string): Promise<{ revision: number } | undefined> }> };
+      }).deliveryLease.deliveryRegistry();
       const row = await bucket.get(leaseKey(0));
       await bucket.update(leaseKey(0), new TextEncoder().encode("{not-json"), row!.revision);
     }
@@ -897,8 +970,8 @@ try {
     catch (e) { unreadableRefusal = (e as Error).message; }
     finally { console.error = origSay2; }
     check("a lease row that EXISTS but does not parse is UNREADABLE, not absent: the pass refuses and the manager holds no renewal lease",
-      (unreadableRefusal.includes("could not read") || said2.join("\n").includes("could not read")) && doors.daemonRenewalOwner === false,
-      { unreadableRefusal, passLog: said2.join("\n"), daemonRenewalOwner: doors.daemonRenewalOwner });
+      (unreadableRefusal.includes("could not read") || said2.join("\n").includes("could not read")) && doors.credentialRenewal.daemonRenewalOwner === false,
+      { unreadableRefusal, passLog: said2.join("\n"), daemonRenewalOwner: doors.credentialRenewal.daemonRenewalOwner });
 
     // Case 3: the corrupt row is REPLACED with a holderless one (a row that names no holder —
     // `bucket.update` under the holder's own cred, the one lease-key writer) and the rail still
@@ -907,8 +980,8 @@ try {
     // an undetermined read, not an absent row.)
     {
       const bucket = await (holder as unknown as {
-        deliveryRegistry(): Promise<{ update(k: string, v: Uint8Array, rev: number): Promise<number>; get(k: string): Promise<{ revision: number } | undefined> }>;
-      }).deliveryRegistry();
+        deliveryLease: { deliveryRegistry(): Promise<{ update(k: string, v: Uint8Array, rev: number): Promise<number>; get(k: string): Promise<{ revision: number } | undefined> }> };
+      }).deliveryLease.deliveryRegistry();
       const row = await bucket.get(leaseKey(0));
       await bucket.update(leaseKey(0), new TextEncoder().encode(JSON.stringify({ holder: "", since: Date.now(), ready: false })), row!.revision);
     }
@@ -917,8 +990,8 @@ try {
     try { await doors.renewDaemonCreds(); }
     catch (e) { absentRefusal = (e as Error).message; }
     check("a holderless or absent lease row with no responder reads ABSENT: the manager may take the renewal lease (the daemon is not bound yet)",
-      absentRefusal === "" && doors.daemonRenewalOwner === true,
-      { absentRefusal, daemonRenewalOwner: doors.daemonRenewalOwner });
+      absentRefusal === "" && doors.credentialRenewal.daemonRenewalOwner === true,
+      { absentRefusal, daemonRenewalOwner: doors.credentialRenewal.daemonRenewalOwner });
 
     await sr1.stop({ withAgents: true }).catch(() => {});
   }
@@ -932,7 +1005,7 @@ try {
   await broker.stop().catch(() => {});
 }
 
-const EXPECTED_CELLS = 33;
+const EXPECTED_CELLS = 38;
 console.log(`\n${fail === 0 ? "MANAGER RECONCILE STARTUP SMOKE OK ✅" : "MANAGER RECONCILE STARTUP SMOKE FAILED"}  (${pass} passed, ${fail} failed)`);
 if (pass + fail !== EXPECTED_CELLS) {
   console.log(`SUITE INCOMPLETE — ran ${pass + fail} of ${EXPECTED_CELLS} cells; a partial run is not a pass`);

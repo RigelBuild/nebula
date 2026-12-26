@@ -1,12 +1,12 @@
-import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
 import {
   discardLaunchArtifacts,
+  ownedLaunchArtifactDirs,
   reclaimWithChild,
   registry,
   SpawnRefused,
   type AgentHandle,
   type AttachSession,
+  type LaunchSpec,
   type Runtime,
   type RuntimeKind,
   type RuntimeProvider,
@@ -15,12 +15,36 @@ import {
 } from "@cotal-ai/core";
 import { CustodialPtyRuntime } from "./custodial-pty.js";
 import { LegacyPtyRuntime } from "./pty.js";
+import { ptyPlatformRefusal } from "./pty-platform.js";
+import { HostedPtyRuntime } from "./hosted-pty.js";
 import { unsupportedTransport } from "@cotal-ai/seat";
+import { manifestExtensionNames, materializeFromManifest, runtimeInstallHint } from "@cotal-ai/workspace";
 
 export type { Runtime, RuntimeKind, AgentHandle, AttachSession } from "@cotal-ai/core";
 
+/** Creating a seat handle can cross a private executor boundary. The runtime plugin interface
+ * remains synchronous; the Manager waits for ownership before it exposes the new handle. */
+export type ExecutionRuntime = Omit<Runtime, "spawn" | "spawnDelegated" | "adopt" | "reserve"> & {
+  spawn(...args: Parameters<Runtime["spawn"]>): AgentHandle | Promise<AgentHandle>;
+  spawnDelegated?(...args: Parameters<NonNullable<Runtime["spawnDelegated"]>>): AgentHandle | Promise<AgentHandle>;
+  adopt?(...args: Parameters<NonNullable<Runtime["adopt"]>>): AgentHandle | Promise<AgentHandle>;
+  reserve?(): RuntimeReference | Promise<RuntimeReference>;
+};
+
+export interface RuntimeExecution {
+  defaultRuntime: ExecutionRuntime;
+  loadRuntime(kind: string): Promise<ExecutionRuntime>;
+}
+
+export async function materializeSeatRuntime(asked: string, version: string, localLaunch = false): Promise<void> {
+  if (!manifestExtensionNames("runtime").includes(asked)) throw new Error(runtimeInstallHint(asked));
+  await materializeFromManifest<RuntimeProvider>({ kind: "runtime", name: asked }, { hint: ref => runtimeInstallHint(ref.name), expectedGeneration: version, localLaunch });
+}
+
 /** Adopt a durable handle, or refuse by name when this runtime has no adopt method. */
-export function requireRuntimeAdopt(runtime: Runtime, reference: RuntimeReference): AgentHandle {
+export function requireRuntimeAdopt(runtime: Runtime, reference: RuntimeReference): AgentHandle;
+export function requireRuntimeAdopt(runtime: ExecutionRuntime, reference: RuntimeReference): AgentHandle | Promise<AgentHandle>;
+export function requireRuntimeAdopt(runtime: ExecutionRuntime, reference: RuntimeReference): AgentHandle | Promise<AgentHandle> {
   if (typeof runtime.adopt !== "function")
     throw new Error(`runtime "${runtime.kind}" does not support adopt`);
   return runtime.adopt(reference);
@@ -93,7 +117,9 @@ export interface CustodialRuntime extends Runtime {
 /** Whether this backend custodies its own processes. Both methods are required together: a runtime
  *  that could mint references but never prove them gone would have the manager record references no
  *  successor can act on, which is worse than recording none. */
-export function isCustodialRuntime(runtime: Runtime): runtime is CustodialRuntime {
+export function isCustodialRuntime(runtime: Runtime): runtime is CustodialRuntime;
+export function isCustodialRuntime(runtime: ExecutionRuntime): runtime is ExecutionRuntime & { reserve: NonNullable<ExecutionRuntime["reserve"]>; reap: CustodialRuntime["reap"] };
+export function isCustodialRuntime(runtime: ExecutionRuntime): boolean {
   const r = runtime as Partial<CustodialRuntime>;
   return typeof r.reserve === "function" && typeof r.reap === "function";
 }
@@ -118,7 +144,7 @@ export function isReleasableRuntime(runtime: Runtime): runtime is ReleasableRunt
  *  own processes. Absent and retained mean REFUSE, never "assume gone": the lifecycle stays held
  *  rather than retiring over a live seat. */
 export async function requireRuntimeReap(
-  runtime: Runtime,
+  runtime: ExecutionRuntime,
   reference: RuntimeReference,
 ): Promise<{ outcome: "reaped"; detail: string }> {
   if (typeof (runtime as Partial<CustodialRuntime>).reap !== "function")
@@ -139,8 +165,11 @@ export type RuntimeMode = RuntimeKind | "auto";
 /** Build the runtime a manager will spawn through. `pty` ships with the manager and is what `auto`
  *  resolves to. Every other name resolves a self-registered {@link RuntimeProvider}; an explicit
  *  provider that is absent or unreachable throws, never a silent fallback to pty. */
-export function createRuntime(mode: RuntimeMode, session: string): Runtime {
-  return ownLaunchArtifacts(createBackend(mode, session));
+export function createRuntime(mode: RuntimeMode, session: string, hosted?: { space: string; managerInstanceId: string }): Runtime {
+  const backend = ownLaunchArtifacts(createBackend(mode, session));
+  // A Manager in a service unit of its own keeps its terminal seats under custodians outside it.
+  if (hosted && process.platform === "linux" && (mode === "auto" || mode === "pty")) return new HostedPtyRuntime(backend, hosted);
+  return backend;
 }
 
 function createBackend(mode: RuntimeMode, session: string): Runtime {
@@ -155,9 +184,15 @@ function createBackend(mode: RuntimeMode, session: string): Runtime {
           `where @lydell/node-pty's spawn-helper hangs before exec and every agent wedges at "starting…". ` +
           `Run the manager under node, or install and select an external runtime.`,
       );
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     // The fork's custody contract: every Linux seat runs under a custodian.
     if (process.platform === "linux") return new CustodialPtyRuntime();
     return new LegacyPtyRuntime();
+=======
+    const refusal = ptyPlatformRefusal();
+    if (refusal) throw new Error(refusal);
+    return new PtyRuntime();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }
   let provider: RuntimeProvider;
   try {
@@ -200,14 +235,26 @@ function ownLaunchArtifacts(runtime: Runtime): Runtime {
   if (isCustodialRuntime(runtime)) return runtime;
   const spawn = runtime.spawn.bind(runtime);
   runtime.spawn = (name, spec, cwd, reference) => {
+    let launch: LaunchSpec;
+    try {
+      launch = reclaimWithChild(spec);
+    } catch (error) {
+      removeOwned(name, ownedLaunchArtifactDirs(spec.artifacts));
+      throw new SpawnRefused(rejectionText(error));
+    }
     let handle: AgentHandle;
     try {
-      handle = spawn(name, reclaimWithChild(spec), cwd, reference);
+      handle = spawn(name, launch, cwd, reference);
     } catch (e) {
       if (e instanceof SpawnRefused) removeOwned(name, spec.artifacts);
       throw e;
     }
-    if (spec.artifacts?.length) discardOnExit(name, handle, spec.artifacts);
+    try {
+      if (spec.artifacts?.length) discardOnExit(name, handle, spec.artifacts);
+    } catch (error) {
+      if (error instanceof SpawnRefused) throw new Error(rejectionText(error), { cause: error });
+      throw error;
+    }
     return handle;
   };
   return runtime;
@@ -219,7 +266,7 @@ const EXIT_POLL_MS = 5_000;
 
 /** Remove artifacts whose child is proved gone or never started. Ownership ends when the removal
  *  succeeds, not when it is tried: a failure keeps a timer retrying it. */
-function removeOwned(name: string, artifacts: readonly string[] | undefined): void {
+export function removeOwned(name: string, artifacts: readonly string[] | undefined): void {
   if (!artifacts?.length) return;
   let retry: ReturnType<typeof setInterval> | undefined;
   const attempt = () => {
@@ -322,15 +369,4 @@ export function exitProof(handle: AgentHandle): Promise<void> | undefined {
   }
   // Called from a continuation so a wait that throws becomes a rejection.
   return exited ? Promise.resolve().then(wait) : undefined;
-}
-
-/** Walk up from `startDir` to the pnpm workspace root (for spawning `pnpm cotal …`). */
-export function findWorkspaceRoot(startDir: string = process.cwd()): string {
-  let dir = resolve(startDir);
-  for (;;) {
-    if (existsSync(join(dir, "pnpm-workspace.yaml"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return resolve(startDir);
-    dir = parent;
-  }
 }

@@ -101,21 +101,34 @@ export interface PutProbeStats { n: number; failed: number; p50Ms: number; p99Ms
  *  heartbeat makes on the same connection and bucket, and the round trip is recorded. A put that
  *  takes `slowMs` or more, or fails, is reported at once (at most `limit` rows); `take` returns the
  *  distribution since the previous take. A probe failure is its own row and is never counted as
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
  *  the endpoint's own heartbeat failing. `now` defaults to `performance.now` and can be injected for deterministic threshold checks. */
 export function putLatencyProbe(publishers: Array<() => Promise<void>>, emit: (row: { epochMs: number; ms: number; failed?: string }) => void, slowMs = 500, limit = 50, intervalMs = 250, now: () => number = () => performance.now()): { take(): PutProbeStats; stop(): void } {
+=======
+ *  the endpoint's own heartbeat failing. `stop` issues no more puts and resolves once the put in
+ *  flight, if any, is recorded, so a `take` after it counts every put the probe started. */
+export function putLatencyProbe(publishers: Array<() => Promise<void>>, emit: (row: { epochMs: number; ms: number; failed?: string }) => void, slowMs = 500, limit = 50, intervalMs = 250): { take(): PutProbeStats; stop(): Promise<void> } {
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("put probe row limit must be nonnegative");
   if (publishers.length === 0) throw new Error("put probe needs at least one publisher");
-  let emitted = 0, next = 0, inFlight = false, samples: number[] = [], failed = 0;
+  let emitted = 0, next = 0, inFlight: Promise<void> | undefined, samples: number[] = [], failed = 0;
   const report = (row: { epochMs: number; ms: number; failed?: string }) => { if (emitted < limit) { emitted++; emit(row); } };
   const timer = setInterval(() => {
     if (inFlight) return;
-    inFlight = true;
     const publish = publishers[next++ % publishers.length];
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     const started = now();
     publish().then(
       () => { const ms = now() - started; samples.push(ms); if (ms >= slowMs) report({ epochMs: Date.now(), ms: Math.round(ms) }); },
       (e: unknown) => { const ms = now() - started; samples.push(ms); failed++; report({ epochMs: Date.now(), ms: Math.round(ms), failed: nativeErrorClass(e) }); }
     ).finally(() => { inFlight = false; });
+=======
+    const started = performance.now();
+    inFlight = publish().then(
+      () => { const ms = performance.now() - started; samples.push(ms); if (ms >= slowMs) report({ epochMs: Date.now(), ms: Math.round(ms) }); },
+      (e: unknown) => { const ms = performance.now() - started; samples.push(ms); failed++; report({ epochMs: Date.now(), ms: Math.round(ms), failed: nativeErrorClass(e) }); },
+    ).finally(() => { inFlight = undefined; });
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   }, intervalMs);
   return {
     take() {
@@ -125,6 +138,6 @@ export function putLatencyProbe(publishers: Array<() => Promise<void>>, emit: (r
       samples = []; failed = 0;
       return stats;
     },
-    stop() { clearInterval(timer); },
+    async stop() { clearInterval(timer); await inFlight; },
   };
 }

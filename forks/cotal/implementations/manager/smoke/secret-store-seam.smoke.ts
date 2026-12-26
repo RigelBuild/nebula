@@ -24,12 +24,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  createSpaceAuth, isReachable, mintCreds, mintLifecycleUid, newIdentity, principalKey,
-  registry, serverConfig, setupSpaceStreams, DEV_OWNER,
+  createSpaceAuth, inspectCredHealth, isReachable, mintCreds, mintLifecycleUid, newIdentity,
+  principalKey, registry, serveIssuanceGateKv, serverConfig, setupSpaceStreams, DEV_OWNER,
   type AgentHandle, type Connector, type LaunchSpec, type Presence, type SecretStore,
 } from "@cotal-ai/core";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { authDir, saveSpaceAuth, workspaceSecretStore, agentSecretKeyForFile } from "@cotal-ai/workspace";
 import { Manager, type FreeSlotCause } from "../src/manager.js";
+=======
+import { authDir, deliveryCredsKey, saveSpaceAuth, workspaceSecretStore, agentSecretKeyForFile } from "@cotal-ai/workspace";
+import { Manager } from "../src/manager.js";
+import { MANAGER_ENDPOINT } from "../src/manager-service-contract.js";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { bootDeliveryDaemon, type DeliveryDaemon } from "./_boot-delivery.js";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal } from "@cotal-ai/smoke-kit";
 
@@ -121,9 +127,19 @@ try {
     agents: Map<string, { id: string; name: string; lifecycleUid: string; seed?: string; terminalizing?: boolean; secretPaths?: { creds?: string } }>;
     renewDaemonCreds(): Promise<void>;
     renewManagedStaticCred(a: unknown): Promise<void>;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     deprovision(a: { id: string; name: string; lifecycleUid: string; secretPaths?: { creds?: string } }): Promise<void>;
     freeSlot(a: unknown, floor: boolean, cause: FreeSlotCause): void;
     retiring: Map<string, unknown>;
+=======
+    retirement: {
+      deprovision(a: { id: string; name: string; lifecycleUid: string; secretPaths?: { creds?: string } }): Promise<void>;
+      retiring: Map<string, unknown>;
+    };
+    namesCapacity: {
+      freeSlot(a: unknown, floor: boolean, cause: import("../src/manager.js").FreeSlotCause): void;
+    };
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
   };
 
   const spawned = await mgr.startAgent({ name: "worker", agent: "smoke-ss", events: false });
@@ -162,6 +178,58 @@ try {
       store.sawSince(before, "get", credKey), store.seen.slice(before).filter((x) => x.op === "get"));
   }
 
+  console.log("B.2. a refused delivery renewal claim leaves manager credentials eligible for renewal");
+  {
+    const manager = mgr;
+    const serving = manager["servePlane"].serviceServe;
+    if (!serving || !a.seed) throw new Error("fixture needs serve and managed-static identities");
+    const deliveryKey = deliveryCredsKey(space, { injected: true });
+    const stagedDelivery = await mintCreds(auth, newIdentity(), "delivery", { expiresInSeconds: 30 });
+    await store.put(deliveryKey, stagedDelivery);
+
+    async function checkRenewal(label: string, ownsDeliveryRenewal: boolean): Promise<void> {
+      const expiresAt = Math.floor(Date.now() / 1000) + 20;
+      const stagedServe = await manager["withEndpointServeExecutor"](({ authKv }) =>
+        mintCreds(auth, serving!.identity, "endpoint-serve", {
+          endpointServe: serving!.grant,
+          serveIssuance: serveIssuanceGateKv(authKv, space, {
+            endpoint: MANAGER_ENDPOINT, instanceId: serving!.grant.instanceId,
+          }),
+          expiresAt,
+        }));
+      const stagedStatic = await mintCreds(auth, { id: a.id, seed: a.seed! }, "agent", {
+        lifecycleUid: a.lifecycleUid, expiresAt,
+      });
+      serving!.creds = stagedServe;
+      await store.put(credKey, stagedStatic);
+      const renewAt = Math.max(inspectCredHealth(stagedServe).renewAt!, inspectCredHealth(stagedStatic).renewAt!);
+      // A timer can end up to a millisecond early, which still reads as the second before.
+      await wait(Math.max(0, renewAt * 1000 - Date.now() + 25));
+      check(`${label}: both staged credentials are near expiry`,
+        inspectCredHealth(stagedServe).state === "near-expiry" && inspectCredHealth(stagedStatic).state === "near-expiry");
+      await M.renewDaemonCreds();
+      check(`${label}: the manager's daemon renewal ownership is ${ownsDeliveryRenewal}`,
+        manager["credentialRenewal"].daemonRenewalOwner === ownsDeliveryRenewal);
+      const renewedStatic = await store.get(credKey);
+      check(`${label}: the managed-static credential was renewed`,
+        renewedStatic !== undefined && renewedStatic !== stagedStatic && inspectCredHealth(renewedStatic).state === "healthy");
+      const renewedServe = serving!.creds;
+      check(`${label}: the endpoint-serve credential was renewed`,
+        renewedServe !== undefined && renewedServe !== stagedServe && inspectCredHealth(renewedServe).state === "healthy");
+      check(`${label}: delivery credentials change only with daemon renewal ownership`,
+        (await store.get(deliveryKey) !== stagedDelivery) === ownsDeliveryRenewal);
+    }
+
+    // The live holder keeps its lease but takes its admin responder off the rail.
+    await delivery.ep.quiescePlane3();
+    try {
+      await checkRenewal("refused claim", false);
+    } finally {
+      await delivery.ep.rearmPlane3();
+    }
+    await checkRenewal("shared store control", true);
+  }
+
   // ── SITE launchPreparedResume: the adopted-credential seed recovery must READ through the seam ─
   console.log("C. the static-resume seed recovery reads the adopted credential through the injected store");
   {
@@ -177,8 +245,8 @@ try {
       dependencies: [], spawner: "smoke", startedAt: new Date().toISOString(),
     };
     const prepared = { spec: { command: "true", args: [], env: {} } };
-    const resumed = await (mgr as unknown as { launchPreparedResume(e: unknown, p: unknown, b: boolean): Promise<{ ok: boolean; error?: string }> })
-      .launchPreparedResume(entry, prepared, true);
+    const resumed = await (mgr as unknown as { preservedResumeComponent: { launchPreparedResume(e: unknown, p: unknown, b: boolean): Promise<{ ok: boolean; error?: string }> } })
+      .preservedResumeComponent.launchPreparedResume(entry, prepared, true);
     check("the resume path really ran (it adopted the credential and reported a launch outcome)", typeof resumed.ok === "boolean", resumed);
     check("the adopted credential was READ through the injected store (else the manager cannot recover the seed it renews from)",
       store.sawSince(before, "get", credKey), store.seen.slice(before).filter((x) => x.op === "get"));
@@ -189,9 +257,15 @@ try {
   console.log("D. the retirement teardown deletes the credential through the injected store");
   {
     const before = store.seen.length;
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     M.freeSlot(a, false, { kind: "stopped-shutdown" });
     await M.deprovision({ id: a.id, name: a.name, lifecycleUid: a.lifecycleUid, secretPaths: a.secretPaths });
     for (let i = 0; i < 150 && M.retiring.has("worker"); i++) await wait(200);
+=======
+    M.namesCapacity.freeSlot(a, false, "process-exit");
+    await M.retirement.deprovision({ id: a.id, name: a.name, lifecycleUid: a.lifecycleUid, secretPaths: a.secretPaths });
+    for (let i = 0; i < 150 && M.retirement.retiring.has("worker"); i++) await wait(200);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     check("the teardown really happened (the credential file is gone)", !existsSync(credsPath!));
     check("the credential was DELETED through the injected store (else a retired agent's cred is left in the configured backend)",
       store.sawSince(before, "delete", credKey), store.seen.slice(before).filter((x) => x.op === "delete"));

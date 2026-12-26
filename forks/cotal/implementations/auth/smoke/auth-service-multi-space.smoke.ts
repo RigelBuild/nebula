@@ -27,7 +27,8 @@
  * Run: pnpm smoke:auth-service-multi-space [--measure]   (nats-server on PATH, or NATS_SERVER_BIN)
  */
 import assert from "node:assert/strict";
-import { SMOKE_BROKER_TOKEN, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, killAndAwaitExit, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
+privateUserHome();
 
 if (process.argv[2] === "__daemon-auth-service") {
   await import("@cotal-ai/auth");
@@ -37,7 +38,7 @@ if (process.argv[2] === "__daemon-auth-service") {
   await command.run(parseCommandArgs(command, process.argv.slice(3)));
 } else {
   const { spawn } = await import("node:child_process");
-  const { createHash, randomUUID } = await import("node:crypto");
+  const { createHash, generateKeyPairSync, randomUUID } = await import("node:crypto");
   const { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } = await import("node:fs");
   const { createServer } = await import("node:http");
   const { createServer: createTcpServer } = await import("node:net");
@@ -95,7 +96,8 @@ if (process.argv[2] === "__daemon-auth-service") {
   childEnv.COTAL_TELEMETRY = "off";
   childEnv.DO_NOT_TRACK = "1";
 
-  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"keys":[]}'); });
+  const jwks = JSON.stringify({ keys: [generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" })] });
+  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(jwks); });
   await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
   const idpUrl = `http://127.0.0.1:${(idp.address() as import("node:net").AddressInfo).port}/auth`;
 

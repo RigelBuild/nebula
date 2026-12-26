@@ -5,19 +5,20 @@ import { mkSecretDir, probeConnect, token, writeSecretFileAtomic, type SpaceAuth
 import {
   assertPinnedFetchUrl,
   authDir,
-  brokerUrlCredentialProblem,
-  brokerUrlHasUserinfo,
   canonicalRoot,
-  checkUserBundle,
   classifyJoinTarget,
+  codeSpan,
   findCotalRoot,
   findMesh,
+  findPreparedSpace,
   getCurrent,
   homeCotalDir,
   listSpaceAccounts,
   loadSpaceAuth,
+  openSpaceNames,
   personaDir,
   pinnedFetch,
+  pinnedRegistrationFetch,
   PinnedFetchRefused,
   JoinRefusal,
   preflightCode,
@@ -25,7 +26,7 @@ import {
   readNatsInfoGreeting,
   PREFLIGHT_CONFIRM_TIMEOUT_MS,
   recordMesh,
-  setCurrent,
+  setAdoptedCurrent,
   SPACE_NAME_MAX,
   spaceNameTooLong,
   userAuthStateDir,
@@ -41,7 +42,7 @@ import {
 // The bundle validator and the pinned fetch live in the workspace package so a manager start can
 // run the same policy refresh a launch does. Re-exported here because registration is where the
 // CLI's callers and the consumer-contract smokes look for them.
-export { assertPinnedFetchUrl, checkBundleDocument, checkUserBundle, pinnedFetch, pinnedFetchProbe, type Check, type UserBundle } from "@cotal-ai/workspace";
+export { assertPinnedFetchUrl, checkBundleDocument, checkServer, checkUserBundle, pinnedFetch, pinnedFetchProbe, tlsIntent, type Check, type UserBundle } from "@cotal-ai/workspace";
 
 /**
  * The rules behind `cotal meshes add`, as decisions rather than side effects.
@@ -104,43 +105,6 @@ export function checkSpaceName(space: string): Check<string> {
 }
 
 /**
- * The broker URL, checked before it is probed, printed or persisted.
- *
- * Credentials embedded in the URL are refused for the same reason a manifest refuses them
- * (`validateBroker`): this record is written to disk and echoed back by `add` and `meshes`, so an
- * inline password would be copied into the registry and onto the operator's screen. They are
- * checked first, in the words every broker-URL credential refusal uses, so a value that does not
- * parse as a broker URL is not echoed in part either. No message here repeats the input — the
- * commonest malformed broker URL is a half-typed credential one.
- *
- * `what` names where the URL came from (`--server`, or the document that carried it), because a
- * refusal that blames a flag the operator never typed sends them looking in the wrong place.
- */
-export function checkServer(raw: string, what: string): Check<string> {
-  if (brokerUrlHasUserinfo(raw)) {
-    const { message, remedy } = brokerUrlCredentialProblem(what);
-    return { ok: false, message: `✗ ${message}`, code: "USAGE_INVALID", remedy };
-  }
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    return bad(`✗ ${what} is not a valid URL (expected something like nats://127.0.0.1:4222)`, "USAGE_INVALID");
-  }
-  if (!["nats:", "tls:", "ws:", "wss:"].includes(u.protocol))
-    return bad(`✗ ${what} scheme "${u.protocol.replace(":", "")}" is not a broker scheme - use nats://, tls://, ws:// or wss://`, "USAGE_INVALID");
-  if (u.search || u.hash)
-    return bad(`✗ ${what} must be a bare broker URL - drop its ${u.search ? "query string" : "fragment"}`, "USAGE_INVALID");
-  // A path is refused on nats:// and tls:// because the NATS wire protocol has no notion of one,
-  // but on ws:// and wss:// it addresses the websocket route (`wss://host/mesh-ws` behind a
-  // reverse proxy) — the same contract classifyJoinTarget and the dial already honour.
-  if (u.pathname && u.pathname !== "/" && u.protocol !== "ws:" && u.protocol !== "wss:")
-    return bad(`✗ ${what} must be a bare broker URL - drop its path`, "USAGE_INVALID");
-  if (!u.hostname) return bad(`✗ ${what} names no host - a broker URL needs one (e.g. nats://127.0.0.1:4222)`, "USAGE_INVALID");
-  return good(raw);
-}
-
-/**
  * May this machine send its credentials to that address?
  *
  * Registering a mesh is how a machine joins a broker it does not run, and every later command then
@@ -171,23 +135,6 @@ export function checkDialPolicy(server: string, policy: DialPolicy): Check<JoinT
   }
 }
 
-/** The TLS intent this registration records, from its two sources: the explicit `--tls` flag, or
- *  a `tls://` scheme. The scheme is typed intent — and today nats.js connects PLAINTEXT to
- *  `tls://host` with empty options, so honoring it here is what converts typed-but-unenforced
- *  intent into enforcement: the record carries `tlsRequired: true`, and every dial resolved
- *  through it requires the handshake rather than tolerating plaintext. */
-export function tlsIntent(server: string, tlsFlag: boolean): boolean {
-  if (tlsFlag) return true;
-  try {
-    const p = new URL(server).protocol;
-    // `wss:` is typed intent the same way `tls:` is - the websocket transport performs the TLS
-    // handshake itself, so recording it strict is stating what the dial already enforces.
-    return p === "tls:" || p === "wss:";
-  } catch {
-    return false; // checkServer refuses the malformed URL; this never decides anything for it
-  }
-}
-
 /** Where this mesh's local trust + personas live. An explicit path must be an existing directory
  *  (the record's whole job is to point at `.cotal/auth` and `.cotal/agents` under it). With no
  *  flag, the nearest genuine project up-tree — and `findCotalRoot` returns its STARTING directory
@@ -195,9 +142,14 @@ export function tlsIntent(server: string, tlsFlag: boolean): boolean {
 export function checkRoot(flag: string | undefined, cwd: string): Check<string> {
   if (flag) {
     const dir = resolve(flag);
-    return isDir(dir)
-      ? good(dir)
-      : bad(`✗ --root ${dir} is not a directory - it must be the folder holding this mesh's .cotal/auth and .cotal/agents`, "USAGE_INVALID");
+    try {
+      if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return good(dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return { ok: false, code: code === "EACCES" || code === "EPERM" ? "PERMISSION_DENIED" : "TARGET_UNAVAILABLE",
+        message: "✗ this account could not inspect the registration root", remedy: `check access to ${codeSpan(dir)} and its parent directories, then retry` };
+    }
+    return { ok: false, code: "USAGE_INVALID", message: "✗ --root must name an existing directory", remedy: `pass an existing folder instead of ${codeSpan(dir)}; for an open space it may be empty` };
   }
   const root = findCotalRoot(cwd);
   if (!isDir(join(root, ".cotal")) || canonicalRoot(join(root, ".cotal")) === canonicalRoot(homeCotalDir()))
@@ -264,15 +216,22 @@ export async function probeEnforcement(server: string): Promise<"auth" | "open" 
  *  arm reads the refusal as the evidence: a user-mode target has no probe credential by design,
  *  so a credless probe against a user-auth broker reporting auth-required IS the pass — the one
  *  fact a bare connect can prove about a broker whose admission runs through the callout. */
-export function checkEnforcement(mode: MeshEntry["mode"], enforces: "auth" | "open" | "unreachable", server: string, space: string, root: string): Check<void> {
+export function checkEnforcement(mode: MeshEntry["mode"], enforces: "auth" | "open" | "unreachable", server: string, space: string, root: string, { recheck }: RegistrationCheckOptions = { recheck: false }): Check<void> {
   if (mode === "auth" && enforces === "open")
     return bad(`✗ the broker at ${server} accepts unauthenticated connections, so it cannot be registered as an auth mesh - it enforces no credentials; register it \`--mode open\`, or point --server at the authenticated broker for "${space}"`, "CONFLICT");
   if (mode === "open" && enforces === "auth") {
-    // A root that holds another space's trust is the reason, and nothing there needs copying.
     const held = spacesAtRoot(root);
     const others = held.ok ? held.value.filter((s) => s !== space) : [];
-    if (others.length)
-      return bad(`✗ the broker at ${server} requires auth, and ${authDir(root)} holds the trust for "${others.join('", "')}", not "${space}" - register the space it holds under its own name, or point --root at where "${space}"'s trust is`, "DEPENDENCY_UNAVAILABLE");
+    if (recheck) return {
+      ok: false,
+      code: others.length ? "DEPENDENCY_UNAVAILABLE" : "CONFLICT",
+      message: `the broker at ${server} requires auth, but "${space}" is registered in open mode`,
+      remedy: `restore the broker at ${server} to its recorded open mode, then rerun the check unchanged`,
+    };
+    if (others.length) return {
+      ok: false, code: "DEPENDENCY_UNAVAILABLE", message: "✗ the broker requires auth, but this folder holds trust for a different space",
+      remedy: `${authDir(root)} holds the trust for "${others.join('", "')}", not "${space}"; register the intended space at ${server} under its own name with the root that holds its trust`,
+    };
     return bad(`✗ the broker at ${server} requires auth, so it cannot be registered as an open mesh - copy that mesh's account + creds under ${authDir(root)} and re-run with --mode auth` + CA_COST + SEEDLESS, "CONFLICT");
   }
   if (mode === "user" && enforces === "open")
@@ -307,7 +266,8 @@ export function userExchangeIssuer(space: string): string {
  *  different authority, however reachable) and `/jwks` must serve a non-empty key set (the
  *  verification material the pins promise). Nothing here trusts the response beyond consistency
  *  with the pins the operator supplied. */
-export async function verifyUserExchange(base: string, issuer: string): Promise<Check<void>> {
+export async function verifyUserExchange(base: string, issuer: string, purpose: "registration" | "spawn-enrollment"): Promise<Check<void>> {
+  const read = purpose === "registration" ? pinnedRegistrationFetch : pinnedFetch;
   const url = (p: string) => new URL(p, base.endsWith("/") ? base : `${base}/`).toString();
   // The exchange base is a PIN. It must be an https URL (or loopback), and neither probe below
   // may be redirected off it — otherwise the "pinned" exchange is whatever a 302 chooses.
@@ -319,7 +279,7 @@ export async function verifyUserExchange(base: string, issuer: string): Promise<
   }
   let health: { ok?: boolean; issuer?: string };
   try {
-    const res = await pinnedFetch(url("health"), `the pinned exchange at ${base}`);
+    const res = await read(url("health"), `the pinned exchange at ${base}`);
     if (!res.ok) return bad(`✗ the pinned exchange at ${base} answered /health with ${res.status} - it is not serving as the bundle promises`, "TARGET_UNAVAILABLE");
     health = (await res.json()) as never;
   } catch (e) {
@@ -329,7 +289,7 @@ export async function verifyUserExchange(base: string, issuer: string): Promise<
   if (health.issuer !== issuer)
     return bad(`✗ the exchange at ${base} answers for issuer ${JSON.stringify(health.issuer)} but the bundle pins ${JSON.stringify(issuer)} - a different issuer is a different authority; nothing was registered`, "CONFLICT");
   try {
-    const res = await pinnedFetch(url("jwks"), `the pinned exchange at ${base}`);
+    const res = await read(url("jwks"), `the pinned exchange at ${base}`);
     if (!res.ok) return bad(`✗ the pinned exchange at ${base} answered /jwks with ${res.status}`, "TARGET_UNAVAILABLE");
     const jwks = (await res.json()) as { keys?: unknown[] };
     if (!Array.isArray(jwks.keys) || jwks.keys.length === 0)
@@ -403,6 +363,13 @@ export function candidateTarget(space: string, server: string, root: string, mod
  *  nothing is recorded yet — the operator is being told what to fix in the command they just ran. */
 export function verifyFailureMessage(kind: PreflightFailure, space: string, server: string, root: string, pid?: number): string {
   switch (kind) {
+    case "auth-unsupported":
+      return `✗ the NATS server at ${server} does not enforce the recorded authentication - enable Cotal authentication or check the broker address`;
+    case "jetstream-unsupported":
+      return `✗ the NATS server at ${server} does not have JetStream enabled - enable JetStream or check the broker address`;
+    case "non-nats-listener":
+      return pid === undefined ? `✗ a non-NATS listener holds ${server} - stop it or choose another broker address`
+        : `✗ the broker address ${server} is held by stopped process ${pid}, which is not a NATS server. Free that address or choose another broker address.`;
     case "unreachable":
       return `✗ no broker answered at ${server} - check the address and that the mesh is up on that machine`;
     case "creds-rejected":
@@ -426,12 +393,35 @@ export function verifyFailureMessage(kind: PreflightFailure, space: string, serv
   }
 }
 
+interface RegistrationCheckOptions { recheck: boolean }
+
 /** Probe the candidate for real (liveness + credentials), after {@link checkEnforcement} has
  *  settled what the broker is. */
-export async function verifyTarget(target: MeshTarget): Promise<Check<void>> {
+export async function verifyTarget(target: MeshTarget, options?: RegistrationCheckOptions): Promise<Check<void>> {
   const r = await preflightTarget(target);
   if (r.ok) return good(undefined);
-  return (r.kind === "unreachable" && (await unreachableAt(target.server))) || bad(verifyFailureMessage(r.kind, target.space, target.server, target.root), preflightCode(r.kind));
+  return (r.kind === "unreachable" && (await unreachableAt(target.server, "--server", options))) || bad(verifyFailureMessage(r.kind, target.space, target.server, target.root, r.pid), preflightCode(r.kind));
+}
+
+export { openSpaceNames };
+
+/** A bare connection alone cannot establish that an open broker serves this space. */
+export async function checkOpenSpace(server: string, name: string, tlsRequired: boolean, options?: RegistrationCheckOptions): Promise<Check<void>> {
+  let served: string[];
+  try { served = await openSpaceNames(server, tlsRequired); }
+  catch {
+    return {
+      ok: false, code: "TARGET_UNAVAILABLE", message: `the broker at ${server} answered, but the spaces it serves could not be read`,
+      remedy: options?.recheck ? "check that JetStream is available on that broker, then retry" : `retry, or pass --force to add "${name}" unchecked`,
+    };
+  }
+  if (served.includes(token(name))) return good(undefined);
+  return {
+    ok: false, code: "TARGET_NOT_FOUND",
+    message: served.length ? `the broker at ${server} serves no space named "${name}"; it serves ${served.map((space) => `"${space}"`).join(", ")}` : `the broker at ${server} serves no space yet, so "${name}" is not running there`,
+    remedy: options?.recheck ? `start or restore "${name}" on that broker, then retry`
+      : served.length ? `add one of those names, or pass --force to add "${name}" before it starts there` : `pass --force to add "${name}" unchecked, or start the space on that broker first`,
+  };
 }
 
 /** The {@link verifyTarget} sentence for a TLS broker at `server` whose certificate this machine
@@ -452,7 +442,7 @@ const DEFAULT_PORTS: Readonly<Record<string, number>> = { nats: 4222, tls: 4222,
 /** Why no broker answered at a single `server` address: nothing took a connection at its port, or a
  *  broker answers there under another scheme, which the remedy names. `undefined` for an address
  *  this cannot take apart, such as a list, so the general sentence stands. */
-async function unreachableAt(server: string, what = "--server"): Promise<Check<never> | undefined> {
+async function unreachableAt(server: string, what: string, { recheck }: RegistrationCheckOptions = { recheck: false }): Promise<Check<never> | undefined> {
   if (server.includes(",")) return undefined;
   let url: URL;
   try { url = new URL(server.includes("://") ? server : `nats://${server}`); } catch { return undefined; }
@@ -463,9 +453,10 @@ async function unreachableAt(server: string, what = "--server"): Promise<Check<n
   const refused = (message: string, remedy: string): Check<never> => ({ ok: false, message: `✗ ${message}`, code: "TARGET_UNAVAILABLE", remedy });
   const answer = await portAnswer(url.hostname.replace(/^\[|\]$/g, ""), port);
   if (answer === "unresolved")
-    return refused(`no broker answered at ${server}: the host name ${url.hostname} does not resolve`, `check the host name in ${what}`);
+    return refused(`no broker answered at ${server}: the host name ${url.hostname} does not resolve`, recheck ? `restore DNS resolution for ${url.hostname}, then retry` : `check the host name in ${what}`);
   if (answer === "silent")
-    return refused(`no broker answered at ${server}: nothing accepted a connection at ${at}`, `check that the mesh is up and listening on port ${port} of ${url.hostname}, or pass --server with the port it listens on`);
+    return refused(`no broker answered at ${server}: nothing accepted a connection at ${at}`, `check that the mesh is up and listening on port ${port} of ${url.hostname}${recheck ? ", then retry" : ", or pass --server with the port it listens on"}`);
+  const restore = `restore the broker listener at ${server} with its recorded transport, then rerun the check unchanged`;
   // A websocket route keeps its path, which a TCP address cannot have.
   const route = url.pathname === "/" ? "" : url.pathname;
   const schemes = ["nats", "tls", "ws", "wss"].filter((other) => !route || other.startsWith("ws"));
@@ -475,9 +466,9 @@ async function unreachableAt(server: string, what = "--server"): Promise<Check<n
     const probe = await probeConnect(candidate, { timeoutMs: SCHEME_PROBE_TIMEOUT_MS });
     if (!probe.ok && probe.reason !== "auth-required") continue;
     const plain = (scheme === "tls" || scheme === "wss") && (other === "nats" || other === "ws") ? ", without TLS" : "";
-    return refused(`no broker answered at ${server}, but one answers at ${candidate}${plain}`, `run it again with --server ${candidate}`);
+    return refused(`no broker answered at ${server}, but one answers at ${candidate}${plain}`, recheck ? restore : `run it again with --server ${candidate}`);
   }
-  return refused(`no broker answered at ${server}: something accepted the connection at ${at}, but no broker answered there as ${schemes.slice(0, -1).join(", ")} or ${schemes.at(-1)}`, `check that ${what} names the broker's own address and port`);
+  return refused(`no broker answered at ${server}: something accepted the connection at ${at}, but no broker answered there as ${schemes.slice(0, -1).join(", ")} or ${schemes.at(-1)}`, recheck ? restore : `check that ${what} names the broker's own address and port`);
 }
 
 /** Whether anything accepts a TCP connection at `host:port`: `silent` when the port refuses or does
@@ -496,10 +487,10 @@ function portAnswer(host: string, port: number): Promise<"accepted" | "silent" |
  *  when there is no usable one, and never silently redirect a default that still resolves. */
 export function writeRecord(entry: MeshEntry): { adoptedCurrent: boolean; keptCurrent?: string } {
   const cur = getCurrent();
-  const usableCurrent = cur && findMesh(cur) ? cur : undefined; // compute before recording
+  const usableCurrent = cur && (findMesh(cur) || findPreparedSpace(cur)) ? cur : undefined; // compute before recording
   recordMesh(entry);
   if (!usableCurrent) {
-    setCurrent(entry.space);
+    setAdoptedCurrent(entry.space);
     return { adoptedCurrent: true };
   }
   return { adoptedCurrent: false, ...(usableCurrent !== entry.space ? { keptCurrent: usableCurrent } : {}) };

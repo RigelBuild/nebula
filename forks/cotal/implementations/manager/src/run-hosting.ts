@@ -1,3 +1,4 @@
+import { drainAndClose } from "@cotal-ai/core";
 /**
  * The manager as a WORKFLOW-RUN HOST (SPEC 14.3): where a run's driver lives when nobody's
  * terminal is holding it.
@@ -25,9 +26,9 @@
  * A manager restart takes its runs back: at boot, every run recorded `running` under this
  * endpoint is resumed under a fresh takeover, epoch + 1, from its recorded program. A run whose
  * predecessor died mid-pause is picked up where its journal says it is; nothing about the crash is
- * recorded as the program's outcome. Until that reconcile has returned, `run-start` and
- * `run-resume` are refused `unavailable`: a resume served while the reconcile is still collecting
- * would launch a second attempt of a run the reconcile is about to take back.
+ * recorded as the program's outcome. Until the first reconcile has returned, `run-start` and
+ * `run-resume` are refused `unavailable`. If the scan fails, the gate opens and a bounded
+ * background retry checks that a run is still parked before taking it back.
  *
  * ONE ATTEMPT PER RUN, HELD SYNCHRONOUSLY. A run's slot in the live map is claimed before the
  * first await of a launch and released only by that attempt's own end: its drive's completion, or
@@ -40,24 +41,20 @@
  * relaxation instead of one being refused.
  */
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { describeOutcome, journalDamaged, stopRunScanOnAbort, withoutFrame } from "./run-hosting-support.js";
+import { WorkflowHandoverGate, type WorkflowReleaseOutcome } from "./run-hosting-gate.js";
+import { readInterruptedRunRecovery, recoveryHttpStatus, updateInterruptedRunRecovery, type InterruptedRunRecovery, type InterruptedRunRecoveryRead } from "./interrupted-run-recovery.js";
+import { interruptedRunRetryWaitMs, interruptedRunStoppedLine, retryInterruptedRun } from "./interrupted-run-retry.js";
+import type { HostedRun } from "./hosted-run.js";
+import { mintRunMediatorCreds } from "./plugin-channel-mode.js";
+import { startedBy } from "./run-resume-caller.js";
 import { credsAuthenticator, type NatsConnection } from "@nats-io/transport-node";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm, type KV } from "@nats-io/kv";
 import {
-  COTAL_LANG_RUN_HOST,
-  DEFAULT_SERVER,
-  EpEnvelopeError,
-  LANG_PROBLEM_DETAIL_KIND,
-  RUN_ACTIVATION_WAIT_MS,
-  RUN_HOST_KIND,
-  dialerFor,
-  inspectCredHealth,
-  mintCreds,
-  newIdentity,
-  newTakeoverId,
-  admissionBucket,
-  createRunAdmission,
-  issuedSpawnerStanding,
+  COTAL_LANG_RUN_HOST, DEFAULT_SERVER, EpEnvelopeError, LANG_PROBLEM_DETAIL_KIND, RUN_ACTIVATION_WAIT_MS, RUN_HOST_KIND,
+  dialerFor, inspectCredHealth, mintCreds, newIdentity, newTakeoverId, admissionBucket, createRunAdmission, issuedSpawnerStanding,
   bindAndAdmitRunSubmission, readRunSubmission, submissionFingerprint, newSubmissionRunId, KEYED_SUBMISSION_MAX_DEADLINE_MS,
   canonicalJson,
   type RunSubmissionView, type RemoteRunSubmissionResult,
@@ -85,9 +82,12 @@ import {
   openRecordsBucket,
   readRunProgram,
   readRunRecord,
+  replayRunJournal,
+  lastActivation,
+  type RunJournalActivation,
   registry,
   standaloneConnectOpts,
-  walkKvEntries,
+  lastKvEntries,
   type Identity,
   type RunHost,
   type RunHostDrive,
@@ -107,6 +107,8 @@ import {
 
 /** What the host needs from the manager: its coordinates and its trust material. */
 export interface RunHostingContext {
+  readonly canClaimInternally?: () => boolean;
+  readonly shutdownSignal?: AbortSignal;
   readonly space: string;
   readonly servers: string | undefined;
   /** The endpoint hosting the runs: the manager's own service name. */
@@ -119,6 +121,9 @@ export interface RunHostingContext {
   /** The space signer on an auth mesh; undefined on an open mesh (bare connections). */
   readonly auth: SpaceAuth | undefined;
   readonly log: (line: string) => void;
+  /** Private directory for the note of a released run this process is still retrying.
+   *  The next boot continues that recovery. Without it, a stop during recovery does not. */
+  readonly stateDir?: string;
   /** Signerless host: the closed `renewRunDriver` issuance for one live attempt's SAME driver and
    *  mediator nkeys. When set, renewal never mints locally; a refusal keeps last-good and records
    *  debt on the slot. */
@@ -153,41 +158,17 @@ export interface RunHostingContext {
  *  set refuses construction, and nothing falls back to a local signer or a bare connection. */
 const REMOTE_CALLBACKS = ["admitRun", "issueAttempt", "issueOperator", "renewRun"] as const;
 
-interface HostedRun {
-  readonly runId: string;
-  readonly takeoverId: string;
-  readonly epoch: number;
-  /** The attempt's journal fencing token, set with the epoch at launch. */
-  readonly fencingToken?: number;
-  readonly identity: Identity;
-  readonly mediatorIdentity: Identity;
-  placements: readonly { endpoint: string; instanceId: string }[];
-  /** The caller the run was admitted for, set at launch: whose grant the run's own caller is
-   *  checked against ({@link RunHosting.admittedCaller}). */
-  caller?: EpCaller;
-  /** The run's admission, set at launch: what bounds the run's spawns ({@link RunHosting.runAdmission}). */
-  admission?: RunAdmission;
-  /** Set once the connection is up; a slot reserved before that holds neither. */
-  nc?: NatsConnection;
-  mediatorNc?: NatsConnection;
-  drive?: RunHostDrive;
-  activated?: boolean;
-  outcome?: RunHostOutcome;
-  /** The current credential, re-minted in place by the renewal loop; the authenticator reads it
-   *  on every (re)connect. Undefined on an open mesh. */
-  creds?: string;
-  mediatorCreds?: string;
-  /** Signerless renewal refused or unadoptable: last-good stays in place, nothing is minted. */
-  renewalDebt?: { at: number; reason: string };
-}
-
 const DEFAULT_CHECKPOINT_TIMEOUT = "1h";
+const TAKE_BACK_RETRY_DELAYS_MS = [1_000, 5_000, 30_000] as const;
+// Keep trying through a 30-minute outage, with a full minute between attempts after the initial backoff.
+const INTERRUPTED_RUN_RETRY_DELAYS_MS = [0, ...TAKE_BACK_RETRY_DELAYS_MS, ...Array<number>(32).fill(60_000)];
+/** How long automatic recovery of one released run may keep trying, matching the retry schedule. */
+const INTERRUPTED_RUN_RETRY_WINDOW_MS = 30 * 60 * 1000;
 /** How many launches (start or resume) may be in their activation wait at once. Each holds a
  *  standing connection and a minted credential; past this a caller is refused `resource-exhausted`
  *  before anything is written, rather than letting a burst of starts pin unbounded connections for
  *  the wait's length. */
 const MAX_LAUNCHING = 8;
-
 
 /** The request subject this host served, rebuilt from the parsed context: what a signerless host
  *  forwards to the issuing host, which re-parses it. */
@@ -204,12 +185,21 @@ export class RunHosting {
   private readonly cancellations = new Map<string, { runId: string; reason: string; observed: boolean; mayHaveDispatched: boolean }>();
   /** The launches in their activation wait, each with its run id once one is known. */
   private readonly launching = new Map<symbol, string | undefined>();
+  private readonly recovering = new Set<string>();
+  /** Runs inside a rate-limit wait. An observed cancel of one ends that wait. Any other cancel is cleared. */
+  private readonly rateLimitWaits = new Set<string>();
   private reconciled = false;
-  private stopping = false;
+  private readonly stopController = new AbortController();
+  private readonly stopSignal: AbortSignal;
+  private get stopping(): boolean { return this.stopSignal.aborted; }
+  private workflowStartsHeld = false;
+  private readonly handover = new WorkflowHandoverGate();
+  private takeBackRetry: ReturnType<typeof setTimeout> | undefined;
 
   private readonly remote: boolean;
 
   constructor(private readonly ctx: RunHostingContext) {
+    this.stopSignal = ctx.shutdownSignal ? AbortSignal.any([ctx.shutdownSignal, this.stopController.signal]) : this.stopController.signal;
     const present = REMOTE_CALLBACKS.filter((k) => ctx[k] !== undefined);
     if (present.length !== 0 && present.length !== REMOTE_CALLBACKS.length)
       throw new Error(`signerless run hosting needs every closed callback (${REMOTE_CALLBACKS.join(", ")}); got only ${present.join(", ")}`);
@@ -217,8 +207,6 @@ export class RunHosting {
     if (this.remote && ctx.auth !== undefined) throw new Error("signerless run hosting holds no space signer");
   }
 
-  /** The one registered run host. Absent means the composition root never imported the runtime,
-   *  which is a configuration error named here rather than a silent no-op surface. */
   private host(): RunHost {
     return registry.resolve<RunHost>(RUN_HOST_KIND, COTAL_LANG_RUN_HOST);
   }
@@ -482,7 +470,7 @@ export class RunHosting {
     try {
       return await fn(await new Kvm(nc).open(admissionBucket(this.ctx.space)), await jetstreamManager(nc));
     } finally {
-      await nc.drain().catch(() => nc.close());
+      await drainAndClose(nc);
     }
   }
 
@@ -508,6 +496,10 @@ export class RunHosting {
 
   private cancelPending(runId: string): boolean {
     return [...this.cancellations.values()].some(entry => entry.runId === runId);
+  }
+
+  private cancelObserved(runId: string): boolean {
+    return [...this.cancellations.values()].some((entry) => entry.runId === runId && entry.observed);
   }
 
   private assertNoCancel(runId: string): void {
@@ -667,7 +659,9 @@ export class RunHosting {
       return reply("stopped", slot.outcome);
     }
     if (!slot || this.runs.get(input.runId) !== slot) {
-      this.clearObservedCancellation(input.runId);
+      // A rate-limit wait ends once its revocation is observed, and that wait drops the note.
+      // Any other cancel of a released run is cleared, and the next attempt reports the revocation.
+      if (!this.rateLimitWaits.has(input.runId)) this.clearObservedCancellation(input.runId);
       return reply(slot && !slot.drive ? "launch-abandoned" : "not-driven-here");
     }
     // A preactivation slot may have activated while the marker was being written. Re-observe
@@ -710,12 +704,18 @@ export class RunHosting {
    *  arriving during it is a conflict rather than a second attempt. */
   async resume(args: { runId: string; timeout?: string }, ctx?: EpServeContext): Promise<{ runId: string }> {
     this.assertReconciled();
+    return await this.resumeRun(args, this.served(ctx, "run-resume"), undefined, ctx?.subject.caller);
+  }
+
+  /** `caller` is the resuming caller of a served request, and is absent for the Manager's own recovery and boot take-back, which
+   *  continue a run on nobody's request. A signerless host leaves the comparison to the issuing host, which resolves the evidence. */
+  private async resumeRun(args: { runId: string; timeout?: string }, served?: string,
+    previous?: Pick<RunStatusValue, "holder" | "epoch" | "fencingToken">, caller?: EpCaller): Promise<{ runId: string }> {
     const host = this.host();
-    const served = this.served(ctx, "run-resume");
-    const slot = this.claim(args.runId);
-    let found: { status: RunStatusValue | undefined; program: RunProgramValue | undefined; admission: RunAdmissionView } | undefined;
+    const slot = this.claim(args.runId, [], previous !== undefined);
+    let found: { status: RunStatusValue | undefined; activation: RunJournalActivation | undefined; program: RunProgramValue | undefined; admission: RunAdmissionView } | undefined;
     try {
-      found = await this.withOperator({ runId: args.runId }, async (planes, kv) => {
+      found = await this.withOperator({ runId: args.runId }, async (planes, kv, takeoverId) => {
         const record = await readRunRecord(kv, this.ctx.endpoint, args.runId);
         if (record === undefined) return undefined;
         const program = await readRunProgram(kv, this.ctx.endpoint, args.runId);
@@ -724,10 +724,16 @@ export class RunHosting {
         const admission = await readRunAdmission(planes.jsm, this.ctx.space, this.ctx.endpoint, args.runId);
         if (admission.revoked !== undefined)
           throw new EpEnvelopeError("permission-denied", `run ${args.runId} was revoked by ${admission.revoked.by} (${admission.revoked.reason}); a revoked run is not resumed`);
-        return { status: record.status?.value, program, admission };
+        const activation = lastActivation((await replayRunJournal(planes.js, planes.jsm, this.ctx.space, args.runId, takeoverId)).records);
+        return { status: record.status?.value, activation, program, admission };
       });
       if (found === undefined)
         throw new EpEnvelopeError("not-found", `run ${args.runId}: no record on endpoint ${this.ctx.endpoint}; a run that was never started cannot be resumed`);
+      if (caller !== undefined && !this.remote && !await startedBy(this.ctx, found.admission.admission.caller, caller))
+        throw new EpEnvelopeError("permission-denied", `run ${args.runId} was started by another caller. Resume it from the caller that started it, or start the run again.`, undefined, "not-executed");
+      if (previous !== undefined && (found.status?.state !== "released" || [found.status, found.activation].some(record =>
+        record?.holder !== previous.holder || record.epoch !== previous.epoch || record.fencingToken !== previous.fencingToken)))
+        throw new EpEnvelopeError("conflict", `run ${args.runId}: its released attempt no longer holds the journal`);
       // A completed or failed run's journal already holds its outcome. Driving it again would only
       // replay that outcome under a new epoch and holder, as the boot reconcile never does.
       const state = found.status?.state;
@@ -753,8 +759,8 @@ export class RunHosting {
       source: found.program.source,
       ...(found.program.file !== undefined ? { file: found.program.file } : {}),
       admission: found.admission,
-      epoch: (found.status?.epoch ?? 0) + 1,
-      fencingToken: (found.status?.fencingToken ?? 0) + 1,
+      epoch: Math.max(found.status?.epoch ?? 0, found.activation?.epoch ?? 0) + 1,
+      fencingToken: Math.max(found.status?.fencingToken ?? 0, found.activation?.fencingToken ?? 0) + 1,
       timeout: args.timeout ?? DEFAULT_CHECKPOINT_TIMEOUT,
       ...(served !== undefined ? { served } : {}),
     }, slot);
@@ -832,14 +838,15 @@ export class RunHosting {
       }));
   }
 
-  /** `run-status`: the record plus the journal view, or one page of it with `journal`. */
-  async status(args: { runId: string; endpoint?: string; journal?: { offset: number } }, ctx?: EpServeContext): Promise<RunStatusView> {
+  /** `run-status`: the record plus the journal view, or one page of it with `journal`, and the
+   *  recorded program's outline with `outline`. */
+  async status(args: { runId: string; endpoint?: string; journal?: { offset: number }; outline?: boolean }, ctx?: EpServeContext): Promise<RunStatusView> {
     const host = this.host();
     const endpoint = args.endpoint ?? this.ctx.endpoint;
     if (args.journal !== undefined && ctx?.replyFits === undefined) throw new EpEnvelopeError("failed-precondition", "this serving path cannot measure a journal page");
     const context = ctx?.replyFits === undefined ? undefined : { replyFits: ctx.replyFits };
     const view = await this.withOperator({ endpoint, runId: args.runId }, (planes, _kv, takeoverId) =>
-      host.status(planes, { endpoint, runId: args.runId, takeoverId, ...(args.journal !== undefined ? { journal: args.journal } : {}) }, context));
+      host.status(planes, { endpoint, runId: args.runId, takeoverId, ...(args.journal !== undefined ? { journal: args.journal } : {}), ...(args.outline === true ? { outline: true } : {}) }, context));
     if (view === undefined) throw new EpEnvelopeError("not-found", `run ${args.runId}: no record on endpoint ${endpoint}`);
     return view;
   }
@@ -867,27 +874,55 @@ export class RunHosting {
    *  its status at `running`; a successor resumes each one under a fresh takeover. A run with no
    *  recorded program is left alone and named: nothing can be resumed without its source. Never
    *  fatal to the manager; a run that cannot be taken back is logged, not lost (its journal
-   *  stands). Opens the boot gate on return, whichever way it went: a reconcile that could not
-   *  read the store leaves the family serving, since a later resume by hand is the remedy. */
+   *  stands). Opens the boot gate after the initial pass, even if the scan failed. */
   async reconcile(): Promise<void> {
     try {
-      await this.takeBack();
+      if (!await this.takeBack()) this.scheduleTakeBackRetry(0);
     } finally {
       this.reconciled = true;
     }
   }
 
-  private async takeBack(): Promise<void> {
-    let inherited: { runId: string; epoch: number; fencingToken: number; source: string; file?: string; admission: RunAdmissionView }[] = [];
+  private scheduleTakeBackRetry(attempt: number): void {
+    if (this.stopping) return;
+    const delay = TAKE_BACK_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) {
+      this.ctx.log("! workflow-run boot reconcile retries exhausted. Restart the manager or run `cotal run resume <runId>` once the broker is reachable.");
+      return;
+    }
+    this.takeBackRetry = setTimeout(() => {
+      this.takeBackRetry = undefined;
+      if (this.stopping) return;
+      void this.takeBack(true).then((scanned) => {
+        if (!scanned) this.scheduleTakeBackRetry(attempt + 1);
+      }).catch((e) => this.ctx.log(`! workflow-run boot reconcile retry stopped: ${rejectionText(e)}`));
+    }, delay);
+    this.takeBackRetry.unref();
+  }
+
+  /** Retry the inventory read, not individual launch failures. No drive is launched until the
+   *  scan completes, so repeating a failed scan cannot repeat a partial set of launches. */
+  private async takeBack(retrying = false): Promise<boolean> {
+    if (this.stopping || this.ctx.canClaimInternally?.() === false) return false;
+    let inherited: { runId: string; revision: number; epoch: number; fencingToken: number; source: string; file?: string; admission: RunAdmissionView }[] = [];
+    let elsewhere = 0;
     try {
       inherited = await this.withOperator({}, async (planes, kv) => {
         const out: typeof inherited = [];
-        for (const e of await walkKvEntries(kv, `run.${this.ctx.endpoint}.*.spec`)) {
-          const runId = e.key.split(".")[2];
-          if (runId === undefined) continue;
+        const prefix = `run.${this.ctx.endpoint}.`;
+        const records = new Map((await lastKvEntries(kv, `${prefix}>`))
+          .filter((e) => e.operation === "PUT" && e.key.startsWith(prefix))
+          .map((e) => [e.key, e]));
+        for (const key of records.keys()) {
+          const [, , runId, kind, extra] = key.split(".");
+          if (runId === undefined || kind !== "spec" || extra !== undefined || (retrying && this.runs.has(runId))) continue;
+          if (records.get(`${prefix}${runId}.status`)?.json<RunStatusValue>()?.state !== "running") continue;
+          // The batch only discovers candidates. Re-read their records before checking admission
+          // and deriving the next attempt's epoch and fencing token.
           const record = await readRunRecord(kv, this.ctx.endpoint, runId);
-          const status = record?.status?.value;
-          if (status === undefined || status.state !== "running") continue;
+          const note = record?.status;
+          if (note === undefined || note.value.state !== "running" || (retrying && this.runs.has(runId))) continue;
+          const status = note.value;
           const program = await readRunProgram(kv, this.ctx.endpoint, runId);
           if (program === undefined) {
             this.ctx.log(`! run ${runId} is recorded running with no recorded program; it cannot be taken back here - resume it from a terminal with \`cotal run resume ${runId} --local --file <program>\``);
@@ -899,6 +934,7 @@ export class RunHosting {
           try {
             admission = await readRunAdmission(planes.jsm, this.ctx.space, this.ctx.endpoint, runId);
           } catch (e) {
+            if (planes.nc.isClosed()) throw e;
             this.ctx.log(`! run ${runId} stays parked: ${rejectionText(e)}`);
             continue;
           }
@@ -906,27 +942,73 @@ export class RunHosting {
             this.ctx.log(`! run ${runId} stays parked: revoked by ${admission.revoked.by} (${admission.revoked.reason})`);
             continue;
           }
-          out.push({ runId, epoch: status.epoch + 1, fencingToken: status.fencingToken + 1, source: program.source, ...(program.file !== undefined ? { file: program.file } : {}), admission });
+          // A run started with --local was admitted by its starter's own terminal, not by an issued caller of this host. Its starter
+          // resumes it from a terminal, so a restart leaves it alone. Only an operator admission is skipped: an issued one is taken back.
+          if (admission.admission.provenance.kind === "operator") {
+            this.ctx.log(`! run ${runId} stays parked: it was started with --local; resume it from a terminal with \`cotal run resume ${runId} --local\``);
+            continue;
+          }
+          // Every manager of the space records its runs on this endpoint. The issuing host gives a signerless manager authority only over
+          // runs admitted on its own instance, so asking for another manager's run would refuse and end the scan before this one's runs.
+          if (this.remote && admission.admission.instanceId !== this.ctx.instanceId) { elsewhere++; continue; }
+          // A damaged journal keeps its own run parked and no other. The run stays recorded running, so the next boot tries it again.
+          let activation: RunJournalActivation | undefined;
+          try {
+            activation = await this.withOperator({ runId }, async (reader, _kv, takeoverId) =>
+              lastActivation((await replayRunJournal(reader.js, reader.jsm, this.ctx.space, runId, takeoverId)).records), this.stopSignal);
+          } catch (e) {
+            if (!journalDamaged(e)) throw e;
+            this.ctx.log(`! run ${runId} stays parked, its journal cannot be read: ${rejectionText(e)}`);
+            continue;
+          }
+          out.push({ runId, revision: note.revision, epoch: Math.max(status.epoch, activation?.epoch ?? 0) + 1, fencingToken: Math.max(status.fencingToken, activation?.fencingToken ?? 0) + 1, source: program.source, ...(program.file !== undefined ? { file: program.file } : {}), admission });
         }
         return out;
-      });
+      }, this.stopSignal);
     } catch (e) {
-      this.ctx.log(`! workflow-run boot reconcile failed: ${rejectionText(e)} - runs a predecessor was driving stay parked until the next restart or a \`cotal run resume <runId>\``);
-      return;
+      if (this.stopping) return true;
+      this.ctx.log(`! workflow-run boot reconcile failed: ${rejectionText(e)}`);
+      await this.continueInterruptedRecovery();
+      return false;
     }
-    if (inherited.length === 0) return;
+    if (this.stopping) return true;
+    if (elsewhere > 0) this.ctx.log(`workflow-run boot reconcile: left ${elsewhere} run(s) recorded running to the managers that admitted them`);
+    if (inherited.length === 0) {
+      await this.continueInterruptedRecovery();
+      return true;
+    }
     const host = this.host();
+    let takenBack = 0;
     for (const r of inherited) {
+      if (this.stopping) break;
+      if (this.ctx.canClaimInternally?.() === false) return false;
       try {
         const verdict = host.validate(r.source, r.file);
         if (!verdict.ok) throw new Error("the recorded program no longer validates on this host");
         if ((verdict.placements?.length ?? 0) > 1) throw new Error("its placed spawns name more than one manager instance");
-        await this.launch(host, { mode: "existing", runId: r.runId, source: r.source, ...(r.file !== undefined ? { file: r.file } : {}), epoch: r.epoch, fencingToken: r.fencingToken, timeout: DEFAULT_CHECKPOINT_TIMEOUT, admission: r.admission, placements: verdict.placements ?? [] });
+        const placements = verdict.placements ?? [];
+        const slot = this.claim(r.runId, placements, true);
+        await this.launch(host, { mode: "existing", runId: r.runId, source: r.source, ...(r.file !== undefined ? { file: r.file } : {}), epoch: r.epoch, fencingToken: r.fencingToken, timeout: DEFAULT_CHECKPOINT_TIMEOUT, admission: r.admission, placements, ...(retrying ? { inheritedRevision: r.revision } : {}) }, slot);
+        takenBack++;
       } catch (e) {
         this.ctx.log(`! run ${r.runId} could not be taken back: ${rejectionText(e)}`);
       }
     }
-    this.ctx.log(`workflow-run boot reconcile: took back ${inherited.length} run(s) recorded running`);
+    this.ctx.log(`workflow-run boot reconcile: took back ${takenBack} run(s) recorded running`);
+    await this.continueInterruptedRecovery();
+    return true;
+  }
+
+  /** Resume released runs this manager was still retrying. A run already held, or already retrying, is left alone. */
+  private async continueInterruptedRecovery(): Promise<void> {
+    for (const pending of await this.pendingInterruptedRecovery()) {
+      if (this.stopping || this.runs.has(pending.runId) || this.recovering.has(pending.runId)) continue;
+      this.recovering.add(pending.runId);
+      void this.resumeInterruptedRun(pending.runId, pending.timeout,
+        { holder: pending.holder, epoch: pending.epoch, fencingToken: pending.fencingToken }, pending.until)
+        .catch((error: unknown) => { this.ctx.log(`! run ${pending.runId} could not resume after the broker interruption: ${rejectionText(error).split(/\r?\n/, 1)[0]}`); })
+        .finally(() => { this.recovering.delete(pending.runId); });
+    }
   }
 
   /** Renewal: re-mint every live drive's `run-driver` credential for the SAME nkey and attempt
@@ -951,7 +1033,7 @@ export class RunHosting {
       }
       if (run.mediatorCreds !== undefined && inspectCredHealth(run.mediatorCreds).state !== "healthy") {
         try {
-          run.mediatorCreds = await mintCreds(auth, run.mediatorIdentity, "run-mediator", { runMediator: pin });
+          run.mediatorCreds = await mintRunMediatorCreds(this.ctx.space, this.ctx.servers, auth, run.mediatorIdentity, pin);
         } catch (e) {
           this.ctx.log(`! run-mediator renewal for ${run.runId}: ${rejectionText(e)}`);
         }
@@ -1006,13 +1088,14 @@ export class RunHosting {
    *  the next incarnation's reconcile takes back. A slot still launching holds no drive yet; its
    *  launch sees `stopping` and closes its own connection. */
   async stop(): Promise<void> {
-    this.stopping = true;
+    this.stopController.abort();
+    clearTimeout(this.takeBackRetry); this.handover.stop();
     const live = [...this.runs.values()].filter((r): r is HostedRun & { nc: NatsConnection; drive: RunHostDrive } => r.nc !== undefined && r.drive !== undefined);
     this.runs.clear();
     for (const run of live) run.drive.release("the hosting manager is stopping");
     await Promise.all(live.map(async (run) => {
       const reached = await Promise.race([run.drive.done.then(() => true), new Promise<false>((r) => setTimeout(() => r(false), 2_000))]);
-      if (reached) await run.nc.drain().catch(() => run.nc.close());
+      if (reached) await drainAndClose(run.nc);
       else await run.nc.close();
       await run.mediatorNc?.close();
     }));
@@ -1040,15 +1123,24 @@ export class RunHosting {
     return undefined;
   }
 
-  /** How many drives this incarnation holds; the status surface reads it. */
-  get liveCount(): number {
-    return this.runs.size;
+  get liveRunId(): string | undefined { return this.runs.keys().next().value ?? this.recovering.values().next().value ?? [...this.launching.values()].find(id => id !== undefined); }
+  get liveCount(): number { return this.runs.size; }
+  get hasEffectInFlight(): boolean { return this.handover.hasEffectInFlight(this.launching.size, this.runs.values()); }
+  armWorkflowGate(attemptId: string, boundMs: number, onParked?: () => void): boolean { return this.handover.arm(attemptId, boundMs, () => this.launching.size, () => this.runs.values(), h => { this.workflowStartsHeld = h; }, onParked); }
+  disarmWorkflowGate(attemptId?: string): boolean { return this.handover.disarm(attemptId, this.runs.values(), h => { this.workflowStartsHeld = h; }); }
+  releaseForCustodiedMove(attemptId: string): WorkflowReleaseOutcome { return this.handover.releaseAll(attemptId, this.launching.size, this.runs.values()); }
+  holdWorkflowStarts(held: boolean, opts?: { allowLive?: boolean; attemptId?: string }): boolean {
+    if (held && (this.hasEffectInFlight || (!opts?.allowLive && this.liveRunId))) return false;
+    if (held && opts?.allowLive && opts.attemptId !== undefined && !this.handover.canHold(opts.attemptId, this.runs.values())) return false;
+    this.workflowStartsHeld = held;
+    if (held && opts?.allowLive) for (const run of this.runs.values()) run.drive?.gateEffects?.(true, opts.attemptId);
+    else if (!held) for (const run of this.runs.values()) run.drive?.gateEffects?.(false);
+    return true;
   }
 
-  /** Claim a run's slot SYNCHRONOUSLY: the one place the occupancy rule is decided, with no await
-   *  between the check and the set. A held slot is a conflict for every later claimant until the
-   *  attempt that holds it ends. */
-  private claim(runId: string, placements: readonly { endpoint: string; instanceId: string }[] = []): HostedRun {
+  /** Claim synchronously: a held slot excludes later claimants until the attempt ends. */
+  private claim(runId: string, placements: readonly { endpoint: string; instanceId: string }[] = [], internal = false): HostedRun {
+    if (this.workflowStartsHeld || internal && this.ctx.canClaimInternally?.() === false) throw new EpEnvelopeError("unavailable", "the Manager is preserving its generation; retry the workflow on an active Manager", undefined, "not-executed");
     this.assertNoCancel(runId);
     if (this.runs.has(runId)) throw new EpEnvelopeError("conflict", `run ${runId} is being driven by this manager already`);
     const takeoverId = newTakeoverId();
@@ -1069,7 +1161,7 @@ export class RunHosting {
    *  including the two before a drive is attempted, frees a slot whose drive never started. */
   private async launch(
     host: RunHost,
-    req: { mode: "new" | "existing"; runId: string; source: string; file?: string; epoch: number; fencingToken: number; timeout: string; admission: RunAdmissionView; placements?: readonly { endpoint: string; instanceId: string }[]; served?: string },
+    req: { mode: "new" | "existing"; runId: string; source: string; file?: string; epoch: number; fencingToken: number; timeout: string; admission: RunAdmissionView; placements?: readonly { endpoint: string; instanceId: string }[]; served?: string; inheritedRevision?: number },
     claimed?: HostedRun,
     reserved?: () => void,
   ): Promise<void> {
@@ -1078,6 +1170,14 @@ export class RunHosting {
     try {
       if (this.stopping) throw new EpEnvelopeError("unavailable", "the manager is stopping and hosts no new drives");
       release ??= this.reserveLaunch(req.runId);
+      if (req.inheritedRevision !== undefined) {
+        // The boot gate is open during retries. The slot excludes a concurrent resume here, and
+        // the revision check excludes a resume that already changed the status and freed its slot.
+        const revision = await this.withOperator({ runId: req.runId }, async (_planes, kv) =>
+          (await readRunRecord(kv, this.ctx.endpoint, req.runId))?.status?.revision);
+        if (revision !== req.inheritedRevision)
+          throw new EpEnvelopeError("conflict", `run ${req.runId}: its recorded status changed during the boot reconcile`);
+      }
       await this.drive(host, req, slot);
     } catch (e) {
       // A slot whose drive never started is freed here; one whose drive exists is freed by that
@@ -1089,10 +1189,8 @@ export class RunHosting {
     }
   }
 
-  /** Take one launching unit, or refuse while stopping or at MAX_LAUNCHING. The refusal names the
-   *  runs holding the units and is `not-executed`, because it comes before any write. The release
-   *  is idempotent. */
   private reserveLaunch(runId?: string): () => void {
+    if (this.workflowStartsHeld) throw new EpEnvelopeError("unavailable", "the Manager is preserving its generation; retry the workflow on an active Manager", undefined, "not-executed");
     if (this.stopping) throw new EpEnvelopeError("unavailable", "the manager is stopping and hosts no new drives");
     if (this.launching.size >= MAX_LAUNCHING) {
       const holding = [...this.launching.values()].filter((id): id is string => id !== undefined);
@@ -1124,9 +1222,8 @@ export class RunHosting {
       : undefined;
     const placement = slot.placements.length === 1 ? { instanceId: slot.placements[0]!.instanceId } : undefined;
     const mediatorCreds = issued ? issued.mediator : auth
-      ? await mintCreds(auth, mediatorIdentity, "run-mediator", {
-          runMediator: { endpoint: this.ctx.endpoint, runId: req.runId, takeoverId, instanceId: this.ctx.instanceId, epoch: req.epoch, ...(placement !== undefined ? { placement } : {}) },
-        })
+      ? await mintRunMediatorCreds(this.ctx.space, this.ctx.servers, auth, mediatorIdentity,
+          { endpoint: this.ctx.endpoint, runId: req.runId, takeoverId, instanceId: this.ctx.instanceId, epoch: req.epoch, ...(placement !== undefined ? { placement } : {}) })
       : undefined;
     // The attempt's coordinates on the slot before the connection: the renewal loop re-mints from
     // these, and the epoch is a per-attempt fact.
@@ -1160,7 +1257,7 @@ export class RunHosting {
       this.assertNoCancel(req.runId);
     } catch (e) {
       await mediatorNc?.close();
-      await nc.drain().catch(() => nc.close());
+      await drainAndClose(nc);
       throw e;
     }
     const max = nc.info?.max_payload;
@@ -1198,15 +1295,21 @@ export class RunHosting {
     holder.drive = drive;
     holder.activated = false;
     const activation = this.activated(mediator.kv, req, drive).then(() => { holder.activated = true; });
-    void drive.done.then(async (out) => {
+    void drive.done.then(async ({ brokerInterrupted, ...out }) => {
       holder.outcome = out;
       this.ctx.log(`run ${req.runId}: ${describeOutcome(out)}`);
+      const recover = out.status === "released" && brokerInterrupted && holder.activated
+        && !this.cancelPending(req.runId);
+      if (recover) this.recovering.add(req.runId);
       this.free(holder);
       // The activation wait reads the record over this connection; it finishes before the drain.
       await activation.catch(() => undefined);
-      await nc.drain().catch(() => nc.close());
-      await mediatorNc?.drain().catch(() => mediatorNc?.close());
-    });
+      await drainAndClose(nc);
+      if (mediatorNc) await drainAndClose(mediatorNc);
+      if (recover) await this.resumeInterruptedRun(req.runId, req.timeout,
+        { holder: attemptHolder.id, epoch: req.epoch, fencingToken: req.fencingToken })
+        .finally(() => { this.recovering.delete(req.runId); });
+    }).catch((e) => this.ctx.log(`! run ${req.runId} cleanup failed: ${rejectionText(e)}`));
     try {
       await activation;
     } catch (e) {
@@ -1248,6 +1351,100 @@ export class RunHosting {
     }
   }
 
+  /** Sleep up to `ms`. `stop` ends it early. A rate-limit wait also ends early on an observed cancel. */
+  private async waitForRetry(runId: string, ms: number, watchCancel: boolean): Promise<"ready" | "stop" | "cancel"> {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (this.stopping) return "stop";
+      if (watchCancel && this.cancelObserved(runId)) return "cancel";
+      if (Date.now() >= end) return "ready";
+      await delay(Math.min(200, end - Date.now()), undefined, { ref: false });
+    }
+  }
+
+  private async resumeInterruptedRun(runId: string, timeout: string, previous: Pick<RunStatusValue, "holder" | "epoch" | "fencingToken">, until = Date.now() + INTERRUPTED_RUN_RETRY_WINDOW_MS): Promise<void> {
+    this.recovering.add(runId);
+    await this.noteInterruptedRecovery({ runId, timeout, holder: previous.holder, epoch: previous.epoch, fencingToken: previous.fencingToken, until })
+      .catch((error: unknown) => { this.ctx.log(`! run ${runId}: automatic recovery could not record its note: ${rejectionText(error)}`); });
+    const startedAt = performance.now();
+    for (const [attempt, backoff] of INTERRUPTED_RUN_RETRY_DELAYS_MS.entries()) {
+      const wait = backoff > 0 && performance.now() - startedAt + backoff + 1_000 >= 60_000 ? 60_000 : backoff;
+      // The ordinary backoff sleeps through a cancel. That cancel clears itself, and the next attempt reports the revocation.
+      if (wait > 0 && await this.waitForRetry(runId, wait + Math.random() * 1_000, false) === "stop") return;
+      if (this.stopping) return;
+      try {
+        // Every retry rechecks the original admission and released fence before launching.
+        await this.resumeRun({ runId, timeout }, undefined, previous);
+        await this.forgetInterruptedRecovery(runId);
+        return;
+      } catch (error) {
+        if (this.stopping) return;
+        const reason = rejectionText(error).split(/\r?\n/, 1)[0];
+        // The attempt overlapped a cancel that had not recorded its revocation yet.
+        if (reason.includes("a local cancellation is pending")) continue;
+        const retryFor = interruptedRunRetryWaitMs(error, until);
+        if (retryInterruptedRun(error) && attempt + 1 < INTERRUPTED_RUN_RETRY_DELAYS_MS.length && retryFor > 0) {
+          if (attempt === 0) this.ctx.log(`! run ${runId}: retrying automatic recovery after the broker interruption: ${reason}`);
+          if (recoveryHttpStatus(error) === 429 && await this.rateLimitPaused(runId, retryFor)) return;
+          continue;
+        }
+        await this.forgetInterruptedRecovery(runId);
+        this.ctx.log(interruptedRunStoppedLine(runId, reason, error));
+        return;
+      }
+    }
+    await this.forgetInterruptedRecovery(runId);
+    this.ctx.log(`! run ${runId} is still released: automatic recovery reached the end of its window. Resume it with \`cotal run resume ${runId}\``);
+  }
+
+  /** True when an observed cancel or a stop ended the rate-limit wait. That cancel drops the note and adds no line. */
+  private async rateLimitPaused(runId: string, ms: number): Promise<boolean> {
+    this.rateLimitWaits.add(runId);
+    const slept = await this.waitForRetry(runId, ms, true);
+    this.rateLimitWaits.delete(runId);
+    if (slept !== "cancel") return slept === "stop";
+    await this.forgetInterruptedRecovery(runId);
+    this.clearObservedCancellation(runId);
+    return true;
+  }
+
+  private async noteInterruptedRecovery(note: InterruptedRunRecovery): Promise<void> {
+    const dir = this.ctx.stateDir;
+    if (dir === undefined) return;
+    await updateInterruptedRunRecovery(dir, (read) => [...read.notes.filter((row) => row.runId !== note.runId), note]);
+  }
+
+  private async forgetInterruptedRecovery(runId: string): Promise<void> {
+    const dir = this.ctx.stateDir;
+    if (dir === undefined) return;
+    await updateInterruptedRunRecovery(dir, (read) => read.notes.filter((row) => row.runId !== runId))
+      .catch((error: unknown) => { this.ctx.log(`! run ${runId}: automatic recovery could not record its note: ${rejectionText(error)}`); });
+  }
+
+  /** Runs this manager released and was still retrying when it stopped, inside the retry window. */
+  private async pendingInterruptedRecovery(): Promise<InterruptedRunRecovery[]> {
+    const dir = this.ctx.stateDir;
+    if (dir === undefined) return [];
+    const now = Date.now();
+    const live = (read: InterruptedRunRecoveryRead) => read.notes.filter((row) => row.until > now);
+    let first: InterruptedRunRecoveryRead;
+    try { first = readInterruptedRunRecovery(dir); }
+    catch (error) {
+      this.ctx.log(`! automatic recovery could not read its note of released runs and left the file as it is: ${rejectionText(error)}. Resume a run that is still released with \`cotal run resume <runId>\``);
+      return [];
+    }
+    const read = !first.corrupt && first.dropped === 0 && live(first).length === first.notes.length
+      ? first
+      : await updateInterruptedRunRecovery(dir, (current) => live(current)).catch((error: unknown) => {
+        this.ctx.log(`! automatic recovery could not record its note: ${rejectionText(error)}`);
+        return first;
+      });
+    if (read.corrupt) this.ctx.log("! automatic recovery could not read its note of released runs; those runs stay released. Resume one with `cotal run resume <runId>`");
+    else if (read.dropped > 0) this.ctx.log(`! automatic recovery skipped ${read.dropped} unreadable note${read.dropped === 1 ? "" : "s"}; resume a run that is still released with \`cotal run resume <runId>\``);
+    for (const row of read.notes) if (row.until <= now) this.ctx.log(`! run ${row.runId} is still released: its automatic recovery window ended while this manager was stopped. Resume it with \`cotal run resume ${row.runId}\``);
+    return live(read);
+  }
+
   /** One served read or answer over a one-shot `run-operator` connection (open mesh: bare). The
    *  takeover id the rows are minted for is handed to `fn`, so a journal replay inside names the
    *  durable the credential admits. Only an answering call holds the answer and settle writes,
@@ -1255,7 +1452,9 @@ export class RunHosting {
   private async withOperator<T>(
     scope: { endpoint?: string; runId?: string; answers?: { runId: string; stepKey: string; token: string; amend?: true }; served?: string },
     fn: (planes: RunHostPlanes, kv: KV, takeoverId: string) => Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
+    signal?.throwIfAborted();
     const takeoverId = newTakeoverId();
     const endpoint = scope.endpoint ?? this.ctx.endpoint;
     const auth = this.ctx.auth;
@@ -1272,6 +1471,7 @@ export class RunHosting {
           ...(scope.served !== undefined ? { served: scope.served } : {}),
         })
       : auth ? await mintCreds(auth, operator, "run-operator", { runOperator: { endpoint, ...pin, ...(answers !== undefined ? { answers: { token: answers.token } } : {}) } }) : undefined;
+    signal?.throwIfAborted();
     const nc = await dialerFor(this.ctx.servers ?? DEFAULT_SERVER)({
       servers: this.ctx.servers ?? DEFAULT_SERVER,
       ...(creds !== undefined
@@ -1282,25 +1482,14 @@ export class RunHosting {
         : {}),
       maxReconnectAttempts: 0,
     });
+    const detach = signal && stopRunScanOnAbort(nc, signal, this.ctx.log);
     try {
+      signal?.throwIfAborted();
       const kv = await openRecordsBucket(nc, this.ctx.space);
       return await fn({ nc, js: jetstream(nc), jsm: await jetstreamManager(nc), kv, space: this.ctx.space }, kv, takeoverId);
     } finally {
-      await nc.drain().catch(() => nc.close());
+      detach?.();
+      await drainAndClose(nc);
     }
   }
-}
-
-/** A validation problem without its rendered source frame (the caller holds the source). */
-function withoutFrame(e: Record<string, unknown>): Record<string, unknown> {
-  const where = e.where;
-  if (where === null || typeof where !== "object") return e;
-  const { frame: _frame, ...rest } = where as Record<string, unknown>;
-  return { ...e, where: rest };
-}
-
-function describeOutcome(out: RunHostOutcome): string {
-  if (out.status === "completed") return `completed in ${out.steps} step(s)`;
-  if (out.status === "released") return `released - ${out.reason.name}: ${out.reason.message.split("\n")[0]}`;
-  return `failed - ${out.error.code ? `${out.error.code} ` : ""}${out.error.name}: ${out.error.message.split("\n")[0]}`;
 }

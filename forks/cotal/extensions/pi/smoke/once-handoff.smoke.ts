@@ -127,7 +127,11 @@ class FakeHost implements PiHost {
 }
 const context = (): PiContextLike & { shutdowns: number } => {
   const value = {
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     shutdowns: 0, hasUI: false, hasPendingMessages: () => false, ui: { notify() {} }, isIdle: () => true,
+=======
+    shutdowns: 0, hasUI: false, ui: { notify() {} }, isIdle: () => true, abort() {},
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     shutdown() { value.shutdowns++; },
   };
   return value;

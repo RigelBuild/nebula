@@ -11,24 +11,27 @@
 import {
   buildClusterArtifacts,
   buildClusterDocument,
+  displayLabelRows,
   serviceContractTable,
   AUTH_ROSTER_INPUT_SCHEMA,
   AUTH_ROSTER_OUTPUT_SCHEMA,
   AUTH_ROSTER_COMMAND,
   type ClusterDocument,
   type ContractClosureManifest,
+  type DisplayLabelCommand,
   type EpAuthzMode,
   type EpCommandDef,
   type EpServeContext,
   type AuthRosterInput,
   type AuthRosterOutput,
 } from "@cotal-ai/core";
+import type { BrowserContractSource } from "@cotal-ai/core/browser-validators-build";
 
 /** The auth plane's endpoint NAME (matches `AUTH_ENDPOINT` in `@cotal-ai/core`). */
 export const AUTH_SERVICE_ENDPOINT = "auth";
 
 /** The auth cluster document's URN (§13.7 content-addressed authority). */
-export const AUTH_CLUSTER_URN = "ai.cotal.auth";
+const AUTH_CLUSTER_URN = "ai.cotal.auth";
 
 // ---- input/output schemas (closed shape) --------------------------------------------------------
 
@@ -208,12 +211,17 @@ const ROSTER_INPUT_SCHEMA = structuredClone(AUTH_ROSTER_INPUT_SCHEMA);
 const ROSTER_OUTPUT_SCHEMA = structuredClone(AUTH_ROSTER_OUTPUT_SCHEMA);
 
 const ROWS: CommandRow[] = [
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
   { name: "retire-lifecycle", capability: "auth.admin", input: RETIRE_LIFECYCLE_INPUT_SCHEMA, output: RETIRE_LIFECYCLE_OUTPUT_SCHEMA, targeted: true, modes: ["exact"] },
   { name: "verify-placement-enrollment", capability: PLACEMENT_CAPABILITY, input: VERIFY_PLACEMENT_INPUT_SCHEMA, output: VERIFY_PLACEMENT_OUTPUT_SCHEMA, targeted: false },
   { name: "enrollment-effect-status", capability: PLACEMENT_CAPABILITY, input: EFFECT_STATUS_INPUT_SCHEMA, output: PLACEMENT_STATUS_SCHEMA, targeted: false },
   { name: "close-enrollment-effect", capability: PLACEMENT_CAPABILITY, input: CLOSE_EFFECT_INPUT_SCHEMA, output: PLACEMENT_STATUS_SCHEMA, targeted: false },
   { name: "retire-placement-enrollment", capability: PLACEMENT_CAPABILITY, input: RETIRE_PLACEMENT_INPUT_SCHEMA, output: RETIRE_PLACEMENT_OUTPUT_SCHEMA, targeted: false },
   { name: AUTH_ROSTER_COMMAND, capability: "auth.roster", input: ROSTER_INPUT_SCHEMA, output: ROSTER_OUTPUT_SCHEMA, targeted: false },
+=======
+  { name: "retire-lifecycle", capability: "auth.admin", input: RETIRE_LIFECYCLE_INPUT_SCHEMA, output: RETIRE_LIFECYCLE_OUTPUT_SCHEMA, targeted: true, modes: ["exact"], handler: "retireLifecycle" },
+  ...displayLabelRows,
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 ];
 
 /** The placement participant commands, served by the auth endpoint and admitted only from the
@@ -230,9 +238,16 @@ export const AUTH_CONTRACTS = TABLE.contracts;
  *  DISTINCT schema root plus its single-member closure manifest. */
 export const authContractArtifactValues = TABLE.artifactValues;
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** Revision 3 adds roster to the placement and retirement commands. */
 export function authClusterDocument(): ClusterDocument {
   return buildClusterDocument(AUTH_CLUSTER_URN, 3, ROWS);
+=======
+/** The §13.7 cluster DOCUMENT: the content-addressed authority for the auth plane's served
+ *  command surface. Revision 5 adds channel display label purging. */
+export function authClusterDocument(): ClusterDocument {
+  return buildClusterDocument(AUTH_CLUSTER_URN, 5, ROWS);
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 }
 
 /** The two-digest §13.7 content addressing for the auth document: both artifacts publish to the
@@ -247,6 +262,7 @@ export function authClusterArtifacts(): {
   return buildClusterArtifacts(authClusterDocument());
 }
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 /** The handlers the auth plane supplies, one per {@link ROWS} row. Each receives the serve CONTEXT
  *  (broker-authenticated subject shape beside the validated args); returns the command's output
  *  value (the compiled output contract validates it at the serve boundary). Kept as a narrow
@@ -259,6 +275,23 @@ export interface AuthServiceHandlers {
   closeEnrollmentEffect(ctx: EpServeContext): unknown | Promise<unknown>;
   retirePlacementEnrollment(ctx: EpServeContext): unknown | Promise<unknown>;
 }
+=======
+/** The registered auth cluster and its schema roots for the host's build-time browser generator. */
+export function authBrowserContractSource(): BrowserContractSource {
+  const { document, closureDigest } = authClusterArtifacts();
+  // The registration table emits each distinct schema root followed by its closure manifest.
+  const roots = authContractArtifactValues().filter((_, index) => index % 2 === 0);
+  return { label: `${document.urn}@${document.revision}`, clusterDigest: closureDigest, document, roots };
+}
+
+/** The handler the auth plane supplies to back `retire-lifecycle`. Receives the serve CONTEXT
+ *  (broker-authenticated subject shape beside the validated args/target); returns the command's
+ *  output value (the compiled output contract validates it at the serve boundary). Kept as a
+ *  narrow interface so the contract module stays broker-free. */
+export type AuthServiceHandlers = Record<DisplayLabelCommand, (ctx: EpServeContext) => unknown | Promise<unknown>> & {
+  retireLifecycle(ctx: EpServeContext): unknown | Promise<unknown>;
+};
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 /** Build the `EpCommandDef[]` `serveEndpoint` consumes. */
 export function authCommandDefs(handlers: AuthServiceHandlers): EpCommandDef[] {

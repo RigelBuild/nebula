@@ -15,9 +15,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSpaceAuth, isReachable, mintConnectionEvictorCreds, mintCreds, mintMembershipObserverCreds, newIdentity, serverConfig, setupSpaceStreams } from "@cotal-ai/core";
 import { readRecord, recordPath } from "@cotal-ai/seat";
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import { agentLifecycleSecretFilePaths, authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot } from "@cotal-ai/smoke-kit";
 import { killChild, killOwned, owned, type Owned } from "./_owned-kill.js";
+=======
+import { authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot, createSuite } from "@cotal-ai/smoke-kit";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { readSeatRecord, removeSeatRecord } from "../src/resume.js";
 import { bootDeliveryDaemon } from "./_boot-delivery.js";
 
@@ -26,11 +31,7 @@ if (process.platform !== "linux") {
   process.exit(0);
 }
 
-let pass = 0, fail = 0;
-const check = (name: string, condition: boolean, extra?: unknown) => {
-  if (condition) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (read: () => boolean, timeoutMs: number): Promise<boolean> => {
   const deadline = Date.now() + timeoutMs;
@@ -94,6 +95,7 @@ try {
   check("successor reaps the orphan by the row's reference and RETAINS it (unprovable, refused, release remedy)", retained, second.stderr().split("\n").filter((l) => l.includes("static retirement")).join("\n"));
   check("the successor never reports the seat process gone", !/static retirement worker: orphan seat process/.test(second.stderr()), second.stderr().split("\n").filter((l) => l.includes("orphan seat process")).join("\n"));
   const evictedFirst = second.stderr().indexOf(`verified orphan seat principal gone: local.${ready.actor}`);
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 
   const retainedAt = second.stderr().search(retainedLine);
   check("broker eviction and the retained reap are separate, ordered evidence (rails verified gone, then the process step)", evictedFirst >= 0 && retainedAt > evictedFirst, { evictedFirst, retainedAt });
@@ -104,6 +106,16 @@ try {
   if (pass + fail !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${pass + fail}; a cell was added or silently skipped`);
   console.log(`\nORPHAN-SEAT REAP SMOKE ${fail === 0 ? "OK ✅" : "FAILED ❌"} (${pass} passed, ${fail} failed)`);
   if (fail) process.exitCode = 1;
+=======
+  const reapedAt = second.stderr().search(/orphan seat process custodian/);
+  check("broker eviction and process reap are separate, ordered evidence (rails verified gone, then the process)", evictedFirst >= 0 && reapedAt > evictedFirst, { evictedFirst, reapedAt });
+  const retired = await until(() => /static reconcile completed: 1 attempted, 1 succeeded, 0 failed/.test(second.stderr()), 30_000);
+  check("the lifecycle retires once the process is proved gone", retired && !/static retirement worker \(/.test(second.stderr()), second.stderr().split("\n").filter((l) => /static (reconcile|retirement)/.test(l)).join("\n"));
+  const EXPECTED = 7;
+  if (passed() + failed() !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${passed() + failed()}; a cell was added or silently skipped`);
+  console.log(`\nORPHAN-SEAT REAP SMOKE ${failed() === 0 ? "OK ✅" : "FAILED ❌"} (${passed()} passed, ${failed()} failed)`);
+  finish();
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 } finally {
   for (const child of managers) await killChild(child);
   for (const p of seatProcs) killOwned(p);

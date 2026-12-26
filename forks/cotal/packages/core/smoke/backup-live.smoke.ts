@@ -2,7 +2,11 @@
  * Live NATS 2.10-compatible snapshot/restore and maintenance-permission smoke.
  * Run: pnpm --filter @cotal-ai/core smoke:backup:live
  */
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 import nodeAssert from "node:assert/strict";
+=======
+import strictAssert from "node:assert/strict";
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -41,8 +45,13 @@ import {
 import { SMOKE_BROKER_TOKEN, countedAssert, emitSentinel, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { answerInjectedDelete, countSnapshotAcks, openSigned } from "./_snapshot-ack.js";
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
+=======
+const counted = countedAssert(strictAssert);
+const assert: typeof strictAssert = counted.assert as typeof strictAssert;
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
 
 const PORT = 12000 + Math.floor(Math.random() * 8000);
 const servers = `nats://127.0.0.1:${PORT}`;

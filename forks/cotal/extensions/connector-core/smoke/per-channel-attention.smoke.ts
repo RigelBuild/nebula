@@ -4,6 +4,9 @@
  *   - muted: channel ambient AND @-mentions are ack-dropped at ingest (not buffered, no wake); a DM still arrives;
  *   - quiet: channel ambient is buffered pull-only and never automatic; a quiet @-mention stays automatic;
  *   - precedence: quiet BUFFERS even under global focus (override wins); normal/muted still drop under focus;
+ *   - buffered items: quiet makes buffered ambient pull-only, muted makes every buffered item pull-only, and a
+ *     leave makes the left channel's buffered ambient pull-only; an item in flight keeps its lane until its hand-over
+ *     ends, and is lowered then if it was not acked; nothing is raised;
  *   - boot seed: config.quiet/muted seed the map; reset on restart (a runtime setChannelMode is gone in a fresh agent);
  *   - presence mirror: setChannelMode/setAttention publish channelModes/attention to peers.
  * Run: pnpm smoke:channel-attention
@@ -54,9 +57,9 @@ const cfg: AgentConfig = {
   name: "Otto",
   role: "generalist",
   servers,
-  subscribe: ["normal-ch", "quiet-ch", "muted-ch"],
-  allowSubscribe: ["normal-ch", "quiet-ch", "muted-ch"],
-  allowPublish: ["normal-ch", "quiet-ch", "muted-ch"],
+  subscribe: ["normal-ch", "quiet-ch", "muted-ch", "leave-ch", "fam.>", "fam.a"],
+  allowSubscribe: ["normal-ch", "quiet-ch", "muted-ch", "leave-ch", "fam.>"],
+  allowPublish: ["normal-ch", "quiet-ch", "muted-ch", "leave-ch", "fam.>"],
   quiet: ["quiet-ch"], // operator file default
   muted: ["muted-ch"], // operator file default
   kind: "agent",
@@ -92,8 +95,8 @@ const rawChat = async (id: string, subjectChannel: string, payloadChannel: strin
     parts: [{ kind: "text", text: id }],
   };
   const js = (pub as unknown as {
-    js: { publish(subject: string, data: string, opts: { msgID: string }): Promise<unknown> };
-  }).js;
+    conn: { js: { publish(subject: string, data: string, opts: { msgID: string }): Promise<unknown> } };
+  }).conn.js;
   await js.publish(chatSubject(space, principal.owner, principal.actor, subjectChannel), JSON.stringify(msg), { msgID: id });
 };
 
@@ -213,25 +216,80 @@ try {
   check("recall SKIPS quiet channel (already buffered live, no duplicate)", !rtexts.includes("recall-quiet"));
   await agent.setAttention("open");
 
-  // ============ receive-time snapshot: mode toggles never reclassify buffered items ============
+  // ============ buffered items: quiet and muted lower them to pull-only, nothing is raised ============
   reset();
   await pub.multicast("pre-mute", { channel: "normal-ch" });
   await sleep(350);
   check("normal ambient buffered before mute", agent.inboxCount() === 1);
   await agent.setChannelMode("normal-ch", "muted");
-  check("muting does NOT purge already-buffered items (prospective)", agent.inboxCount() === 1);
+  check("muting keeps an already-buffered item readable, pull-only", agent.inboxCount() === 1 && agent.peekInbox("automatic").length === 0 && agent.peekInbox("pull-only")[0]?.text === "pre-mute");
   await agent.setChannelMode("normal-ch", "normal");
 
   reset();
   await pub.multicast("normal-before-quiet", { channel: "normal-ch" });
   await sleep(350);
   await agent.setChannelMode("normal-ch", "quiet");
-  check("normal→quiet does not suppress an already-automatic item", agent.peekInbox("automatic")[0]?.text === "normal-before-quiet" && agent.pendingWake() === 1);
+  check("normal→quiet makes an already-automatic item pull-only", agent.peekInbox("automatic").length === 0 && agent.peekInbox("pull-only")[0]?.text === "normal-before-quiet" && agent.pendingWake() === 0);
   agent.drainInbox();
   await pub.multicast("quiet-before-normal", { channel: "normal-ch" });
   await sleep(350);
   await agent.setChannelMode("normal-ch", "normal");
   check("quiet→normal does not release an old pull-only item", agent.peekInbox("automatic").length === 0 && agent.peekInbox("pull-only")[0]?.text === "quiet-before-normal" && agent.pendingWake() === 0);
+
+  reset();
+  await pub.multicast("mention-before-quiet", { channel: "normal-ch", mentions: ["otto"] });
+  await pub.multicast("ambient-before-quiet", { channel: "normal-ch" });
+  await sleep(350);
+  await agent.setChannelMode("normal-ch", "quiet");
+  check("normal→quiet keeps an already-buffered @-mention automatic", agent.peekInbox("automatic").map((i) => i.text).join() === "mention-before-quiet");
+  await agent.setChannelMode("normal-ch", "muted");
+  check("muting makes an already-buffered @-mention pull-only too", agent.peekInbox("automatic").length === 0 && agent.peekInbox("pull-only").length === 2);
+  await agent.setChannelMode("normal-ch", "normal");
+
+  reset();
+  await pub.multicast("held-before-quiet", { channel: "normal-ch" });
+  await sleep(350);
+  const held = agent.peekInbox("automatic")[0];
+  check("an item can be held for a hand-over", held !== undefined && agent.holdInFlight([held.recvKey]));
+  await agent.setChannelMode("normal-ch", "quiet");
+  check("an item a host is handing over keeps its lane when the channel goes quiet", agent.peekInbox("automatic")[0]?.text === "held-before-quiet");
+  if (held) agent.releaseInFlight([held.recvKey]);
+  // A failed turn releases its batch without an ack. The quiet it missed while in flight applies
+  // then, so the retry turn does not carry the post again.
+  check("a hand-over that ends without an ack leaves the quieted item pull-only",
+    agent.peekInbox("automatic").length === 0 && agent.peekInbox("pull-only").map((i) => i.text).join() === "held-before-quiet",
+    { auto: agent.peekInbox("automatic").map((i) => i.text), pull: agent.peekInbox("pull-only").map((i) => i.text) });
+  await agent.setChannelMode("normal-ch", "normal");
+
+  reset();
+  await pub.multicast("held-then-acked", { channel: "normal-ch" });
+  await sleep(350);
+  const acked = agent.peekInbox("automatic")[0];
+  check("a second item can be held for a hand-over", acked !== undefined && agent.holdInFlight([acked.recvKey]));
+  await agent.setChannelMode("normal-ch", "quiet");
+  if (acked) {
+    agent.drainInboxDeliveries([acked.recvKey]);
+    agent.releaseInFlight([acked.recvKey]);
+  }
+  check("a hand-over that ends with an ack leaves nothing behind", agent.inboxCount() === 0, { auto: agent.peekInbox("automatic").map((i) => i.text), pull: agent.peekInbox("pull-only").map((i) => i.text) });
+  await agent.setChannelMode("normal-ch", "normal");
+
+  // ============ leave: the left channel's buffered ambient becomes pull-only ============
+  reset();
+  await pub.multicast("leave-ambient", { channel: "leave-ch" });
+  await pub.multicast("leave-mention", { channel: "leave-ch", mentions: ["otto"] });
+  await pub.multicast("fam-a-ambient", { channel: "fam.a" });
+  await pub.multicast("fam-b-ambient", { channel: "fam.b" });
+  await sleep(350);
+  const autoTexts = () => agent.peekInbox("automatic").map((i) => i.text);
+  const pullTexts = () => agent.peekInbox("pull-only").map((i) => i.text);
+  check("posts on the channels to leave start automatic", ["leave-ambient", "leave-mention", "fam-a-ambient", "fam-b-ambient"].every((t) => autoTexts().includes(t)), autoTexts());
+  check("leave succeeds", (await agent.leaveChannel("leave-ch")).left);
+  check("leaving makes buffered ambient from the channel pull-only", !autoTexts().includes("leave-ambient") && pullTexts().includes("leave-ambient"), { auto: autoTexts(), pull: pullTexts() });
+  check("leaving keeps a buffered @-mention from it automatic", autoTexts().includes("leave-mention"), autoTexts());
+  check("family leave succeeds", (await agent.leaveChannel("fam.>")).left);
+  check("leaving a family lowers a channel this session no longer reads", pullTexts().includes("fam-b-ambient"), pullTexts());
+  check("leaving a family keeps a channel still joined on its own", autoTexts().includes("fam-a-ambient"), autoTexts());
 
   // ============ focus recall follows receive-time channel mode across toggles ============
   reset();

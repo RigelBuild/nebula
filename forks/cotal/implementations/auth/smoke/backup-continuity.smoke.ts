@@ -16,18 +16,9 @@ import {
   loadPinnedIdp,
   USER_AUTH_TRUST_SCHEME,
 } from "../src/index.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
-let pass = 0;
-let fail = 0;
-function check(name: string, condition: boolean, extra?: unknown): void {
-  if (condition) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-}
+const { check, finish, passed, failed } = createSuite();
 async function rejects(name: string, fn: () => unknown | Promise<unknown>, needle: string): Promise<void> {
   try {
     await fn();
@@ -92,10 +83,7 @@ try {
     allowPublish: ["ops", "general"],
     label: "first label",
   });
-  const retained = await cotalAuthProvider.grantAgent({ custody: { kind: "foreground" },
-    store,
-    dir,
-    space: SPACE,
+  const retained = await cotalAuthProvider.grantAgent({ custody: { kind: "foreground" }, store, dir, space: SPACE,
     owner: OWNER,
     actor: "worker",
     scope: ["spawn"],
@@ -271,9 +259,12 @@ try {
 
   const duplicatePath = join(dir, "actors", managedName);
   const managedRow = JSON.parse(readFileSync(join(managedDir, managedName), "utf8")) as Record<string, unknown>;
-  // A valid interactive row carries neither the agent token hash nor managed custody.
+  // A valid interactive row carries none of the managed-only fields: the agent token hash, managed
+  // custody, or the start chain. Leaving one in makes the reader refuse that field instead, and the
+  // duplicate-principal rule under test is never reached.
   delete managedRow.tokenHash;
   delete managedRow.custody;
+  delete managedRow.startChain;
   writeFileSync(duplicatePath, JSON.stringify(managedRow, null, 2));
   await rejects(
     "the same principal in both ledger spaces is refused",
@@ -387,5 +378,6 @@ try {
   rmSync(missingRoot, { recursive: true, force: true });
 }
 
-console.log(`\nbackup continuity smoke: ${pass} passed, ${fail} failed`);
-if (fail) process.exit(1);
+console.log(`\nbackup continuity smoke: ${passed()} passed, ${failed()} failed`);
+finish();
+if (failed()) process.exit(1);

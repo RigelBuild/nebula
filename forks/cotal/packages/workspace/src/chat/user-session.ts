@@ -177,7 +177,11 @@ export async function openUserChatSession(target: MeshTarget, options: {
     card: { owner, actor, name: options.label, kind: "endpoint", meta: { sessionKind: "chat" } },
     lifecycleUid,
     channels: [...options.channels],
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     watchPresence: false,
+=======
+    allowSubscribe: [...options.read],
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     bearer: bearerSource,
     sentinelCreds: first.sentinelCreds,
   });

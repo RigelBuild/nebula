@@ -10,7 +10,7 @@ HTTP interface of the @cotal-ai/web reference implementation. This description c
 
 Open the owner-private launch URL once to exchange its k query token for the cotal_web_session cookie. Keep the session on the same host. With the default bind, the permitted browser origins are [http://127.0.0.1](http://127.0.0.1):\<port>, [http://localhost](http://localhost):\<port> and [http://cotal.localhost](http://cotal.localhost):\<port>. A custom host uses its own HTTP origin. A cross-origin request is refused before session checks. The readiness nonce only opens /api/meta.
 
-Read operations use GET and take no request body. Some read handlers also accept other bodyless methods; this description does not promise a 405 response for them. The native web service is read-only and always refuses channel deletion with 403. Legacy direct dashboard instances can enable deletion; /api/meta reports channelDeleteSupported. Description version 1 identifies this document, not the wire or npm package version.
+Read operations use GET and take no request body. After authentication, a bodyless request using a different method gets 405 with the Allow header set to GET. The native web service is read-only and always refuses channel deletion with 403. Legacy direct dashboard instances can enable deletion; /api/meta reports channelDeleteSupported. Description version 1 identifies this document, not the wire or npm package version.
 
 ## Reading the contract
 
@@ -55,7 +55,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 401
 
@@ -153,7 +153,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 401
 
@@ -266,7 +266,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 401
 
@@ -342,11 +342,11 @@ Merge the newest chat messages selected by stream sequence with recent direct me
 
 ### Parameters
 
-| Name  | Location | Required | Schema                                                                    |
-| ----- | -------- | -------- | ------------------------------------------------------------------------- |
-| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":9007199254740991,"default":200}` |
+| Name  | Location | Required | Schema                                                        |
+| ----- | -------- | -------- | ------------------------------------------------------------- |
+| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":2000,"default":200}` |
 
-**limit:** Maximum requested messages. Absent or empty uses 200. Accepts decimal digits naming a safe integer, including 0; negative, fractional, whitespace-padded and unsafe values are refused.
+**limit:** Maximum requested messages. Absent or empty uses 200. Accepts decimal digits for integers from 0 through 2000. Negative, fractional, whitespace-padded and larger values are refused.
 
 ### Responses
 
@@ -368,7 +368,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -456,11 +456,11 @@ Return recent direct messages visible to the dashboard observer. A failed or lat
 
 ### Parameters
 
-| Name  | Location | Required | Schema                                                                    |
-| ----- | -------- | -------- | ------------------------------------------------------------------------- |
-| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":9007199254740991,"default":500}` |
+| Name  | Location | Required | Schema                                                        |
+| ----- | -------- | -------- | ------------------------------------------------------------- |
+| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":2000,"default":500}` |
 
-**limit:** Maximum requested messages. Absent or empty uses 500. Accepts decimal digits naming a safe integer, including 0; negative, fractional, whitespace-padded and unsafe values are refused.
+**limit:** Maximum requested messages. Absent or empty uses 500. Accepts decimal digits for integers from 0 through 2000. Negative, fractional, whitespace-padded and larger values are refused.
 
 ### Responses
 
@@ -485,7 +485,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -585,14 +585,14 @@ Percent-decode the channel once and validate it using the core channel grammar. 
 
 ### Parameters
 
-| Name    | Location | Required | Schema                                                                    |
-| ------- | -------- | -------- | ------------------------------------------------------------------------- |
-| channel | path     | yes      | `{"type":"string","minLength":1,"maxLength":4096}`                        |
-| limit   | query    | no       | `{"type":"integer","minimum":0,"maximum":9007199254740991,"default":200}` |
+| Name    | Location | Required | Schema                                                        |
+| ------- | -------- | -------- | ------------------------------------------------------------- |
+| channel | path     | yes      | `{"type":"string","minLength":1,"maxLength":4096}`            |
+| limit   | query    | no       | `{"type":"integer","minimum":0,"maximum":2000,"default":200}` |
 
 **channel:** Channel name or pattern accepted by the core channel grammar. Encode it as one URL path component.
 
-**limit:** Maximum requested messages. Absent or empty uses 200. Accepts decimal digits naming a safe integer, including 0; negative, fractional, whitespace-padded and unsafe values are refused.
+**limit:** Maximum requested messages. Absent or empty uses 200. Accepts decimal digits for integers from 0 through 2000. Negative, fractional, whitespace-padded and larger values are refused.
 
 ### Responses
 
@@ -617,7 +617,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -713,7 +713,7 @@ Content type: `application/json`.
 GET /feed
 ```
 
-Open a Server-Sent Events stream. Each frame has event: \<name> and data: \<JSON>, followed by a blank line. The initial frames contain roster and presence-view, then membership or membership-read-failed. Later frames carry roster, presence-view, membership, membership-read-failed and message updates. The stream provides no event IDs or replay cursor; reconnect and read history for backfill. An unhandled request failure after headers have been sent closes the stream. Membership read failures are sent as events and leave the stream open. The schemas under x-sse-events describe decoded data payloads.
+Open a Server-Sent Events stream. Each frame has event: \<name> and data: \<JSON>, followed by a blank line. The initial frames contain roster and presence-view, then membership or membership-read-failed. Later frames carry roster, presence-view, membership, membership-read-failed and message updates. If the observer loses its broker connection, the server ends the stream and waits for live subscriptions before opening a new one. The stream provides no event IDs or replay cursor; reconnect and read history for backfill. An unhandled request failure after headers have been sent closes the stream. Membership read failures are sent as events and leave the stream open. The schemas under x-sse-events describe decoded data payloads.
 
 | Event                    | JSON data                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------ |
@@ -764,7 +764,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 401
 
@@ -914,7 +914,7 @@ Each named event carries the following JSON data schema.
 GET /api/meta
 ```
 
-Return the space, process ID and whether channel deletion is supported. An authenticated browser session, one-use launch token or the private readiness nonce can access this route. The readiness nonce is accepted only here and does not mint a session. Query strings are accepted. Other bodyless methods also reach this read handler; no 405 behavior is promised.
+Return the space, process ID and whether channel deletion is supported. An authenticated browser session, one-use launch token or the private readiness nonce can access this route. The readiness nonce is accepted only here and does not mint a session. Query strings are accepted.
 
 ### Parameters
 
@@ -940,7 +940,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 401
 
@@ -1012,7 +1012,7 @@ Content type: `application/json`.
 POST /api/channel/delete
 ```
 
-Legacy direct dashboard operation. The native lifecycle web service always returns 403 before reading the body because it has no channel-purger authority. Check channelDeleteSupported in /api/meta. A legacy instance deletes one concrete canonical channel and its content using its configured purger authority. Wildcards, aliases and missing channels are refused. The body limit is 8192 bytes. JSON is parsed without a Content-Type check. Other methods fall through to 404.
+Legacy direct dashboard operation. The native lifecycle web service always returns 403 before reading the body because it has no channel-purger authority. Check channelDeleteSupported in /api/meta. A legacy instance deletes one concrete canonical channel and its content using its configured purger authority. Wildcards, aliases and missing channels are refused. The body limit is 8192 bytes. The complete body must arrive within ten seconds of entering the delete handler, even while bytes keep arriving. An unfinished upload receives 408, closes its connection and has no deletion effect. This is a body deadline, not a header or broker-operation deadline. JSON is parsed without a Content-Type check. Other methods fall through to 404.
 
 ### Parameters
 
@@ -1069,7 +1069,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -1129,6 +1129,18 @@ Content type: `application/json`.
 }
 ```
 
+#### HTTP 408
+
+The delete body did not finish within ten seconds. The connection closes and the channel is unchanged.
+
+Content type: `application/json`.
+
+```json
+{
+  "$ref": "#/components/schemas/Error"
+}
+```
+
 #### HTTP 413
 
 These read routes accept no request body. An announced body is refused before it is read; the connection is closed.
@@ -1184,7 +1196,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -1281,7 +1293,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -1357,14 +1369,14 @@ Read the newest frames on the agent's event channel, bounded like its siblings: 
 
 ### Parameters
 
-| Name  | Location | Required | Schema                                                                    |
-| ----- | -------- | -------- | ------------------------------------------------------------------------- |
-| agent | path     | yes      | `{"type":"string","minLength":3,"maxLength":4096}`                        |
-| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":9007199254740991,"default":200}` |
+| Name  | Location | Required | Schema                                                        |
+| ----- | -------- | -------- | ------------------------------------------------------------- |
+| agent | path     | yes      | `{"type":"string","minLength":3,"maxLength":4096}`            |
+| limit | query    | no       | `{"type":"integer","minimum":0,"maximum":2000,"default":200}` |
 
 **agent:** The agent's id, \<owner>.\<actor> with each part in \[A-Za-z0-9\_], percent-encoded as one URL path component. Any other text is refused with 400.
 
-**limit:** Maximum requested frames. Absent or empty uses 200. Accepts decimal digits naming a safe integer, including 0; negative, fractional, whitespace-padded and unsafe values are refused.
+**limit:** Maximum requested frames. Absent or empty uses 200. Accepts decimal digits for integers from 0 through 2000. Negative, fractional, whitespace-padded and larger values are refused.
 
 ### Responses
 
@@ -1386,7 +1398,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -1570,7 +1582,7 @@ A valid one-use k query token is exchanged for a dashboard session. The response
 
 `Location`: The requested path without the query string.
 
-`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Strict. The default local listener uses HTTP.
+`Set-Cookie`: cotal_web_session=\<session>; Path=/; HttpOnly; SameSite=Lax. The default local listener uses HTTP.
 
 #### HTTP 400
 
@@ -2147,13 +2159,22 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
     },
     "removed": {
       "type": "boolean"
+    },
+    "displayLabels": {
+      "description": "What happened to the channel's display labels: cleared (the Auth service wrote the empty label fence, also for kept labels of a channel with no card and no history), not-present, or restored-empty (a restored space, where labels are read-only and this channel has none saved).",
+      "enum": [
+        "cleared",
+        "not-present",
+        "restored-empty"
+      ]
     }
   },
   "required": [
     "ok",
     "channel",
     "purged",
-    "removed"
+    "removed",
+    "displayLabels"
   ],
   "additionalProperties": false
 }
@@ -2177,6 +2198,28 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
         "more": {
           "type": "boolean",
           "description": "Whether older frames exist beyond this page."
+        },
+        "payloadRead": {
+          "type": "object",
+          "description": "A payload-only read failure. Metadata frames remain available.",
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "timeout",
+                "refused",
+                "failed"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -2230,6 +2273,10 @@ These schemas describe the HTTP request and response wrappers. The downloadable 
     "seq": {
       "type": "integer",
       "minimum": 1
+    },
+    "warning": {
+      "type": "string",
+      "description": "Delivery warning for a direct message to an asleep recipient."
     }
   },
   "required": [

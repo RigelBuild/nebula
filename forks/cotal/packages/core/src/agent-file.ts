@@ -15,7 +15,7 @@
  *   variant: high              # optional connector-defined model variant
  *   capabilities: [spawn]  # control-plane capabilities (spawn → may start/despawn others)
  *   agent: jcode           # optional connector/harness pin (flag > file > COTAL_DEFAULT_AGENT > default)
- *   theme: dark            # any unmodelled key is kept verbatim in AgentDef.meta, so a
+ *   theme: dark            # unmodelled, non-reserved scalar keys are kept in AgentDef.meta, so a
  *                          #   connector can read its own launcher hints without core knowing them
  *   ---
  *   <the Markdown body is the persona — an appended system prompt>
@@ -31,9 +31,11 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { EndpointKind } from "./types.js";
 import { assertValidName } from "./resolve.js";
 import { createPrivateRecord, writePrivateRecord } from "./secret-fs.js";
-import { utf16Problem } from "./text-encoding.js";
-import { assertValidChannel, channelInAllow, isConcreteChannel, resolveReadAcl } from "./subjects.js";
+import { utf16Problem, utf8Problem } from "./text-encoding.js";
+import { assertValidChannel, assertValidRole, channelInAllow, isConcreteChannel, resolveReadAcl } from "./subjects.js";
+import { classifyChannel } from "./plugin-channel-route.js";
 import { assertBoundedOwner } from "./endpoint-subjects.js";
+import { parsePersonaEndpoints, type PersonaEndpoint } from "./persona-endpoints.js";
 
 /** Agent-file capabilities that grant authority in v1. Shared with boundaries that validate
  *  hand-editable policies before they reach credential signing or provisioning. */
@@ -76,6 +78,13 @@ export interface AgentDef {
   /** Per-channel attention DEFAULT: channels dropped on receive (incl. `@`-mentions) — "don't receive
    *  this channel". Same one-way default semantics as {@link quiet}. */
   muted?: string[];
+  /** Skill stacks this persona asks its harness to load at launch, by name (`stacks: [coding]`).
+   *  A launch profile, not content: the launcher hands the list to the connector, which points its
+   *  harness at the matching bundle for that one session. Omitted means none, so a persona that
+   *  does not ask gets nothing, whichever harness it runs on. Core validates the SHAPE only — a
+   *  list of non-empty names — and never the names themselves: which stacks exist is a property of
+   *  the composition root that ships them, which refuses a name it cannot resolve. */
+  stacks?: string[];
   /** Model override handed to the agent CLI (e.g. `claude --model`). */
   model?: string;
   /** Connector-defined model variant handed to the launcher (e.g. OpenCode reasoning effort). */
@@ -85,6 +94,8 @@ export interface AgentDef {
    *  OpenCode config); a connector with no option surface fails loud. `--opt k=v` on the CLI, a
    *  manifest `launchOptions:`, or a nested `launchOptions:` block here all feed the same bag. */
   launchOptions?: Record<string, unknown>;
+  /** Publish tool arguments and results unless false or withheld by space policy. */
+  eventPayloads?: boolean;
   /** Capabilities this agent may exercise on the control plane (auth mode → minted into the
    *  cred's publish allow-list). `spawn` grants the manager's `spawnCallerCapabilities` ep rows
    *  and `run` the `runCallerCapabilities` rows (the run commands plus the spawn set). Default-deny
@@ -95,14 +106,18 @@ export interface AgentDef {
    *  `--add-dir` / permission flags, OpenCode agent-config keys). Grant it as host-launch authority,
    *  not as a narrow "add a teammate" permission. */
   capabilities?: string[];
+  /** Endpoint commands this agent is handed (SPEC 13.15): `[{ endpoint, commands, instanceId? }]`,
+   *  parsed by {@link parsePersonaEndpoints}. Policy like {@link capabilities}: a spawn is bounded
+   *  against its spawner, an operator instrument is exempt, and omitted or `[]` grants none. */
+  endpoints?: PersonaEndpoint[];
   /** Authenticated id of the agent that first defined this persona via `definePersona` (P6). A
    *  POLICY field, not content: the privileged tier may *redefine* an existing file only if its
    *  `owner` equals the caller; everyone else needs the admin tier. Fail-closed — an ownerless
    *  file (legacy / operator-written) is admin-only, and a caller can never claim ownership of an
    *  existing file. Set once at creation (owner = creator), preserved on every later redefine. */
   owner?: string;
-  /** Frontmatter keys not modelled above, kept verbatim so a connector can read its own launcher
-   *  hints without core knowing about each one. */
+  /** Non-reserved scalar frontmatter keys not modelled above, kept verbatim so a connector can
+   *  read its own launcher hints without core knowing about each one. */
   meta?: Record<string, string>;
   /** Markdown body — the agent's persona / appended system prompt. */
   persona?: string;
@@ -126,14 +141,14 @@ function parseFrontmatter(src: string, path: string): Record<string, unknown> {
 }
 
 /** The frontmatter fence {@link loadAgentFile} and a frontmattered `cotal_persona` prompt share. */
-const AGENT_FILE_FENCE = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/;
+const AGENT_FILE_FENCE = /^---(?:\n([\s\S]*?))?\n---[ \t]*(?:\n|$)([\s\S]*)$/;
 
 /** Named error prefix when a persona prompt starts with `---` but is not a closed, valid agent file. */
 export const PROMPT_FRONTMATTER = "prompt-frontmatter";
 
 /** Frontmatter keys {@link AgentDef} models. The parser keeps them out of `meta`, and the writer
  *  refuses a `meta` entry that names one, so a hint can never overwrite a field the file models. */
-const MODELED_KEYS = new Set(["name", "role", "kind", "description", "tags", "subscribe", "allowSubscribe", "allowPublish", "quiet", "muted", "agent", "model", "variant", "launchOptions", "capabilities", "owner"]);
+const MODELED_KEYS = new Set(["name", "role", "kind", "description", "tags", "subscribe", "allowSubscribe", "allowPublish", "quiet", "muted", "agent", "model", "variant", "stacks", "launchOptions", "eventPayloads", "capabilities", "endpoints", "owner"]);
 
 /** Pre-ACL field names the parser refuses outright, so the writer must never emit them from `meta`. */
 const RENAMED_KEYS = ["channels", "publish"];
@@ -159,40 +174,55 @@ export function assertValidKind(kind: unknown, where?: string): EndpointKind {
   );
 }
 
-/** Load and parse an agent definition file (Markdown + `---` frontmatter). */
-export function loadAgentFile(path: string): AgentDef {
-  return parseAgentFileSource(readFileSync(path, "utf8"), path);
+type AgentFileOptions = { deferRoleValidation?: boolean; pluginChannelsEnabled?: boolean };
+
+/** Load and parse an agent definition file (Markdown + `---` frontmatter). A consumer that
+ *  validates the effective role after applying its own overrides can defer role syntax checking. */
+export function loadAgentFile(path: string, options?: AgentFileOptions): AgentDef {
+  return parseAgentFileBytes(readFileSync(path), path, options);
+}
+
+/** Parse the bytes read from a file descriptor after the caller checks its source. */
+export function parseAgentFileBytes(bytes: Buffer, path: string, options?: AgentFileOptions): AgentDef {
+  const source = bytes.toString("utf8");
+  const encoding = utf8Problem(bytes, source);
+  if (encoding) throw new Error(`agent file ${path}: ${encoding}; save it as UTF-8`);
+  return parseAgentFileSource(source, path, options);
 }
 
 /** Parse an agent-file document already in memory. `path` is only for error text. A leading UTF-8
  *  BOM and CRLF line endings, as Windows editors and git's `core.autocrlf` write them, read as LF. A
  *  file saved as UTF-16 is refused by its encoding (see {@link utf16Problem}). */
-export function parseAgentFileSource(src: string, path: string): AgentDef {
+export function parseAgentFileSource(src: string, path: string, options?: AgentFileOptions): AgentDef {
   const encoding = utf16Problem(src);
   if (encoding) throw new Error(`agent file ${path}: ${encoding}; save it as UTF-8`);
-  const m = AGENT_FILE_FENCE.exec(src.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
-  if (!m) throw new Error(`agent file ${path}: missing "---" frontmatter block`);
-  const fm = parseFrontmatter(m[1], path);
+  const normalized = src.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const m = AGENT_FILE_FENCE.exec(normalized);
+  if (!m) throw new Error(`agent file ${path}: ${normalized.startsWith("---\n") ? 'missing closing "---" frontmatter fence on its own line' : 'missing "---" frontmatter block'}`);
+  const fm = parseFrontmatter(m[1] ?? "", path);
   const persona = m[2].trim();
 
+  const yamlType = (v: unknown): string => v === null ? "null" : Array.isArray(v) ? "array" : typeof v === "object" ? "mapping" : typeof v;
   const str = (k: string): string | undefined => {
     const v = fm[k];
-    if (v === undefined || v === null) return undefined;
-    if (typeof v === "object") throw new Error(`agent file ${path}: "${k}" must be a scalar`);
-    return String(v);
+    if (v === undefined) return undefined;
+    if (typeof v !== "string") throw new Error(`agent file ${path}: "${k}" must be a string; got ${yamlType(v)}`);
+    return v;
   };
   const list = (k: string): string[] | undefined => {
     const v = fm[k];
-    if (v === undefined || v === null) return undefined;
-    return (Array.isArray(v) ? v : [v]).map((x) => {
-      if (x === null || typeof x === "object") throw new Error(`agent file ${path}: "${k}" list items must be scalars`);
-      return String(x);
+    if (v === undefined) return undefined;
+    if (!Array.isArray(v)) throw new Error(`agent file ${path}: "${k}" must be an array of strings; got ${yamlType(v)}`);
+    return v.map((x, index) => {
+      if (typeof x !== "string") throw new Error(`agent file ${path}: "${k}" must be an array of strings; item ${index} got ${yamlType(x)}`);
+      return x;
     });
   };
 
   const name = str("name");
   if (!name) throw new Error(`agent file ${path}: "name" is required`);
   assertValidName(name);
+  const agent = str("agent");
   const model = str("model");
   const variant = str("variant");
   assertLaunchSelectors({ model, variant }, `agent file ${path}`);
@@ -208,19 +238,28 @@ export function parseAgentFileSource(src: string, path: string): AgentDef {
         `agent file ${path}: "${old}" was renamed - use "subscribe"/"allowSubscribe" (read) and "allowPublish" (post)`,
       );
 
+  for (const key of ["cwd", "worktree"])
+    if (key in fm)
+      throw new Error(
+        `agent file ${path}: "${key}" is not supported in frontmatter; the working directory comes from the spawn request (use --cwd)`,
+      );
+
   const subscribe = list("subscribe");
   const allowSubscribe = list("allowSubscribe");
   const allowPublish = list("allowPublish");
   const quiet = list("quiet");
   const muted = list("muted");
-  // Reject channel names the wire layer would silently rewrite — a policy name must equal its wire
-  // token, or the ACL aliases (see assertValidChannel). Covers all three scope fields.
-  for (const ch of [...(subscribe ?? []), ...(allowSubscribe ?? []), ...(allowPublish ?? [])])
+  // A policy channel must match its wire token so the ACL cannot grant access to a different channel.
+  const checkChannel = (field: string, ch: string): void => {
     try {
-      assertValidChannel(ch);
+      if (options?.pluginChannelsEnabled) classifyChannel(ch);
+      else assertValidChannel(ch);
     } catch (e) {
-      throw new Error(`agent file ${path}: ${(e as Error).message}`);
+      throw new Error(`agent file ${path}: "${field}": ${(e as Error).message}`);
     }
+  };
+  for (const [field, chans] of [["subscribe", subscribe], ["allowSubscribe", allowSubscribe], ["allowPublish", allowPublish]] as const)
+    for (const ch of chans ?? []) checkChannel(field, ch);
   // Invariant (fail-loud at load): the active read set must be within the read ACL. Defaults:
   // subscribe ⇒ NOTHING; allowSubscribe ⇒ subscribe (read exactly what you subscribe to).
   // An omitted or empty read set means NO channels, not `general`: a file that names no channel
@@ -229,7 +268,7 @@ export function parseAgentFileSource(src: string, path: string): AgentDef {
   // minted the matching channel read row into its credential — a channel nobody chose.
   let effAllow: string[];
   try {
-    effAllow = resolveReadAcl(subscribe ?? [], allowSubscribe);
+    effAllow = resolveReadAcl(subscribe ?? [], allowSubscribe, options?.pluginChannelsEnabled);
   } catch (e) {
     throw new Error(`agent file ${path}: ${(e as Error).message}`);
   }
@@ -242,26 +281,35 @@ export function parseAgentFileSource(src: string, path: string): AgentDef {
     throw new Error(`agent file ${path}: channel(s) [${both.join(", ")}] are in both quiet and muted - pick one`);
   for (const [field, chans] of [["quiet", quiet], ["muted", muted]] as const)
     for (const ch of chans ?? []) {
-      try {
-        assertValidChannel(ch);
-      } catch (e) {
-        throw new Error(`agent file ${path}: ${(e as Error).message}`);
-      }
+      checkChannel(field, ch);
       if (!isConcreteChannel(ch))
         throw new Error(`agent file ${path}: ${field} channel "${ch}" must be a concrete channel (no wildcard)`);
-      if (!channelInAllow(effAllow, ch))
+      if (!channelInAllow(effAllow, ch, options?.pluginChannelsEnabled))
         throw new Error(`agent file ${path}: ${field} channel "${ch}" is not within your read ACL / allowSubscribe [${effAllow.join(", ")}]`);
     }
 
   // Opaque connector-specific launch options — a mapping core never interprets (each connector
   // reads its own keys). A scalar/sequence here is a config error (it must be `key: value` pairs).
+  if (fm.eventPayloads !== undefined && typeof fm.eventPayloads !== "boolean")
+    throw new Error(`agent file ${path}: "eventPayloads" must be a boolean`);
   const launchOptionsRaw = fm["launchOptions"];
   let launchOptions: Record<string, unknown> | undefined;
-  if (launchOptionsRaw !== undefined && launchOptionsRaw !== null) {
-    if (typeof launchOptionsRaw !== "object" || Array.isArray(launchOptionsRaw))
+  if (launchOptionsRaw !== undefined) {
+    if (launchOptionsRaw === null || typeof launchOptionsRaw !== "object" || Array.isArray(launchOptionsRaw))
       throw new Error(`agent file ${path}: "launchOptions" must be a mapping of key: value pairs`);
     launchOptions = launchOptionsRaw as Record<string, unknown>;
   }
+  // Skill stacks: a list of names. A blank entry would reach a connector as a stack it cannot name.
+  const stacks = list("stacks");
+  for (const [index, stack] of (stacks ?? []).entries())
+    if (!stack.trim()) throw new Error(`agent file ${path}: "stacks" item ${index} must not be empty`);
+  const role = str("role");
+  if (role !== undefined && !options?.deferRoleValidation) {
+    try { assertValidRole(role); }
+    catch { throw new Error(`agent file ${path}: "role" must be a single token using letters, digits, underscores or hyphens`); }
+  }
+  if (fm.endpoints === null)
+    throw new Error(`agent file ${path}: "endpoints" must be a list, not null. Remove the key or supply a list such as endpoints: []`);
 
   // Sweep every scalar frontmatter key we don't model into meta, verbatim — connector launcher
   // hints ride here so core stays ignorant of surface-specific keys.
@@ -270,11 +318,11 @@ export function parseAgentFileSource(src: string, path: string): AgentDef {
 
   return {
     name,
-    role: str("role"),
+    role,
     kind,
     description: str("description"),
     tags: list("tags"),
-    agent: str("agent"),
+    agent: agent?.trim() ? agent : undefined,
     subscribe,
     allowSubscribe,
     allowPublish,
@@ -282,8 +330,11 @@ export function parseAgentFileSource(src: string, path: string): AgentDef {
     muted,
     model,
     variant,
+    stacks,
     launchOptions,
+    eventPayloads: fm.eventPayloads as boolean | undefined,
     capabilities: list("capabilities"),
+    endpoints: parsePersonaEndpoints(fm["endpoints"], `agent file ${path}`),
     owner: str("owner"),
     meta: Object.keys(meta).length ? meta : undefined,
     persona: persona || undefined,
@@ -321,6 +372,10 @@ export function saveAgentFile(path: string, def: AgentDef, opts: { createOnly?: 
   // all quoting/escaping (a value with a `:`/`#`/`[`/quote round-trips safely, which the old
   // hand-rolled writer had to special-case). `lineWidth: 0` keeps scalars on one line (no folding).
   const fm: Record<string, unknown> = { name: def.name };
+  if (def.eventPayloads !== undefined) {
+    if (typeof def.eventPayloads !== "boolean") throw new Error('saveAgentFile: "eventPayloads" must be a boolean');
+    fm.eventPayloads = def.eventPayloads;
+  }
   if (def.role) fm.role = def.role;
   if (def.kind) fm.kind = def.kind;
   if (def.description) fm.description = def.description;
@@ -338,8 +393,11 @@ export function saveAgentFile(path: string, def: AgentDef, opts: { createOnly?: 
   if (def.agent) fm.agent = def.agent;
   if (def.model) fm.model = def.model;
   if (def.variant) fm.variant = def.variant;
+  if (def.stacks?.length) fm.stacks = def.stacks;
   if (def.launchOptions && Object.keys(def.launchOptions).length) fm.launchOptions = def.launchOptions;
   if (def.capabilities?.length) fm.capabilities = def.capabilities;
+  if (def.endpoints?.length)
+    fm.endpoints = def.endpoints.map((e) => ({ endpoint: e.endpoint, commands: e.commands, ...(e.instanceId !== undefined ? { instanceId: e.instanceId } : {}) }));
   if (def.owner) fm.owner = def.owner;
   if (def.meta) for (const [k, v] of Object.entries(def.meta)) fm[k] = v;
   const frontmatter = stringifyYaml(fm, { lineWidth: 0 }).trimEnd();
@@ -375,11 +433,12 @@ export interface InlinePersona {
   allowSubscribe?: string[];
   allowPublish?: string[];
   capabilities?: string[];
+  endpoints?: PersonaEndpoint[];
   save?: boolean;
 }
 
-/** What a peer may name on `define-persona`: content, plus `capabilities`, which the manager bounds
- *  against the definer before it writes. `owner` has no slot. */
+/** What a peer may name on `define-persona`: content, plus `capabilities` and `endpoints`, which the
+ *  manager bounds against the definer before it writes. `owner` has no slot. */
 export type WirePersonaArgs = {
   name: string;
   /** The principal a fresh file records as its owner; absent, the file is operator-owned. */
@@ -392,6 +451,7 @@ export type WirePersonaArgs = {
   allowSubscribe?: string[];
   allowPublish?: string[];
   capabilities?: string[];
+  endpoints?: PersonaEndpoint[];
 };
 
 /**
@@ -428,10 +488,16 @@ function dropWireDefaultIfScoped(def: AgentDef): void {
 /**
  * Build the AgentDef `definePersona` writes. A leading frontmatter block in `prompt` is parsed
  * and merged: explicit tool arguments win; grants, role, and agent from the prompt survive;
- * `capabilities` and `owner` from the prompt never do, and only an explicit `capabilities`
- * argument sets capabilities. The result is always one frontmatter block
- * once {@link saveAgentFile} writes it. On redefine, prompt grants are not applied (the stored
- * file's policy is preserved) except where an explicit tool argument names a field.
+ * `capabilities`, `endpoints` and `owner` from the prompt never do, and only an explicit
+ * `capabilities` or `endpoints` argument sets that field. `launchOptions` has no wire slot: a
+ * persona saved over the wire carries none, from the prompt or from the file it redefines, so
+ * only the operator's own files and the spawner's own call name a connector's launch surface.
+ * A fresh definition keeps the prompt's `eventPayloads` setting, and its `stacks`, which name
+ * shipped skill bundles by a closed name rather than a path or a flag, the way `variant` does.
+ * A redefine keeps the stored file's `stacks`, because the copy starts from the stored definition.
+ * The result is always one frontmatter block once {@link saveAgentFile} writes it. On redefine,
+ * prompt grants are not applied (the stored file's policy is preserved) except where an explicit
+ * tool argument names a field.
  */
 export function composeWirePersona(args: WirePersonaArgs, existing?: AgentDef): AgentDef {
   const parsed = parseLeadingPromptFrontmatter(args.prompt, args.name);
@@ -445,6 +511,8 @@ export function composeWirePersona(args: WirePersonaArgs, existing?: AgentDef): 
     if (args.allowSubscribe !== undefined) def.allowSubscribe = args.allowSubscribe;
     if (args.allowPublish !== undefined) def.allowPublish = args.allowPublish;
     if (args.capabilities !== undefined) def.capabilities = args.capabilities;
+    if (args.endpoints !== undefined) def.endpoints = args.endpoints;
+    delete def.launchOptions;
     def.persona = parsed.body;
     dropWireDefaultIfScoped(def);
     return def;
@@ -462,12 +530,14 @@ export function composeWirePersona(args: WirePersonaArgs, existing?: AgentDef): 
     allowSubscribe: args.allowSubscribe ?? fromPrompt?.allowSubscribe,
     allowPublish: args.allowPublish ?? fromPrompt?.allowPublish,
     capabilities: args.capabilities,
+    endpoints: args.endpoints,
     description: fromPrompt?.description,
     tags: fromPrompt?.tags,
     variant: fromPrompt?.variant,
+    stacks: fromPrompt?.stacks,
+    eventPayloads: fromPrompt?.eventPayloads,
     quiet: fromPrompt?.quiet,
     muted: fromPrompt?.muted,
-    launchOptions: fromPrompt?.launchOptions,
     meta: authored ? fromPrompt?.meta : { scope_source: "wire-default" },
   };
   dropWireDefaultIfScoped(def);
@@ -492,15 +562,14 @@ export function agentFilePath(root: string, nameOrPath: string): string {
 
 /** One local persona catalog entry. A malformed file is an error row, not a throw. */
 export interface PersonaCatalogEntry {
-  /** The filename stem (`.cotal/agents/<name>.md`), which is also the spawn name. */
+  /** The catalog selector, taken from the filename stem in `.cotal/agents/<name>.md`. */
   name: string;
   path: string;
   /** Parsed definition, or undefined when the file failed to parse (see `error`). */
   def?: AgentDef;
-  /** Parse error message, if the file is malformed — surfaced rather than crashing the list. */
+  /** Why the selector or file cannot be used. */
   error?: string;
-  /** Why the file cannot be read when it was saved as UTF-16: the one parse reason that quotes nothing
-   *  from the file, so a list that keeps `error` private can still name it. */
+  /** The encoding problem when the file is not valid UTF-8. */
   encoding?: string;
   /** Set when the file is not a regular file, such as a FIFO, so it was not opened (see `error`). */
   notRegular?: true;
@@ -541,12 +610,16 @@ export function readPersonaCatalog(root: string): PersonaCatalogEntry[] {
     files = readdirSync(dir).filter((f) => f.endsWith(".md"));
     accessSync(dir, constants.X_OK);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((e as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(dir, { throwIfNoEntry: false })) return [];
     throw e;
   }
   return files.sort().map((f) => {
     const name = f.slice(0, -3);
     const path = join(dir, f);
+    if (!name.trim()) return {
+      name, path,
+      error: `persona filename has a blank stem: ${path}. Rename the file or launch it with \`cotal spawn --file <persona.md>\`.`,
+    };
     const link = personaLinkTarget(path);
     try {
       // A FIFO or a device would block the read, so only a regular file is opened. A link is
@@ -555,7 +628,10 @@ export function readPersonaCatalog(root: string): PersonaCatalogEntry[] {
       return { name, path, def: loadAgentFile(path), ...(link !== undefined ? { link } : {}) };
     } catch (e) {
       let encoding: string | undefined;
-      try { encoding = utf16Problem(readFileSync(path, "utf8")); } catch { /* unreadable: `error` says so */ }
+      try {
+        const bytes = readFileSync(path);
+        encoding = utf8Problem(bytes, bytes.toString("utf8"));
+      } catch { /* unreadable: `error` says so */ }
       return { name, path, error: (e as Error).message, ...(encoding ? { encoding } : {}), ...(link !== undefined ? { link } : {}) };
     }
   });
@@ -618,8 +694,9 @@ export function firstFreeName(base: string, taken: (name: string) => boolean, op
  *  name (the manager's spawn ref, identity, roster entry and persona-define; the CLI's `--name`).
  *
  *  Two constraints, and they are not the same constraint:
- *   - ALWAYS: the name becomes a `.cotal/agents/<name>.md` path, so it must be a bare token and
- *     never a path — this is the traversal guard, and it holds in every mode.
+ *   - ALWAYS: the name becomes a `.cotal/agents/<name>.md` path and a CLI positional/flag target,
+ *     so it must be a bare token without a leading `-`, never a path, and within {@link assertValidName}'s
+ *     128-character transport bound in every mode.
  *   - USER MODE ONLY: the name is additionally the mesh ACTOR, so it must be one the exchange can
  *     serve: the principal grammar (no `-`) AND the 64-character rail bound. Static/open mode keys
  *     the actor on the freshly minted nkey instead of the name, so the narrow rule does not apply
@@ -634,6 +711,13 @@ export function firstFreeName(base: string, taken: (name: string) => boolean, op
 export function spawnNameError(name: string, opts: { userMode: boolean }): string | undefined {
   if (!/^[A-Za-z0-9_-]+$/.test(name))
     return `unsafe name ${JSON.stringify(name)} (allowed: letters, digits, _ -)`;
+  if (name.startsWith("-"))
+    return `name ${JSON.stringify(name)} cannot start with "-" (choose a name that starts with a letter, digit or _)`;
+  try {
+    assertValidName(name);
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
   if (!opts.userMode) return undefined;
   try {
     assertBoundedOwner(name, "actor");

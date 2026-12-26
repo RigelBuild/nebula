@@ -22,18 +22,9 @@
 import { eventChannel, readLaunchMaterial, writeLaunchMaterial } from "@cotal-ai/core";
 import { configFromEnv } from "@cotal-ai/connector-core";
 import { claudeConnector } from "../src/extension.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
-let pass = 0;
-let fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-};
+const { check, finish, passed, failed } = createSuite();
 
 const WS = "/tmp/cotal-events-arm-workspace";
 const env = (extra: Record<string, unknown>): Record<string, string> =>
@@ -79,9 +70,9 @@ const HANDWRITTEN = eventChannel({ owner: "local", actor: "someone_elses_seat" }
     { COTAL_EVENTS: e.COTAL_EVENTS, allowPublish: HANDWRITTEN },
   );
   check(
-    "and it does not smuggle the workspace root in either",
-    e.COTAL_WORKSPACE_ROOT === undefined,
-    e.COTAL_WORKSPACE_ROOT,
+    "the workspace root still rides, as the attachment save location, and does not arm the plane",
+    e.COTAL_WORKSPACE_ROOT === WS && e.COTAL_EVENTS === undefined,
+    { root: e.COTAL_WORKSPACE_ROOT, events: e.COTAL_EVENTS },
   );
 }
 
@@ -162,9 +153,10 @@ const HANDWRITTEN = eventChannel({ owner: "local", actor: "someone_elses_seat" }
 const EXPECTED = 18;
 check(
   `every cell ran - ${EXPECTED} expected, a conditional cell that vanishes is invisible without this`,
-  pass + fail === EXPECTED,
-  `${pass + fail} cells reported`,
+  passed() + failed() === EXPECTED,
+  `${passed() + failed()} cells reported`,
 );
 
-console.log(`SUITE COMPLETE: ${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(`SUITE COMPLETE: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

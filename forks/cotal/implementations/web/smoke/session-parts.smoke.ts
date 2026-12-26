@@ -150,8 +150,8 @@ const tipWords = () => text(document.querySelector("[role=tooltip]"));
   same("1.2 a failed command reads \"A command failed\" with the cross and a tooltip that names what is not published, and a failed edit's tooltip names the tool's input",
     { bash, edit: edit.words },
     {
-      bash: { lines: [["A command failed", "Bash · 1.8s", "error"]], cross: true, words: "The connector reports the call returned an error. It doesn't publish the error text or the command." },
-      edit: "The connector reports the call returned an error. It doesn't publish the error text or the tool's input.",
+      bash: { lines: [["A command failed", "Bash · 1.8s", "error"]], cross: true, words: "The connector reports the call returned an error. Open Input or Result for any received payload." },
+      edit: "The connector reports the call returned an error. Open Input or Result for any received payload.",
     });
 }
 {
@@ -171,7 +171,7 @@ const tipWords = () => text(document.querySelector("[role=tooltip]"));
   await m.run(() => button.click());
   same("1.4 a failed call's line is a button, so a tap or a click opens its tooltip and another closes it",
     [button.tagName, shut, tapped, tipWords()],
-    ["BUTTON", "", "The connector reports the call returned an error. It doesn't publish the error text or the command.", ""]);
+    ["BUTTON", "", "The connector reports the call returned an error. Open Input or Result for any received payload.", ""]);
   await m.unmount();
 }
 
@@ -225,8 +225,10 @@ const tipWords = () => text(document.querySelector("[role=tooltip]"));
     const first = [text(head()?.querySelector("[data-slot=trace-title] b")), head()?.getAttribute("data-status"), head()?.querySelector("[data-slot=spinner].ox-live") !== null];
     clock += 1000;
     await m.run(() => sleep(1100));
-    same("3.1 the open working turn reads \"Working for 3m 2s\" in bold with the live spinner, never shimmers, and counts on",
-      [first, text(head()?.querySelector("[data-slot=trace-title]"))], [["Working for 3m 2s", null, true], "Working for 3m 3s"]);
+    ok("3.1 the open working turn reads \"Working for 3m 2s\" in bold with the live spinner, never shimmers, and counts on",
+      JSON.stringify([first, text(head()?.querySelector("[data-slot=trace-title]"))])
+        === JSON.stringify([["Working for 3m 2s", null, true], "Working for 3m 3s"]),
+      { first, current: text(head()?.querySelector("[data-slot=trace-title]")) });
     await m.unmount();
   } finally {
     Date.now = realNow;

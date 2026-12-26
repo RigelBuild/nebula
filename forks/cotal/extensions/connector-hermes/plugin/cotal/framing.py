@@ -40,7 +40,25 @@ def body_safe(text: object) -> str:
     return _LINE_BREAK.sub("\n  ", "" if text is None else str(text))
 
 
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
 def format_injection(msg: dict, show_channel: bool = False) -> str:
+=======
+def shown_sender(msg: dict) -> str:
+    """The sender to render. A missing or whitespace-only name is that participant's id.
+
+    ``peer`` is the word left when the message carries no id either.
+    """
+    raw = msg.get("fromName")
+    if isinstance(raw, str) and raw.strip():
+        return raw
+    ident = msg.get("fromId")
+    if isinstance(ident, str) and ident.strip():
+        return ident
+    return "peer"
+
+
+def format_injection(msg: dict) -> str:
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     """One mesh message as one injected line: neutralized attribution, then an indented body.
 
     ``kind`` goes through the same neutralization as the rest, and it is worth saying why, because
@@ -54,11 +72,21 @@ def format_injection(msg: dict, show_channel: bool = False) -> str:
     ``show_channel`` names a channel message's channel, for a session that mixes channels and DMs.
     """
     kind = attribution_safe(msg.get("kind"))
+<<<<<<< aec4b8ccbbf1462da32492bb32683ccdf48149f9
     if show_channel and msg.get("kind") == "channel":
         kind = f"{kind} #{attribution_safe(msg.get('channel') or 'general')}"
     sender = attribution_safe(msg.get("fromName") or "peer")
+=======
+    sender = attribution_safe(shown_sender(msg))
+>>>>>>> f1c8e1ad6aecf6ad0c43fa50227dc19ab3a5e3de
     role = msg.get("fromRole")
     who = f"{sender} / {attribution_safe(role)}" if role else sender
     # A backfilled item pre-dates this session; say so the way connector-core's fmtItem does (#2205).
     history = "(history) " if msg.get("historical") is True else ""
-    return f"[{kind} from {who}] {history}{body_safe(msg.get('text'))}"
+    # A notice is the mesh's own word about something this seat sent, checked against the delivery
+    # lease, so it is labelled as that and not as a peer's DM, as connector-core's fmtItem does.
+    if msg.get("notice") in ("anycast", "mention"):
+        return f"[{msg['notice']} notice from the delivery daemon] {history}{body_safe(msg.get('text'))}"
+    excerpt = msg.get("replyExcerpt")
+    reply = f"{body_safe(excerpt)} " if excerpt else ""
+    return f"[{kind} from {who}] {history}{reply}{body_safe(msg.get('text'))}"

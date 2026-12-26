@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	defaultMaxIdle = 24 * time.Hour
-	lockDirName    = ".locks"
-	// pruneStagePrefix marks a workspace renamed out of the way for deletion.
+	defaultMaxIdle   = 24 * time.Hour
+	lockDirName      = ".locks"
 	pruneStagePrefix = ".prune-"
 )
 
@@ -27,12 +26,14 @@ type options struct {
 	pattern         string
 	maxIdle         time.Duration
 	procDir         string
+	patchDir        string
 	dryRun          bool
 	home            bool                         // prunes the fleet home tree (see home.go) instead of seat workspaces
 	keepHome        []string                     // additional top-level home names to keep
 	walk            homeWalk                     // bounds the home idle walk; the zero value uses the defaults
 	readCwd         func(string) (string, error) // reads one cwd link; tests substitute it
 	afterOpenParent func()                       // tests move the held parent before staging
+	patchLimits     patchLimits
 }
 
 // homeKeepFlags accepts repeated top-level names that the home prune must keep.
@@ -82,8 +83,12 @@ func (f *rootFlags) Set(value string) error {
 
 // printer writes progress lines and keeps the first write error.
 type printer struct {
-	w   io.Writer
-	err error
+	w             io.Writer
+	jjSkips       int
+	jjBytes       int64
+	worktreeSkips int
+	worktreeBytes int64
+	err           error
 }
 
 func (p *printer) printf(format string, args ...any) {
@@ -112,12 +117,32 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags.StringVar(&home, "home", "", "rbuild home to prune instead of --root, for example $HOME")
 	flags.StringVar(&maxIdleText, "max-idle", defaultMaxIdle.String(), "remove workspaces untouched for longer than this")
 	flags.StringVar(&opts.procDir, "proc", "/proc", "process table checked for busy workspaces")
+	flags.StringVar(&opts.patchDir, "patch-dir", "", "save changed rbuild slots before removal; no default")
 	flags.BoolVar(&opts.dryRun, "dry-run", false, "report what would be removed without removing it")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	if opts.patchDir != "" {
+		if !filepath.IsAbs(opts.patchDir) {
+			return errors.New("--patch-dir must be absolute")
+		}
+		resolved, err := filepath.EvalSymlinks(opts.patchDir)
+		if err != nil {
+			return fmt.Errorf("resolve patch directory: %w", err)
+		}
+		if resolved != filepath.Clean(opts.patchDir) {
+			return errors.New("--patch-dir must not contain symlinks")
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return fmt.Errorf("stat patch directory: %w", err)
+		}
+		if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+			return errors.New("--patch-dir must be a private directory with no group or world access")
+		}
 	}
 	if len(keepHome) != 0 && home == "" {
 		return errKeepHomeRequiresHome
@@ -134,6 +159,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		roots = append(roots, rootSpec{dir: home})
 		opts.home = true
 	}
+	resolvedRoots := make([]rootSpec, 0, len(roots))
 	for _, spec := range roots {
 		root, err := filepath.EvalSymlinks(spec.dir)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -143,7 +169,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("resolve workspace root %s: %w", spec.dir, err)
 		}
-		opts.root, opts.pattern = root, spec.pattern
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return fmt.Errorf("resolve workspace root %s: %w", spec.dir, err)
+		}
+		if opts.patchDir != "" {
+			rel, err := filepath.Rel(root, opts.patchDir)
+			if err != nil || rel == "." || filepath.IsLocal(rel) {
+				return errors.New("--patch-dir must be outside every prune root")
+			}
+		}
+		resolvedRoots = append(resolvedRoots, rootSpec{dir: root, pattern: spec.pattern})
+	}
+	for _, spec := range resolvedRoots {
+		opts.root, opts.pattern = spec.dir, spec.pattern
 		if err := prune(opts, time.Now(), stdout); err != nil {
 			return err
 		}
@@ -183,6 +222,12 @@ func prune(opts options, now time.Time, stdout io.Writer) error {
 			removeErrs = append(removeErrs, err)
 		}
 	}
+	if out.jjSkips > 0 {
+		out.printf("jj skips: %d bytes: %d\n", out.jjSkips, out.jjBytes)
+	}
+	if out.worktreeSkips > 0 {
+		out.printf("git worktree skips: %d bytes: %d\n", out.worktreeSkips, out.worktreeBytes)
+	}
 	return errors.Join(append(removeErrs, out.err)...)
 }
 
@@ -194,15 +239,22 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		out.printf("skip busy %s\n", rel)
 		return nil
 	}
-	if opts.dryRun {
-		out.printf("would remove %s\n", rel)
-		return nil
-	}
 	parent, err := openParent(root, rel, nil)
 	if err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	var slots []slotPatch
+	if !repositorySlots(root, rel, rel, out, opts.patchDir != "", &slots) {
+		return nil
+	}
+	if opts.dryRun {
+		if !archiveSlots(root, rel, rel, slots, opts, now, out) {
+			return nil
+		}
+		out.printf("would remove %s\n", rel)
+		return nil
+	}
 	if opts.afterOpenParent != nil {
 		opts.afterOpenParent()
 	}
@@ -239,7 +291,15 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		out.printf("skip non-idle after stage %s\n", rel)
 		return restoreStaged(parent, staged, base)
 	}
-	// The staged copy is idle; a busy rel is a new workspace and is left alone.
+	slots = nil
+	if !repositorySlots(parent, filepath.Base(staged), rel, out, opts.patchDir != "", &slots) ||
+		!archiveSlots(parent, filepath.Base(staged), rel, slots, opts, now, out) {
+		if err := restoreStaged(parent, staged, base); err != nil {
+			out.printf("cannot restore %s; staged copy remains at %s: %v\n", rel, staged, err)
+			return err
+		}
+		return nil
+	}
 	return removeStaged(parent, filepath.Base(staged), rel, out)
 }
 
@@ -247,10 +307,6 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) error {
 	if isBusy(staged, busy) {
 		out.printf("skip busy leftover %s\n", staged)
-		return nil
-	}
-	if opts.dryRun {
-		out.printf("would remove leftover %s\n", staged)
 		return nil
 	}
 	parent, err := openParent(root, staged, nil)
@@ -262,6 +318,18 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		return fmt.Errorf("remove %s: %w", staged, err)
 	}
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	original := stagedOriginal(staged)
+	var slots []slotPatch
+	if !repositorySlots(root, staged, original, out, opts.patchDir != "", &slots) {
+		return nil
+	}
+	if opts.dryRun {
+		if !archiveSlots(root, staged, original, slots, opts, now, out) {
+			return nil
+		}
+		out.printf("would remove leftover %s\n", staged)
+		return nil
+	}
 	rescan, err := scanBusy(opts, staged)
 	if err != nil {
 		return fmt.Errorf("refusing to prune leftover %s: %w", staged, err)
@@ -281,7 +349,28 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		out.printf("skip non-idle leftover %s\n", staged)
 		return nil
 	}
+	slots = nil
+	if !repositorySlots(parent, filepath.Base(staged), original, out, opts.patchDir != "", &slots) ||
+		!archiveSlots(parent, filepath.Base(staged), original, slots, opts, now, out) {
+		return nil
+	}
 	return removeStaged(parent, filepath.Base(staged), staged, out)
+}
+
+func stagedOriginal(staged string) string {
+	name := strings.TrimPrefix(filepath.Base(staged), pruneStagePrefix)
+	idx := strings.LastIndexByte(name, '-')
+	if idx < 0 {
+		return staged
+	}
+	base, pid := name[:idx], name[idx+1:]
+	if base == "" {
+		return staged
+	}
+	if _, err := strconv.Atoi(pid); err != nil {
+		return staged
+	}
+	return filepath.Join(filepath.Dir(staged), base)
 }
 
 // removeStaged deletes name through its parent handle and reports success under label.

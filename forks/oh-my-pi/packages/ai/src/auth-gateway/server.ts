@@ -63,6 +63,7 @@ import type { ClientUsageIdentity } from "../usage";
 import { deterministicUuid } from "../utils/deterministic-id";
 import { isLoopbackHost, parseBind } from "../utils/parse-bind";
 import { resolvePeer } from "../utils/resolve-peer";
+import { appendRetryAfterHint, extractProviderRetryHint, getHeadersFromError } from "../utils/retry-after";
 import { TUNNEL_SUBPROTOCOL } from "../providers/delta-tunnel-frame";
 import { applyCallerTrust } from "./caller-options";
 import { type AuthGatewayClientScope, AuthGatewayClientTable } from "./clients";
@@ -1111,12 +1112,38 @@ interface GatewayTurn {
 	stream: boolean;
 	modelId: string;
 	apiKey: ResolvedApiKey;
+	/** When the last rotation left the turn no free account, the epoch ms the first other one it may use unblocks. */
+	siblingRetryAtMs: () => number | undefined;
 	lease: AuthGatewaySessionStateLease;
 	controller: AbortController;
 	requestId: string;
 	startedAt: number;
 	peer: string;
 	wire: GatewayTurnWire;
+}
+
+/**
+ * A failed turn in its wire's envelope. A 429 whose provider said when to retry, in `message` or in
+ * the headers of the thrown `error`, repeats that wait as `Retry-After`, or the time until another
+ * account the turn may use unblocks when that is sooner.
+ */
+function turnErrorResponse(
+	turn: GatewayTurn,
+	status: number,
+	type: string,
+	message: string,
+	error?: unknown,
+): Response {
+	const response = turn.wire.errorResponse(status, type, message);
+	if (status === 429) {
+		const detail = appendRetryAfterHint(message, getHeadersFromError(error));
+		const providerWaitMs = extractProviderRetryHint(turn.model.provider, detail, turn.model.baseUrl) ?? 0;
+		const siblingWaitMs = (turn.siblingRetryAtMs() ?? Number.POSITIVE_INFINITY) - Date.now();
+		const seconds = Math.ceil(Math.min(providerWaitMs, siblingWaitMs) / 1000);
+		// Provider text can name any number; `Retry-After` only takes decimal digits.
+		if (seconds > 0 && Number.isSafeInteger(seconds)) response.headers.set("Retry-After", String(seconds));
+	}
+	return response;
 }
 
 /**
@@ -1158,7 +1185,7 @@ async function runGatewayTurn(turn: GatewayTurn): Promise<Response> {
 					return wire.errorResponse(499, "request_aborted", errorMessage);
 				}
 				const classified = classifyGatewayError(message.errorClassificationMessage ?? errorMessage);
-				return wire.errorResponse(classified.status, classified.type, errorMessage);
+				return turnErrorResponse(turn, classified.status, classified.type, errorMessage);
 			}
 			return json(
 				200,
@@ -1169,7 +1196,7 @@ async function runGatewayTurn(turn: GatewayTurn): Promise<Response> {
 			if (controller.signal.aborted) return aborted();
 			const classified = classifyGatewayError(error);
 			logger.warn("auth-gateway non-streaming aborted", { format: wire.label, error: classified.message, peer });
-			return wire.errorResponse(classified.status, classified.type, classified.message);
+			return turnErrorResponse(turn, classified.status, classified.type, classified.message, error);
 		} finally {
 			// Every non-streaming outcome — answered, upstream error, thrown,
 			// client gone — is done with the provider state here.
@@ -1444,13 +1471,26 @@ async function handleFormatEndpoint(
 		client: bootOpts.client?.name,
 	});
 	streamOpts.providerSessionState = lease.states;
+	let siblingRetryAtMs: number | undefined;
 	streamOpts.apiKey = buildGatewayApiKeyResolver(
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		bootOpts,
 		model,
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 		client,
 		requestId,
 		gatewayLogContext(requestId, caller, route.label, model.provider, model.id),
+=======
+		sessionId,
+		apiKey,
+		controller.signal,
+		route.label,
+		peer,
+		resolved => lease.updateAccount(resolveGatewayAccount(resolved)),
+		retryAtMs => {
+			siblingRetryAtMs = retryAtMs;
+		},
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 	);
 
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
@@ -1471,6 +1511,7 @@ async function handleFormatEndpoint(
 		stream: parsed.stream,
 		modelId: parsed.modelId,
 		apiKey,
+		siblingRetryAtMs: () => siblingRetryAtMs,
 		lease,
 		controller,
 		requestId,
@@ -1781,13 +1822,26 @@ async function handlePiNative(
 	};
 	normalizeGatewayThinking(model, streamOpts);
 	if (bootOpts.fetch) streamOpts.fetch = bootOpts.fetch;
+	let siblingRetryAtMs: number | undefined;
 	streamOpts.apiKey = buildGatewayApiKeyResolver(
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		bootOpts,
 		model,
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 		client,
 		requestId,
 		gatewayLogContext(requestId, caller, "pi-native", model.provider, model.id),
+=======
+		sessionId,
+		apiKey,
+		controller.signal,
+		"pi-native",
+		peer,
+		resolved => lease.updateAccount(resolveGatewayAccount(resolved)),
+		retryAtMs => {
+			siblingRetryAtMs = retryAtMs;
+		},
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 	);
 
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
@@ -1808,6 +1862,7 @@ async function handlePiNative(
 		stream: parsed.stream,
 		modelId: parsed.modelId,
 		apiKey,
+		siblingRetryAtMs: () => siblingRetryAtMs,
 		lease,
 		controller,
 		requestId,

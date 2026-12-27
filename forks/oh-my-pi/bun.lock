@@ -16,11 +16,15 @@
     },
     "packages/agent": {
       "name": "@oh-my-pi/pi-agent-core",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/pi-ai": "catalog:",
         "@oh-my-pi/pi-catalog": "catalog:",
@@ -39,11 +43,15 @@
     },
     "packages/ai": {
       "name": "@oh-my-pi/pi-ai",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/omptype": "catalog:",
         "@oh-my-pi/pi-catalog": "catalog:",
@@ -77,11 +85,15 @@
     },
     "packages/catalog": {
       "name": "@oh-my-pi/pi-catalog",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/omptype": "catalog:",
         "@oh-my-pi/pi-utils": "catalog:",
@@ -94,11 +106,15 @@
     },
     "packages/coding-agent": {
       "name": "@oh-my-pi/pi-coding-agent",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "bin": {
         "omp": "src/cli.ts",
       },
@@ -187,11 +203,15 @@
     },
     "packages/mnemopi": {
       "name": "@oh-my-pi/pi-mnemopi",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "bin": {
         "mnemopi": "src/cli.ts",
       },
@@ -217,11 +237,15 @@
     },
     "packages/natives": {
       "name": "@oh-my-pi/pi-natives",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "devDependencies": {
         "@napi-rs/cli": "catalog:",
         "@types/bun": "catalog:",
@@ -235,11 +259,15 @@
     },
     "packages/omptype": {
       "name": "@oh-my-pi/omptype",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "devDependencies": {
         "@sinclair/typebox": "^0.34.0",
         "@types/bun": "catalog:",
@@ -247,11 +275,15 @@
     },
     "packages/snapcompact": {
       "name": "@oh-my-pi/snapcompact",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/omptype": "catalog:",
         "@oh-my-pi/pi-ai": "catalog:",
@@ -266,11 +298,15 @@
     },
     "packages/stats": {
       "name": "@oh-my-pi/omp-stats",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "bin": {
         "omp-stats": "./src/index.ts",
       },
@@ -290,11 +326,15 @@
     },
     "packages/tui": {
       "name": "@oh-my-pi/pi-tui",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/pi-natives": "catalog:",
         "@oh-my-pi/pi-utils": "catalog:",
@@ -326,11 +366,15 @@
     },
     "packages/utils": {
       "name": "@oh-my-pi/pi-utils",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "dependencies": {
         "@oh-my-pi/omptype": "catalog:",
         "@oh-my-pi/pi-natives": "catalog:",
@@ -342,11 +386,15 @@
     },
     "packages/wire": {
       "name": "@oh-my-pi/pi-wire",
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
       "version": "18.22.2-rigel.2",
 =======
       "version": "19.8.14",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+      "version": "19.8.15",
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
       "devDependencies": {
         "@types/bun": "catalog:",
       },
@@ -398,18 +446,18 @@
     "@babel/traverse": "^8.1.3",
     "@babel/types": "^8.1.3",
     "@napi-rs/cli": "3.11.1",
-    "@oh-my-pi/omp-stats": "19.8.14",
-    "@oh-my-pi/omptype": "19.8.14",
-    "@oh-my-pi/pi-agent-core": "19.8.14",
-    "@oh-my-pi/pi-ai": "19.8.14",
-    "@oh-my-pi/pi-catalog": "19.8.14",
-    "@oh-my-pi/pi-coding-agent": "19.8.14",
-    "@oh-my-pi/pi-mnemopi": "19.8.14",
-    "@oh-my-pi/pi-natives": "19.8.14",
-    "@oh-my-pi/pi-tui": "19.8.14",
-    "@oh-my-pi/pi-utils": "19.8.14",
-    "@oh-my-pi/pi-wire": "19.8.14",
-    "@oh-my-pi/snapcompact": "19.8.14",
+    "@oh-my-pi/omp-stats": "19.8.15",
+    "@oh-my-pi/omptype": "19.8.15",
+    "@oh-my-pi/pi-agent-core": "19.8.15",
+    "@oh-my-pi/pi-ai": "19.8.15",
+    "@oh-my-pi/pi-catalog": "19.8.15",
+    "@oh-my-pi/pi-coding-agent": "19.8.15",
+    "@oh-my-pi/pi-mnemopi": "19.8.15",
+    "@oh-my-pi/pi-natives": "19.8.15",
+    "@oh-my-pi/pi-tui": "19.8.15",
+    "@oh-my-pi/pi-utils": "19.8.15",
+    "@oh-my-pi/pi-wire": "19.8.15",
+    "@oh-my-pi/snapcompact": "19.8.15",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "3.1.1",
     "@opentelemetry/exporter-logs-otlp-proto": "^0.301.2",

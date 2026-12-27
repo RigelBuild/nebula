@@ -378,7 +378,11 @@ async function refreshGatewayApiKeyAfterAuthError(
 	format: string,
 	peer: string,
 	serviceTier: ServiceTier | undefined,
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+	onRotation: ((siblingRetryAtMs: number | undefined) => void) | undefined,
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 ): Promise<ResolvedApiKey | undefined> {
 	const message = error instanceof Error ? error.message : String(error);
 	const status = extractHttpStatusFromError(error);
@@ -423,6 +427,19 @@ async function refreshGatewayApiKeyAfterAuthError(
 		apiKey: oldKey,
 		signal,
 	});
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
+=======
+	onRotation?.(rotation.retryAtMs);
+	logger.debug("auth-gateway rotated credential after provider error", {
+		format,
+		provider,
+		peer,
+		modelId: model.id,
+		switched: rotation.switched,
+		afterSiblingWait: rotation.afterSiblingWait,
+		error: error instanceof Error ? error.message : String(error),
+	});
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 	return resolveAfterRotation(rotation, error, () =>
 		storage.keys.getWithCredential(provider, sessionId, modelKeyOptions(model, signal, serviceTier)),
 	);
@@ -458,10 +475,16 @@ function modelKeyOptions(model: Model<Api>, signal: AbortSignal, serviceTier?: S
  * the bearer they sent. Every step resolves under the scoped client's
  * credential session when `opts.client` binds the provider, so refresh,
  * blocking and sibling rotation stay inside its accounts. `onResolvedKey`
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
  * observes every rotation so the route can re-key its account lease or usage
  * attribution. `onAttemptFailed` observes every retry step with the row of the
  * bearer whose attempt just failed; one failure can drive two steps (refresh,
  * then rotate), so callers dedupe on the error.
+=======
+ * observes every rotation; routes that retain provider session state use it
+ * to re-key the account lease, one-shot routes pass `undefined`. `onRotation`
+ * receives every step (c)'s `CredentialRotation.retryAtMs`.
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
  */
 export function buildGatewayApiKeyResolver(
 	opts: AuthGatewayCredentialOptions,
@@ -472,9 +495,13 @@ export function buildGatewayApiKeyResolver(
 	_format: string,
 	_peer: string,
 	onResolvedKey?: (resolved: ResolvedApiKey) => void,
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 	onUsageLimit?: AuthGatewayRouteOptions["onUsageLimit"],
 	onAttemptFailed?: (credentialId: number | undefined, error: unknown) => void,
 	logContext?: GatewayLogContext,
+=======
+	onRotation?: (siblingRetryAtMs: number | undefined) => void,
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 ): ApiKeyResolver {
 	const { storage } = opts;
 	let lastKey = initialKey.apiKey;
@@ -542,7 +569,11 @@ export function buildGatewayApiKeyResolver(
 			format,
 			peer,
 			serviceTier,
+<<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+			onRotation,
+>>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
 		);
 		provenance.record(next);
 		lastKey = next?.apiKey ?? lastKey;

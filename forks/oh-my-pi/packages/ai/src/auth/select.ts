@@ -10,7 +10,7 @@ import type { CredentialRankingContext, CredentialRankingStrategy, PlanGate, Usa
 import { isWithinUsageReserve } from "../usage";
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import type { RankingStrategyResolver } from "../usage/registry";
-import type { SessionAffinity, SessionCredential } from "./affinity";
+import type { AccountSwitchReason, SessionAffinity, SessionCredential } from "./affinity";
 import { raceSignal } from "./abort";
 import {
 	credentialBlockScopesForRequest,
@@ -73,6 +73,8 @@ export type OAuthResolutionResult = {
 	credentialId?: number;
 	/** Whether the chosen account offers the request's service tier, when the request named one and something reports it. */
 	serviceTierOffered?: boolean;
+	/** The rule that moved selection off the session's pin, when one did. */
+	switchReason?: AccountSwitchReason;
 };
 
 /** What decides whether a credential offers the service tier a request asked for. */
@@ -111,8 +113,12 @@ export type TryOAuthOptions = {
 	allowBlockedFallback?: boolean;
 	/** Receives a non-definitive refresh failure that left this credential unusable; the caller filters for retryable ones. */
 	onTransientRefreshFailure?: (error: unknown) => void;
+	/** Receives the rule that refused this credential when a block, its plan or its usage did. */
+	onRefused?: (reason: AccountSwitchReason) => void;
 	/** The session's sticky when selection began; see {@link SessionAffinity.recordSelection}. */
 	sessionBasis?: SessionCredential;
+	/** The rule that moved selection off {@link sessionBasis}, when one did. */
+	switchReason?: AccountSwitchReason;
 };
 
 /** Services consulted by CredentialSelector for policy, usage, blocks, refresh, and session affinity. */
@@ -1133,9 +1139,8 @@ export class CredentialSelector {
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		// Keep the candidate object: preflight may rebind its positional index
 		// after a peer changes the credential pool.
-		const explicitPin = sessionPinIsExplicit
-			? candidates.find(candidate => candidate.selection.index === sessionPreferredIndex)
-			: undefined;
+		const pinCandidate = candidates.find(candidate => candidate.selection.index === sessionPreferredIndex);
+		const explicitPin = sessionPinIsExplicit ? pinCandidate : undefined;
 		const preflightFailures = new Set<OAuthCandidate>();
 		// The last retryable refresh error (network, timeout, 5xx) that removed a candidate.
 		// When no candidate resolves, it is rethrown so callers retry instead of reporting
@@ -1213,8 +1218,9 @@ export class CredentialSelector {
 		// higher priority and is measured at or above its `reclaimAbovePct`). The
 		// tier outranks the rest: a pin confirmed to offer it holds against siblings
 		// that are not, since only it can serve what the request asked for.
-		const automaticPinWouldBeEvicted = (excludePreflightFailures: boolean): boolean => {
-			if (sessionPinIsExplicit || preferredCandidate === undefined) return false;
+		// Returns the policy that evicts the pin, which the switch log names.
+		const automaticPinEviction = (excludePreflightFailures: boolean): AccountSwitchReason | undefined => {
+			if (sessionPinIsExplicit || preferredCandidate === undefined) return undefined;
 			const rankedWinner = candidates.find(
 				candidate =>
 					candidate !== preferredCandidate &&
@@ -1227,34 +1233,43 @@ export class CredentialSelector {
 				(rankedWinner.accountPriority ?? 0) > (preferredCandidate.accountPriority ?? 0) &&
 				!(pinOffersTier && rankedWinner.serviceTierOffered !== true)
 			) {
-				return true;
+				return "reclaim";
 			}
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			return candidates.some(candidate => {
 				if (candidate === preferredCandidate) return false;
 				if (!candidateMatchesAccountFilter(candidate)) return false;
 				if (excludePreflightFailures && preflightFailures.has(candidate)) return false;
+=======
+			for (const candidate of candidates) {
+				if (candidate === preferredCandidate) continue;
+				if (excludePreflightFailures && preflightFailures.has(candidate)) continue;
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
 				if (candidate.serviceTierOffered !== true) {
-					if (pinOffersTier) return false;
+					if (pinOffersTier) continue;
 				} else if (!pinOffersTier && !blockedNow(candidate.selection)) {
-					return true;
+					return "service-tier";
 				}
 				if (
 					preferredCandidate.inReserve === true &&
 					candidate.reserveMeasured === true &&
 					candidate.inReserve === false
 				) {
-					return true;
+					return "reserve";
 				}
-				return (
+				if (
 					preferredCandidate.allowanceSpent === true &&
 					candidate.usage !== null &&
 					candidate.allowanceSpent === false &&
 					!blockedNow(candidate.selection)
-				);
-			});
+				) {
+					return "allowance-spent";
+				}
+			}
+			return undefined;
 		};
-		const pinEvictedBeforePreflight = automaticPinWouldBeEvicted(false);
+		const pinEvictedBeforePreflight = automaticPinEviction(false);
 		if (
 			!hasPlanRequirement &&
 			sessionPreferredCandidate > 0 &&
@@ -1391,7 +1406,7 @@ export class CredentialSelector {
 			}),
 		);
 
-		const pinEvictedAfterPreflight = automaticPinWouldBeEvicted(true);
+		const pinEvictedAfterPreflight = automaticPinEviction(true);
 		if (
 			!hasPlanRequirement &&
 			preferredCandidate !== undefined &&
@@ -1434,11 +1449,31 @@ export class CredentialSelector {
 			}
 		}
 
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
 		const passes: Array<{
 			allowBlocked: boolean;
 			enforcePlanRequirement: boolean;
 			enforceAccounts: boolean;
 		}> = [{ allowBlocked: false, enforcePlanRequirement, enforceAccounts }];
+=======
+		// Why the pin does not go first, by the decisions above. A pin that does go
+		// first gets its reason below if it then cannot serve.
+		let switchReason: AccountSwitchReason | undefined;
+		if (pinCandidate !== undefined) {
+			if (preflightFailures.has(pinCandidate)) switchReason = "unavailable";
+			else if (preferredCandidate === undefined) switchReason = "blocked";
+			else if (candidates[0] !== pinCandidate) {
+				if (hasPlanRequirement) switchReason = pinEvictedAfterPreflight ?? "model-unavailable";
+				else switchReason = sessionPreferredIsWarm ? pinEvictedAfterPreflight : "idle";
+			}
+		}
+
+		const pinRefused = (reason: AccountSwitchReason): void => {
+			switchReason ??= reason;
+		};
+
+		const passes = [{ allowBlocked: false, enforcePlanRequirement, enforceAccounts }];
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
 		// Discovery may have observed only part of the pool. Try other unblocked
 		// accounts before reusing a blocked discovery match, without relaxing plan gates.
 		if (enforceAccounts) passes.push({ allowBlocked: false, enforcePlanRequirement, enforceAccounts: false });
@@ -1482,9 +1517,15 @@ export class CredentialSelector {
 				if (index === -1) continue;
 				candidate.selection.index = index;
 				const candidateAccountKey = oauthAccountKey(candidate.selection.credential);
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
 				if (pass.enforceAccounts && (candidateAccountKey === undefined || !accountIds?.has(candidateAccountKey)))
 >>>>>>> 625f2e2f61dd9a83614fb97bbdfd41bd328cb919
+=======
+				if (pass.enforceAccounts && (candidateAccountKey === undefined || !accountIds?.has(candidateAccountKey))) {
+					if (candidate === pinCandidate) pinRefused("model-unavailable");
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
 					continue;
+				}
 				const resolved = await this.tryOAuth(provider, candidate.selection, providerKey, sessionId, options, {
 					checkUsage,
 					allowBlocked: pass.allowBlocked,
@@ -1497,13 +1538,22 @@ export class CredentialSelector {
 					blockScope,
 					blockScopes,
 					onTransientRefreshFailure: recordTransientRefreshFailure,
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 					allowBlockedFallback: resolutionOptions?.allowBlockedFallback,
 =======
 					sessionBasis: sessionCredential,
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+					onRefused: candidate === pinCandidate ? pinRefused : undefined,
+					sessionBasis: sessionCredential,
+					switchReason,
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
 				});
-				if (!resolved) continue;
+				if (!resolved) {
+					if (candidate === pinCandidate) pinRefused("unavailable");
+					continue;
+				}
 				// A dead grant makes `tryOAuth` re-resolve onto a sibling, whose own
 				// verdict that inner pass already attached.
 				const servedByCandidate =
@@ -1650,6 +1700,7 @@ export class CredentialSelector {
 			!allowBlocked &&
 			this.#deps.blocks.isBlocked(provider, providerKey, selection.index, blockScopes ?? blockScope)
 		) {
+			usageOptions.onRefused?.("blocked");
 			return undefined;
 		}
 
@@ -1675,9 +1726,13 @@ export class CredentialSelector {
 		let usageChecked = false;
 		// A usage report disqualifies the credential when it fails the plan gate or, once checked,
 		// exhausts its scoped limits (which also blocks the credential until they reset).
-		const rejectsUsage = (report: UsageReport | null): boolean =>
-			(applyPlanFilter && planGate?.(report) !== true) ||
-			(checkUsage &&
+		const rejectsUsage = (report: UsageReport | null): boolean => {
+			if (applyPlanFilter && planGate?.(report) !== true) {
+				usageOptions.onRefused?.("model-unavailable");
+				return true;
+			}
+			const exhausted =
+				checkUsage &&
 				!allowBlocked &&
 				report !== null &&
 				strategy !== undefined &&
@@ -1689,7 +1744,10 @@ export class CredentialSelector {
 					scopedUsageLimits(strategy, report, rankingContext),
 					blockScope,
 					Date.now(),
-				) !== undefined);
+				) !== undefined;
+			if (exhausted) usageOptions.onRefused?.("blocked");
+			return exhausted;
+		};
 
 		if ((checkUsage && !allowBlocked) || hasPlanRequirement) {
 			if (usagePrechecked) {
@@ -1740,9 +1798,11 @@ export class CredentialSelector {
 					"oauth",
 					selection.index,
 					usageOptions.sessionBasis,
+					usageOptions.switchReason,
+					options?.modelId,
 				);
 			}
-			return { apiKey: result.apiKey, credential: updated, credentialId };
+			return { apiKey: result.apiKey, credential: updated, credentialId, switchReason: usageOptions.switchReason };
 		} catch (error) {
 			const errorMsg = String(error);
 			// Only remove credentials for definitive auth failures

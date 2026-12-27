@@ -43,7 +43,13 @@ import { renamePackageName } from "./rigel-scope-rename.ts";
 const repoRoot = path.join(import.meta.dir, "..");
 const MIN_NPM = "11.16.0";
 const DEFAULT_WORKFLOW = "ci.yml";
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
 const DEFAULT_REPO = "RigelBuild/oh-my-pi";
+=======
+/** GitHub environment of ci.yml's npm jobs, which waits for a maintainer's approval: npm trusts no run outside it. */
+const RELEASE_ENVIRONMENT = "release";
+const FALLBACK_REPO = "can1357/oh-my-pi";
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
 const PLACEHOLDER_VERSION = "0.0.0";
 
 interface NativeLeafTarget {
@@ -339,7 +345,9 @@ async function main(): Promise<void> {
 		for (const name of targets) {
 			const target = nativeLeafTargetForPackage(name);
 			if (target) console.log(`  if missing: npm publish ${name}@${PLACEHOLDER_VERSION} placeholder`);
-			console.log(`  npm trust github ${name} --repo ${repo} --file ${workflow} --allow-publish --yes`);
+			console.log(
+				`  npm trust github ${name} --repo ${repo} --file ${workflow} --env ${RELEASE_ENVIRONMENT} --allow-publish --yes`,
+			);
 		}
 		return;
 	}
@@ -432,6 +440,8 @@ async function main(): Promise<void> {
 			repo,
 			"--file",
 			workflow,
+			"--env",
+			RELEASE_ENVIRONMENT,
 			"--allow-publish",
 			"--yes",
 		]);

@@ -1036,7 +1036,7 @@ jobs:
       runs-on: ubuntu-22.04
       permissions:
          contents: read
-         # The OIDC token scripts/codesign.ts reaches the Cloud KMS signing key with.
+         # The OIDC token scripts/codesign.ts proves this run to the codesign service with.
          id-token: write
       steps:
          - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1060,7 +1060,8 @@ jobs:
          # where Windows judges the DLL on its own signature. Signed after the
          # version stamp, which leaves an already stamped addon untouched.
          # Every signing step follows the release's signing mode: required (the
-         # default) fails the release when Cloud KMS or the timestamp authority
+         # default) fails the release when the codesign service (which refuses a
+         # commit no maintainer GPG-signed) or the timestamp authority
          # fails it, best-effort leaves the file unsigned, skip signs nothing.
          # codesign.ts replaces a file only after checking its signature.
          - name: Sign Windows native addon
@@ -1353,9 +1354,17 @@ jobs:
          !inputs.skip_npm }}
       needs: [release_metadata, release_gate, release_binary, release_smoke]
       runs-on: ubuntu-22.04
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
       # id-token lets npm mint the OIDC token for trusted publishing. Auth is OIDC
       # only: no npm token is passed to this job, so each leaf must have a trusted
       # publisher configured for this workflow.
+=======
+      # Publishing to npm or Homebrew reaches users without the signed manifest
+      # `omp update` checks, so a maintainer approves it: npm trusts only runs
+      # in this environment (scripts/setup-npm-trust.ts).
+      environment: release
+      # id-token lets npm mint the OIDC token for trusted publishing.
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
       permissions:
          id-token: write
          contents: read
@@ -1426,10 +1435,6 @@ jobs:
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 =======
            env:
-              # Fallback auth: setup-node wrote an .npmrc referencing
-              # NODE_AUTH_TOKEN; npm uses it only when OIDC has no trusted
-              # publisher for the package (or on a first publish).
-              NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               NPM_CONFIG_LOGS_DIR: ${{ runner.temp }}/npm-logs
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
            # The six leaves are independent: each process generates its own
@@ -1588,7 +1593,7 @@ jobs:
       runs-on: ubuntu-22.04
       # `id-token: write` lets the upload mint the GitHub OIDC token (audience
       # build.stencil.so) the service authenticates the publisher with, and the
-      # one scripts/codesign.ts reaches Cloud KMS with to sign the build manifest.
+      # one scripts/codesign.ts has the codesign service sign the build manifest with.
       permissions:
          id-token: write
          contents: read
@@ -1634,10 +1639,17 @@ jobs:
       # The fork skips release_build, so it gates on release_gate/release_github directly.
       needs: [release_metadata, release_gate, release_binary, release_smoke, release_github, release_build, release_native_leaves]
       runs-on: ubuntu-22.04
+      # See release_native_leaves.
+      environment: release
       # `id-token: write` lets npm mint the GitHub OIDC token it exchanges for a
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
       # short-lived publish token (trusted publishing, which also turns on
       # provenance). Auth is OIDC only: no npm token is passed to this job, so each
       # package must have a trusted publisher configured for this workflow.
+=======
+      # short-lived publish token (trusted publishing + provenance). There is no
+      # token fallback: a new package needs scripts/setup-npm-trust.ts first.
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
       permissions:
          id-token: write
          contents: read
@@ -1682,10 +1694,6 @@ jobs:
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 =======
            env:
-              # Fallback auth: setup-node wrote an .npmrc referencing
-              # NODE_AUTH_TOKEN; npm uses it only when OIDC has no trusted
-              # publisher for the package (or on a first publish).
-              NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
               NPM_CONFIG_LOGS_DIR: ${{ runner.temp }}/npm-logs
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
            run: bun run ci:release:publish
@@ -1711,6 +1719,8 @@ jobs:
          needs.release_build.result == 'success' }}
       needs: [release_metadata, release_build]
       runs-on: ubuntu-22.04
+      # See release_native_leaves; HOMEBREW_TAP_DEPLOY_KEY is this environment's secret.
+      environment: release
       env:
          HAS_TAP_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
       steps:

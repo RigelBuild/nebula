@@ -378,11 +378,18 @@ export async function prepareNativeCorePackage(pkgDir: string, write: boolean): 
  *
  * The tarball is handed to `npm publish` — not `bun publish` — because only the
  * npm CLI performs the OIDC trusted-publishing token exchange; `bun publish`
+<<<<<<< e55e500ed660b28de9d0b40e389211a5749a6373
  * has no OIDC support (oven-sh/bun#22423). In CI with `id-token: write` granted,
  * npm exchanges the job's OIDC token for a publish token per package. The job
  * passes no npm token, so a package without a trusted publisher fails to
  * publish. npm auto-enables provenance only on the OIDC path, so we never pass
  * `--provenance`.
+=======
+ * has no OIDC support (oven-sh/bun#22423). In CI that exchange is the only
+ * credential: a package without this repo's trusted publisher
+ * (scripts/setup-npm-trust.ts) fails to publish. npm enables provenance by
+ * itself on that path.
+>>>>>>> 574668415cdf34d7804224ffe2907cae2840ef39
  */
 export interface PackedTarball {
 	name: string;

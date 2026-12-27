@@ -2,8 +2,9 @@
  * Stock PTY refuses supervise; a childless fixture exercises the restart budget and turn relay.
  * Live broker and manager coverage verifies that custodial PTY refuses supervise at accept too.
  */
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ import { connect } from "@nats-io/transport-node";
 import {
   createSpaceAuth, mintCreds, newIdentity, mintLifecycleUid, standaloneConnectOpts, setupSpaceStreams,
   DEV_OWNER, epCall, invokeCommand, resolveService, readAcceptedRow, readGoalResult, registry,
-  type Connector, type EpCaller, type IssuedCaller, type LaunchOpts, type LaunchSpec,
+  type AgentHandle, type Connector, type EpCaller, type IssuedCaller, type LaunchOpts, type LaunchSpec, type Runtime, type RuntimeReference,
 } from "@cotal-ai/core";
 import {
   authDir, saveSpaceAuth, agentLifecycleSecretFilePaths, recordMesh, removeMesh, userAuthStateDir, workspaceSecretStore,
@@ -99,6 +100,34 @@ let runnerNc: Awaited<ReturnType<typeof connect>> | undefined;
 let seatNc: Awaited<ReturnType<typeof connect>> | undefined;
 let userMgr: Manager | undefined;
 
+// The fixture below exercises a process that is gone before `spawn` can read `/proc`.
+{
+  const raceRoot = mkdtempSync(join(tmpdir(), "cotal-childless-race-"));
+  let racePassed = false;
+  let raceDetail: unknown;
+  try {
+    const exitedChild = spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+    if (exitedChild.pid === undefined) throw new Error("the childless race fixture did not start its child");
+    const raceReference: RuntimeReference = { kind: "childless-race", id: randomUUID() };
+    const raceHandle: AgentHandle = {
+      name: "race", kind: raceReference.kind, pid: exitedChild.pid,
+      status: () => "exited", stop: () => {}, interrupt: () => {}, attach: () => { throw new Error("unused"); },
+      waitForExit: async () => {},
+    };
+    const raceRuntime: Runtime = {
+      kind: raceReference.kind, streamsTerminal: false, spawn: () => raceHandle,
+    };
+    const wrapped = childlessRuntime(raceRuntime, raceRoot, () => true);
+    const launched = wrapped.spawn("race", { command: "unused", args: [] }, process.cwd(), raceReference);
+    await wrapped.reapWork!(raceReference);
+    racePassed = launched === raceHandle && launched.reference === raceReference;
+  } catch (error) {
+    raceDetail = error instanceof Error ? error.message : String(error);
+  } finally {
+    rmSync(raceRoot, { recursive: true, force: true });
+  }
+  c("childless closure records an already reaped child", racePassed, raceDetail);
+}
 try {
   await setupSpaceStreams({ servers: broker.servers, space, creds: await mintCreds(auth, newIdentity(), "provisioner") });
   delivery = await bootDeliveryDaemon({
@@ -352,7 +381,7 @@ try {
   else process.env.COTAL_HOME = prevHome;
 }
 
-const EXPECTED = 32;
+const EXPECTED = 33;
 const ran = ok + fail;
 console.log(`supervise restart smoke: ${ok} passed, ${fail} failed`);
 if (ran !== EXPECTED) {

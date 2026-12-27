@@ -28,15 +28,7 @@ func slotWrite(t *testing.T, path, content string) {
 
 func ageSlotTree(t *testing.T, path string) {
 	t.Helper()
-	old := testNow.Add(-48 * time.Hour)
-	if err := filepath.WalkDir(path, func(name string, _ fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		return os.Chtimes(name, old, old)
-	}); err != nil {
-		t.Fatal(err)
-	}
+	ageTestTree(t, path)
 }
 
 func makeSlot(t *testing.T, candidate, name string) string {
@@ -294,6 +286,7 @@ func TestPruneAllowsIgnoredAndCacheTag(t *testing.T) {
 }
 
 func TestPruneKeepsSlotOnPatchFailure(t *testing.T) {
+	skipRestoreUnsupported(t)
 	for _, tc := range []struct {
 		name, reason string
 		setup        func(*testing.T, *slotFixture)
@@ -360,6 +353,7 @@ func TestPrunePatchExpiryAndDryRun(t *testing.T) {
 }
 
 func TestPrunePatchRetry(t *testing.T) {
+	skipRestoreUnsupported(t)
 	for _, different := range []bool{false, true} {
 		t.Run(map[bool]string{false: "identical", true: "different"}[different], func(t *testing.T) {
 			f := newSlotFixture(t)
@@ -404,6 +398,7 @@ func TestRunChecksEveryRootBeforePruning(t *testing.T) {
 	if err := os.Mkdir(patches, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	patches = resolvedRoot(t, patches)
 	var out, stderr strings.Builder
 	err := run([]string{"--root", root1, "--root", root2, "--patch-dir", patches, "--proc", makeProcTable(t)}, &out, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "outside every prune root") {
@@ -419,6 +414,9 @@ func TestRunChecksEveryRootBeforePruning(t *testing.T) {
 func TestPruneSlotEditedAfterStage(t *testing.T) {
 	for _, recreate := range []bool{false, true} {
 		t.Run(map[bool]string{false: "restore", true: "recreated"}[recreate], func(t *testing.T) {
+			if !recreate {
+				skipRestoreUnsupported(t)
+			}
 			f := newSlotFixture(t)
 			makeSlot(t, f.candidate, "s1")
 			f.opts.procDir = makeProcTable(t, "100")

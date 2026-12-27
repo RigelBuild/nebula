@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,6 +65,39 @@ func resolvedRoot(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return resolved
+}
+
+func skipRestoreUnsupported(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS cannot restore staged candidates because it lacks Linux renameat2")
+	}
+}
+
+func ageTestTree(t *testing.T, path string) {
+	t.Helper()
+	old := testNow.Add(-48 * time.Hour)
+	if err := filepath.WalkDir(path, func(name string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			if isMissingMaintenanceLock(name, err) {
+				return nil
+			}
+			return err
+		}
+		if err := os.Chtimes(name, old, old); err != nil && !isMissingMaintenanceLock(name, err) {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func isMissingMaintenanceLock(path string, err error) bool {
+	return filepath.Base(path) == "maintenance.lock" &&
+		filepath.Base(filepath.Dir(path)) == "objects" &&
+		filepath.Base(filepath.Dir(filepath.Dir(path))) == ".git" &&
+		errors.Is(err, fs.ErrNotExist)
 }
 
 func TestIdleCandidatesSelectsOnlyWorkspacesIdleOverMaxIdle(t *testing.T) {
@@ -295,6 +329,7 @@ func TestPruneDryRunReportsWithoutRemoving(t *testing.T) {
 }
 
 func TestPruneKeepsJJAddedAfterStage(t *testing.T) {
+	skipRestoreUnsupported(t)
 	root := t.TempDir()
 	old := testNow.Add(-48 * time.Hour)
 	setWorkspace(t, root, "seat", "race", old)
@@ -423,6 +458,7 @@ func TestPruneRemovesCleanPushedGitWorkspace(t *testing.T) {
 }
 
 func TestPruneKeepsGitWorktreeAddedAfterStage(t *testing.T) {
+	skipRestoreUnsupported(t)
 	parent := t.TempDir()
 	root := filepath.Join(parent, "root")
 	old := testNow.Add(-48 * time.Hour)
@@ -430,26 +466,14 @@ func TestPruneKeepsGitWorktreeAddedAfterStage(t *testing.T) {
 	fixtureGit(t, workspace, "init")
 	fixtureGit(t, workspace, "commit", "--allow-empty", "-m", "initial")
 	fixtureGit(t, workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
-	age := func(dir string) error {
-		return filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			return os.Chtimes(path, old, old)
-		})
-	}
-	if err := age(workspace); err != nil {
-		t.Fatal(err)
-	}
+	ageTestTree(t, workspace)
 	staged := filepath.Join(resolvedRoot(t, root), stagedName(filepath.Join("seat", "race")))
 	calls := 0
 	readCwd := func(path string) (string, error) {
 		calls++
 		if calls == 2 {
 			fixtureGit(t, staged, "worktree", "add", "--detach", filepath.Join(parent, "linked"), "HEAD")
-			if err := age(staged); err != nil {
-				return "", err
-			}
+			ageTestTree(t, staged)
 		}
 		return "", &fs.PathError{Op: "readlink", Path: path, Err: syscall.ENOENT}
 	}

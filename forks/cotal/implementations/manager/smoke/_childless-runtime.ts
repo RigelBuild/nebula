@@ -7,6 +7,15 @@ import type { LaunchSpec, Runtime, RuntimeReference } from "@cotal-ai/core";
 import { processStartToken } from "@cotal-ai/seat";
 import { pidfdExited, pidfdOpen } from "../../../packages/seat/dist/peercred.js";
 
+type WorkRecord = { pid: number; birth: string } | { pid: number; exited: true };
+
+const isWorkRecord = (value: unknown): value is WorkRecord => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!("pid" in value) || typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid <= 0) return false;
+  const keys = Object.keys(value).sort().join(",");
+  return (keys === "birth,pid" && "birth" in value && typeof value.birth === "string" && /^\d+$/.test(value.birth))
+    || (keys === "exited,pid" && "exited" in value && value.exited === true);
+};
 /** Fixture-only closure for an allowlisted program that never launches child processes. This
  * proves nothing about arbitrary connectors or detached tools. It never sends a signal. */
 export function childlessRuntime(runtime: Runtime, root: string, accepts: (spec: LaunchSpec) => boolean): Runtime {
@@ -19,9 +28,11 @@ export function childlessRuntime(runtime: Runtime, root: string, accepts: (spec:
     assert.match(ref.id, /^[a-f0-9-]{36}$/);
     return join(root, `${ref.id}.json`);
   };
+
   const reapWork = async (ref: RuntimeReference): Promise<void> => {
-    const record = JSON.parse(readFileSync(path(ref), "utf8")) as { pid: number; birth: string };
-    assert.ok(Number.isSafeInteger(record.pid) && record.pid > 0 && /^\d+$/.test(record.birth));
+    const record: unknown = JSON.parse(readFileSync(path(ref), "utf8"));
+    if (!isWorkRecord(record)) throw new Error("invalid childless fixture work record");
+    if ("exited" in record) return;
     const exited = (): boolean => {
       const currentBirth = birth(record.pid);
       if (currentBirth === undefined || currentBirth !== record.birth) return true;
@@ -56,8 +67,19 @@ export function childlessRuntime(runtime: Runtime, root: string, accepts: (spec:
       const handle = spawn(name, spec, cwd);
       assert.ok(handle.pid);
       const token = birth(handle.pid);
-      assert.ok(token, "fixture child birth must be observed at launch");
-      writeFileSync(path(ref), JSON.stringify({ pid: handle.pid, birth: token }), { flag: "wx", mode: 0o600 });
+      let record: WorkRecord;
+      if (token === undefined) {
+        try {
+          readFileSync(join("/proc", String(handle.pid), "stat"), "utf8");
+          throw new Error("fixture child birth must be observed at launch");
+        } catch (error) {
+          if (!(typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT")) throw error;
+        }
+        record = { pid: handle.pid, exited: true };
+      } else {
+        record = { pid: handle.pid, birth: token };
+      }
+      writeFileSync(path(ref), JSON.stringify(record), { flag: "wx", mode: 0o600 });
       return Object.assign(handle, { reference: ref, waitForWorkExit: async () => { await handle.waitForExit!(); await reapWork(ref); } });
     },
   });

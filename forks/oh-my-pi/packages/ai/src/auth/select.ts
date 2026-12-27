@@ -1146,17 +1146,19 @@ export class CredentialSelector {
 			if (isSqliteBusyError(error) || AIError.retriable(AIError.classify(error))) transientRefreshFailure = error;
 		};
 
-		// Ranking awaits usage reads before preflight rebinds `selection.index`.
-		// Remember the snapshot id so a block read finds the same account either way.
+		// Ranking and preflight await, and a row leaving the pool meanwhile moves the
+		// ones after it. Remember the snapshot id so each selection keeps its account.
 		const selectionIds = new Map<OAuthSelection, number>();
 		for (const candidate of candidates) {
 			const credentialId = credentialIds[candidate.selection.index];
 			if (credentialId !== undefined) selectionIds.set(candidate.selection, credentialId);
 		}
-		const blockedNow = (selection: OAuthSelection): boolean => {
+		const currentIndex = (selection: OAuthSelection): number => {
 			const credentialId = selectionIds.get(selection);
-			if (credentialId === undefined) return true;
-			const index = this.#credentialIndexById(provider, credentialId, selection.index);
+			return credentialId === undefined ? -1 : this.#credentialIndexById(provider, credentialId, selection.index);
+		};
+		const blockedNow = (selection: OAuthSelection): boolean => {
+			const index = currentIndex(selection);
 			return index === -1 || this.#deps.blocks.isBlocked(provider, providerKey, index, blockScopes);
 		};
 		const sessionPreferredCandidate = candidates.findIndex(
@@ -1472,7 +1474,16 @@ export class CredentialSelector {
 				if (reason) throw new AIError.MissingApiKeyError(provider, reason);
 			}
 			for (const candidate of pass.allowBlocked ? lastResortCandidates : candidates) {
+<<<<<<< 70fe9a6a88a28cc7fdb72b443a912eb9526c147c
 				if (preflightFailures.has(candidate) || (pass.enforceAccounts && !candidateMatchesAccountFilter(candidate)))
+=======
+				if (preflightFailures.has(candidate)) continue;
+				const index = currentIndex(candidate.selection);
+				if (index === -1) continue;
+				candidate.selection.index = index;
+				const candidateAccountKey = oauthAccountKey(candidate.selection.credential);
+				if (pass.enforceAccounts && (candidateAccountKey === undefined || !accountIds?.has(candidateAccountKey)))
+>>>>>>> 625f2e2f61dd9a83614fb97bbdfd41bd328cb919
 					continue;
 				const resolved = await this.tryOAuth(provider, candidate.selection, providerKey, sessionId, options, {
 					checkUsage,

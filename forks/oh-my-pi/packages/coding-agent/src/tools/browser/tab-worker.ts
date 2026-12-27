@@ -146,6 +146,7 @@ import {
 	queryValue,
 	queryVisible,
 	waitForPageText,
+	waitTextLabel,
 } from "./queries";
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import { DownloadManager, type BrowserDownload, type DownloadManagerOptions } from "./downloads";
@@ -556,7 +557,7 @@ interface TabApi {
 	isVisible(selector: string): Promise<boolean>;
 	isEnabled(selector: string): Promise<boolean>;
 	isChecked(selector: string): Promise<boolean>;
-	waitForText(text: string, opts?: { timeout?: number; selector?: string; exact?: boolean }): Promise<void>;
+	waitForText(text: string | RegExp, opts?: { timeout?: number; selector?: string; exact?: boolean }): Promise<void>;
 	addInitScript(source: string): Promise<{ id: string }>;
 	removeInitScript(id: string): Promise<void>;
 	initScripts(): Promise<InitScriptInfo[]>;
@@ -3973,7 +3974,7 @@ export class WorkerCore {
 				),
 			waitForText: (text, opts) => {
 				const w = waitMs(opts?.timeout);
-				return documentOp(`tab.waitForText(${JSON.stringify(text)})`, w, sig =>
+				return documentOp(waitTextLabel(text), w, sig =>
 					waitForPageText(page, text, {
 						timeout: w,
 						selector: opts?.selector ? normalizeSelector(opts.selector) : undefined,

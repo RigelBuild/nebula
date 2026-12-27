@@ -2698,11 +2698,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		const app = report.app?.trim() ?? "";
 		const findBucket = this.#db.query(
 			`SELECT id FROM client_usage
-			 WHERE install_id = ? AND app = ? AND provider = ? AND model = ? AND recorded_at >= ?
+			 WHERE install_id = ? AND app = ? AND provider = ? AND model = ? AND recorded_at >= ? AND recorded_at < ?
 			 ORDER BY recorded_at DESC LIMIT 1`,
 		);
 		const merge = this.#db.query(
-			`UPDATE client_usage SET recorded_at = ?, requests = requests + ?, input_tokens = input_tokens + ?,
+			`UPDATE client_usage SET recorded_at = MAX(recorded_at, ?), requests = requests + ?, input_tokens = input_tokens + ?,
 				output_tokens = output_tokens + ?, cache_read_tokens = cache_read_tokens + ?,
 				cache_write_tokens = cache_write_tokens + ?, cost_usd = cost_usd + ? WHERE id = ?`,
 		);
@@ -2711,6 +2711,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		);
 		for (const entry of report.entries) {
+<<<<<<< 70fe9a6a88a28cc7fdb72b443a912eb9526c147c
 			// Merge into the newest row of the same (install, provider, model)
 			// bucket so 10s client flushes don't accrete one row apiece forever.
 			// A client clock ahead of the broker never dates usage past its receipt.
@@ -2719,6 +2720,19 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			const existing = findBucket.get(report.installId, app, entry.provider, entry.model, bucketFloor) as {
 				id: number;
 			} | null;
+=======
+			// Merge only within the entry's own fixed bucket: a window sliding with
+			// `recorded_at` would keep a continuously active client in one row forever.
+			const bucketStart = Math.floor(entry.at / CLIENT_USAGE_BUCKET_MS) * CLIENT_USAGE_BUCKET_MS;
+			const existing = findBucket.get(
+				report.installId,
+				app,
+				entry.provider,
+				entry.model,
+				bucketStart,
+				bucketStart + CLIENT_USAGE_BUCKET_MS,
+			) as { id: number } | null;
+>>>>>>> 625f2e2f61dd9a83614fb97bbdfd41bd328cb919
 			if (existing) {
 				merge.run(
 					at,

@@ -749,11 +749,16 @@ async function disposeBrowserHandle(handle: BrowserHandle, opts: ReleaseBrowserO
 	if (kind === "headless") {
 		if (handle.browser.connected) {
 			await closeLaunchedBrowser({ browser: handle.browser, userDataDir: handle.userDataDir });
+		} else if (handle.userDataDir) {
+			await removeUserDataDir(handle.userDataDir);
 		}
+<<<<<<< 70fe9a6a88a28cc7fdb72b443a912eb9526c147c
 		// OMP owns the profile directory (our explicit --user-data-dir disables puppeteer's cleanup); tolerant of the
 		// Windows lock-held window (issue #7058).
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		if (handle.userDataDir) await removeUserDataDir(handle.userDataDir);
+=======
+>>>>>>> 625f2e2f61dd9a83614fb97bbdfd41bd328cb919
 		return;
 	}
 	// Connected and relay browsers belong to the user: drop our CDP link, never kill.

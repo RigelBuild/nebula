@@ -21,7 +21,7 @@ describe("advisory snapshot source", () => {
 		expect(source.snapshot(250)).toMatchObject({ wallMs: 150, unblockedMs: 70, waitReasons: [] });
 	});
 
-	test("counts each id once and excludes cache reads", () => {
+	test("counts each id once and sums output tokens only", () => {
 		const events: AdvisoryEvent[] = [
 			{ kind: "ready", at: 100 },
 			{ kind: "assistant-usage", id: "one", usage: { input: 10, output: 3, cacheWrite: 2, cacheRead: 999 } },
@@ -34,11 +34,40 @@ describe("advisory snapshot source", () => {
 		for (const event of events) live.accept(event);
 		const restored = new AdvisorySnapshotSource();
 		restored.reload(events);
-		expect(live.snapshot(200)).toMatchObject({ wallMs: 100, unblockedMs: 80, workTokens: 18, usagePartial: false });
+		expect(live.snapshot(200)).toMatchObject({ wallMs: 100, unblockedMs: 80, workTokens: 4, usagePartial: false });
 		expect(restored.snapshot(200)).toEqual(live.snapshot(200));
 		restored.reload(events);
 		restored.accept(events[1]);
 		expect(restored.snapshot(200)).toEqual(live.snapshot(200));
+	});
+
+	test("large input and cache writes do not inflate output tokens", () => {
+		const source = new AdvisorySnapshotSource();
+		source.accept({ kind: "ready", at: 0 });
+		source.accept({
+			kind: "assistant-usage",
+			id: "large-input",
+			usage: { input: 250_000, output: 12, cacheWrite: 80_000, cacheRead: 500_000 },
+		});
+		expect(source.snapshot(0)?.workTokens).toBeLessThan(100_000);
+	});
+
+	test("missing output is partial and cumulative output is summed", () => {
+		const source = new AdvisorySnapshotSource();
+		source.accept({ kind: "ready", at: 0 });
+		source.accept({ kind: "assistant-usage", id: "missing-output", usage: { input: 90_000, cacheWrite: 10_000 } });
+		expect(source.snapshot(0)).toMatchObject({ workTokens: null, usagePartial: true });
+		source.accept({
+			kind: "assistant-usage",
+			id: "first-output",
+			usage: { input: 10_000, output: 60_000, cacheWrite: 5_000 },
+		});
+		source.accept({
+			kind: "assistant-usage",
+			id: "second-output",
+			usage: { input: 10_000, output: 40_001, cacheWrite: 5_000 },
+		});
+		expect(source.snapshot(0)?.workTokens).toBeGreaterThanOrEqual(100_000);
 	});
 
 	test("marks missing and zero usage partial", () => {
@@ -48,7 +77,7 @@ describe("advisory snapshot source", () => {
 		source.accept({ kind: "assistant-usage", id: "missing", usage: undefined });
 		source.accept({ kind: "assistant-usage", id: "zero", usage: { input: 0, output: 0, cacheWrite: 0 } });
 		source.accept({ kind: "assistant-usage", id: "valid", usage: { input: 3, output: 1 } });
-		expect(source.snapshot(0)).toMatchObject({ workTokens: 4, usagePartial: true });
+		expect(source.snapshot(0)).toMatchObject({ workTokens: 1, usagePartial: true });
 	});
 
 	test("disables work-token accounting for total-only usage", () => {

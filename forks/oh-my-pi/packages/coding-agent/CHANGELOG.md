@@ -38,6 +38,8 @@
 
 ### Changed
 
+- Advisory `workTokens` now counts output tokens only.
+
 - Model registries in one process (SDK embedders, tests) now share discovered-model builds, so refreshing another registry skips rebuilding models an earlier one already built
 
 ### Fixed

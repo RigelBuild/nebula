@@ -158,7 +158,7 @@ test("denied ACP approval closes the real tool interval", async () => {
 		auth.close();
 	}
 });
-test("real persisted assistant usage is counted once by id", async () => {
+test("real persisted assistant output usage is counted once by id", async () => {
 	const { session, auth, manager } = setup(
 		[],
 		[{ content: ["done"], usage: { input: 11, output: 7, cacheWrite: 3, cacheRead: 5, totalTokens: 26 } }],
@@ -177,7 +177,7 @@ test("real persisted assistant usage is counted once by id", async () => {
 		await session.prompt("hello");
 		expect(ids).toHaveLength(1);
 		expect(manager.getEntries().some(entry => entry.id === ids[0])).toBe(true);
-		expect(source.snapshot(0)).toMatchObject({ workTokens: 21, usagePartial: false });
+		expect(source.snapshot(0)).toMatchObject({ workTokens: 7, usagePartial: false });
 	} finally {
 		await session.dispose();
 		auth.close();

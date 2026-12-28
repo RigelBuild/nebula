@@ -79,25 +79,15 @@ func ageTestTree(t *testing.T, path string) {
 	old := testNow.Add(-48 * time.Hour)
 	if err := filepath.WalkDir(path, func(name string, _ fs.DirEntry, err error) error {
 		if err != nil {
-			if isMissingMaintenanceLock(name, err) {
-				return nil
-			}
 			return err
 		}
-		if err := os.Chtimes(name, old, old); err != nil && !isMissingMaintenanceLock(name, err) {
+		if err := os.Chtimes(name, old, old); err != nil {
 			return err
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func isMissingMaintenanceLock(path string, err error) bool {
-	return filepath.Base(path) == "maintenance.lock" &&
-		filepath.Base(filepath.Dir(path)) == "objects" &&
-		filepath.Base(filepath.Dir(filepath.Dir(path))) == ".git" &&
-		errors.Is(err, fs.ErrNotExist)
 }
 
 func TestIdleCandidatesSelectsOnlyWorkspacesIdleOverMaxIdle(t *testing.T) {

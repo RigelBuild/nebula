@@ -1110,6 +1110,7 @@ class TestVisionCpuBurstCap:
         )
 
 
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
 # -- Reasoning-only replies (RIG-10913) -------------------------------------------------------
 
 
@@ -1145,3 +1146,36 @@ async def test_reasoning_only_reply_logs_reasoning_only(caplog):
             _reply(None, reasoning="private chain of thought"))
     assert "reasoning-only reply" in caplog.text
     assert "returned empty content" not in caplog.text
+=======
+def test_length_cut_analysis_keeps_partial_text_and_says_it_is_incomplete():
+    """A reply stopped at the output limit must not read as a finished analysis."""
+    from types import SimpleNamespace
+
+    from tools.vision_tools import _call_vision_llm
+
+    def reply(text, reason):
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=text, tool_calls=None), finish_reason=reason)])
+
+    cut = asyncio.run(_call_vision_llm({}, "", reply("Line 1: the quick", "length")))
+    assert cut.startswith("Line 1: the quick") and "finish_reason=length" in cut
+    assert asyncio.run(_call_vision_llm({}, "", reply("Line 1: done.", "stop"))) == "Line 1: done."
+
+
+@pytest.mark.parametrize("reason,names_limit", [("length", True), ("stop", False)])
+def test_empty_analysis_names_the_output_limit_only_when_it_was_the_cause(tmp_path, reason, names_limit):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    image = tmp_path / "a.png"
+    Image.new("RGB", (32, 32), "white").save(image)
+    empty = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content="", tool_calls=None), finish_reason=reason)])
+    call = AsyncMock(return_value=empty)
+    with patch("tools.vision_tools.async_call_llm", call):
+        result = json.loads(asyncio.run(vision_analyze_tool(str(image), "transcribe", "m")))
+    assert result["success"] is False and call.await_count == 2
+    assert ("output limit" in result["analysis"]) is names_limit
+    assert "does not support vision" not in result["analysis"]
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903

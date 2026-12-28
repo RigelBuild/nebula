@@ -948,6 +948,7 @@ class GatewayBusySessionMixin:
             # canonical /approve and /deny handlers rather than re-deriving the resolution + i18n messaging:
             # they resolve the waiting thread, resume typing, AND return a localized confirmation string.
             # The busy-handler path does not auto-send that return, so we deliver it ourselves (mirroring
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
             # the draining-case send above).
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
             if not event.allow_gateway_control:
@@ -965,6 +966,11 @@ class GatewayBusySessionMixin:
             # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
             if event.allow_gateway_control and has_required_approval(session_key):
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+            # the draining-case send above). Only a person answers this way: a bot peer's "ok" is conversation.
+            # A job suggestion blocks nothing, so a bare "yes" never answers it: /approve jobs or its card does.
+            if event.allow_gateway_control and not event.source.is_bot and has_required_approval(session_key):
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
                 _raw_text = (event.text or "").strip().lower()
                 _match = plaintext_approval_words().get(_raw_text)
                 if _match is not None:

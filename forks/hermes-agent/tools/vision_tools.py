@@ -37,6 +37,7 @@ def _load_auxiliary_client() -> None:
         has_reasoning = has_reasoning or _aux.has_reasoning
 
 
+from agent.message_sanitization import normalize_finish_reason
 from hermes_constants import get_hermes_dir
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
@@ -848,6 +849,12 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
+_LENGTH_CUT_NOTE = (
+    "\n\n[Incomplete: the vision model hit its output limit (finish_reason=length) before "
+    "finishing, so the analysis above is cut off. Ask a narrower question, or crop an image "
+    "with `region`, to get the rest.]")
+
+
 async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
@@ -864,9 +871,26 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     analysis = extract_content_or_reasoning(response)
     if not analysis or not analysis.strip():
         logger.warning(empty_log)
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
         analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
     return analysis if analysis and analysis.strip() else ""
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+        response = await async_call_llm(**call_kwargs)
+        analysis = extract_content_or_reasoning(response)
+    choices = getattr(response, "choices", None) or [None]
+    cut = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) == "length"
+    if cut:
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
+    if not analysis or not analysis.strip():
+        if cut:  # hidden reasoning can spend the whole budget: name the limit, not an "empty response"
+            raise RuntimeError(
+                "the vision model hit its output limit (finish_reason=length) before writing any visible "
+                "text. Ask a narrower question")
+        return ""
+    # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
+    return analysis + _LENGTH_CUT_NOTE if cut else analysis
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
 
 
 async def _run_analysis(

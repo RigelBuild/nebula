@@ -56,6 +56,7 @@ from agent.subagents.registry import (
 )
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
+    continue_route_refusal,
 )
 from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
@@ -702,12 +703,12 @@ def _build_children(
 
 
 def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credentials_cfg: Optional[dict[str, Any]],
-                parent_agent: Any) -> tuple[list[Any], Optional[str]]:
+                parent_agent: Any, requested: dict[str, Any]) -> tuple[list[Any], Optional[str]]:
     """Per-task routes: an internal caller's explicit ``credentials_cfg`` (e.g. /review → auxiliary.review) owns
     every task's route; otherwise the active delegation provider decides each one."""
     from agent.subagents.routes import resolve_task_routes, route_for_config
     if credentials_cfg is None:
-        return resolve_task_routes(task_list, cfg, parent_agent)
+        return resolve_task_routes(task_list, cfg, parent_agent, requested)
     try:
         route = route_for_config(credentials_cfg, parent_agent)
     except ValueError as exc:
@@ -750,14 +751,19 @@ def delegate_task(
     credentials_cfg: Optional[dict[str, Any]] = None, tier: Optional[str] = None, enforce_tier: bool = False,
 =======
     credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/agent/subagents/spawn.py
+=======
+    model: Any = None, provider: Any = None,
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
     (per-task beats top-level; capability is depth-derived). Returns JSON with one results entry per task, or a
     dispatch handle when running in the background. ``request_id`` is the caller's id for this call (the model's
     tool_call_id): a resend of the same request returns the original receipt instead of spawning again
-    (``dispatch_receipts``)."""
+    (``dispatch_receipts``). ``model``/``provider`` never choose a route: a value the tasks would not run on refuses
+    the call (``routes.resolve_task_routes``), and a continue refuses any."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3:forks/hermes-agent/tools/delegate_tool.py
@@ -767,9 +773,15 @@ def delegate_task(
     if refusal := host_feature_refusal("delegation", "delegate_task"):  # /review reaches here outside a tool call
         return tool_error(refusal)
 
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/agent/subagents/spawn.py
+=======
+    requested = {k: v for k, v in (("model", model), ("provider", provider)) if v is not None}
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
     normalized_action = (action or "").strip().lower()
     if normalized_action == "continue":
+        if refusal := continue_route_refusal(requested, tasks):
+            return tool_error(refusal)
         from agent.subagents.continuation import continue_subagent
         return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
     if normalized_action in _CONTROL_ACTIONS:
@@ -799,13 +811,14 @@ def delegate_task(
 
     payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
                "images": images, "background": background, "credentials_cfg": credentials_cfg}
+    payload.update(requested)  # only when sent: receipts written without them keep their digest
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission))
+        credentials_cfg, admission, requested))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission) -> str:
+           credentials_cfg, admission, requested) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -849,6 +862,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         # (internal callers only, e.g. /review → auxiliary.review: a per-call routing owner shaped like the
         # delegation section, kept together with its fallback policy through child construction). Explicit-pin
         # preflight failures (e.g. pinned delegation.command missing from PATH) refuse the spawn loudly (#80450).
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent)
         if tier_selected and not err:
             err = _tier_backend_params_error(task_list, cfg)
@@ -857,6 +871,9 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
                 routes = [_with_tier_effort(r, tier_cfg) for r in routes]
             except ValueError as exc:
                 err = str(exc)
+=======
+        routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent, requested)
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
     if err:
         return tool_error(err)
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)

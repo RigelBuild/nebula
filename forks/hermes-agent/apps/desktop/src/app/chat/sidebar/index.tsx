@@ -139,6 +139,7 @@ import { markSessionUnread } from '@/store/session-unread-remote'
 import { $archivedSessions, loadArchivedSessions } from '@/store/sidebar-archive'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
+import { trackGlassRail } from '@/store/translucency'
 
 import { type AppView, SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../../routes'
 import type { SidebarNavItem } from '../../types'
@@ -1358,11 +1359,11 @@ export function ChatSidebar({
     }
   }, [showArchived])
 
-  // Ranking by size is a question about the whole list ("what did I burn money
-  // on"), so it drops the calendar dividers and ranks globally — "Today" above
-  // the priciest session you have ever had would be a lie. Time- and
+  // Ranking by size is a question about the whole list ("which chats
+  // are the biggest"), so it drops the calendar dividers and ranks globally —
+  // "Today" above the biggest session you have ever had would be a lie. Time- and
   // state-based keys stay bucketed, where they read correctly per day.
-  const rankedGlobally = ordering === 'cost' || ordering === 'tokens'
+  const rankedGlobally = ordering === 'tokens'
 
   const displayAgentGroups = profileGroups
 
@@ -1471,9 +1472,8 @@ export function ChatSidebar({
   return (
     <Sidebar
       className={cn(
-        // Visibility is the layout tree's job (a hidden zone is display:none;
-        // the narrow overlay renders the live instance) — the sidebar always
-        // paints itself fully.
+        // Visibility is the layout tree's job (a hidden zone is display:none; the narrow overlay
+        // renders the live instance) — the sidebar always paints itself fully.
         'relative h-full min-w-0 overflow-hidden border-t-0 border-b-0 text-foreground transition-none',
         panesFlipped ? 'border-l border-r-0' : 'border-r border-l-0',
         'border-(--sidebar-edge-border) bg-(--ui-sidebar-surface-background) opacity-100'
@@ -1481,6 +1481,7 @@ export function ChatSidebar({
       collapsible="none"
       data-tip-region=""
       data-tour="sessions-sidebar"
+      ref={trackGlassRail}
     >
       <SidebarContent className="gap-0 overflow-hidden bg-transparent px-2.5">
         <SidebarGroup className="shrink-0 p-0 pb-2 pt-[calc(var(--titlebar-height)+0.375rem)]">

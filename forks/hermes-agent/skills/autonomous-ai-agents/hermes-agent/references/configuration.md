@@ -11,7 +11,11 @@ Full reference: https://hermesagent.com/docs/user-guide/configuration
 | `agent` | `max_turns` (90), `tool_use_enforcement`, `service_tier`, `verify_on_stop` |
 | `terminal` | `backend` (local/docker/ssh/modal/daytona/vercel_sandbox, or a plugin backend like singularity), `cwd`, `timeout` (180) |
 | `compression` | `enabled`, `threshold` (0.50), `target_ratio` (0.20) |
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
 | `display` | `skin`, `interface` (cli/tui), `language`, `show_reasoning` (display setting), `show_cost`, `pet` |
+=======
+| `display` | `skin`, `interface` (cli/tui), `language`, `show_reasoning`, `pet` |
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
 | `approvals` | `mode` (smart/manual/off), `timeout`, `cron_mode` |
 | `stt` | `enabled`, `provider` (local/groq/openai/mistral/elevenlabs/deepinfra) |
 | `tts` | `provider` (edge/elevenlabs/openai/minimax/mistral/neutts/gemini/piper/kittentts/deepinfra/xai) |

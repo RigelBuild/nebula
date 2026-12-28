@@ -107,9 +107,14 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+<<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     add_column_if_missing(conn, "executions", "fire_claim_by", "fire_claim_by TEXT")
     # Unfinished settlement of an unknown row: 'restore' still to try, else the decided outcome.
     add_column_if_missing(conn, "executions", "recovery_pending", "recovery_pending TEXT")
+=======
+    # The text a failed delivery still owes, by its id in the gateway's delivery ledger.
+    add_column_if_missing(conn, "executions", "owed_obligation", "owed_obligation TEXT")
+>>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -482,6 +487,37 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
             (outcome, execution_id),
         )
     return cur.rowcount == 1
+
+
+def book_owed_redelivery(execution_id: str, obligation_id: str) -> None:
+    """Link a run to the queued text whose arrival completes its failed delivery (#175701)."""
+    with _transaction() as conn:
+        conn.execute("UPDATE executions SET owed_obligation=? WHERE id=?", (obligation_id, str(execution_id)))
+
+
+def settle_owed_redelivery(obligation_id: str) -> Optional[dict[str, Any]]:
+    """*obligation_id* reached its chat: book its failed run ``delivered`` and return it. Runs of a job
+    that queued the same text share one obligation; which run's copy arrived is unknown, so none settles."""
+    with _transaction() as conn:
+        runs = conn.execute("SELECT id FROM executions WHERE owed_obligation=?", (obligation_id,)).fetchall()
+        conn.execute("UPDATE executions SET owed_obligation=NULL WHERE owed_obligation=?", (obligation_id,))
+        if len(runs) != 1 or conn.execute(
+                "UPDATE executions SET delivery_outcome='delivered' WHERE id=? AND delivery_outcome='failed'",
+                (runs[0]["id"],)).rowcount != 1:
+            return None
+        return _fetch(conn, runs[0]["id"])
+
+
+def latest_send_execution_id(job_id: str) -> Optional[str]:
+    """The job's latest attempt that is not a silent tick. One without an outcome counts: it is in
+    flight or was interrupted, and the job's delivery error may be its own."""
+    with _transaction() as conn:
+        row = conn.execute(
+            """SELECT id FROM executions WHERE job_id=?
+               AND COALESCE(delivery_outcome, '') NOT IN ('suppressed','suppressed_acked')
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1""",
+            (str(job_id),)).fetchone()
+    return row["id"] if row is not None else None
 
 
 _OWNER_GONE_REASON = (

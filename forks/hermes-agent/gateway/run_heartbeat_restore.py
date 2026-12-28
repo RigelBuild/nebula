@@ -21,7 +21,7 @@ async def restore_heartbeat_watches(runner) -> None:
     from hermes_constants import get_hermes_home, set_hermes_home_override, reset_hermes_home_override
 =======
     from gateway.run import _profile_runtime_scope
-    from gateway.run_idle_gates import profile_active_heartbeat_ids
+    from gateway.run_idle_gates import watched_heartbeat_ids
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_constants import get_hermes_home
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
@@ -43,7 +43,7 @@ async def restore_heartbeat_watches(runner) -> None:
 =======
         # Cheap gate: with no heartbeat persisted in any served profile there is nothing to
         # restore — skip the per-origin profile-scope re-parse over every routed session.
-        per_home = [profile_active_heartbeat_ids(h) for h in _watched_homes(runner, home)]
+        per_home = [watched_heartbeat_ids(h) for h in _watched_homes(runner, home)]
         if not any(ids is None or ids for ids in per_home):
             return restored
         # Only routes whose session holds an active row anywhere need a profile resolve; the

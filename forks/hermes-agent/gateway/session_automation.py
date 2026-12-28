@@ -16,6 +16,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway import session_queue_hold
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
+from gateway.session_private_reply import mark_private_result, result_asker
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor as _descriptor, encode_completion_identity
@@ -173,7 +174,8 @@ def _waiting_completion(authority, evt, event):
         return None
     descriptor = _descriptor(tail.payload)
     if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
-            or descriptor.get('display_kind') != event.metadata.get('display_kind')):
+            or descriptor.get('display_kind') != event.metadata.get('display_kind')
+            or result_asker(tail.payload) != event.metadata.get('private_to', '')):
         return None
     return {**admission_row(tail), '_skip': skip}
 
@@ -436,7 +438,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
+    'private_to'})
 
 
 def admission_display(payload):
@@ -587,11 +590,16 @@ def snapshot_automation(authority, adapter, event, identity):
     if event.source.platform == Platform.LOCAL or detached_route_of(event.source):
         return snapshot_local_automation(authority, adapter, event, identity, entry)
     owner = authority.logical_owner(entry.session_id)
+<<<<<<< 65f6cc15d7b1aba6d2500141f92f6a76b9bd2c6f
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     envelope = validated_committed_route_envelope(authority, adapter, event.source, entry)
     # Route validation above already restored the committed native source and checked routing identity.
 =======
     envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
+=======
+    private_to = event.metadata.get('private_to')
+    envelope = wake_route_envelope(authority, entry, private_to or event.metadata.get('requester_user_id'))
+>>>>>>> 365c54df993d0b3a6792b1e9b1d12f3608f51aff
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -620,6 +628,7 @@ def snapshot_automation(authority, adapter, event, identity):
         'timestamp': datetime.fromtimestamp(0, UTC).isoformat(),
         'event': {'message_id': identity}, 'provenance': provenance,
         'automation': {'identity': identity, 'owner': owner}}
+    mark_private_result(envelope, private_to)
     envelope['automation'].update(notification)
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id

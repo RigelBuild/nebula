@@ -195,7 +195,7 @@ concurrency: 1
 
 ### Ordering
 
-Ready workflows start in creation order. A workflow that is still waiting on its `depends_on` does not hold a slot, so a ready workflow from a later pipeline can start before it. To give the earliest live pipeline the whole group turn instead, use `pipeline_order` below.
+Ready workflows start in this order: workflows from other events such as push, tag, manual and deployment, then pull requests, then cron. Within each of these, they start in creation order. A workflow that is still waiting on its `depends_on` does not hold a slot, so a ready workflow from a later pipeline can start before it. To give the earliest live pipeline the whole group turn instead, use `pipeline_order` below.
 
 For a group that permits multiple workflows at once, set `pipeline_order: true` to give the earliest live pipeline the entire group turn:
 

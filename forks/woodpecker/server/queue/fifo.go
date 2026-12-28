@@ -657,11 +657,14 @@ func (q *fifo) canRunConcurrent(task *model.Task) bool {
 	return running+ahead < task.ConcurrencyLimit
 }
 
-// taskOrderLess orders non-PR events (branch pushes, tags, manual, deploy, cron)
-// ahead of PR events, so CD is not queued behind a PR backlog; then by pipeline
-// Created time, tasks blocked (most first), and workflow name. The task ID is
-// intentionally not used. The key is immutable once queued, as pushPending requires.
+// taskOrderLess puts deploy and other non-PR events before PRs so CD can advance,
+// then cron so nightly work cannot delay PRs; ties use Created, blocked count, and name.
 func taskOrderLess(a, b *model.Task) bool {
+	aCron := model.WebhookEvent(a.Labels[pipeline.LabelEvent]) == model.EventCron
+	bCron := model.WebhookEvent(b.Labels[pipeline.LabelEvent]) == model.EventCron
+	if aCron != bCron {
+		return !aCron
+	}
 	if aPR, bPR := isPullTask(a), isPullTask(b); aPR != bPR {
 		return bPR
 	}

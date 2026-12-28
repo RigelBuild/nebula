@@ -46,6 +46,9 @@ type patchResult struct {
 
 type patchCache map[string]patchResult
 
+// landedCheckLimit caps per-workspace checking so slow diffs cannot stall the sweep.
+var landedCheckLimit = 5 * time.Minute
+
 // findUnlandedChanges compares each non-trunk commit with recent trunk patches after the merge base.
 func findUnlandedChanges(ctx context.Context, dir string, cache patchCache) ([]string, error) {
 	trunk, err := workspaceTrunk(ctx, dir)
@@ -681,8 +684,13 @@ func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches
 	if err != nil {
 		return fmt.Sprintf("list tracked files: %v", err), nil
 	}
-	unlanded, err := findUnlandedChanges(ctx, ws.Root, patches)
+	landedCtx, cancel := context.WithTimeout(ctx, landedCheckLimit)
+	defer cancel()
+	unlanded, err := findUnlandedChanges(landedCtx, ws.Root, patches)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(landedCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Sprintf("landed check took longer than %s", landedCheckLimit), nil
+		}
 		return fmt.Sprintf("list unlanded changes: %v", err), nil
 	}
 	ws.Unlanded = unlanded

@@ -339,6 +339,49 @@ func TestCleanWorkspacesRealJJ(t *testing.T) {
 	}
 }
 
+// TestWorkspaceLandedCheckTimeoutKeepsAndContinues checks an expired landed check keeps all workspaces, then a normal sweep can reclaim them.
+func TestWorkspaceLandedCheckTimeoutKeepsAndContinues(t *testing.T) {
+	ancient := time.Now().Add(-100 * time.Hour)
+	f := newJJFixture(t)
+	dirs := []string{f.secondary("a-slow"), f.secondary("b-checked")}
+	for _, dir := range dirs {
+		backdate(t, dir, ancient)
+	}
+
+	saved := landedCheckLimit
+	t.Cleanup(func() { landedCheckLimit = saved })
+	landedCheckLimit = 0 // An already-expired deadline forces the skip without sleeping.
+	kept := sweep(t, sweepConfig(f, true), nil)
+	wantLine := func(dir string) string {
+		return dir + ": not inspected (landed check took longer than 0s)"
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("timed-out workspace %s was removed: %v\nverdicts:\n%s", dir, err, lastSweepLog)
+		}
+		found := false
+		for _, k := range kept {
+			if k.root == dir {
+				found = true
+				if k.line != wantLine(dir) {
+					t.Errorf("timed-out workspace line = %q, want %q", k.line, wantLine(dir))
+				}
+			}
+		}
+		if !found {
+			t.Errorf("timed-out workspace %s not reported as kept: %+v", dir, kept)
+		}
+	}
+
+	landedCheckLimit = saved
+	kept = sweep(t, sweepConfig(f, true), nil)
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) || keptFor(kept, dir) {
+			t.Errorf("workspace %s was not reclaimed after restoring the limit: stat err = %v; kept %+v", dir, err, kept)
+		}
+	}
+}
+
 // keptFor reports whether a sweep kept the workspace at dir.
 func keptFor(kepts []kept, dir string) bool {
 	for _, k := range kepts {

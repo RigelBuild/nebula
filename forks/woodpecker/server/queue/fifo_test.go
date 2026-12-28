@@ -971,7 +971,7 @@ func TestFifoConcurrency(t *testing.T) {
 		assert.True(t, taskOrderLess(alpha, beta))
 		assert.False(t, taskOrderLess(beta, alpha))
 
-		// Non-PR events (push, tag, manual, deployment, cron) outrank PR events, even when created later.
+		// Push, tag, manual, and deploy events outrank PRs and cron, even when created later.
 		ev := func(e model.WebhookEvent) map[string]string {
 			return map[string]string{pipeline.LabelEvent: string(e)}
 		}
@@ -980,16 +980,26 @@ func TestFifoConcurrency(t *testing.T) {
 			{ID: "2", Created: 100, Labels: ev(model.EventPullMetadata)},
 			{ID: "3", Created: 100, Labels: ev(model.EventPullClosed)},
 		}
-		for _, e := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy, model.EventCron} {
+		for _, e := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
 			later := &model.Task{ID: "9", Created: 900, Labels: ev(e)}
-			for _, low := range prs {
-				assert.True(t, taskOrderLess(later, low), "%s before %s", e, low.Labels[pipeline.LabelEvent])
-				assert.False(t, taskOrderLess(low, later), "%s after %s", low.Labels[pipeline.LabelEvent], e)
+			for _, pr := range prs {
+				assert.True(t, taskOrderLess(later, pr), "%s before %s", e, pr.Labels[pipeline.LabelEvent])
+				assert.False(t, taskOrderLess(pr, later), "%s after %s", pr.Labels[pipeline.LabelEvent], e)
 			}
+		}
+		cron := &model.Task{ID: "cron", Created: 50, Labels: ev(model.EventCron)}
+		for _, pr := range prs {
+			assert.True(t, taskOrderLess(pr, cron), "%s before cron even when cron is older", pr.Labels[pipeline.LabelEvent])
+			assert.False(t, taskOrderLess(cron, pr), "cron after %s even when cron is older", pr.Labels[pipeline.LabelEvent])
+		}
+		for _, e := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
+			later := &model.Task{ID: "later", Created: 900, Labels: ev(e)}
+			assert.True(t, taskOrderLess(later, cron), "%s before cron regardless of Created", e)
+			assert.False(t, taskOrderLess(cron, later), "cron after %s regardless of Created", e)
 		}
 		// Within a tier, Created still decides.
 		assert.True(t, taskOrderLess(prs[0], &model.Task{ID: "4", Created: 200, Labels: ev(model.EventPullMetadata)}))
-		assert.True(t, taskOrderLess(&model.Task{ID: "5", Created: 50, Labels: ev(model.EventCron)}, &model.Task{ID: "6", Created: 60, Labels: ev(model.EventPush)}))
+		assert.True(t, taskOrderLess(&model.Task{ID: "6", Created: 60, Labels: ev(model.EventPush)}, &model.Task{ID: "5", Created: 50, Labels: ev(model.EventCron)}))
 	})
 }
 
@@ -2282,6 +2292,23 @@ func TestFifoBranchEventsDispatchBeforePullRequests(t *testing.T) {
 		require.NoError(t, q.Done(ctx, task.ID, model.StatusSuccess))
 	}
 	assert.Equal(t, []string{"push", "pr", "meta"}, order)
+}
+
+func TestFifoPullRequestsDispatchBeforeCron(t *testing.T) {
+	ctx, cancel, q := setupTestQueue(t)
+	defer cancel(nil)
+
+	ev := func(e model.WebhookEvent) map[string]string {
+		return map[string]string{pipeline.LabelEvent: string(e)}
+	}
+	require.NoError(t, q.PushAtOnce(ctx, []*model.Task{
+		{ID: "cron", Created: 50, Labels: ev(model.EventCron)},
+		{ID: "pr", Created: 100, Labels: ev(model.EventPull)},
+	}))
+
+	task, err := q.Poll(ctx, 1, filterFnTrue)
+	require.NoError(t, err)
+	assert.Equal(t, "pr", task.ID)
 }
 
 func TestFifoPendingInsertOrder(t *testing.T) {

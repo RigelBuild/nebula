@@ -70,12 +70,14 @@ export default class AuthBroker extends Command {
 		"trust-proxy-headers": Flags.boolean({
 			description: "Trust forwarded peer IP headers from a reverse proxy (serve); off by default.",
 		}),
+		"disable-refresher": Flags.boolean({ description: "Disable background token refreshes for all providers (serve)." }),
 	};
 
 	static examples = [
 		"# Boot the broker against the local SQLite store\n  omp auth-broker serve",
 		"# Boot on a non-default port\n  omp auth-broker serve --bind=127.0.0.1:9000",
 		"# Trust client IP headers from a trusted reverse proxy\n  omp auth-broker serve --trust-proxy-headers",
+		"# Disable background token refreshes for every login, not only Anthropic\n  omp auth-broker serve --disable-refresher",
 		"# Print the bearer token\n  omp auth-broker token",
 		"# Rotate the bearer token\n  omp auth-broker token --regenerate",
 		"# Print the scrape-scoped /metrics token\n  omp auth-broker token --metrics",
@@ -122,6 +124,7 @@ export default class AuthBroker extends Command {
 				enableMetrics: flags["enable-metrics"],
 				noEnableMetrics: flags["no-enable-metrics"],
 				trustProxyHeaders: flags["trust-proxy-headers"],
+				disableRefresher: flags["disable-refresher"],
 			},
 		};
 		await initTheme();

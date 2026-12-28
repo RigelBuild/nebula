@@ -30,11 +30,17 @@ class _ApprovalEntry:
                  "reason", "result", "settle", "settle_choice", "undelivered", "shown")
 =======
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
+<<<<<<< 0c798da5df0cb1b9b5821c93e91531b289425c0c
                  "observers", "owner", "reason", "result", "settle", "text_deny_only")
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/approval/gateway_wait.py
+=======
+                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only")
+>>>>>>> 0c93baee5c70034c82e3952b2a040e8b6324e0da
 
     def __init__(self, data: dict):
         self.owner = None
+        # A stop withdrew a required approval beside this suggestion: an unnamed approve must not answer it.
+        self.name_required = False
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))

@@ -59,6 +59,7 @@ import {
 	resolveEffectiveSettings,
 } from "../session/auth-broker-config";
 import { pickIndex, pickOAuthProvider, runTerminalOAuthLogin } from "./oauth-terminal";
+import { resolveDisableRefresher } from "./auth-broker-refresher";
 import { ensureTokenFile, generateToken, writeTokenFile } from "./token-file";
 
 export type AuthBrokerAction = "serve" | "token" | "login" | "logout" | "status" | "import" | "migrate" | "list";
@@ -69,6 +70,7 @@ export interface AuthBrokerCommandArgs {
 		json?: boolean;
 		bind?: string;
 		trustProxyHeaders?: boolean;
+		disableRefresher?: boolean;
 		regenerate?: boolean;
 		/** `token`/`serve`: operate on the scrape-scoped `/metrics` token. */
 		metrics?: boolean;
@@ -870,6 +872,7 @@ async function runServe(flags: AuthBrokerCommandArgs["flags"]): Promise<void> {
 		...(metrics.enabled ? { metricsTokens: [metrics.token] } : {}),
 		...(subscriptions ? { subscriptions } : {}),
 		...(apiKeyMetrics ? { apiKeyMetrics } : {}),
+		disableRefresher: resolveDisableRefresher(flags.disableRefresher),
 		trustProxyHeaders: flags.trustProxyHeaders,
 		version: VERSION,
 	});

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -102,18 +103,66 @@ func TestRepositorySafetyKeepsBoundedAndMissingTrees(t *testing.T) {
 	}
 }
 
-func fixtureGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
+func fixtureGitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = make([]string, 0, len(os.Environ())+6)
+	cmd.Env = make([]string, 0, len(os.Environ())+11)
 	for _, env := range os.Environ() {
 		if !strings.HasPrefix(strings.ToUpper(env), "GIT_") {
 			cmd.Env = append(cmd.Env, env)
 		}
 	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")
+	cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.test", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test",
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0")
+	return cmd
+}
+
+func fixtureGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := fixtureGitCommand(dir, args...)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, output)
+	}
+}
+
+func TestFixtureGitDisablesAutomaticMaintenance(t *testing.T) {
+	dir := t.TempDir()
+	fixtureGit(t, dir, "init")
+	fixtureGit(t, dir, "config", "maintenance.auto", "true")
+	fixtureGit(t, dir, "config", "gc.auto", "1")
+	fixtureGit(t, dir, "config", "maintenance.autoDetach", "false")
+	for _, enabled := range []bool{true, false} {
+		trace := filepath.Join(t.TempDir(), "trace.json")
+		cmd := fixtureGitCommand(dir, "commit", "--allow-empty", "-m", "fixture")
+		cmd.Env = append(cmd.Env, "GIT_TRACE2_EVENT="+trace)
+		if enabled {
+			cmd.Env = append(cmd.Env, "GIT_CONFIG_VALUE_0=true", "GIT_CONFIG_VALUE_1=1")
+		}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("commit: %v: %s", err, output)
+		}
+		data, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := false
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			if len(line) == 0 {
+				continue
+			}
+			var event struct {
+				Event string   `json:"event"`
+				Argv  []string `json:"argv"`
+			}
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == "child_start" && strings.Contains(strings.Join(event.Argv, " "), "maintenance run --auto") {
+				started = true
+			}
+		}
+		if started != enabled {
+			t.Fatalf("maintenance started = %v, want %v; trace: %s", started, enabled, data)
+		}
 	}
 }
 
@@ -142,8 +191,8 @@ func TestRepositorySafetyGit(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "file"), []byte("autostashed"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("git", "-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "rebase", "-i", "--autostash", "HEAD~1")
-			cmd.Env = append(os.Environ(), "GIT_SEQUENCE_EDITOR=sed -i s/^pick/edit/", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+			cmd := fixtureGitCommand(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "rebase", "-i", "--autostash", "HEAD~1")
+			cmd.Env = append(cmd.Env, "GIT_SEQUENCE_EDITOR=sed -i s/^pick/edit/")
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("rebase: %v: %s", err, output)
 			}

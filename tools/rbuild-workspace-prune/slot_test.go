@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -55,7 +54,7 @@ type slotFixture struct {
 
 func newSlotFixture(t *testing.T) slotFixture {
 	t.Helper()
-	parent := t.TempDir()
+	parent := resolvedRoot(t, t.TempDir())
 	root := filepath.Join(parent, "root")
 	candidate := setWorkspace(t, root, "lane", "base", testNow.Add(-48*time.Hour))
 	patches := filepath.Join(parent, "patches")
@@ -141,11 +140,7 @@ func TestPruneSavesBothSlotPatches(t *testing.T) {
 		}
 		base := t.TempDir()
 		slotWrite(t, filepath.Join(base, "file"), "base\n")
-		cmd := exec.Command("git", "apply", "--unsafe-paths", path)
-		cmd.Dir = base
-		if data, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("apply %s: %v: %s", name, err, data)
-		}
+		fixtureGit(t, base, "apply", "--unsafe-paths", path)
 		data, err := os.ReadFile(filepath.Join(base, "file"))
 		if err != nil || string(data) != "head "+name+"\n" {
 			t.Fatalf("applied %s: %q %v", name, data, err)
@@ -210,11 +205,7 @@ func TestPruneFullPatchRoundTrip(t *testing.T) {
 		t.Fatalf("candidate remains: %v; %s", err, out)
 	}
 	patch := filepath.Join(f.patches, patchFileName(slot, slotRevision))
-	cmd := exec.Command("git", "apply", patch)
-	cmd.Dir = base
-	if data, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("apply: %v: %s", err, data)
-	}
+	fixtureGit(t, base, "apply", patch)
 	got := snapshotSlotFiles(t, base)
 	if !maps.Equal(got, want) {
 		t.Fatalf("applied tree = %q; want %q", got, want)

@@ -6725,7 +6725,7 @@ rec {
         dependencies = [
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_System_Console" ];
           }
@@ -9017,7 +9017,7 @@ rec {
       };
       "devenv" = rec {
         crateName = "devenv";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {
@@ -9314,7 +9314,7 @@ rec {
       };
       "devenv-activity" = rec {
         crateName = "devenv-activity";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-activity; };
         libName = "devenv_activity";
@@ -9387,7 +9387,7 @@ rec {
       };
       "devenv-activity-macros" = rec {
         crateName = "devenv-activity-macros";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-activity-macros; };
         procMacro = true;
@@ -9411,7 +9411,7 @@ rec {
       };
       "devenv-cache-core" = rec {
         crateName = "devenv-cache-core";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-cache-core; };
         libName = "devenv_cache_core";
@@ -9477,7 +9477,7 @@ rec {
       };
       "devenv-core" = rec {
         crateName = "devenv-core";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-core; };
         libName = "devenv_core";
@@ -9635,7 +9635,7 @@ rec {
       };
       "devenv-eval-cache" = rec {
         crateName = "devenv-eval-cache";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-eval-cache; };
         libName = "devenv_eval_cache";
@@ -9714,7 +9714,7 @@ rec {
       };
       "devenv-event-sources" = rec {
         crateName = "devenv-event-sources";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-event-sources; };
         libName = "devenv_event_sources";
@@ -9770,7 +9770,7 @@ rec {
       };
       "devenv-mailbox" = rec {
         crateName = "devenv-mailbox";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-mailbox; };
         libName = "devenv_mailbox";
@@ -9784,7 +9784,7 @@ rec {
       };
       "devenv-nix-backend" = rec {
         crateName = "devenv-nix-backend";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-nix-backend; };
         libName = "devenv_nix_backend";
@@ -9927,7 +9927,7 @@ rec {
       };
       "devenv-nix-backend-macros" = rec {
         crateName = "devenv-nix-backend-macros";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-nix-backend-macros; };
         procMacro = true;
@@ -9947,7 +9947,7 @@ rec {
       };
       "devenv-processes" = rec {
         crateName = "devenv-processes";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-processes; };
         libName = "devenv_processes";
@@ -10073,7 +10073,7 @@ rec {
       };
       "devenv-proxy" = rec {
         crateName = "devenv-proxy";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {
@@ -10173,7 +10173,7 @@ rec {
       };
       "devenv-reload" = rec {
         crateName = "devenv-reload";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-reload; };
         libName = "devenv_reload";
@@ -10234,7 +10234,7 @@ rec {
       };
       "devenv-run-tests" = rec {
         crateName = "devenv-run-tests";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {
@@ -10327,7 +10327,7 @@ rec {
       };
       "devenv-shell" = rec {
         crateName = "devenv-shell";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./devenv-shell; };
         libName = "devenv_shell";
@@ -10417,7 +10417,7 @@ rec {
       };
       "devenv-tasks" = rec {
         crateName = "devenv-tasks";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {
@@ -10558,7 +10558,7 @@ rec {
       };
       "devenv-tui" = rec {
         crateName = "devenv-tui";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {
@@ -11822,7 +11822,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_System_Diagnostics_Debug" ];
           }
@@ -12029,7 +12029,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_Storage_FileSystem" "Win32_System_IO" ];
           }
@@ -20937,7 +20937,7 @@ rec {
       };
       "nix-conf-parser" = rec {
         crateName = "nix-conf-parser";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./nix-conf-parser; };
         libName = "nix_conf_parser";
@@ -26088,7 +26088,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_System_IO" "Win32_Networking_WinSock" ];
           }
@@ -28249,7 +28249,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_Networking_WinSock" "Win32_NetworkManagement_IpHelper" "Win32_System_Threading" ];
           }
@@ -28360,7 +28360,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_Networking_WinSock" ];
           }
@@ -28403,9 +28403,9 @@ rec {
       };
       "rustls" = rec {
         crateName = "rustls";
-        version = "0.23.41";
+        version = "0.23.49";
         edition = "2021";
-        sha256 = "07vbs2935a7xjqqvy8w3ndzmmw8dg769d9zcgdg7k6sdccjv34kb";
+        sha256 = "07y1psv5wmsissblqkid6vmzhrfyxjiiqclzkjsaawjc8ag5cl2g";
         dependencies = [
           {
             name = "aws-lc-rs";
@@ -28632,7 +28632,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             usesDefaultFeatures = false;
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_Security_Cryptography" ];
@@ -28670,9 +28670,9 @@ rec {
       };
       "rustls-webpki" = rec {
         crateName = "rustls-webpki";
-        version = "0.103.13";
+        version = "0.103.17";
         edition = "2021";
-        sha256 = "0vkm7z9pnxz5qz66p2kmyy2pwx0g4jnsbqk5xzfhs4czcjl2ki31";
+        sha256 = "1m9zhn7hxx8xkn16833cd6634z6l045rf72sr8zq453wi057d873";
         libName = "webpki";
         dependencies = [
           {
@@ -28702,7 +28702,7 @@ rec {
           "alloc" = [ "ring?/alloc" "pki-types/alloc" ];
           "aws-lc-rs" = [ "dep:aws-lc-rs" "aws-lc-rs/aws-lc-sys" "aws-lc-rs/prebuilt-nasm" ];
           "aws-lc-rs-fips" = [ "dep:aws-lc-rs" "aws-lc-rs/fips" ];
-          "aws-lc-rs-unstable" = [ "aws-lc-rs" "aws-lc-rs/unstable" ];
+          "aws-lc-rs-unstable" = [ "aws-lc-rs" ];
           "default" = [ "std" ];
           "ring" = [ "dep:ring" ];
           "std" = [ "alloc" "pki-types/std" ];
@@ -33562,7 +33562,7 @@ rec {
           }
           {
             name = "getrandom";
-            packageId = "getrandom 0.3.4";
+            packageId = "getrandom 0.4.3";
             optional = true;
             usesDefaultFeatures = false;
             target = { target, features }: ((target."unix" or false) || (target."windows" or false) || ("wasi" == target."os" or null));
@@ -33581,7 +33581,7 @@ rec {
           }
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Storage_FileSystem" "Win32_Foundation" ];
           }
@@ -34258,7 +34258,7 @@ rec {
       };
       "tokio-shutdown" = rec {
         crateName = "tokio-shutdown";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./tokio-shutdown; };
         libName = "tokio_shutdown";
@@ -37915,7 +37915,7 @@ rec {
         dependencies = [
           {
             name = "windows-sys";
-            packageId = "windows-sys 0.52.0";
+            packageId = "windows-sys 0.59.0";
             target = { target, features }: (target."windows" or false);
             features = [ "Win32_Foundation" "Win32_Storage_FileSystem" "Win32_System_Console" "Win32_System_SystemInformation" ];
           }
@@ -39429,7 +39429,7 @@ rec {
           "Win32_Web" = [ "Win32" ];
           "Win32_Web_InternetExplorer" = [ "Win32_Web" ];
         };
-        resolvedDefaultFeatures = [ "Win32" "Win32_Foundation" "Win32_NetworkManagement" "Win32_NetworkManagement_IpHelper" "Win32_Networking" "Win32_Networking_WinSock" "Win32_Security" "Win32_Security_Cryptography" "Win32_Storage" "Win32_Storage_FileSystem" "Win32_System" "Win32_System_Console" "Win32_System_Diagnostics" "Win32_System_Diagnostics_Debug" "Win32_System_IO" "Win32_System_SystemInformation" "Win32_System_Threading" "default" ];
+        resolvedDefaultFeatures = [ "Win32" "Win32_Foundation" "Win32_System" "Win32_System_Threading" "default" ];
       };
       "windows-sys 0.59.0" = rec {
         crateName = "windows-sys";
@@ -39688,7 +39688,7 @@ rec {
           "Win32_Web" = [ "Win32" ];
           "Win32_Web_InternetExplorer" = [ "Win32_Web" ];
         };
-        resolvedDefaultFeatures = [ "Win32" "Win32_Foundation" "Win32_Networking" "Win32_Networking_WinSock" "default" ];
+        resolvedDefaultFeatures = [ "Win32" "Win32_Foundation" "Win32_NetworkManagement" "Win32_NetworkManagement_IpHelper" "Win32_Networking" "Win32_Networking_WinSock" "Win32_Security" "Win32_Security_Cryptography" "Win32_Storage" "Win32_Storage_FileSystem" "Win32_System" "Win32_System_Console" "Win32_System_Diagnostics" "Win32_System_Diagnostics_Debug" "Win32_System_IO" "Win32_System_SystemInformation" "Win32_System_Threading" "default" ];
       };
       "windows-sys 0.60.2" = rec {
         crateName = "windows-sys";
@@ -40798,7 +40798,7 @@ rec {
       };
       "xtask" = rec {
         crateName = "xtask";
-        version = "2.4.1";
+        version = "2.5.0";
         edition = "2024";
         crateBin = [
           {

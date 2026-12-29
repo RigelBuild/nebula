@@ -1,6 +1,7 @@
 {
   "type": "module",
   "name": "@oh-my-pi/pi-wire",
+<<<<<<< ce80d3068c1f009c173591624c3ea5ab954b6999
 <<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
   "version": "18.22.2-rigel.2",
@@ -10,6 +11,9 @@
 =======
   "version": "19.8.15",
 >>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
+=======
+  "version": "19.8.16",
+>>>>>>> 6e3134325931d77bf85ccdd5dc1c03488b76bda0
   "description": "Shared wire protocol types for omp packages",
   "homepage": "https://omp.sh",
   "author": { "name": "Stencil Labs, Inc.", "url": "https://stencil.so" },

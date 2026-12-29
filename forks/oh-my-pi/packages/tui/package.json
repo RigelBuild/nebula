@@ -1,5 +1,6 @@
 {
 	"name": "@oh-my-pi/pi-tui",
+<<<<<<< ce80d3068c1f009c173591624c3ea5ab954b6999
 <<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 	"version": "18.22.2-rigel.2",
@@ -9,6 +10,9 @@
 =======
 	"version": "19.8.15",
 >>>>>>> c6dc711a86706c3e0dc9b3227f539a291c711e20
+=======
+	"version": "19.8.16",
+>>>>>>> 6e3134325931d77bf85ccdd5dc1c03488b76bda0
 	"description": "TSP-first terminal UI: one component tree, rendered natively over the Tern Surface Protocol or as terminal rows",
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 	"keywords": [

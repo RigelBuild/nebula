@@ -441,6 +441,7 @@ def launch_from_args(args) -> int:
         return asyncio.run(run_gateway_chat(args, emitter=emitter))
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
         # WebSocket errors can embed credential URLs/remote bodies.
+<<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
         message = str(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
         if message in (DISCONNECTED, NOT_SENT):
@@ -448,6 +449,11 @@ def launch_from_args(args) -> int:
         return failed(message, 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1)
 =======
         code = 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1
+=======
+        from hermes_cli.cli_chat_error_copy import refusal_text
+        message = refusal_text(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
+        code = 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in str(exc) or "unsupported" in str(exc)) else 1
+>>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
         from storage_user_copy import disk_full_notice, out_of_space, says_disk_full  # failure path only
         # A gateway that cannot start or store a session says neither why; one that went away mid-turn is not this.
         if code == 1 and (out_of_space if isinstance(exc, GatewayUnavailableError) else says_disk_full)(exc):

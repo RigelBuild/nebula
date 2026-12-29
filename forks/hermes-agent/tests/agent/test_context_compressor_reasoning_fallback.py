@@ -13,7 +13,7 @@ import pytest
 from agent.context_compressor import ContextCompressor, SUMMARY_PREFIX
 =======
 from agent.auxiliary_client import extract_content_or_reasoning
-from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from tests.fakes.fake_llm_provider import MODEL_ID, Text
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 

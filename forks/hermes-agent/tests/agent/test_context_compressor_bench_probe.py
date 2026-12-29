@@ -2,13 +2,13 @@
 
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100000):
         c = ContextCompressor(model="test/model", threshold_percent=0.85, protect_first_n=2, protect_last_n=2, quiet_mode=True)
         _ = c.context_length
         return c
@@ -110,6 +110,7 @@ def test_failed_probe_rebenches_for_another_window(tmp_path):
     compressor.bind_session_state(db, "s1", persistence=db)
     window = compressor._ANTI_THRASH_RECOVERY_SECONDS
 
+<<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
     with patch("agent.context_compressor.time.time", return_value=1000.0):
         with patch.object(compressor, "_generate_summary", return_value=None) as mock_gen:
             compressor.compress(_messages(), force=False)
@@ -119,6 +120,9 @@ def test_failed_probe_rebenches_for_another_window(tmp_path):
     assert db.get_session_model_config_value("s1", "_fallback_probe_at") == 1000.0 + window
 
     with patch("agent.context_compressor.time.time", return_value=1000.0 + window - 1), \
+=======
+    with patch("agent.compaction.context_compressor.time.time", return_value=1000.0), \
+>>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
             patch.object(compressor, "_generate_summary", return_value="LLM summary") as mock_gen:
         compressor.compress(_messages(), force=False)
     mock_gen.assert_not_called()
@@ -189,18 +193,18 @@ def test_aborted_probe_arms_deadline_and_prevents_same_window_retry(tmp_path):
 =======
     rebuilt = _compressor()
     rebuilt.bind_session_state(db, "s1", persistence=db)
-    with patch("agent.context_compressor.time.time", return_value=1000.0 + window + 1), \
+    with patch("agent.compaction.context_compressor.time.time", return_value=1000.0 + window + 1), \
             patch.object(rebuilt, "_generate_summary", return_value="LLM summary") as mock_gen:
         rebuilt.compress(_messages(), force=False)
     mock_gen.assert_called_once()
 
     # Rotating compaction (in_place: false) binds a fresh child row: the deadline must follow it.
-    with patch("agent.context_compressor.time.time", return_value=2000.0), \
+    with patch("agent.compaction.context_compressor.time.time", return_value=2000.0), \
             patch.object(rebuilt, "_generate_summary", return_value="LLM summary"):
         rebuilt.compress(_messages(), force=False)  # benched again, re-arms the window
     seed_session(db, "s2", "cli", parent_session_id="s1")
     rebuilt.on_session_start("s2", boundary_reason="compression", old_session_id="s1", session_db=db, persistence=db)
-    with patch("agent.context_compressor.time.time", return_value=2000.0 + window + 1), \
+    with patch("agent.compaction.context_compressor.time.time", return_value=2000.0 + window + 1), \
             patch.object(rebuilt, "_generate_summary", return_value="LLM summary") as mock_gen:
         rebuilt.compress(_messages(), force=False)
     mock_gen.assert_called_once()

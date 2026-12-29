@@ -3526,6 +3526,8 @@ export const en: Translations = {
     row: {
       pin: 'Pin',
       unpin: 'Unpin',
+      pinFailed: "Couldn't pin session",
+      unpinFailed: "Couldn't unpin session",
       markUnread: 'Mark as unread',
       markRead: 'Mark as read',
       unreadFailed: 'Could not update unread state',
@@ -3939,6 +3941,7 @@ export const en: Translations = {
   },
 
   statusStack: {
+    rosterDelayed: seconds => `Subagent updates delayed · ${seconds}s`,
     hideStack: 'Hide status stack',
     showStack: 'Show status stack',
     agents: 'Agents',

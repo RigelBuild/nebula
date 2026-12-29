@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.turn_lineage import TURN_LINEAGE_ENV
 from gateway.action_handoff import bind_restart_record
 from gateway.config import GatewayConfig
 from gateway.run_runtime_listener import exit_on_invalid_api_port
@@ -1020,13 +1021,21 @@ def _start_gateway_own_process_env() -> None:
     the caller. The gateway is never the headless ``hermes serve`` backend: dropping an inherited
     ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
     on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
+    Nor is it the child of a turn whose command started or restarted it: with the turn's stamp kept, a
+    cron script's own ``hermes -z`` would read as that turn's. ``HERMES_DELEGATED_CHILD_CONTEXT`` stays:
+    it fences writes to the board an inherited ``HERMES_KANBAN_DB`` still names, so the cron scripts of a
+    gateway a delegate runs directly do still read as a turn's.
     """
     from gateway.systemd_scope import drop_inherited_oom_preference
     drop_inherited_oom_preference()
     os.environ["HERMES_EXEC_ASK"] = "1"
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)
+<<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+    os.environ.pop(TURN_LINEAGE_ENV, None)
+>>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
 
 
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,

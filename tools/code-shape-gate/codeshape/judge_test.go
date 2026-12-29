@@ -54,7 +54,7 @@ func TestJudge(t *testing.T) {
 			t.Fatalf("missing stale entry finding: %#v", findings)
 		}
 	})
-	t.Run("existing function below configured limit is not stale", func(t *testing.T) {
+	t.Run("existing function at configured limit is not stale", func(t *testing.T) {
 		allow := Allowlist{
 			Functions: FunctionMeasurements{
 				MetricTSCognitive: {"index.ts": {{ID: "owned function", Value: 412}}},

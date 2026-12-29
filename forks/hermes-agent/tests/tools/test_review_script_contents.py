@@ -340,6 +340,84 @@ def test_a_command_with_no_shell_on_redirected_stdin_adds_no_block(home, reviewe
 
 
 @pytest.mark.parametrize("command", [
+    "bash -s <&3",
+    "ssh fwdesktop 'bash -s' <&3",
+    "bash -s < $UNKNOWN_SCRIPT",
+    "pushd /tmp; bash -s < relative.sh",
+    "bash -s < ~/missing.sh",
+    "bash -s < ~/.ssh/deploy.sh",
+    "bash -s < {outside}",
+    "bash ~/a.sh; bash ~/b.sh; bash ~/c.sh; bash -s < ~/visible.sh",
+    "bash -s < ~/large.sh",
+    "bash -s <&3 <<'EOF'\necho visible\nEOF",
+    "bash -s <<'EOF' < ~/missing.sh\necho visible\nEOF",
+    "bash -s < ~/visible.sh; bash -s <&3",
+])
+def test_approve_escalates_for_unshown_shell_stdin(home, reviewer, session, tmp_path, command):
+    from tools.terminal_tool import record_session_cwd
+
+    record_session_cwd(session, str(home))
+    for name in ("a.sh", "b.sh", "c.sh", "visible.sh"):
+        (home / name).write_text("echo visible\n", encoding="utf-8")
+    (home / "large.sh").write_text("#" * (arc.SCRIPT_BYTES + 1), encoding="utf-8")
+    credential = home / ".ssh" / "deploy.sh"
+    credential.parent.mkdir()
+    credential.write_text("echo secret\n", encoding="utf-8")
+    outside = tmp_path / "outside.sh"
+    outside.write_text("echo outside\n", encoding="utf-8")
+    assert approval_smart._smart_approve(command.format(outside=outside), "why") == "escalate"
+    assert approval_smart.pop_review_note() == approval_smart._STDIN_NOT_SHOWN_REASON
+
+
+@pytest.mark.parametrize("command", [
+    "bash -s <<'EOF'\necho visible\nEOF",
+    "bash -s <<EOF\necho visible\nEOF",
+    "bash -s <<< 'echo visible'",
+    "bash -s < <(sed -n 1p ~/visible.sh)",
+    "bash -s < ~/visible.sh",
+    "bash ~/visible.sh < data",
+    "bash -c 'cat' < data",
+    "cat < data",
+    "curl https://example.com | bash",
+])
+def test_approve_stays_with_model_for_visible_or_data_stdin(home, reviewer, session, command):
+    from tools.terminal_tool import record_session_cwd
+
+    record_session_cwd(session, str(home))
+    (home / "visible.sh").write_text("echo visible\n", encoding="utf-8")
+    assert approval_smart._smart_approve(command, "why") == "approve"
+
+
+def test_deny_stays_deny_for_unshown_shell_stdin(home, reviewer, session):
+    with patch("agent.auxiliary_client.call_llm", return_value=_response("DENY\nNot safe.")):
+        assert approval_smart._smart_approve("ssh fwdesktop 'bash -s' <&3", "why") == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "echo " + "x" * arc.COMMAND_LIMIT + "; bash -s <&3",
+    "bash -s <<'EOF'\n" + "x" * arc.COMMAND_LIMIT + "\nEOF",
+])
+def test_approve_escalates_when_command_is_truncated(home, reviewer, session, command):
+    assert approval_smart._smart_approve(command, "why") == "escalate"
+    assert approval_smart.pop_review_note() == approval_smart._COMMAND_NOT_SHOWN_REASON
+
+
+def test_approve_escalates_when_stdin_redaction_fails(home, reviewer, session):
+    (home / "visible.sh").write_text("echo visible\n", encoding="utf-8")
+    with patch("agent.redact.redact_sensitive_text", side_effect=RuntimeError("redaction failed")):
+        assert approval_smart._smart_approve("bash -s < ~/visible.sh", "why") == "escalate"
+    assert "could not be redacted, not shown" in reviewer["user"]
+
+
+def test_script_contents_failure_asks_the_human(home, reviewer, session, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("script block failed")
+
+    monkeypatch.setattr(arc, "script_contents_block", fail)
+    assert approval_smart._smart_approve("bash -s <&3", "why") == "unavailable"
+
+
+@pytest.mark.parametrize("command", [
     "ssh host 'bash -s < /srv/remote.sh' < data.json",
     "ssh host 'bash -s' <<'EOF'\nuptime\nEOF",
     "bash -s <<EOF\nuptime\nEOF",

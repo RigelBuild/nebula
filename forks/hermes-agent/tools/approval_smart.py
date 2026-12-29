@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 
 from tools import approval_context as _ctx
 from tools.approval_review_context import (
+    _STDIN_NOT_SHOWN,
     _configured_operator_policy_path,
     bound_command,
     load_operator_policy,
@@ -68,6 +69,8 @@ _NO_POLICY_RULE = (
     "of saved credentials or one-time codes, even if it looks safe. A command covered by the DENY rule is still DENY."
 )
 _VERDICTS = {"APPROVE": "approve", "DENY": "deny", "ESCALATE": "escalate"}
+_STDIN_NOT_SHOWN_REASON = "The shell runs input that was not shown."
+_COMMAND_NOT_SHOWN_REASON = "The command was too long to show in full."
 _NOTE_LIMIT = 300
 # Keep room for a short reason even when a reasoning model uses part of the budget to think.
 _MAX_TOKENS = 2048
@@ -208,8 +211,9 @@ def _smart_approve(command: str, description: str) -> str:
         session_context = _smart_session_context(agent, cwd)
         prompt_intro = f"The following command was flagged as: {description}\n\n"
         context_block = f"{session_context}\n\n" if session_context else ""
+        bounded_command = bound_command(command)
         review_block = render_review_context(
-            command=bound_command(command), cwd=cwd,
+            command=bounded_command, cwd=cwd,
             platform=_session_text("HERMES_SESSION_PLATFORM"), thread=_session_text("HERMES_SESSION_THREAD_ID"),
             reason=description,
         )
@@ -248,6 +252,13 @@ def _smart_approve(command: str, description: str) -> str:
             logger.warning("Smart approvals: guardian reply unparseable (finish_reason=%s), asking the human",
                            finish_reason)
             return _unavailable("unparseable reply")
+        if word == "APPROVE":
+            if bounded_command != command:
+                _last_note.text = _COMMAND_NOT_SHOWN_REASON
+                return "escalate"
+            if _STDIN_NOT_SHOWN in review_block:
+                _last_note.text = _STDIN_NOT_SHOWN_REASON
+                return "escalate"
         _last_note.text = note
         return _VERDICTS[word]
     except Exception as e:

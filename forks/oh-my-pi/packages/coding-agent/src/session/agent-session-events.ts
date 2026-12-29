@@ -123,7 +123,7 @@ export type AgentSessionEvent =
 			type: "message_persisted";
 			id: string;
 			usage:
-				| { input?: number; output?: number; cacheWrite?: number; cacheRead?: number; total?: number }
+				| { input?: number; output?: number; cacheWrite?: number; cacheRead?: number; totalTokens?: number }
 				| undefined;
 	  };
 

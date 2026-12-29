@@ -8,7 +8,7 @@ export type AdvisoryEvent =
 			kind: "assistant-usage";
 			id: string;
 			usage:
-				| { input?: number; output?: number; cacheWrite?: number; cacheRead?: number; total?: number }
+				| { input?: number; output?: number; cacheWrite?: number; cacheRead?: number; totalTokens?: number }
 				| undefined;
 	  };
 
@@ -57,7 +57,7 @@ export class AdvisorySnapshotSource {
 				if (!usage || Object.values(usage).every(value => value === 0 || value === undefined)) {
 					this.#usagePartial = true;
 				} else if (
-					usage.total !== undefined &&
+					usage.totalTokens !== undefined &&
 					usage.input === undefined &&
 					usage.output === undefined &&
 					usage.cacheWrite === undefined
@@ -72,20 +72,6 @@ export class AdvisorySnapshotSource {
 				break;
 			}
 		}
-	}
-
-	reload(events: readonly AdvisoryEvent[]): void {
-		this.#readyAt = undefined;
-		this.#blockedAt = undefined;
-		this.#blockedMs = 0;
-		this.#usageKnown = false;
-		this.#blocked.clear();
-		this.#ids.clear();
-		this.#workTokens = 0;
-		this.#usagePartial = false;
-		this.#usageDisabled = false;
-		this.#completedToolCalls = 0;
-		for (const event of events) this.accept(event);
 	}
 
 	snapshot(now: number): AdvisorySourceSnapshot | undefined {

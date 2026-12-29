@@ -21,6 +21,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
+from hermes_state_runtime import RuntimeStoreError
 
 
 class _ProbeAdapter(BasePlatformAdapter):
@@ -123,3 +124,33 @@ async def test_plain_exception_still_notifies_without_propagating():
 
     assert adapter.sent, "platform send must be called on a plain Exception"
     assert "error" in adapter.sent[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_runtime_draining_refusal_sends_restart_notice_from_shared_base_adapter():
+    from agent.i18n import t
+
+    adapter = _make_adapter(_raising_handler(RuntimeStoreError("runtime_draining")))
+    event = MessageEvent(
+        text="are you there?",
+        message_type=MessageType.TEXT,
+        source=SessionSource(platform=Platform.SLACK, user_id="peer-1", chat_id="peer-1"),
+        message_id="message-1",
+    )
+
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.sent == [t("gateway.busy.draining_maintenance")]
+
+
+@pytest.mark.asyncio
+async def test_non_drain_refusal_still_sends_generic_error():
+    from agent.i18n import t
+
+    adapter = _make_adapter(_raising_handler(RuntimeStoreError("storage_unavailable")))
+    event = _event()
+
+    await adapter._process_message_background(event, build_session_key(event.source))
+
+    assert adapter.sent == [t("gateway.notify.turn_error_detailed", error_type="RuntimeStoreError",
+                              error_detail="storage_unavailable")]

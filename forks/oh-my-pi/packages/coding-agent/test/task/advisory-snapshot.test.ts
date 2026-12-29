@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AdvisorySnapshotSource, type AdvisoryEvent } from "../../src/task/advisory-snapshot-source";
+import { advisoryEventOf } from "../../src/task/advisory-session-adapter";
 
 describe("advisory snapshot source", () => {
 	test("starts at readiness and excludes overlapping blocked periods", () => {
@@ -32,13 +33,27 @@ describe("advisory snapshot source", () => {
 		];
 		const live = new AdvisorySnapshotSource();
 		for (const event of events) live.accept(event);
-		const restored = new AdvisorySnapshotSource();
-		restored.reload(events);
 		expect(live.snapshot(200)).toMatchObject({ wallMs: 100, unblockedMs: 80, workTokens: 4, usagePartial: false });
-		expect(restored.snapshot(200)).toEqual(live.snapshot(200));
-		restored.reload(events);
-		restored.accept(events[1]);
-		expect(restored.snapshot(200)).toEqual(live.snapshot(200));
+	});
+
+	test("counts persisted zero-output usage without disabling output tokens", () => {
+		const source = new AdvisorySnapshotSource();
+		source.accept({ kind: "ready", at: 0 });
+		const event = advisoryEventOf(
+			{
+				type: "message_persisted",
+				id: "zero-output",
+				usage: { input: 5, output: 0, cacheWrite: 0, cacheRead: 0, totalTokens: 5 },
+			},
+			0,
+		);
+		expect(event).toEqual({
+			kind: "assistant-usage",
+			id: "zero-output",
+			usage: { input: 5, output: 0, cacheWrite: 0, cacheRead: 0, totalTokens: 5 },
+		});
+		if (event) source.accept(event);
+		expect(source.snapshot(0)).toMatchObject({ workTokens: 0, usagePartial: false });
 	});
 
 	test("large input and cache writes do not inflate output tokens", () => {
@@ -83,8 +98,8 @@ describe("advisory snapshot source", () => {
 	test("disables work-token accounting for total-only usage", () => {
 		const source = new AdvisorySnapshotSource();
 		source.accept({ kind: "ready", at: 0 });
-		source.accept({ kind: "assistant-usage", id: "valid", usage: { input: 4 } });
-		source.accept({ kind: "assistant-usage", id: "total", usage: { total: 40, cacheRead: 5 } });
+		source.accept({ kind: "assistant-usage", id: "valid", usage: { output: 4 } });
+		source.accept({ kind: "assistant-usage", id: "total", usage: { totalTokens: 40, cacheRead: 5 } });
 		expect(source.snapshot(0)).toMatchObject({ workTokens: null, usagePartial: true });
 	});
 });

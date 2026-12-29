@@ -4338,14 +4338,17 @@ class BasePlatformAdapter(ABC):
         _thread_metadata = None
         try:
             _thread_metadata = _thread_metadata_for_event(event)
+            from hermes_state_runtime import RuntimeStoreError
+            is_runtime_draining = isinstance(e, RuntimeStoreError) and e.reason == "runtime_draining"
             error_detail = str(e)[:300] if str(e) else t("gateway.notify.turn_error_no_details")
             # Only the policy reads bind the routed profile; the send stays in the launch scope
             # as before, so delivery bookkeeping keeps landing where boot-time recovery reads it.
             with self._media_delivery_scope(event.source):
-                content = None if diagnostic_wake_muted(event) else self.warning_text(
-                    t("gateway.notify.turn_error_detailed", error_type=type(e).__name__, error_detail=error_detail),
-                    t("gateway.notify.turn_error"),
-                    logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=_thread_metadata)
+                content = None if diagnostic_wake_muted(event) else (
+                    t("gateway.busy.draining_maintenance") if is_runtime_draining else self.warning_text(
+                        t("gateway.notify.turn_error_detailed", error_type=type(e).__name__, error_detail=error_detail),
+                        t("gateway.notify.turn_error"),
+                        logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=_thread_metadata))
             if content is None:
                 return _thread_metadata
             await self.send(chat_id=event.source.chat_id, content=content, metadata=_thread_metadata)

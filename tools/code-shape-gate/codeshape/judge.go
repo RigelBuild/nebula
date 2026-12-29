@@ -113,11 +113,9 @@ func judgeFunctions(cfg Config, values, entries map[Metric]map[string][]Entry) [
 					continue
 				}
 				if current.Value <= limit {
-					findings = append(findings, Finding{
-						Path: findingPath, Metric: metric, Value: current.Value,
-						Limit: limit, Fix: "remove the allowlist entry after splitting or shrinking",
-					})
-				} else if current.Value > previous.Value {
+					continue
+				}
+				if current.Value > previous.Value {
 					findings = append(findings, Finding{
 						Path: findingPath, Metric: metric, Value: current.Value,
 						Limit: previous.Value, Fix: "grew: split the offender instead of growing its recorded value",

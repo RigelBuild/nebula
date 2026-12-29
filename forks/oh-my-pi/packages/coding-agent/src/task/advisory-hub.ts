@@ -266,6 +266,7 @@ export class AdvisoryHub implements AdvisoryHubApi {
 			messaging: binding.messaging,
 			...(binding.metadata?.lane !== undefined ? { lane: binding.metadata.lane } : {}),
 			...(binding.metadata?.issuePriority !== undefined ? { issuePriority: binding.metadata.issuePriority } : {}),
+			...(binding.metadata?.modelRole !== undefined ? { modelRole: binding.metadata.modelRole } : {}),
 			localCoverage: {
 				edits: { status: "unavailable", reason: "detector-unregistered" },
 				loops: { status: "unavailable", reason: "detector-unregistered" },

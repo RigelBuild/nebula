@@ -8,6 +8,8 @@ export type AssignmentRef = {
 export type AssignmentMetadata = {
 	lane?: string;
 	issuePriority?: "urgent" | "high" | "medium" | "low" | "none";
+	/** Set by the host; a caller-supplied value is ignored. */
+	modelRole?: string;
 };
 
 export type WaitReason = "approval" | "ask" | "wait" | "tool" | "async" | "retry" | "compaction" | "unknown";

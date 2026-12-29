@@ -562,6 +562,44 @@ workflow: #Workflow & {
 				},
 			]
 		}
+		"fork-conflict-markers": #Job & {
+			name:      "fork-conflict-markers"
+			"if":      "github.event_name == 'pull_request' ||\n(github.event_name == 'push' && github.ref == 'refs/heads/main')"
+			"runs-on": "ubuntu-latest"
+			permissions: {contents: "read"}
+			steps: [
+				{
+					name: "Check out approved source"
+					uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+					with: {
+						ref:                   "${{ github.sha }}"
+						"fetch-depth":         1
+						"persist-credentials": false
+					}
+				},
+				{
+					#comment: "Reads tracked files only and runs no code from the tree.\n--text keeps .gitattributes from hiding a file by marking it binary."
+					name: "Reject committed conflict markers under forks"
+					run: #"""
+						set -euo pipefail
+						# This test embeds conflict markers as fixture data.
+						fixture=':(exclude)forks/hermes-agent/tests/test_audit_old_updater_imports.py'
+						# This docstring underlines a seven-letter heading with =======.
+						heading=':(exclude)forks/hermes-agent/tests/tools/test_mcp_oauth_metadata.py'
+						# git grep exits 0 on a match, 1 on no match, and higher on an error.
+						sides=0
+						git grep --cached --text -nE '^(<{7}|>{7}) ' -- forks "$fixture" || sides=$?
+						separators=0
+						git grep --cached --text -nE '^={7}[[:space:]]*$' -- forks "$fixture" "$heading" || separators=$?
+						if [ "$sides" -ne 1 ] || [ "$separators" -ne 1 ]; then
+						  echo "::error::conflict markers found under forks/, or the scan failed (git grep exits: $sides, $separators)"
+						  exit 1
+						fi
+
+						"""#
+				},
+			]
+		}
 		"cotal-changes": #Job & {
 			name:      "Cotal changes"
 			"if":      "github.event_name == 'pull_request'"

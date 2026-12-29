@@ -403,8 +403,11 @@ type Widget struct {
 	// DragNextTarget optionally chooses the next keyboard drop target. Empty
 	// keeps the current target; returned IDs must still accept this drag.
 	DragNextTarget func(reverse bool) string
-	// Opacity applies to the widget and its descendants as a group. Nil is 1.
-	// Zero is invisible but retains layout, focus and pointer interaction.
+	// Opacity applies to the widget and its rendered descendants as a group.
+	// Content drawn in a separate overlay pass, such as an open popover, is not
+	// part of that group. Nil is 1. Zero is invisible but retains layout, focus
+	// and pointer interaction, except for native system web views: they publish
+	// no visible region unless fully opaque, so their native browser is not shown.
 	Opacity *float64
 	// DragOpacity applies to both the default and custom pointer preview.
 	// Nil is 0.65. DragPaint receives the preview bounds, with 32px for effects.
@@ -579,9 +582,11 @@ type UI struct {
 	wheelModifiers        Modifiers
 	wheelPrecise          bool // the scroll input being routed comes from a device that reports exact distances (a touchpad)
 	scrollTouch           *scrollTouch
+	fingerPressing        bool // the pointer press being routed is a finger's
 	fingerLifting         bool // the pointer release being routed is a finger's
 	outsidePointer        bool
 	dismissedTooltip      string
+	pinched               *Widget // what two fingers on a touchscreen move and zoom
 	tooltipHoverAt        float64
 	tooltipBlockedUntil   float64
 	shownTooltip          string
@@ -1291,6 +1296,7 @@ func (ui *UI) CancelPointer() {
 	ui.closeTooltip()
 	ui.cancelPointerHandlers()
 	ui.scrollTouch = nil
+	ui.pinched = nil
 	ui.CancelScroll()
 	ui.pointerPressed = false
 	ui.pointerActive = false

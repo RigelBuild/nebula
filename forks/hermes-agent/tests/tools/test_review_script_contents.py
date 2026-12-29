@@ -418,6 +418,62 @@ def test_script_contents_failure_asks_the_human(home, reviewer, session, monkeyp
 
 
 @pytest.mark.parametrize("command", [
+    # Harmless, but escalated on purpose: telling them apart from hidden input is not reliable.
+    "bash -s <<EOF\ndone < /etc/hosts\nEOF",
+    "bash -s <<EOF\n[[ $a < $b ]]\nEOF",
+    'git commit -m "mention bash\nCo-Authored-By: A B <a@example.com>"',
+    "bash -s <<'EOF'\nbas''h -s < ~/x\nEOF",
+    "bash -s <<'EOF'\nbas\\\nh -s < ~/x\nEOF",
+    "{ cat <<EOF; bash -s\nhi\nE" + "\\\n" + "OF\n} < ~/x\nEOF",
+    "{ bash -s; a[1<<EOF ]=1\n} < ~/x\nEOF",
+    'x-by:() { bash -s; }\nx-by: <a@b.com>"out"',
+    "bash -s <<'EOF'\nbash -s < /srv/x\nEOF",
+    "bash < a@b.com> out",
+    "bash -s <<EOF < ~/missing.sh\necho hi\nEOF",
+    'echo "<<EOF"\nbash -s < ~/missing.sh\nEOF',
+    "bash -s <<EOF\necho hi\nEOF\nbash -s < ~/missing.sh",
+    "bash -s < /dev/null; bash -s <&3",
+    "bash -s <<EOF \\\n< ~/missing.sh\nhi\nEOF",
+    'bash -s <<EOF "a\nb" < ~/missing.sh\nEOF',
+    "bash -s <<EOF\nexec < /srv/x\nEOF",
+    'bash -s <a@b.com>"out"',
+    "{ bash -s # <<EOF\n} < ~/missing.sh\nEOF",
+    "{ bash -s; x=$(( 1 << EOF ))\n} < ~/missing.sh\nEOF",
+    'bash -s \\\nCo-Authored-By: A <a@b.com>"out"',
+])
+def test_approve_escalates_for_ambiguous_heredoc_and_redirects(home, reviewer, session, command):
+    assert approval_smart._smart_approve(command, "why") == "escalate"
+
+
+def test_approve_stays_with_model_for_dev_null_stdin(home, reviewer, session):
+    assert approval_smart._smart_approve("ssh h bash -s < /dev/null", "why") == "approve"
+
+
+def test_approve_escalates_when_redaction_masks_truncation(home, reviewer, session):
+    (home / "visible.sh").write_text("#" * (arc.SCRIPT_BYTES - len("PASSWORD=")) + "PASSWORD=hidden", encoding="utf-8")
+    assert approval_smart._smart_approve("bash -s < ~/visible.sh", "why") == "escalate"
+    assert "truncated: script is over" in reviewer["user"]
+
+
+def test_approve_escalates_when_redaction_hides_script_lines(home, reviewer, session):
+    begin = "-----BEGIN " + "PRIVATE KEY-----"
+    end = "-----END " + "PRIVATE KEY-----"
+    (home / "visible.sh").write_text(f"{begin}\nsecret\nmore\n{end}\n", encoding="utf-8")
+    assert approval_smart._smart_approve("bash -s < ~/visible.sh", "why") == "escalate"
+
+
+@pytest.mark.parametrize("content", [
+    "PASSWORD=x;touch${IFS}/tmp/zz",
+    "-----BEGIN " + "PRIVATE KEY-----" + "touch /tmp/zz" + "-----END " + "PRIVATE KEY-----",
+    "echo start; " + "-----BEGIN " + "PRIVATE KEY-----" + ";touch /tmp/zz;" + "-----END " + "PRIVATE KEY-----" + "; echo done",
+])
+def test_approve_escalates_when_redaction_masks_stdin_script_line(home, reviewer, session, content):
+    (home / "visible.sh").write_text(content, encoding="utf-8")
+    assert approval_smart._smart_approve("bash -s < ~/visible.sh", "why") == "escalate"
+    assert "touch" not in reviewer["user"]
+
+
+@pytest.mark.parametrize("command", [
     "ssh host 'bash -s < /srv/remote.sh' < data.json",
     "ssh host 'bash -s' <<'EOF'\nuptime\nEOF",
     "bash -s <<EOF\nuptime\nEOF",

@@ -634,7 +634,7 @@ def _unclear_stdin_shell(command: str, starts: set[int], unshown: list[bool] | N
                 tail = prefix.lstrip("0")
                 if tail.startswith("<<"):
                     skip_until = redirect.start() + len(prefix) - len(tail.lstrip("<"))
-                elif not re.match(r"<\s+<\(", tail):
+                elif not (re.match(r"<\s+<\(", tail) or re.match(r"<[ \t]*/dev/null(?=$|[ \t\n;&|<>])", tail)):
                     unshown.append(True)
                     break
         return True
@@ -687,6 +687,8 @@ def _command_scripts(command: str, cwd: str, home: str = "", stdin_paths: set[st
         if stdin_script:
             path = _expand(stdin_script, home)
             written = _strip_quotes(stdin_script)
+            if written == "/dev/null":
+                continue
             relative = not written.startswith(("/", "~", "$"))
             # ``_join`` drops ``..`` by text, but the kernel follows a symlink before it.
             if ((home_unsure and not written.startswith("/")) or (cwd_unsure and relative)
@@ -734,7 +736,7 @@ def _refused_home_file(real: str, home: str) -> str:
     return ""
 
 
-def _read_script(path: str, home: str) -> tuple[str, str]:
+def _read_script(path: str, home: str, incomplete: list[bool] | None = None) -> tuple[str, str]:
     """``(text, note)`` for one script: the bounded text, or a note saying why it was not read.
 
     Only a regular file whose realpath lies under ``home`` is read, and only when it is script-shaped (a script
@@ -773,11 +775,14 @@ def _read_script(path: str, home: str) -> tuple[str, str]:
     if not (real.endswith(_SCRIPT_SUFFIXES) or raw.startswith(b"#!")):
         return "", "is not a script, not read"
     text = raw[:SCRIPT_BYTES].decode("utf-8", errors="replace")
-    if len(raw) > SCRIPT_BYTES:
-        text += f"\n…[truncated: script is over {SCRIPT_BYTES} bytes]"
+    truncated = len(raw) > SCRIPT_BYTES
     redacted = _redact(text)
     if text and not redacted:
         return "", "could not be redacted, not shown"
+    if incomplete is not None and (truncated or redacted != text):
+        incomplete.append(True)
+    if truncated:
+        redacted += f"\n…[truncated: script is over {SCRIPT_BYTES} bytes]"
     return redacted, ""
 
 
@@ -811,8 +816,9 @@ def script_contents_block(command: str, cwd: str, home: str) -> str:
         shown = path.removeprefix(_NO_CWD).removeprefix("\0")
         # ``"`` escaped in the attribute, so ``without_script_bodies`` matches the whole tag for every path.
         attr = _fence_safe(shown).replace('"', "&quot;")
-        text, note = _read_script(path, home)
-        if path in stdin_paths and (note or text.endswith(f"\n…[truncated: script is over {SCRIPT_BYTES} bytes]")):
+        incomplete: list[bool] = []
+        text, note = _read_script(path, home, incomplete)
+        if path in stdin_paths and (note or incomplete):
             unshown.append(True)
         if note:
             parts.append(f"<script path=\"{attr}\">{_fence_safe(note)}: {_fence_safe(shown)}</script>")

@@ -146,6 +146,7 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 6554a10a3f5dd950c74ebb78afc0f069969ed874
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 2510,
@@ -164,6 +165,9 @@
 >>>>>>> 401b2c8b805dacb92ddf93a011195af27f76f903
 =======
       "stable": 2062,
+=======
+      "stable": 2159,
+>>>>>>> 27477ae1f38eb650c066a268edbb1d1cf4770718
       "volatile": 1243
     },
     "tool_tokens": 10539,

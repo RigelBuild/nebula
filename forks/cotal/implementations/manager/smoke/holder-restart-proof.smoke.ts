@@ -1,12 +1,15 @@
 /**
- * HOLDER RESTART PROOF. A real holder seat (HolderRuntime driving wave-seat-holder, a systemd user
- * unit) keeps running across a test Manager restart when its seat-record JSON is absent. The
- * successor Manager leaves the active lifecycle slot and the holder processes alone, and a DM sent
- * after the restart is received by the same seat process.
+ * HOLDER RESTART PROOF. Three real holder seats (HolderRuntime driving wave-seat-holder, one systemd
+ * user unit each) started by one test Manager keep running and stay reachable across its restart.
  *
- * Only the test Manager is stopped and restarted. The holder unit uses a throwaway prefix, never the
- * production wave-seat-* units. The seat-record JSON is removed after the first manager stops, so the
- * successor starts with no seat record.
+ * Two seats keep their seat-record JSON: the successor Manager must take each one back under the same
+ * name, identity and holder reference. The third seat's record is removed after the first manager
+ * stops: it must keep running with an active lifecycle slot, and whether the successor manages it is
+ * printed, not asserted. Every seat must keep its PIDs, join once, and receive only its own DMs, one
+ * sent before the restart and one after.
+ *
+ * Only the test Manager is stopped and restarted. The holder units use a throwaway prefix, never the
+ * production wave-seat-* units, and cleanup stops each one by its full name.
  *
  * Run from the repo root. COTAL_HOLDER_COMMAND is required; there is no skip-as-pass:
  *   COTAL_HOLDER_COMMAND=$(command -v wave-seat-holder) npx tsx implementations/manager/smoke/holder-restart-proof.smoke.ts
@@ -44,7 +47,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
 const coreDist = join(repoRoot, "packages", "core", "dist", "index.js");
 const token = randomUUID().slice(0, 8);
-const SEAT = `rproof-${token}`;
+type Seat = { name: string; keepRecord: boolean; receipt: string; stderr: string; exit: string };
 const SENDER = "dm-sender";
 // Both HolderRuntime and wave-seat-holder read this prefix from their inherited environment.
 const prefix = `wave-seat-rproof-${token}-`;
@@ -63,10 +66,13 @@ const isReceipt = (v: unknown): v is Receipt =>
   typeof v === "object" && v !== null && "pid" in v && typeof v.pid === "number" &&
   (!["joined", "dm", "text", "from", "kind", "error"].some((key) => key in v && typeof Reflect.get(v, key) !== (key === "joined" ? "boolean" : "string")));
 
-/** Live and not a zombie. Same user, so kill(pid, 0) is an existence probe; no signal is sent. */
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); } catch { return false; }
-  try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; }
+/** The process with this PID and start time is live and not a zombie, so a reused PID does not pass. */
+const alive = (pid: number, startTime: string | undefined): boolean => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(" ");
+    return fields[0] !== "Z" && fields[0] !== "X" && startTime !== undefined && fields[19] === startTime;
+  } catch { return false; }
 };
 
 const space = `rproof-${randomUUID().slice(0, 8)}`;
@@ -74,28 +80,34 @@ const auth = await createSpaceAuth(space);
 let broker!: Broker;
 const root = mkdtempSync(join(tmpdir(), "holder-restart-ws-"));
 const home = mkdtempSync(join(tmpdir(), "holder-restart-home-"));
-const receipt = join(root, "receipts.jsonl");
+const makeSeat = (name: string, keepRecord: boolean): Seat => ({
+  name, keepRecord,
+  receipt: join(root, `${name}.receipts.jsonl`), stderr: join(root, `${name}.stderr`), exit: join(root, `${name}.exit`),
+});
+const seats: readonly Seat[] = [
+  makeSeat(`kept-a-${token}`, true),
+  makeSeat(`kept-b-${token}`, true),
+  makeSeat(`norec-${token}`, false),
+];
 const seatScript = join(repoRoot, "bin", "smoke", "lang-supervise-live-seat.mjs");
-const seatStderr = join(root, "seat.stderr");
-const seatExit = join(root, "seat.exit");
 mkdirSync(join(root, ".cotal", "agents"), { recursive: true });
 saveSpaceAuth(authDir(root), auth);
-writeFileSync(join(root, ".cotal", "agents", `${SEAT}.md`), `---\nname: ${SEAT}\n---\n`);
+for (const seat of seats) writeFileSync(join(root, ".cotal", "agents", `${seat.name}.md`), `---\nname: ${seat.name}\n---\n`);
 process.env.COTAL_HOME = home;
 process.env.WAVE_SEAT_SOCKET_DIR = join(root, "sockets");
 
-const readReceipts = (): Receipt[] => {
-  if (!existsSync(receipt)) return [];
-  return readFileSync(receipt, "utf8").split("\n").filter((line) => line !== "").map((line) => {
+const readReceipts = (seat: Seat): Receipt[] => {
+  if (!existsSync(seat.receipt)) return [];
+  return readFileSync(seat.receipt, "utf8").split("\n").filter((line) => line !== "").map((line) => {
     const row: unknown = JSON.parse(line);
     if (!isReceipt(row)) throw new Error(`malformed receipt row: ${line}`);
     return row;
   });
 };
-const waitForDm = async (id: string, text: string, from: string, pid: number): Promise<boolean> => {
+const waitForDm = async (seat: Seat, id: string, text: string, from: string, pid: number): Promise<boolean> => {
   const end = Date.now() + 30_000;
   while (Date.now() < end) {
-    if (readReceipts().some((r) => r.dm === id && r.text === text && r.from === from && r.kind === "dm" && r.pid === pid)) return true;
+    if (readReceipts(seat).some((r) => r.dm === id && r.text === text && r.from === from && r.kind === "dm" && r.pid === pid)) return true;
     await sleep(200);
   }
   return false;
@@ -107,30 +119,32 @@ const holderStub: Connector = {
   name: "holder-stub",
   requires: ["node"],
   buildLaunch: (o: LaunchOpts): LaunchSpec => {
+    const seat = seats.find((s) => s.name === o.name);
+    if (seat === undefined) throw new Error(`holder-stub: unknown seat ${o.name}`);
     const env: Record<string, string> = {
       COTAL_SPACE: o.space, COTAL_SERVERS: String(o.servers ?? broker.servers), COTAL_CREDS: String(o.creds),
-      COTAL_ID: String(o.id), COTAL_NAME: o.name, COTAL_RECEIPT: receipt, COTAL_EXIT_FILE: seatExit,
+      COTAL_ID: String(o.id), COTAL_NAME: o.name, COTAL_RECEIPT: seat.receipt, COTAL_EXIT_FILE: seat.exit,
       CORE_DIST: coreDist, PATH: process.env.PATH ?? "",
       ...(o.lifecycleUid ? { COTAL_LIFECYCLE_UID: o.lifecycleUid } : {}),
     };
-    return { command: "/bin/sh", args: ["-c", "exec \"$1\" \"$2\" 2>\"$3\"", "seat", process.execPath, seatScript, seatStderr], env };
+    return { command: "/bin/sh", args: ["-c", "exec \"$1\" \"$2\" 2>\"$3\"", "seat", process.execPath, seatScript, seat.stderr], env };
   },
 };
 registerSeat(holderStub);
 
-type ManagedRow = { id: string; handle: { kind: string; reference?: RuntimeReference } };
+type ManagedRow = { name: string; id: string; lifecycleUid: string; handle: { kind: string; reference?: RuntimeReference } };
 /** Test seam: the managed-seat map is private to Manager. Read it by name, as manager-reconcile-ownership.smoke.ts does. */
 const managedSeat = (m: Manager, name: string): ManagedRow | undefined =>
   (m as unknown as { agents: Map<string, ManagedRow> }).agents.get(name);
 
 /** Read the slot through the provisioner rail, as manager-reconcile-ownership.smoke.ts does. */
-const readSlot = async (): Promise<StaticManagedSlotRow | undefined> => {
+const readSlot = async (name: string): Promise<StaticManagedSlotRow | undefined> => {
   const creds = await mintCreds(auth, newIdentity(), "provisioner");
   const nc = await connect({ servers: broker.servers, ...standaloneConnectOpts({ creds, tls: false }), maxReconnectAttempts: 0 });
   try {
     const kvm = new Kvm(nc);
     const t = staticLifecycleTransport(await kvm.open(recordsBucket(space)), await kvm.open(epAuthBucket(space)));
-    return (await readStaticSlot(t, DEV_OWNER, SEAT))?.row;
+    return (await readStaticSlot(t, DEV_OWNER, name))?.row;
   } finally {
     await nc.drain().catch(() => nc.close());
   }
@@ -152,7 +166,16 @@ const waitForStartupSweep = async (m: Manager): Promise<void> => {
 };
 
 console.log(`invocation: COTAL_HOLDER_COMMAND=${holderCommand} npx tsx implementations/manager/smoke/holder-restart-proof.smoke.ts`);
-console.log(`unit prefix: ${prefix} (seat unit: ${prefix}${SEAT})  space: ${space}  receipts: ${receipt}`);
+console.log(`unit prefix: ${prefix}  space: ${space}  seat units: ${seats.map((s) => `${prefix}${s.name}`).join(" ")}`);
+
+type LiveSeat = {
+  seat: Seat; row: ManagedRow; ref: RuntimeReference; principal: string;
+  holderPid: number; holderStart: string | undefined; agentPid: number; agentStart: string | undefined;
+  dms: string[]; managed?: boolean; holderAfter?: number; agentAfter?: number;
+};
+const live: LiveSeat[] = [];
+const beforeText = (seat: Seat): string => `before-restart ${seat.name}`;
+const afterText = (seat: Seat): string => `after-restart ${seat.name}`;
 
 let manager: Manager | undefined;
 let successor: Manager | undefined;
@@ -160,7 +183,6 @@ let delivery: DeliveryDaemon | undefined;
 let sender: CotalEndpoint | undefined;
 let provisioner: CotalEndpoint | undefined;
 let brokerStarted = false;
-let holderPid = 0, agentPid = 0;
 try {
   broker = await bootBroker(auth);
   brokerStarted = true;
@@ -187,48 +209,86 @@ try {
   manager = new Manager({ space, servers: broker.servers, runtime: "holder", workspaceRoot: root });
   await manager.start();
   await waitForStartupSweep(manager);
-  const spawned = await manager.startAgent({ name: SEAT, agent: "holder-stub", cwd: repoRoot, events: false });
-  check("the holder seat is spawned by the manager", spawned.ok === true, spawned);
+  for (const seat of seats) {
+    const { name } = seat;
+    const spawned = await manager.startAgent({ name, agent: "holder-stub", cwd: repoRoot, events: false });
+    check(`${name}: the holder seat is spawned by the manager`, spawned.ok === true, spawned);
 
-  const row1 = managedSeat(manager, SEAT);
-  const ref = row1?.handle.reference;
-  check("the live seat is a holder handle with a holder reference", row1?.handle.kind === "holder" && ref?.kind === "holder", row1?.handle);
-  if (row1 === undefined || ref === undefined) throw new Error("no holder seat to prove");
-  const parts = ref.id.split(":");
-  holderPid = Number(parts[1]);
-  agentPid = Number(parts[3]);
-  const seatPrincipal = principalKey(DEV_OWNER, row1.id).key;
-  console.log(`  holder reference: ${ref.id}  holderPid=${holderPid} agentPid=${agentPid}`);
-  check("the holder and agent processes are alive before the restart", alive(holderPid) && alive(agentPid), { holderPid, agentPid });
+    const row = managedSeat(manager, name);
+    const ref = row?.handle.reference;
+    check(`${name}: the live seat is a holder handle with a holder reference`, row?.handle.kind === "holder" && ref?.kind === "holder", row?.handle);
+    if (row === undefined || ref === undefined) throw new Error(`${name}: no holder seat to prove`);
+    // The reference is name:holderPid:holderStart:agentPid:agentStart.
+    const parts = ref.id.split(":");
+    const s: LiveSeat = {
+      seat, row, ref, principal: principalKey(DEV_OWNER, row.id).key,
+      holderPid: Number(parts[1]), holderStart: parts[2], agentPid: Number(parts[3]), agentStart: parts[4], dms: [],
+    };
+    live.push(s);
+    console.log(`  ${name}: holder reference ${ref.id}`);
+    check(`${name}: the holder and agent processes are alive before the restart`, alive(s.holderPid, s.holderStart) && alive(s.agentPid, s.agentStart), ref.id);
+    const slot = await readSlot(name);
+    check(`${name}: the active lifecycle slot names the holder reference`, slot?.phase === "active" && slot.runtime?.kind === "holder" && slot.runtime.id === ref.id, slot);
+  }
 
-  const slotBefore = await readSlot();
-  check("the active lifecycle slot names the holder reference", slotBefore?.phase === "active" && slotBefore.runtime?.kind === "holder" && slotBefore.runtime.id === ref.id, slotBefore);
-
-  const dm1 = await sender.unicast(seatPrincipal, "before-restart");
-  check("a DM sent before the restart is received by the seat process", await waitForDm(dm1.id, "before-restart", senderPrincipal, agentPid), readReceipts());
+  for (const s of live) {
+    const dm = await sender.unicast(s.principal, beforeText(s.seat));
+    s.dms.push(dm.id);
+    check(`${s.seat.name}: a DM sent before the restart is received by its agent PID`, await waitForDm(s.seat, dm.id, beforeText(s.seat), senderPrincipal, s.agentPid), readReceipts(s.seat));
+  }
 
   // Restart only the test manager. Its default stop releases a non-pty seat and leaves it running.
   await manager.stop();
   manager = undefined;
-  check("the holder and agent processes survive the test manager's stop", alive(holderPid) && alive(agentPid), { holderPid, agentPid });
-
-  // The missing-record case: no seat-record JSON exists when the successor starts.
-  rmSync(seatRecordPath(root, space, SEAT), { force: true });
-  check("no seat-record JSON exists when the successor starts", !existsSync(seatRecordPath(root, space, SEAT)));
+  for (const s of live) {
+    const { name, keepRecord } = s.seat;
+    check(`${name}: the holder and agent processes survive the test manager's stop`, alive(s.holderPid, s.holderStart) && alive(s.agentPid, s.agentStart), s.ref.id);
+    const record = seatRecordPath(root, space, name);
+    if (!keepRecord) rmSync(record, { force: true });
+    check(`${name}: ${keepRecord ? "its" : "no"} seat-record JSON exists when the successor starts`, existsSync(record) === keepRecord);
+  }
 
   successor = new Manager({ space, servers: broker.servers, runtime: "holder", workspaceRoot: root });
   await successor.start();
   await waitForStartupSweep(successor);
-  const slotAfter = await readSlot();
-  check("the lifecycle slot stays active with the same holder reference", slotAfter?.phase === "active" && slotAfter.runtime?.id === ref.id, slotAfter);
-  check("the holder PID is unchanged across the restart", alive(holderPid) && slotAfter?.runtime?.id.split(":")[1] === String(holderPid), { holderPid, slot: slotAfter?.runtime });
-  check("the agent PID is unchanged across the restart", alive(agentPid), { agentPid });
+  for (const s of live) {
+    const { name, keepRecord } = s.seat;
+    const row = managedSeat(successor, name);
+    s.managed = row !== undefined;
+    if (keepRecord) {
+      check(`${name}: the successor manages the seat under the same name`, row?.name === name, row?.name);
+      check(`${name}: the successor holds the same identity`, row?.id === s.row.id && row.lifecycleUid === s.row.lifecycleUid, { id: row?.id, lifecycleUid: row?.lifecycleUid });
+      check(`${name}: the successor holds the same holder reference`, row?.handle.reference?.kind === s.ref.kind && row.handle.reference.id === s.ref.id, row?.handle.reference);
+    } else {
+      console.log(`  ${name}: has no record; managed by the successor: ${s.managed ? "yes" : "no"}`);
+    }
+    const slot = await readSlot(name);
+    check(`${name}: the lifecycle slot stays active with the same holder reference`, slot?.phase === "active" && slot.runtime?.kind === s.ref.kind && slot.runtime.id === s.ref.id, slot);
+  }
 
-  const dm2 = await sender.unicast(seatPrincipal, "after-restart");
-  check("a DM sent after the restart is received by the same seat process", await waitForDm(dm2.id, "after-restart", senderPrincipal, agentPid), readReceipts());
-  const joins = readReceipts().filter((r) => r.joined === true);
-  const pids = new Set(readReceipts().map((r) => r.pid));
-  check("the seat process joined exactly once and was never restarted", joins.length === 1 && pids.size === 1, { joins: joins.length, pids: [...pids] });
+  for (const s of live) {
+    const dm = await sender.unicast(s.principal, afterText(s.seat));
+    s.dms.push(dm.id);
+    check(`${s.seat.name}: a DM sent after the restart is received by the same agent PID`, await waitForDm(s.seat, dm.id, afterText(s.seat), senderPrincipal, s.agentPid), readReceipts(s.seat));
+    s.agentAfter = readReceipts(s.seat).find((r) => r.dm === dm.id)?.pid;
+  }
+
+  // Give a misrouted copy or a late rejoin time to reach a receipt file before the final reads.
+  await sleep(1_000);
+  for (const s of live) {
+    const { name } = s.seat;
+    const holderAlive = alive(s.holderPid, s.holderStart);
+    if (holderAlive) s.holderAfter = s.holderPid;
+    check(`${name}: the holder PID is alive and unchanged after the restart`, holderAlive, s.ref.id);
+    check(`${name}: the agent PID is alive and unchanged after the restart`, alive(s.agentPid, s.agentStart), s.ref.id);
+    const receipts = readReceipts(s.seat);
+    const joins = receipts.filter((r) => r.joined === true).length;
+    const pids = [...new Set(receipts.map((r) => r.pid))];
+    check(`${name}: the seat joined exactly once with a single PID in its receipts`, joins === 1 && pids.length === 1 && pids[0] === s.agentPid, { joins, pids });
+    const leaked = seats.filter((other) => other !== s.seat).flatMap((other) =>
+      readReceipts(other).filter((r) => r.dm !== undefined && (s.dms.includes(r.dm) || r.text === beforeText(s.seat) || r.text === afterText(s.seat))).map((r) => ({ seat: other.name, ...r })));
+    check(`${name}: no other seat received its DMs`, leaked.length === 0, leaked);
+  }
 } catch (error) {
   fail++;
   console.log(`  ✗ FAIL: proof aborted: ${error instanceof Error ? error.message : String(error)}`);
@@ -237,13 +297,16 @@ try {
   await provisioner?.stop().catch(() => {});
   await successor?.stop({ withAgents: true }).catch(() => {});
   await manager?.stop({ withAgents: true }).catch(() => {});
-  // Explicit stop of the throwaway unit by its full name. Production wave-seat-* units are never named here.
-  const unit = spawnSync("systemctl", ["--user", "stop", `${prefix}${SEAT}`], { encoding: "utf8", timeout: 30_000 });
-  console.log(`  cleanup: systemctl --user stop ${prefix}${SEAT} -> exit ${unit.status ?? "none"}`);
-  if (fail > 0) {
-    const stderr = existsSync(seatStderr) ? readFileSync(seatStderr, "utf8") : "(not created)";
-    const exit = existsSync(seatExit) ? readFileSync(seatExit, "utf8") : "(not recorded; process may have been signalled or never started)";
-    console.log(`  seat launch exit: ${exit}\n  seat stderr:\n${stderr}`);
+  // Stop each throwaway unit by its full name. Production wave-seat-* units are never named here.
+  for (const seat of seats) {
+    const unitName = `${prefix}${seat.name}`;
+    const unit = spawnSync("systemctl", ["--user", "stop", unitName], { encoding: "utf8", timeout: 30_000 });
+    console.log(`  cleanup: systemctl --user stop ${unitName} -> exit ${unit.status ?? "none"}`);
+    if (fail > 0) {
+      const stderr = existsSync(seat.stderr) ? readFileSync(seat.stderr, "utf8") : "(not created)";
+      const exit = existsSync(seat.exit) ? readFileSync(seat.exit, "utf8") : "(not recorded; process may have been signalled or never started)";
+      console.log(`  ${seat.name} launch exit: ${exit}\n  ${seat.name} stderr:\n${stderr}`);
+    }
   }
   await delivery?.stop().catch(() => {});
   if (brokerStarted) await broker.stop().catch(() => {});
@@ -252,4 +315,9 @@ try {
 }
 
 console.log(`\n${fail === 0 && pass > 0 ? "HOLDER RESTART PROOF OK ✅" : "HOLDER RESTART PROOF FAILED"}  (${pass} passed, ${fail} failed)`);
+for (const seat of seats) {
+  const s = live.find((entry) => entry.seat === seat);
+  const managed = s?.managed === undefined ? "unknown" : s.managed ? "yes" : "no";
+  console.log(`seat ${seat.name}: record=${seat.keepRecord ? "yes" : "no"} successor-manages=${managed} holderPid=${s?.holderPid ?? "none"}->${s?.holderAfter ?? "none"} agentPid=${s?.agentPid ?? "none"}->${s?.agentAfter ?? "none"}`);
+}
 process.exit(fail === 0 && pass > 0 ? 0 : 1);

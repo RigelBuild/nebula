@@ -9,6 +9,7 @@ import (
 
 func TestJudge(t *testing.T) {
 	config := testConfig()
+	config.Functions.TS.Cognitive = 15
 	t.Run("growth fails with grew", func(t *testing.T) {
 		allow := Allowlist{
 			Files: map[string]Entry{"large.go": {ID: "", Value: 501, Reason: "split by concern"}},
@@ -51,6 +52,55 @@ func TestJudge(t *testing.T) {
 		})
 		if !hasFinding(findings, "gone.go", MetricFiles, 0, 500, "remove") {
 			t.Fatalf("missing stale entry finding: %#v", findings)
+		}
+	})
+	t.Run("existing function at configured limit is not stale", func(t *testing.T) {
+		allow := Allowlist{
+			Functions: FunctionMeasurements{
+				MetricTSCognitive: {"index.ts": {{ID: "owned function", Value: 412}}},
+			},
+		}
+		snapshot := Snapshot{
+			Functions: FunctionMeasurements{
+				MetricTSCognitive: {"index.ts": {{ID: "owned function", Value: 15}}},
+			},
+		}
+		findings := Judge(config, allow, EmptyAllowlist(), snapshot)
+		if len(findings) != 0 {
+			t.Fatalf("below-limit function with stale row must pass: %#v", findings)
+		}
+	})
+	config.Functions.Go.Lines = 60
+	t.Run("reduced function below row passes", func(t *testing.T) {
+		allow := Allowlist{
+			Functions: FunctionMeasurements{
+				MetricGoLines: {"main.go": {{ID: "f", Value: 412}}},
+			},
+		}
+		snapshot := Snapshot{
+			Functions: FunctionMeasurements{
+				MetricGoLines: {"main.go": {{ID: "f", Value: 350}}},
+			},
+		}
+		findings := Judge(config, allow, EmptyAllowlist(), snapshot)
+		if len(findings) != 0 {
+			t.Fatalf("reduced function value with stale row must pass: %#v", findings)
+		}
+	})
+	t.Run("function growth above row still fails", func(t *testing.T) {
+		allow := Allowlist{
+			Functions: FunctionMeasurements{
+				MetricGoLines: {"main.go": {{ID: "f", Value: 412}}},
+			},
+		}
+		snapshot := Snapshot{
+			Functions: FunctionMeasurements{
+				MetricGoLines: {"main.go": {{ID: "f", Value: 413}}},
+			},
+		}
+		findings := Judge(config, allow, EmptyAllowlist(), snapshot)
+		if !hasFinding(findings, "main.go#f", MetricGoLines, 413, 412, "grew") {
+			t.Fatalf("missing growth finding for value above row: %#v", findings)
 		}
 	})
 }

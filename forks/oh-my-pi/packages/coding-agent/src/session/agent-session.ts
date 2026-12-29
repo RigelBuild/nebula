@@ -17139,9 +17139,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.sessionManager.branchWithSummary(null, report, { startedAt: checkpointState.startedAt });
 			}
 		});
+<<<<<<< e1cc1126a5c6203d70058be76446e81d9df9422c
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		AdvisoryHub.global().navigate(this.sessionManager.getSessionId());
 =======
+=======
+		this.#maintenance.clearCompactionFailure();
+>>>>>>> e84245a4de2dd9acb8e8459d793aee4cba925e8b
 		// The cut branch may hold the live preset's entry: record it where the session now continues.
 		this.#recordModelPreset();
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a

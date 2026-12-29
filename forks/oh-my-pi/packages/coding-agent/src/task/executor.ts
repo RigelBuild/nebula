@@ -5255,6 +5255,8 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 			};
 
 			const sessionManager = await awaitAbortable(sessionManagerPromise);
+			const assignmentModelRole =
+				modelRole ?? resolveExplicitModelRole(modelOverride ?? agent.model, subagentSettings);
 			if (options.parentSessionId) {
 				advisorySessionId = sessionManager.getSessionId();
 				const messaging: AdvisoryMessagingSupport = options.restrictToolNames
@@ -5270,7 +5272,13 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 					parentSessionId: options.parentSessionId,
 					parentBranchId: options.parentBranchId,
 					messaging,
-					metadata: options.assignmentMetadata,
+					metadata: {
+						...(options.assignmentMetadata?.lane !== undefined ? { lane: options.assignmentMetadata.lane } : {}),
+						...(options.assignmentMetadata?.issuePriority !== undefined
+							? { issuePriority: options.assignmentMetadata.issuePriority }
+							: {}),
+						...(assignmentModelRole !== undefined ? { modelRole: assignmentModelRole } : {}),
+					},
 				}).assignmentId;
 			}
 			if (options.parentArtifactManager) {
@@ -5426,7 +5434,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 				tools: persistedSubagentTools,
 				mountedTools: session.getMountedXdevToolNames(),
 				agent: agent.name,
-				modelRole: modelRole ?? resolveExplicitModelRole(modelOverride ?? agent.model, subagentSettings),
+				modelRole: assignmentModelRole,
 				resolvedModel: progress.resolvedModel,
 				...(perCallModelGrants
 					? {

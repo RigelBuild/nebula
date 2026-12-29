@@ -25,6 +25,7 @@ import type { MCPStdioServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
 import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
 import type { AgentSession, AgentSessionEvent, PromptOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { AdvisoryHub } from "@oh-my-pi/pi-coding-agent/task/advisory-hub";
 import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
@@ -559,17 +560,28 @@ describe("runSubprocess parent-discovery pass-through (issue #2190)", () => {
 		const session = yieldEmittingSession();
 		const initSpy = vi.spyOn(session.sessionManager, "appendSessionInit");
 		vi.spyOn(sdkModule, "createAgentSession").mockResolvedValue(createSessionResult(session));
+		const hub = new AdvisoryHub();
+		const globalSpy = vi.spyOn(AdvisoryHub, "global").mockReturnValue(hub);
+		const mintSpy = vi.spyOn(hub, "mint");
 
-		const result = await runSubprocess({
-			...baseOptions,
-			id: "subagent-model-override-role",
-			modelOverride: "@reviewer",
-			settings,
-			modelRegistry: createModelRegistry(model),
-		});
+		try {
+			const result = await runSubprocess({
+				...baseOptions,
+				id: "subagent-model-override-role",
+				modelOverride: "@reviewer",
+				parentSessionId: "parent",
+				assignmentMetadata: { lane: "x", modelRole: "forged" },
+				settings,
+				modelRegistry: createModelRegistry(model),
+			});
 
-		expect(result.exitCode).toBe(0);
-		expect(initSpy).toHaveBeenCalledWith(expect.objectContaining({ modelRole: "reviewer" }));
+			expect(result.exitCode).toBe(0);
+			expect(mintSpy.mock.calls[0]?.[0].metadata).toEqual({ lane: "x", modelRole: "reviewer" });
+			expect(initSpy).toHaveBeenCalledWith(expect.objectContaining({ modelRole: "reviewer" }));
+		} finally {
+			mintSpy.mockRestore();
+			globalSpy.mockRestore();
+		}
 	});
 });
 

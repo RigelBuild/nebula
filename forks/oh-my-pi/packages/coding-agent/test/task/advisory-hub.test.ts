@@ -65,6 +65,34 @@ it("omits unavailable assignment metadata", () => {
 	expect(snapshot).not.toHaveProperty("issuePriority");
 });
 
+it("includes the assignment model role in the snapshot", () => {
+	const hub = new AdvisoryHub();
+	hub.attach({ sessionId: "parent", instanceId: "p", agentId: "Parent" });
+	hub.mint({ childSessionId: "child", parentSessionId: "parent", messaging, metadata: { modelRole: "build" } });
+	hub.attach({ sessionId: "child", instanceId: "c", agentId: "Child" });
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	expect(hub.current("child")).toMatchObject({ modelRole: "build" });
+});
+
+it("preserves the assignment model role in a follow-up snapshot", () => {
+	const hub = new AdvisoryHub();
+	hub.attach({ sessionId: "parent", instanceId: "p", agentId: "Parent" });
+	hub.mint({ childSessionId: "child", parentSessionId: "parent", messaging, metadata: { modelRole: "build" } });
+	hub.attach({ sessionId: "child", instanceId: "c", agentId: "Child" });
+	hub.navigate("parent");
+	expect(hub.mintFollowUp("child", "Parent")).toBeDefined();
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	expect(hub.current("child")).toMatchObject({ modelRole: "build" });
+});
+
+it("omits the model role from a snapshot when no role is assigned", () => {
+	const { hub } = fixture();
+	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });
+	const snapshot = hub.current("child");
+	expect(snapshot).toBeDefined();
+	expect(snapshot).not.toHaveProperty("modelRole");
+});
+
 it("resets sources on wake and parked revival", () => {
 	const { hub, ref } = fixture();
 	hub.publishEvent("child", "c", { kind: "ready", at: advisoryNow() });

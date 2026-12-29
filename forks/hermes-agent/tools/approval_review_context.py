@@ -386,6 +386,7 @@ _SCRIPT_SUFFIXES = (".py", ".sh", ".bash")
 _NO_CWD = "\0relative path, cwd unknown: "
 # Marker for a shell whose stdin was not resolved to one script, and the note the reviewer gets for it.
 _UNCLEAR_STDIN = "\0stdin"
+_STDIN_NOT_SHOWN = '<stdin shown="no"/>'
 _UNCLEAR_STDIN_NOTE = ("a shell reads stdin here; what it runs could not be determined, not read. "
                        "ESCALATE unless the command text itself shows everything that runs")
 _STDIN_SHELLS = frozenset({"bash", "sh"})
@@ -591,7 +592,7 @@ def _stdin_script(segment: str) -> str:
     return path if _shell_reads_stdin(words) else ""
 
 
-def _unclear_stdin_shell(command: str, starts: set[int]) -> bool:
+def _unclear_stdin_shell(command: str, starts: set[int], unshown: list[bool] | None = None) -> bool:
     """Whether ``command`` has both a shell and a stdin redirect left over once the segments :func:`_stdin_script`
     resolves are dropped. Not a parser: they need not belong together (``{ bash; } < x`` does, ``bash; cat < x``
     does not), since an extra note beats a missing one."""
@@ -619,11 +620,29 @@ def _unclear_stdin_shell(command: str, starts: set[int]) -> bool:
         path = os.path.normpath(match[1]) if match and path_clear else ""
         if ("/" in path or path.endswith((".sh", ".bash"))) and not re.search(r"(?:stdin|fd/[0-9]+)$", path):
             continue
+        if unshown is not None:
+            # Preserve the original positions to distinguish visible redirects from unknown input.
+            original = "\n".join(rest)
+            skip_until = 0
+            for redirect in _STDIN_REDIRECT.finditer(re.sub(r"""['"\\]""", "_", original)):
+                if redirect.start() < skip_until:
+                    continue
+                fd = (redirect["fd"] or "").lstrip("0")
+                if fd and len(fd) <= 9:
+                    continue
+                prefix = original[redirect.start():]
+                tail = prefix.lstrip("0")
+                if tail.startswith("<<"):
+                    skip_until = redirect.start() + len(prefix) - len(tail.lstrip("<"))
+                elif not re.match(r"<\s+<\(", tail):
+                    unshown.append(True)
+                    break
         return True
     return False
 
 
-def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
+def _command_scripts(command: str, cwd: str, home: str = "", stdin_paths: set[str] | None = None,
+                     unshown: list[bool] | None = None) -> list[str]:
     """The script paths a command runs by path, in order. A relative path resolves against the ``cd`` stack
     starting at ``cwd``; with no ``cwd`` it is marked unresolved. Recognises ``python[3] <path>``,
     ``uv run ... python <path>``, ``bash|sh <path>``, ``./<path>``, an absolute or ``~/`` command word that
@@ -673,8 +692,13 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
             if ((home_unsure and not written.startswith("/")) or (cwd_unsure and relative)
                     or ".." in written.split("/")):
                 unclear = True
+                if unshown is not None:
+                    unshown.append(True)
             else:
-                found.append(_join(base, path))
+                path = _join(base, path)
+                found.append(path)
+                if stdin_paths is not None:
+                    stdin_paths.add(path)
         runner = os.path.basename(words[head])
         if runner in _SCRIPT_RUNNERS:
             script = next((arg for arg in words[head + 1:] if not arg.startswith("-")), "")
@@ -686,7 +710,8 @@ def _command_scripts(command: str, cwd: str, home: str = "") -> list[str]:
             found.append(_join(base, words[head]))
         elif words[head].startswith(("/", "~/")) and _is_executable_file(_expand(words[head], home), home):
             found.append(_expand(words[head], home))
-    if unclear or _unclear_stdin_shell(command, starts):
+    unclear_shell = _unclear_stdin_shell(command, starts, unshown)
+    if unclear or unclear_shell:
         found.append(_UNCLEAR_STDIN)
     return list(dict.fromkeys(found))
 
@@ -750,7 +775,10 @@ def _read_script(path: str, home: str) -> tuple[str, str]:
     text = raw[:SCRIPT_BYTES].decode("utf-8", errors="replace")
     if len(raw) > SCRIPT_BYTES:
         text += f"\n…[truncated: script is over {SCRIPT_BYTES} bytes]"
-    return _redact(text), ""
+    redacted = _redact(text)
+    if text and not redacted:
+        return "", "could not be redacted, not shown"
+    return redacted, ""
 
 
 _SCRIPT_BODY = re.compile(r'(<script path="[^"]*" bytes="\d+">)\n.*?\n</script>', re.DOTALL)
@@ -766,10 +794,14 @@ def script_contents_block(command: str, cwd: str, home: str) -> str:
     """The reviewer's script section: each script named by ``command`` with its bounded, redacted contents, or a
     note that it was not read, then the names of any past ``SCRIPT_MAX_FILES``. Empty when the command names no
     script and no shell reads an unclear stdin."""
-    named = _command_scripts(command, cwd, home)
+    stdin_paths: set[str] = set()
+    unshown: list[bool] = []
+    named = _command_scripts(command, cwd, home, stdin_paths, unshown)
     # The stdin note does not use up a script's slot.
     paths = [path for path in named if path != _UNCLEAR_STDIN]
     scripts, dropped = paths[:SCRIPT_MAX_FILES], paths[SCRIPT_MAX_FILES:]
+    if stdin_paths.intersection(dropped):
+        unshown.append(True)
     if _UNCLEAR_STDIN in named:
         scripts.append(_UNCLEAR_STDIN)
     if not scripts:
@@ -780,6 +812,8 @@ def script_contents_block(command: str, cwd: str, home: str) -> str:
         # ``"`` escaped in the attribute, so ``without_script_bodies`` matches the whole tag for every path.
         attr = _fence_safe(shown).replace('"', "&quot;")
         text, note = _read_script(path, home)
+        if path in stdin_paths and (note or text.endswith(f"\n…[truncated: script is over {SCRIPT_BYTES} bytes]")):
+            unshown.append(True)
         if note:
             parts.append(f"<script path=\"{attr}\">{_fence_safe(note)}: {_fence_safe(shown)}</script>")
         else:
@@ -791,4 +825,6 @@ def script_contents_block(command: str, cwd: str, home: str) -> str:
         if len(names) > _DROPPED_NAMES_LIMIT:
             names = names[:_DROPPED_NAMES_LIMIT] + "…"
         parts.append(f"{len(dropped)} more not shown, over the limit of {SCRIPT_MAX_FILES}: {_fence_safe(names)}")
+    if unshown:
+        parts.append(_STDIN_NOT_SHOWN)
     return "\n".join(parts)

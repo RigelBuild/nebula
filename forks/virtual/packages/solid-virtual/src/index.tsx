@@ -94,9 +94,7 @@ function createVirtualizerBase<
             sync: boolean,
           ) => {
             instance._willUpdate()
-            setVirtualItems(
-              reconcile(copyVirtualItems(), { key: 'index' }),
-            )
+            setVirtualItems(reconcile(copyVirtualItems(), 'index'))
             setTotalSize(instance.getTotalSize())
             options.onChange?.(instance, sync)
           },
@@ -107,7 +105,7 @@ function createVirtualizerBase<
       // Apply phase: run the layout update and push the results into the
       // store/signal. Writes are permitted here.
       virtualizer._willUpdate()
-      setVirtualItems(reconcile(copyVirtualItems(), { key: 'index' }))
+      setVirtualItems(reconcile(copyVirtualItems(), 'index'))
       setTotalSize(instance.getTotalSize())
     },
   )

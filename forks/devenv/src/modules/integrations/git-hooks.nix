@@ -112,6 +112,15 @@ in
     {
       changelogs = [
         {
+          date = "2026-10-19";
+          title = "git-hooks use each worktree's own configuration";
+          when = cfg.enable;
+          description = ''
+            Git hooks installed into a directory shared by linked worktrees now use the configuration from the worktree where Git runs.
+            This also applies to custom config paths and devenv configurations in repository subdirectories.
+          '';
+        }
+        {
           date = "2026-09-04";
           title = "git-hooks are reinstalled only when something changed";
           when = cfg.enable;
@@ -171,13 +180,13 @@ in
               );
               managedConfig = toString cfg.configFile;
               staticInstallKey = builtins.hashString "sha256" (builtins.toJSON {
-                version = 3;
+                version = 5;
                 toolExecutable = executable;
                 gitExecutable = git;
                 configFile = managedConfig;
                 inherit expectedHooks;
               });
-              installHook = hook: ''"$tool_executable" install -c "$config_path" -t ${lib.escapeShellArg hook}'';
+              installHook = hook: ''"$tool_executable" install -c "$hook_config_path" -t ${lib.escapeShellArg hook}'';
             in
             ''
               set -euo pipefail
@@ -191,8 +200,7 @@ in
               key_file="$state_dir/key"
               manifest_file="$state_dir/hooks"
 
-              # The absolute hooks path is the only repository-derived input to
-              # the installed hook. One query covers ordinary repositories,
+              # Resolve the hooks directory with one query for ordinary repositories,
               # linked worktrees, submodules, bare repositories, and core.hooksPath.
               if ! hooks_dir="$($git_executable rev-parse --path-format=absolute --git-path hooks 2>&1)"; then
                 echo 1>&2 "WARNING: git-hooks.nix: skipping hook installation: $hooks_dir"
@@ -214,8 +222,25 @@ in
               installation_key="$static_key"$'\n'"$hooks_dir"$'\n'"$config_path"$'\n'"$config_fingerprint"
 
               hook_fingerprint() {
-                local hook_path="$1"
-                local content target
+                local event="$1" hook_path="$hooks_dir/$1"
+                local content target registered scope name command
+
+                # On Git 2.54+, prek can register a hook in repository or
+                # worktree config alongside an unrelated executable hook.
+                # Ask Git which hooks are active before falling back to shims.
+                if [[ "$tool_executable" == */prek ]] &&
+                   registered="$("$git_executable" hook list --show-scope "$event" 2>/dev/null)"; then
+                  while IFS=$'\t' read -r scope name; do
+                    [[ "$scope" == local || "$scope" == worktree ]] || continue
+                    [[ "$name" != $'disabled\t'"prek-managed-$event" ]] || return 1
+                    [[ "$name" == "prek-managed-$event" ]] || continue
+                    command="$("$git_executable" config --get "hook.$name.command")" || return 1
+                    [[ -n "$command" ]] || return 1
+                    content="$("$git_executable" hash-object --stdin <<< "$command")" || return 1
+                    current_fingerprint="config:$scope:$content"
+                    return 0
+                  done <<< "$registered"
+                fi
 
                 if [ -L "$hook_path" ]; then
                   target="$(readlink "$hook_path")"
@@ -237,7 +262,7 @@ in
                 local -a manifest_lines=()
                 current_manifest=
                 for hook in ${lib.escapeShellArgs expectedHooks}; do
-                  if ! hook_fingerprint "$hooks_dir/$hook"; then
+                  if ! hook_fingerprint "$hook"; then
                     return 1
                   fi
                   manifest_lines+=("$hook $current_fingerprint")
@@ -263,17 +288,26 @@ in
               fi
               echo "devenv: git-hooks install cache decision=$cache_decision"
 
+              # Git runs hooks from the repository root. Keep the config path
+              # relative to it so shared hooks use each worktree's own config,
+              # including when devenv lives in a subdirectory. Retain -c to
+              # select only this config rather than discovering a prek workspace.
+              hook_config_path="$($git_executable -C "$DEVENV_ROOT" rev-parse --show-prefix)"${lib.escapeShellArg cfg.configPath}
+
               mkdir -p "$state_dir"
               cleanup_git_hooks_cache() {
                 rm -f "''${new_manifest:-}" "''${new_key:-}"
               }
               trap cleanup_git_hooks_cache EXIT
 
+              # Install from the same directory that Git uses when running hooks,
+              # including for runners that resolve -c against their working directory.
+              cd "$($git_executable -C "$DEVENV_ROOT" rev-parse --show-toplevel)"
               ${lib.concatMapStringsSep "\n" installHook expectedHooks}
 
               new_manifest="$(mktemp "$state_dir/hooks.new.XXXXXX")"
               if ! build_manifest; then
-                echo 1>&2 "devenv: git-hooks installer did not create every expected hook"
+                echo 1>&2 "devenv: git-hooks installer did not activate every expected hook"
                 exit 1
               fi
               printf '%s\n' "$current_manifest" > "$new_manifest"

@@ -1,23 +1,97 @@
 # Changelog
 
-## 2.4.1 (unreleased)
+## 2.5.1 (unreleased)
+
+## 2.5.0 (2026-12-28)
 
 ### Improvements
 
-- Added the `tui.emoji` user setting. Set it to `false` to replace the emoji in the interactive shell status line, such as the eye in `devenv watching 11 files`, with non-emoji Unicode glyphs. It defaults to `true`, and the status line stays visible with file watching and automatic reload unchanged.
+- Import a shared environment's `devenv.yaml` alongside its Nix modules. Your project's `devenv.lock` pins the shared configuration and its dependencies, and your own input declarations take precedence ([#2205](https://github.com/cachix/devenv/issues/2205)).
+- `devenv update` now picks up changes to a remote configuration and its dependencies in a single run.
+- Machines can use existing NixOS, nix-darwin, and Home Manager configurations from flake inputs.
+- Set `git.config` and `git.attributes` for Git commands inside the environment without editing Git configuration files.
+- Use `mergiraf.enable` for syntax-aware merges or `changelog-merge.enable` to combine independent changelog entries.
+- Added support for Ada, assembly, CoffeeScript, D, Groovy, Rocq, Verilog, and VHDL. Rocq uses VsRocq by default when available.
+- Run Ollama locally with `services.ollama.enable`.
+- Select an Elixir version with `languages.elixir.version` or `versionFile`. Each project gets its own Mix home and can opt into fetching dependencies with `languages.elixir.mix.deps.enable`.
+- Select the .NET SDK with `languages.dotnet.version` and the JDK for Clojure with `languages.clojure.jdk.package`.
+- Bash, Zsh, and Fish completion now suggests configured process names for `devenv up` and named `devenv processes` commands.
+- Press `q` in `devenv processes attach` to detach and leave processes running. In a foreground `devenv up`, the same key opens the quit prompt ([#3264](https://github.com/cachix/devenv/issues/3264)).
+- Set `tui.emoji` to `false` to use Unicode symbols in the interactive shell status line.
+- Fish skips launching devenv at each prompt when there is no local project or possible out-of-tree binding ([#3367](https://github.com/cachix/devenv/issues/3367)).
+- Updated the bundled SecretSpec CLI and library to 0.22.0.
+- Interactive shells now mask exact SecretSpec values in terminal output and scrollback, including the original contents of file-backed secrets. The shell also checks decoded OSC 52 clipboard writes for these values.
+- Reduced the size of the x86_64 Linux devenv package.
+- Made cache scans more resilient when directories are renamed during a scan.
 
 ### Bug Fixes
 
+- Fixed repeated slow shell starts caused by a corrupt evaluation cache. devenv now rebuilds the cache and warns you which file it replaced ([#3468](https://github.com/cachix/devenv/issues/3468)).
+- Restored pure evaluation by default and with `--no-impure`. Projects that need `builtins.getEnv`, `builtins.currentSystem` or `builtins.currentTime` can set `impure: true` in `devenv.yaml` ([#3457](https://github.com/cachix/devenv/issues/3457)).
+- Fixed `devenv shell -- <command>` creating a new `.devenv/shell-<hash>.sh` file on every run when the environment has not changed ([#3470](https://github.com/cachix/devenv/issues/3470)).
+- Fixed `devenv container copy` splitting arguments that contain spaces, including registry credentials ([#3474](https://github.com/cachix/devenv/issues/3474)).
+- Fixed hook installation with Git 2.54 and newer when prek registers hooks in Git configuration. Shared hooks now find the right configuration in linked worktrees and subdirectories ([#3472](https://github.com/cachix/devenv/issues/3472)).
+- PostgreSQL now stops its temporary server if setup is interrupted and reports incomplete initialization on the next start ([#3440](https://github.com/cachix/devenv/issues/3440)).
+- PostgreSQL now waits for `pg_isready` to succeed before reporting that the database is ready ([#3441](https://github.com/cachix/devenv/issues/3441)).
+- Fixed concurrent projects claiming the same port while a service waits for its startup dependencies in `devenv up`, `devenv test`, or `devenv tasks run`.
+- Updated bundled Nix to 2.36.1, including upstream security fixes and fixes for stalled downloads and missing paths in binary caches ([#3287](https://github.com/cachix/devenv/issues/3287)).
+- SecretSpec `as_path` files now stay available while detached processes run under external managers such as
+  process-compose. During `devenv test`, the files remain readable until the tests finish even if the manager exits first.
+- `devenv up` now honors process-compose and Overmind detach flags in `process.manager.args` while keeping services
+  reachable through `devenv down`. Foreground launches now report the manager's exit status.
+- `devenv gc` no longer creates a project lock file or `.devenv` state directory in the current directory ([#3426](https://github.com/cachix/devenv/issues/3426)).
+- Fixed zsh auto-activation opening a devenv shell with no visible output when prompt initialization redirects terminal I/O, as with Powerlevel10k instant prompt ([#3430](https://github.com/cachix/devenv/issues/3430)).
+- Fixed Haskell environments failing to evaluate with date-suffixed GHC releases such as `9.12.4.20261102` on nixos-26.11.
+- Fixed `devenv shell` failing for projects whose `devenv.lock` pins devenv modules from before 2.4, even when the dotenv integration is disabled ([#3384](https://github.com/cachix/devenv/issues/3384)).
+- Fixed nested input overrides in `devenv.yaml` being silently ignored below the first level ([#3378](https://github.com/cachix/devenv/issues/3378)).
+- Fixed terminal replies arriving out of order in `devenv shell`, which could break color detection in commands such as `gh`.
+- On macOS, `devenv shell` rescans watched files after FSEvents drops notifications without restarting the event stream ([#3403](https://github.com/cachix/devenv/issues/3403)).
+- Fixed a two-second TUI startup delay on terminals that do not answer keyboard capability queries, including during direnv shell activation. Interactive progress remains available for `direnv-export` and `print-dev-env` ([#3169](https://github.com/cachix/devenv/issues/3169)).
+- Fixed competing `devenv up` commands starting duplicate native managers or losing proxy routes during startup. You can cancel a second command while it waits for the first to start.
+- Fixed concurrent status checks losing track of a process manager as it starts.
+- Fixed `devenv processes` commands reporting that no process manager is running after `devenv up -d` had been running for more than three days on macOS, where the system `/tmp` cleaner deleted the manager's PID file ([#3316](https://github.com/cachix/devenv/issues/3316)).
+- Fetched `--from` sources now load YAML configuration, local overrides, and YAML imports alongside their Nix modules. Source-local YAML imports are followed, and relative input overrides in the target's `devenv.local.yaml` resolve from the target directory.
+- Locked inputs with complete source metadata now reuse sources from the Nix store or configured binary caches without contacting their original remote, so `devenv shell` works when that remote is unavailable ([#3244](https://github.com/cachix/devenv/pull/3244)).
+- Fixed cold remote YAML imports failing to load fetched sources, and allowed root input follows to reference inputs declared by imported YAML.
+- Fixed remote YAML discovery resolving relative local inputs from the filesystem root instead of the project directory.
+- `devenv inputs add` preserves surrounding YAML comments, formatting, and key order, and no longer copies imported or local inputs into `devenv.yaml` ([#3268](https://github.com/cachix/devenv/issues/3268)).
+- The Rust linker options for LLD, Mold, and Wild now apply only to the host target and preserve project `rustflags`, fixing cross-compilation to targets such as WebAssembly. Wild also works on stable Rust on ARM64 Linux.
+- Fixed machine metadata failing to load when encryption key or extra file target paths contain dots, such as `/tmp/luks.key` ([#3277](https://github.com/cachix/devenv/issues/3277)).
+- Fixed source builds with Meson 1.12, missing syscall declarations in static Linux builds, and Linux linking failures caused by malformed Ghostty compiler-runtime objects.
+- Restored terminal settings when tasks exit or are killed so subsequent output stays aligned ([#3292](https://github.com/cachix/devenv/issues/3292)).
+- Fixed `devenv shell` keybindings (Ctrl-Alt-D/W/E by default) not working while the foreground program, such as fish 4 or Claude Code, has enabled the kitty keyboard protocol or xterm modifyOtherKeys ([#3294](https://github.com/cachix/devenv/issues/3294)).
+- Failed process prerequisites and their error output now remain visible in the TUI, including shared prerequisites and when stopped processes are hidden ([#3017](https://github.com/cachix/devenv/issues/3017)). Processes with more than five prerequisites also show the full task list.
+- Fixed `devenv shell` printing `bash: export: … not a valid identifier` and truncating `PATH` at the first space when a task re-exports `PATH` (for example Python venv activation) and the parent `PATH` contains a directory with a space ([#3165](https://github.com/cachix/devenv/issues/3165)).
 - Task cancellation now stops status checks and waits for nested commands to stop before the scheduler exits ([#3251](https://github.com/cachix/devenv/issues/3251)).
 - Fixed rapid process restarts failing because a stopped process still held its ownership claim.
 - Starting a process on demand now starts never-started, enabled process dependencies. Explicitly stopped and disabled dependencies stay off ([#3229](https://github.com/cachix/devenv/issues/3229)).
 - Fixed `devenv machines install` hanging while uploading store paths when no SSH connection was already open ([#3254](https://github.com/cachix/devenv/issues/3254)).
+- `devenv tasks run` now picks a free port for process dependencies when the base port is busy. Unrelated services keep their existing ports, even when those ports are occupied ([#3343](https://github.com/cachix/devenv/issues/3343)).
+- When a native process manager is already running, `devenv tasks run` reuses it and waits for the requested dependencies. This avoids starting duplicate services such as PostgreSQL or repeating their setup ([#3137](https://github.com/cachix/devenv/issues/3137)).
 - Nushell hot reload no longer breaks commands that use structured environment variables and now removes variables that disappeared after a reload ([#3230](https://github.com/cachix/devenv/issues/3230)).
 - MySQL now creates configured databases and users when started with `devenv up`, including `devenv up mysql` ([#2843](https://github.com/cachix/devenv/issues/2843)).
-- fish auto-activation no longer hangs when `env` is a fish function, such as grc's wrapper; `cat`, `rm` and `devenv` functions are bypassed too ([#3222](https://github.com/cachix/devenv/issues/3222)).
+- Fish auto-activation no longer hangs when shell functions wrap commands such as `env`, `cat`, `rm`, or `devenv` ([#3222](https://github.com/cachix/devenv/issues/3222)).
 - Task names containing `::`, such as `foo::bar`, are now rejected with an invalid task name error. Previously they were accepted but could not be run by name ([#3227](https://github.com/cachix/devenv/issues/3227)).
+- `devenv shell` no longer reloads in an endless loop, and configurations that read the project directory (such as `lib.fileset.fromSource ./.`) no longer rebuild on every run because of files devenv writes under `.devenv/`. Changes to files in `.devenv/state/` still trigger a reload.
 - Detached process startup now publishes the manager as soon as processes are scheduled, without waiting for service readiness, and keeps HTTPS proxy routes during a slow startup ([#3216](https://github.com/cachix/devenv/issues/3216)).
 - `devenv test` with the native process manager now reports a process dependency on `start.enable = false` before starting services, instead of waiting indefinitely for the disabled process ([#3215](https://github.com/cachix/devenv/issues/3215)).
+- Fixed auto-activation starting the devenv shell at the project root when you `cd` into a subdirectory. The shell now starts in the directory you entered, like `devenv shell` run from that directory ([#3041](https://github.com/cachix/devenv/issues/3041)).
+- `devenv shell` no longer hangs when the file watcher cannot start, for example when the inotify instance limit (`fs.inotify.max_user_instances`) is reached. The shell now starts without hot reload ([#3281](https://github.com/cachix/devenv/issues/3281)).
+- `devenv test` now fails if a native process keeps crashing even when the test script succeeds. A worker without a readiness probe or watchdog must stay running for one second after a failed attempt and avoid another crash during teardown to count as recovered ([#3168](https://github.com/cachix/devenv/issues/3168)).
+- `devenv test` now honours `strict_ports: true` and fails on a port conflict, as `devenv up` does, instead of silently moving the service to the next free port ([#3163](https://github.com/cachix/devenv/issues/3163)).
+- `enterShell` now runs from the project root when `devenv shell` starts in a subdirectory, before the shell moves to that subdirectory. Previously it ran in the subdirectory, so commands with relative paths, such as the JavaScript package install, looked in the wrong place.
+- Fixed auto-activation waiting for the next prompt when you `cd` from one devenv project directly into another, so you had to press Enter before the second project's shell started. It now starts right away ([#3129](https://github.com/cachix/devenv/issues/3129)).
+- `devenv up` and `devenv test` no longer run the prerequisites of a process with `start.enable = false`. They now run when that process is started, or when an enabled process depends on it ([#3272](https://github.com/cachix/devenv/issues/3272)).
+- SecretSpec now keeps `as_path` files in memory-backed storage on Linux and macOS and releases them when their consumer exits, even after `SIGKILL`. Unsupported platforms report an error.
+- Fixed the process proxy crashing while accepting connections with newer versions of Tokio.
+- Fixed managed directory links failing to update when their source changes.
+- JavaScript projects can now find executables in `node_modules/.bin` from subdirectories ([#3278](https://github.com/cachix/devenv/issues/3278)).
+- Fixed automatic pnpm installs waiting for input and concurrent npm installs corrupting `node_modules`.
+- Python environments now rerun `uv sync` when `uv.lock` changes.
+- Elixir environments now include the matching Erlang runtime and its command-line tools ([#3206](https://github.com/cachix/devenv/issues/3206)).
+- OpenTofu now uses `tofu-ls` as its default language server ([#3205](https://github.com/cachix/devenv/issues/3205)).
+- Rust projects now use standard library sources from the selected compiler and can use rust-analyzer with a minimal toolchain.
+- Fixed ClickHouse supervision on macOS and updated the Mailpit and Traffic Server startup commands for newer releases.
 
 ## 2.4.0 (2026-09-24)
 
@@ -33,7 +107,6 @@
 ### Improvements
 
 - Added `tasks.<name>.wantedBy` to select a task when another task runs. `after` and `before` still control ordering. Garage now sets up its layout and buckets with both `devenv up garage` and `devenv up` ([#2852](https://github.com/cachix/devenv/issues/2852)).
-- Bash, Zsh, and Fish completion now suggests configured process names for `devenv up` and named `devenv processes` commands.
 
 ### Bug Fixes
 

@@ -9,7 +9,7 @@ pub mod owner;
 // Re-export the generic reload engine so callers use a single `reload` namespace.
 pub use devenv_reload::{Config, ShellCoordinator};
 
-use crate::devenv::{format_shell_exports, resolve_shell_path};
+use crate::devenv::{format_shell_exports, push_shell_fragment, resolve_shell_path};
 use devenv_core::config::Clean;
 use devenv_reload::{BuildContext, BuildError, CommandBuilder, ShellBuilder};
 use devenv_shell::dialect::{BashDialect, RcfileContext, ShellDialect, create_dialect};
@@ -31,6 +31,7 @@ pub struct DevenvShellBuilder {
     pub cmd: Option<String>,
     pub args: Vec<String>,
     pub initial_env_script: String,
+    pub output_redactor: Option<secretspec::Redactor>,
     pub bash_path: String,
     pub clean: Clean,
     pub dotfile: PathBuf,
@@ -42,8 +43,8 @@ pub struct DevenvShellBuilder {
     /// (`getpwuid`). When present and the path exists, used directly instead
     /// of `resolve_shell_path` so stripped environments still find the shell.
     pub shell_path: Option<PathBuf>,
-    /// Directory to start the interactive shell in. Set when the project root
-    /// was discovered in a parent directory; `None` uses the build context cwd.
+    /// Directory the interactive shell moves to once its environment is set
+    /// up. Set when the project root was discovered in a parent directory.
     pub shell_cwd: Option<PathBuf>,
     pub shell_keybindings: ShellKeybindings,
 }
@@ -57,6 +58,16 @@ impl ShellBuilder for DevenvShellBuilder {
         };
         self.devenv.add_watch_paths_blocking(ctx.watcher.clone());
         Ok(cmd_builder)
+    }
+
+    fn output_filter(&self) -> Option<Box<dyn devenv_mailbox::ShellOutputFilter>> {
+        self.output_redactor
+            .as_ref()
+            .filter(|redactor| !redactor.is_empty())
+            .map(|redactor| {
+                Box::new(SecretOutputFilter(redactor.stream()))
+                    as Box<dyn devenv_mailbox::ShellOutputFilter>
+            })
     }
 
     fn build_reload_env(&self, ctx: &BuildContext) -> Result<(), BuildError> {
@@ -74,6 +85,19 @@ impl ShellBuilder for DevenvShellBuilder {
     }
 }
 
+#[derive(Debug)]
+struct SecretOutputFilter(secretspec::RedactionStream);
+
+impl devenv_mailbox::ShellOutputFilter for SecretOutputFilter {
+    fn push(&mut self, input: &[u8], output: &mut Vec<u8>) {
+        self.0.push(input, output);
+    }
+
+    fn end_region(&mut self, output: &mut Vec<u8>) {
+        self.0.end_region(output);
+    }
+}
+
 impl DevenvShellBuilder {
     // The pre-computed env script is reused here. `get_dev_environment` is
     // wrapped in `#[instrument_activity]`; calling it from inside `build()`
@@ -86,8 +110,12 @@ impl DevenvShellBuilder {
         // (e.g. VIRTUAL_ENV, PATH from venv override the Nix-provided ones).
         let env_script_path = self.dotfile.join("shell-env.sh");
         let mut env_script = self.initial_env_script.clone();
-        env_script.push_str(&format_shell_exports(&self.task_exports));
-        env_script.push_str(&BashDialect.format_task_messages(&self.task_messages));
+        push_shell_fragment(&mut env_script, &format_shell_exports(&self.task_exports));
+        push_shell_fragment(
+            &mut env_script,
+            &BashDialect.format_task_messages(&self.task_messages),
+        );
+        push_shell_fragment(&mut env_script, crate::shell_env::CD_INTO_SHELL_CWD);
         write_file(&env_script_path, &env_script, "env script")?;
 
         tracing::trace!("Shell setting: {:?}", self.shell);
@@ -139,11 +167,16 @@ impl DevenvShellBuilder {
             cmd_builder.arg(arg);
         }
 
-        cmd_builder.cwd(self.shell_cwd.as_deref().unwrap_or(&ctx.cwd));
+        cmd_builder.cwd(&ctx.cwd);
         set_reload_file_env(&mut cmd_builder, ctx);
 
         let shell_for_env = target_shell_path.as_deref().unwrap_or(bash);
-        crate::shell_env::apply_shell_env(&mut cmd_builder, shell_for_env, &self.clean);
+        crate::shell_env::apply_shell_env(
+            &mut cmd_builder,
+            shell_for_env,
+            &self.clean,
+            self.shell_cwd.as_deref(),
+        );
 
         Ok(cmd_builder)
     }
@@ -189,5 +222,43 @@ fn set_reload_file_env(cmd_builder: &mut CommandBuilder, ctx: &BuildContext) {
             "DEVENV_RELOAD_FILE",
             reload_file.to_string_lossy().into_owned(),
         );
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+    use devenv_mailbox::ShellOutputFilter;
+
+    #[test]
+    fn secretspec_filter_masks_matches_across_pty_reads_and_finishes_at_eof() {
+        let redactor =
+            secretspec::Redactor::new([secretspec::SecretBytes::from_utf8("test-token")]).unwrap();
+        let mut filter = SecretOutputFilter(redactor.stream());
+        let mut output = Vec::new();
+        filter.push(b"prefix test-", &mut output);
+        assert_eq!(output, b"prefix ");
+        output.clear();
+        filter.push(b"token suffix test-", &mut output);
+        assert_eq!(output, b"[REDACTED] suffix ");
+        output.clear();
+        filter.end_region(&mut output);
+        assert_eq!(output, b"test-");
+    }
+
+    #[test]
+    fn secretspec_filter_restarts_matching_at_terminal_boundaries() {
+        let redactor =
+            secretspec::Redactor::new([secretspec::SecretBytes::from_utf8("test-token")]).unwrap();
+        let mut filter = SecretOutputFilter(redactor.stream());
+        let mut output = Vec::new();
+        filter.push(b"test-", &mut output);
+        assert!(output.is_empty());
+        filter.end_region(&mut output);
+        assert_eq!(output, b"test-");
+        output.clear();
+        filter.push(b"token test-token", &mut output);
+        filter.end_region(&mut output);
+        assert_eq!(output, b"token [REDACTED]");
     }
 }

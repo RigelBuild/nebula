@@ -70,9 +70,9 @@ pub use devenv_mailbox::ProcessCommand;
 pub use external_manager::ExternalManager;
 pub use force_exit_registry::{kill_process_scopes, track_process_scope, tracked_process_scopes};
 pub use manager::{
-    ApiRequest, ApiResponse, AttachEvent, AttachStream, JobHandle, LogStream, ManagerResidence,
-    NativeManagerClient, OnIdle, PortInfo, ProcessInfo, ProcessPhase, ProcessResources,
-    ProcessRunner, ProcessState, StartOutcome,
+    ApiRequest, ApiResponse, AttachEvent, AttachStream, DependencyInfo, JobHandle, LogStream,
+    ManagerResidence, NativeManagerClient, OnIdle, PortInfo, ProcessInfo, ProcessPhase,
+    ProcessResources, ProcessRunner, ProcessState, StartOutcome,
 };
 pub use manager_capabilities::{
     DeclarationSource, ManagerAdapter, ManagerCapabilities, ManagerClient, ManagerDescriptor,
@@ -80,6 +80,8 @@ pub use manager_capabilities::{
 };
 pub use pid::{PidStatus, check_pid_file, read_pid, remove_pid, write_pid};
 pub use process_guardian::maybe_run_process_guardian;
+#[cfg(unix)]
+pub use process_guardian::spawn_scope_watcher;
 pub use process_scope::{PreparedProcessScope, ProcessScope, StopPolicy, stop_process_scopes};
 pub use pty::PtyProcess;
 pub use socket_activation::{

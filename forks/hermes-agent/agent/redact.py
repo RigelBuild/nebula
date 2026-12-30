@@ -23,6 +23,7 @@ from agent.redact_headers import (
     _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_cookie_assignments,
     redact_header_credentials,
 )
+from agent.redact_private_keys import redact_private_key_blocks
 
 logger = logging.getLogger(__name__)
 
@@ -838,45 +839,6 @@ def _redact_telegram_token(match: re.Match) -> str:
             return match.group(0)
     return f"{boundary}{match.group('bot') or ''}{match.group('id')}:***"
 
-_PRIVATE_KEY_RE = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----")
-# A base64-encoded PEM private key: kubeconfig's ``client-key-data`` and the ``*_b64``
-# fields around it (``kubectl config view --raw``, cloud-init, CI secrets). The name is
-# not reliable — kubeconfig writes ``client-key-data`` in YAML and JSON alike, and the
-# terminal path deliberately skips the assignment passes on source-shaped output — so the
-# rule keys on the payload: base64 that decodes to a ``BEGIN … PRIVATE KEY`` header.
-_B64_PEM_RE = re.compile(r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]{60,}")
-# Private-key formats that are not PEM. All three reach the model on their own: PGP's
-# armour carries a \` BLOCK\` suffix so the PEM pattern never matched it, PuTTY's .ppk is
-# base64 under a \`Private-Lines:\` header (the usual SSH key format on Windows), and age
-# writes a bech32 AGE-SECRET-KEY-1… string.
-_PGP_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?-----END PGP PRIVATE KEY BLOCK-----"
-)
-# Line ends may be CRLF (Windows writes .ppk that way) or a JSON-escaped ``\\n``.
-_PPK_EOL = r"(?:\r?\n|\\r\\n|\\n)"
-# Body lines may carry read_file's ``  4|`` line-number gutter.
-_PPK_BODY_GUTTER = r"[ \t]*+(?:[0-9]++(?:[|:]|\t)[ \t]*+)?"
-_PUTTY_PRIVATE_LINES_RE = re.compile(
-    rf"(?<![\w-])(Private-Lines:[ \t]*+[0-9]++[ \t]*+(?P<eol>{_PPK_EOL}))"
-    rf"(?:{_PPK_BODY_GUTTER}[A-Za-z0-9+/=]{{16,}}+[ \t]*+{_PPK_EOL}?)++"
-)
-_AGE_SECRET_KEY_RE = re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}")
-
-
-def _is_b64_pem_key(blob: str) -> bool:
-    """True when ``blob`` is base64 of a PEM private key block."""
-    import base64
-    import binascii
-
-    padded = blob + "=" * (-len(blob) % 4)
-    try:
-        decoded = base64.b64decode(padded, validate=False)
-    except (binascii.Error, ValueError):
-        return False
-    text = decoded[:64]
-    return text.startswith(b"-----BEGIN") and b"PRIVATE KEY" in text
-
-
 # Database connection strings: protocol://user:PASSWORD@host. The userinfo and
 # password groups forbid whitespace so a match can never span a line break (a
 # greedy ``[^@]+`` once ran to a decorator's ``@`` on the next code line).
@@ -1259,27 +1221,6 @@ def _redact_cli_secrets(text: str, mask=None) -> str:
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text
 
-
-def _redact_private_key_blocks(text: str) -> str:
-    """Whole private-key blocks (PEM, base64 PEM, PGP, PuTTY, age). Runs before the
-    flag/connection-string passes: those stop a value at whitespace, so masking
-    ``AccountKey=-----BEGIN`` first would break the PEM header and leave the body visible."""
-    if "-----BEGIN" in text and "-----END" in text:  # no END, no match: skip the quadratic scan
-        text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
-    if "LS0tLS1CRUdJTi" in text:
-        text = _B64_PEM_RE.sub(
-            lambda m: "[REDACTED PRIVATE KEY]" if _is_b64_pem_key(m.group(0)) else m.group(0),
-            text,
-        )
-    if "END PGP PRIVATE KEY BLOCK" in text:  # no END, no match: skip the quadratic scan
-        text = _PGP_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
-    if "Private-Lines:" in text:
-        text = _PUTTY_PRIVATE_LINES_RE.sub(
-            lambda m: m.group(1) + "[REDACTED PRIVATE KEY]" + m.group("eol"), text
-        )
-    if "AGE-SECRET-KEY-1" in text:
-        text = _AGE_SECRET_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
-    return text
 
 
 def _is_python_repr_secret_key(key: str) -> bool:
@@ -1803,7 +1744,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         text = _ZHIPU_API_KEY_RE.sub(lambda m: _zhipu_sub(m.group(1)), text)
 
     # PEM blocks first: a multi-line key under a secret env name must be masked as a whole block.
-    text = _redact_private_key_blocks(text)
+    text = redact_private_key_blocks(text)
     # Kubernetes Secret data / secret env values run in every mode: the source is a live object,
     # never a code fixture, and kubectl output is how the model sees them (RIG-11725).
     text = redact_kubernetes(text, _mask_token_nonreusable("") if file_read else "***")

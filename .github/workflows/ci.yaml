@@ -109,6 +109,13 @@ jobs:
             grep -q 'kind: *"nix"' "$f" || continue
             fetch "./$(dirname "$f")#$(sed -n 's/.*attr: *"\([^"]*\)".*/\1/p' "$f" | head -1)"
           done
+      # The OMP release build uses Cargo crates from Cargo.lock. Prefetch the locked vendor tree before macOS leaves the tailnet.
+      - name: Prefetch OMP Cargo crates
+        if: runner.os == 'macOS' && vars.TS_OIDC_CLIENT_ID != ''
+        run: |
+          set -euo pipefail
+          system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+          nix build --no-link --option eval-cache false "./forks/oh-my-pi#packages.${system}.omp.nativeBuild.cargoVendorDir"
       # Drops the tailnet cache from Nix first, so later steps never wait on a host they cannot reach.
       - name: Leave the tailnet
         if: vars.TS_OIDC_CLIENT_ID != ''

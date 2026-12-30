@@ -190,6 +190,17 @@ workflow: #Workflow & {
 						"""#
 				},
 				{
+					#comment: "The OMP release build uses Cargo crates from Cargo.lock. Prefetch the locked vendor tree before macOS leaves the tailnet."
+					name:     "Prefetch OMP Cargo crates"
+					"if":     "runner.os == 'macOS' && vars.TS_OIDC_CLIENT_ID != ''"
+					run: #"""
+						set -euo pipefail
+						system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+						nix build --no-link --option eval-cache false "./forks/oh-my-pi#packages.${system}.omp.nativeBuild.cargoVendorDir"
+
+						"""#
+				},
+				{
 					#comment: "Drops the tailnet cache from Nix first, so later steps never wait on a host they cannot reach."
 					name:     "Leave the tailnet"
 					"if":     "vars.TS_OIDC_CLIENT_ID != ''"

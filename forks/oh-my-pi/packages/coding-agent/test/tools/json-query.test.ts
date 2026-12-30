@@ -94,6 +94,39 @@ describe("JSON query in read tool", () => {
 		expect(text).toContain('"my-project"');
 	});
 
+	it("does not create selector-shaped siblings for valid or invalid JSON queries", async () => {
+		const sessionFixture = path.join(tempDir, "session-records.jsonl");
+		await fs.writeFile(
+			sessionFixture,
+			[
+				JSON.stringify({ type: "session", timestamp: "2026-10-01", runtime: "1", cwd: "/tmp" }),
+				JSON.stringify({ type: "model_change", timestamp: "2026-10-02", runtime: "2", cwd: "/work" }),
+			].join("\n"),
+		);
+		await fs.writeFile(path.join(tempDir, "standalone.js"), 'export const PiDriver = "PiDriver";\n');
+		const before = (await fs.readdir(tempDir)).sort();
+
+		await readTool.execute("query-no-stray-valid", { path: `${jsonFile}?q=.name` });
+		expect((await fs.readdir(tempDir)).sort()).toEqual(before);
+
+		await expect(readTool.execute("query-no-stray-invalid", { path: `${jsonFile}?q=invalid [[[` })).rejects.toThrow(
+			/Failed to execute JSON query/i,
+		);
+		expect((await fs.readdir(tempDir)).sort()).toEqual(before);
+
+		const sessionSelectorPath = `${sessionFixture}?q=select(.type%3D%3D"session" or .type%3D%3D"model_change")|{type,timestamp,runtime,cwd}`;
+		const sessionResult = await readTool.execute("query-no-stray-session", { path: sessionSelectorPath });
+		expect(getText(sessionResult)).toContain('"type": "session"');
+		expect(getText(sessionResult)).toContain('"type": "model_change"');
+		expect((await fs.readdir(tempDir)).sort()).toEqual(before);
+
+		const javascriptSelectorPath = `${path.join(tempDir, "standalone.js")}?q=select(contains("PiDriver")) | .[:1]`;
+		await expect(readTool.execute("query-no-stray-javascript", { path: javascriptSelectorPath })).rejects.toThrow(
+			"The ?q= selector only supports images",
+		);
+		expect((await fs.readdir(tempDir)).sort()).toEqual(before);
+	});
+
 	it("queries with pipes in jq filter expression", async () => {
 		const result = await readTool.execute("call_2", { path: `${jsonFile}?q=.items[] | select(.active) | .name` });
 		const text = getText(result);

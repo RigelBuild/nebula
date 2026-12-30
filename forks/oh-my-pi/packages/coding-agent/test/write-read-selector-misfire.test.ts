@@ -46,6 +46,63 @@ describe("write refuses read-selector misfires", () => {
 		await fs.rm(dir, { recursive: true, force: true });
 	});
 
+	it("rejects an empty write to a JSONL read query", async () => {
+		const dir = await makeWorkspace();
+		await Bun.write(path.join(dir, "data.jsonl"), "{}\n");
+		const write = new WriteTool(session(dir));
+		const literal = 'data.jsonl?q=select(.type=="session")|{type}';
+		await expect(write.execute("c", { path: literal, content: "" })).rejects.toThrow(
+			`write target '${literal}' ends with a read query and no such file exists`,
+		);
+		expect(await Bun.file(path.join(dir, literal)).exists()).toBe(false);
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	it("rejects an empty write to a JavaScript read query", async () => {
+		const dir = await makeWorkspace();
+		await Bun.write(path.join(dir, "standalone.js"), "export {};\n");
+		const write = new WriteTool(session(dir));
+		const literal = 'standalone.js?q=select(contains("PiDriver")) | .[:1]';
+		await expect(write.execute("c", { path: literal, content: "" })).rejects.toThrow(
+			`write target '${literal}' ends with a read query and no such file exists`,
+		);
+		expect(await Bun.file(path.join(dir, literal)).exists()).toBe(false);
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	posixIt("allows non-empty writes to query-shaped filenames", async () => {
+		const dir = await makeWorkspace();
+		await Bun.write(path.join(dir, "data.jsonl"), "{}\n");
+		const write = new WriteTool(session(dir));
+		const literal = 'data.jsonl?q=select(.type=="session")|{type}';
+		const res = await write.execute("c", { path: literal, content: "hi" });
+		expect(res.isError).toBeUndefined();
+		expect(await Bun.file(path.join(dir, literal)).text()).toBe("hi");
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	posixIt("allows an empty overwrite of an existing query-shaped filename", async () => {
+		const dir = await makeWorkspace();
+		await Bun.write(path.join(dir, "data.jsonl"), "{}\n");
+		const literal = 'data.jsonl?q=select(.type=="session")|{type}';
+		await Bun.write(path.join(dir, literal), "old");
+		const write = new WriteTool(session(dir));
+		const res = await write.execute("c", { path: literal, content: "", overwrite: true });
+		expect(res.isError).toBeUndefined();
+		expect(await Bun.file(path.join(dir, literal)).text()).toBe("");
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	posixIt("allows an empty query-shaped filename when its base is missing", async () => {
+		const dir = await makeWorkspace();
+		const write = new WriteTool(session(dir));
+		const literal = 'data.jsonl?q=select(.type=="session")|{type}';
+		const res = await write.execute("c", { path: literal, content: "" });
+		expect(res.isError).toBeUndefined();
+		expect(await Bun.file(path.join(dir, literal)).exists()).toBe(true);
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
 	posixIt("lets non-empty content deliberately create a selector-shaped filename", async () => {
 		const dir = await makeWorkspace();
 		const write = new WriteTool(session(dir));

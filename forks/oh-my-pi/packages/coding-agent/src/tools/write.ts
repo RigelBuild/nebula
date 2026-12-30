@@ -172,6 +172,14 @@ function throwReadSelectorMisfire(target: string, sel: string): never {
 	);
 }
 
+function throwReadQueryMisfire(target: string): never {
+	throw new ToolError(
+		`write target '${target}' ends with a read query and no such file exists — refusing to create a literal file by that name. ` +
+			`If you meant to read it, use read({ path: "${target}" }). ` +
+			`If you truly intend to create this file, pass its contents in \`content\` (a non-empty write is never blocked).`,
+	);
+}
+
 /**
  * Recognize a semicolon-joined list of read-tool selectors mis-dispatched as a
  * single write target — the multi-file read expression the scout emitted in
@@ -207,6 +215,16 @@ async function assertNotReadSelectorMisfire(target: string, content: string, cwd
 	const listCount = readSelectorListMisfire(target);
 	if (listCount !== undefined && (await probeLiteralPathExists(target, cwd)) === "missing") {
 		throwReadSelectorListMisfire(target, listCount);
+	}
+	// A model sometimes calls write where it meant read.
+	const queryIndex = target.indexOf("?q=");
+	if (
+		content.length === 0 &&
+		queryIndex !== -1 &&
+		(await probeLiteralPathExists(target, cwd)) === "missing" &&
+		(await probeLiteralPathExists(target.slice(0, queryIndex), cwd)) === "exists"
+	) {
+		throwReadQueryMisfire(target);
 	}
 	const sel = readSelectorForEmptyWrite(target, content);
 	if (sel === undefined) return;

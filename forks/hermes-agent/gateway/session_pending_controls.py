@@ -86,6 +86,8 @@ class PendingControls:
 >>>>>>> 9df88191a4c1a1af22a70fa565458263e2ff0a0f
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
+                if data.get('edit_changes'):
+                    prompt['edit_changes'] = deepcopy(data['edit_changes'])
                 prompt['choices'] = ['once', 'deny']
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s

@@ -5982,6 +5982,7 @@ export interface CanonicalPendingPrompt {
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | 'spend' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null
+  edit_changes?: ((string | null)[])[] | null
   jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null

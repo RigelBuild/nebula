@@ -649,6 +649,22 @@ describe("skill:// falls back to an MCP resource with the same URI", () => {
 		await expect(bare.target("skill://nope", { skills: [] })).rejects.toThrow(/Unknown skill: nope/);
 	});
 
+	it("reads updated skill content from disk without rediscovering its name", async () => {
+		const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "omp-skill-live-file-"));
+		tmpDirs.push(tmp);
+		const skillDir = path.join(tmp, "live-skill");
+		await fs.mkdir(skillDir, { recursive: true });
+		const skillPath = path.join(skillDir, "SKILL.md");
+		await Bun.write(skillPath, "---\nname: live-skill\ndescription: live file test\n---\nold skill body");
+		const { skills } = await loadSkillsFromDir({ dir: tmp, source: "test" });
+		await Bun.write(skillPath, "---\nname: live-skill\ndescription: live file test\n---\nnew skill body");
+
+		const resource = await InternalUrlRouter.instance().resolve("skill://live-skill", { skills });
+
+		expect(resource.content).toContain("new skill body");
+		expect(resource.content).not.toContain("old skill body");
+	});
+
 	it("prefers a loaded local skill over an MCP resource with the same URI", async () => {
 		const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "omp-skill-mcp-fallback-"));
 		tmpDirs.push(tmp);

@@ -338,7 +338,8 @@ Implications:
 - Rules with no description, no `alwaysApply`, and no accepted TTSR condition are not addressable via `rule://`.
 - Resolution is exact name match.
 - Unknown names return error listing available rule names.
-- Returned content is raw `rule.content` (frontmatter stripped), content type `text/markdown`.
+- File-backed rules are read from disk on each call, with the loaded text used if the file is gone. Built-in rules always use the loaded text.
+- Resolution does not discover new rule names; the caller's loaded rule snapshot still determines selection and metadata.
 
 ### Rule refresh
 

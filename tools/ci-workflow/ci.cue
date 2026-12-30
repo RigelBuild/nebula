@@ -255,6 +255,35 @@ workflow: #Workflow & {
 						"""#
 				},
 				{
+					name:                "Diagnose macOS DNS lookup failures"
+					"if":                "failure()"
+					"continue-on-error": true
+					run: #"""
+						if [ "${RUNNER_OS:-}" != "macOS" ]; then
+						  exit 0
+						fi
+						echo "UTC timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+						probe() {
+						  label=$1
+						  seconds=$2
+						  shift 2
+						  echo "--- $label (timeout ${seconds}s) ---"
+						  if output="$(perl -e 'alarm shift; exec @ARGV' "$seconds" "$@" 2>&1)"; then
+						    if [ -n "$output" ]; then echo "$output"; else echo "::warning::macOS DNS diagnostic returned no output: $label"; fi
+						  else
+						    status=$?
+						    [ -z "$output" ] || echo "$output"
+						    echo "::warning::macOS DNS diagnostic failed or timed out: $label (exit $status)"
+						  fi
+						}
+						probe "scutil --dns" 10 scutil --dns
+						probe "dig via default resolver: static.crates.io" 10 dig +time=5 +tries=1 +short static.crates.io
+						probe "dig via 1.1.1.1: static.crates.io" 10 dig +time=5 +tries=1 +short @1.1.1.1 static.crates.io
+						probe "HTTPS headers: static.crates.io" 15 curl -sSI --max-time 10 https://static.crates.io
+
+						"""#
+				},
+				{
 					name: "Set up Moon"
 					run:  "nix develop --command moon --version"
 				},

@@ -18,6 +18,7 @@ from hermes_cli.gateway_client import (
 from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayUnavailableError, connect_gateway
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
 from hermes_cli.gateway_connection import RESUME_REFUSALS
+from utils.text import terminal_text
 
 logger = logging.getLogger(__name__)
 
@@ -295,9 +296,13 @@ async def run_gateway_chat(args, emitter=None):
                 metadata = row.get("display_metadata")
                 merged = isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)
                 if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
+<<<<<<< 4f4786a15d0cfe0d0309dc96495783bd480fb328
                     print(f"{row['role']}: {row['content']}")
         if attach_input is not None:
             return await view.attach(attach_input)
+=======
+                    print(terminal_text(f"{row['role']}: {row['content']}"))
+>>>>>>> b6b3aa6cb732ea369f8a52d625c0ba93f9c5c910
         return await view.run(query, oneshot=oneshot)
 
 

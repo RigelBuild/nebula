@@ -225,8 +225,8 @@ func inodesFor(line string) (socketInodes, bool) {
 }
 
 // verifyIdentity fails the step when the server identity moved since the sample.
-func verifyIdentity(io seam.IO, identity, message string) error {
-	if io.Identity() != identity {
+func verifyIdentity(ctx context.Context, io seam.IO, identity, message string) error {
+	if io.Identity(ctx) != identity {
 		return errors.New(message)
 	}
 	return nil
@@ -234,7 +234,7 @@ func verifyIdentity(io seam.IO, identity, message string) error {
 
 // captureMaps dumps and reduces up to four large anonymous mappings, one at a time.
 func captureMaps(ctx context.Context, io seam.IO, pid, directory, identity string, errs *[]string) error {
-	if err := verifyIdentity(io, identity, "server identity changed before smaps read"); err != nil {
+	if err := verifyIdentity(ctx, io, identity, "server identity changed before smaps read"); err != nil {
 		return err
 	}
 	smaps, err := io.ReadText(io.Config().ProcRoot + "/" + pid + "/smaps")
@@ -242,7 +242,7 @@ func captureMaps(ctx context.Context, io seam.IO, pid, directory, identity strin
 		return err
 	}
 	for index, r := range mappingRanges(smaps) {
-		if err := verifyIdentity(io, identity, "server identity changed before proc memory attach"); err != nil {
+		if err := verifyIdentity(ctx, io, identity, "server identity changed before proc memory attach"); err != nil {
 			return err
 		}
 		start, _ := new(big.Int).SetString(r.start, 16)

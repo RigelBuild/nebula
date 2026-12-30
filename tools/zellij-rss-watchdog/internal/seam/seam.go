@@ -19,6 +19,8 @@ type Config struct {
 	User string
 	// Session is the zellij session name whose server the watchdog samples.
 	Session string
+	// ServerUnit is the user systemd unit whose MainPID is sampled.
+	ServerUnit string
 	// LogDirectory holds the zellij server logs the watchdog tails.
 	LogDirectory string
 	// JournalUnit is the user systemd unit whose last ten minutes of journal are captured.
@@ -71,7 +73,7 @@ type Clock interface {
 // ServerView reads the server's proc view and its identity.
 type ServerView interface {
 	Config() Config
-	Identity() string
+	Identity(context.Context) string
 	ReadDir(path string) ([]string, error)
 	ReadText(path string) (string, error)
 	CopyMemory(pid string, start, end uint64, outputPath, identity string) error
@@ -95,5 +97,6 @@ type CommandRunner interface {
 // StateLog records state transitions and log lines.
 type StateLog interface {
 	RecordUnavailableTransition(identity string) bool
+	RecordPresenceTransition(identity string) (absent, appeared bool)
 	Log(level, message string)
 }

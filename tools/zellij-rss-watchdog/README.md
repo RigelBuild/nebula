@@ -10,6 +10,8 @@ zellij-rss-watchdog --user <account> --session <session-name> --journal-unit <un
 
 The tool runs as root. The zellij log directory (`/tmp/zellij-<uid>/zellij-log`) and the default runtime directory (`/run/user/<uid>`) use the uid of `--user`. Set `XDG_RUNTIME_DIR` when the runtime directory differs. Set `WAVE_SUPERVISOR_RELAUNCH` to an absolute path of the relaunch tool; without it, restart requests are logged and skipped.
 
+The watchdog resolves the server from the user systemd unit's MainPID and confirms its process start time. `--server-unit` selects that unit and defaults to `zellij-server.service`; it is independent of `--journal-unit`. If MainPID is zero, the watchdog checks the session list and treats a live session or a failed lookup as an unavailable identity, not an absent server.
+
 Captures are written under `/var/lib/zellij-rss-watchdog`, the newest three are kept, directories are mode 0750 and files 0640. Raw memory dumps (`mapping-*.raw`) stay 0600 until they are reduced and deleted. On each start, the tool deletes raw dumps left by a killed capture and re-applies these modes to older captures.
 
 When `VmRSS + VmSwap` stays above 10 GiB for 10 minutes on one server identity, the watchdog requests a relaunch as the configured user. It retries every 30 minutes while usage stays high.

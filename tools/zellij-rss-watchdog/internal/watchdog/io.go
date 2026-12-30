@@ -2,6 +2,7 @@ package watchdog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RigelBuild/nebula/tools/zellij-rss-watchdog/internal/capture"
 	"github.com/RigelBuild/nebula/tools/zellij-rss-watchdog/internal/command"
 	"github.com/RigelBuild/nebula/tools/zellij-rss-watchdog/internal/proc"
 	"github.com/RigelBuild/nebula/tools/zellij-rss-watchdog/internal/seam"
@@ -28,6 +30,7 @@ type systemIO struct {
 	stdout              io.Writer
 	stderr              io.Writer
 	previousUnavailable bool
+	previousPresence    string
 }
 
 func newSystemIO(cfg seam.Config, stdout, stderr io.Writer) *systemIO {
@@ -77,8 +80,49 @@ func (s *systemIO) CopyMemory(pid string, start, end uint64, outputPath, identit
 	return proc.CopyProcMemory(s.cfg.ProcRoot, pid, start, end, outputPath, identity)
 }
 
-func (s *systemIO) Identity() string {
-	return proc.SessionServerIdentity(s.cfg.ProcRoot, s.cfg.RuntimeDir, s.cfg.Session)
+func (s *systemIO) Identity(ctx context.Context) string {
+	return lookupIdentity(ctx, s)
+}
+
+func lookupIdentity(ctx context.Context, io seam.IO) string {
+	cfg := io.Config()
+	show := []string{"show", "-p", "MainPID", "--value", cfg.ServerUnit}
+	result, err := io.Run(ctx, "systemctl", append([]string{"--machine=" + cfg.User + "@", "--user"}, show...), command.CommandTimeout)
+	if err != nil {
+		result, err = capture.RunAsUser(ctx, io, append([]string{
+			capture.EnvCommand, "XDG_RUNTIME_DIR=" + cfg.RuntimeDir,
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=" + cfg.RuntimeDir + "/bus", "systemctl", "--user",
+		}, show...))
+	}
+	if err != nil {
+		return proc.IdentityUnavailable
+	}
+	pid := strings.TrimSpace(result.Stdout)
+	if !proc.IsDigits(pid) {
+		return proc.IdentityUnavailable
+	}
+	if pid != "0" {
+		return proc.MainPIDIdentity(cfg.ProcRoot, cfg.RuntimeDir, pid)
+	}
+	result, err = capture.RunAsUser(ctx, io, []string{
+		capture.EnvCommand, "XDG_RUNTIME_DIR=" + cfg.RuntimeDir, "TMPDIR=" + cfg.ClientTmpDir,
+		"zellij", "list-sessions", "--no-formatting",
+	})
+	if err != nil {
+		var exitErr *command.Error
+		if errors.As(err, &exitErr) && exitErr.Status == "1" && result.Stdout == "" &&
+			strings.TrimSpace(result.Stderr) == "No active zellij sessions found." {
+			return "none"
+		}
+		return proc.IdentityUnavailable
+	}
+	for _, line := range strings.Split(result.Stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if (line == cfg.Session || strings.HasPrefix(line, cfg.Session+" ") || strings.HasPrefix(line, cfg.Session+"\t")) && !strings.Contains(strings.ToUpper(line), "EXITED") {
+			return proc.IdentityUnavailable
+		}
+	}
+	return "none"
 }
 
 func (s *systemIO) ReadUserLogs(ctx context.Context, maxBytes int64) (seam.LogRead, error) {
@@ -125,6 +169,20 @@ func (s *systemIO) RecordUnavailableTransition(identity string) bool {
 	changed := unavailable && !s.previousUnavailable
 	s.previousUnavailable = unavailable
 	return changed
+}
+
+func (s *systemIO) RecordPresenceTransition(identity string) (bool, bool) {
+	return recordPresenceTransition(&s.previousPresence, identity)
+}
+
+func recordPresenceTransition(previous *string, identity string) (bool, bool) {
+	if identity == proc.IdentityUnavailable {
+		return false, false
+	}
+	absent := identity == "none"
+	wasAbsent := *previous == "none"
+	*previous = identity
+	return absent && !wasAbsent, !absent && wasAbsent
 }
 
 // Log writes one line; errors go to stderr and everything else to stdout.

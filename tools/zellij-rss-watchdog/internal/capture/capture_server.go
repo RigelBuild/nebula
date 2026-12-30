@@ -27,7 +27,7 @@ func CaptureServer(ctx context.Context, io seam.IO, identity string, rssBytes in
 		return err
 	}
 	verify := func() error {
-		if io.Identity() != identity {
+		if io.Identity(ctx) != identity {
 			return errIdentityChanged
 		}
 		return nil

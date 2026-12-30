@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec" //nolint:depguard // The holder drives tmux, systemctl and wave-host directly, without a shell.
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/RigelBuild/nebula/tools/wave-seat-holder/internal/socket"
@@ -96,17 +97,27 @@ func sleepContext(ctx context.Context, d time.Duration) error {
 }
 
 // connectSocket reports whether a live server accepts a connection on path within connectTimeout.
-func connectSocket(ctx context.Context, path string) bool {
+// An error means it could not tell, which is never the same as no server.
+func connectSocket(ctx context.Context, path string) (bool, error) {
 	dialer := net.Dialer{Timeout: connectTimeout}
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
-		return false
+		return probeFailure(err)
 	}
 	// The successful dial already answers the question; a close failure is only logged.
 	if err := conn.Close(); err != nil {
 		slog.Error("closing probe connection", "error", err)
 	}
-	return true
+	return true, nil
+}
+
+// probeFailure turns a failed dial into a liveness answer. Only a missing socket or a refused
+// connection proves that no server is there.
+func probeFailure(err error) (bool, error) {
+	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false, nil
+	}
+	return false, err
 }
 
 // spawnCommand runs command without a shell. A non-zero exit is a result; only a failure to start is an error.

@@ -17,7 +17,9 @@ type Files struct {
 	Mkdir    func(path string, perm fs.FileMode) error
 	Readdir  func(path string) ([]string, error)
 	ReadText func(path string) (string, error)
-	Connect  func(ctx context.Context, path string) bool
+	// Connect reports whether a server accepts a connection on path. An error means it could not
+	// tell, which callers must never treat as "no server".
+	Connect func(ctx context.Context, path string) (bool, error)
 	// OpenSeatDir opens the seat directory and checks that it is a real directory owned by the holder's uid.
 	OpenSeatDir func(path string) (SeatDir, error)
 }

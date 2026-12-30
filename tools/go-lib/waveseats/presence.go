@@ -4,6 +4,7 @@ package waveseats
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/RigelBuild/nebula/tools/go-lib/cotalreach"
@@ -29,18 +30,25 @@ func ManagerStatusAvailable(status any) bool {
 
 // PresentNames returns the seats that are present: a cotal ps row, a running holder, or one of
 // names with a retrying or retry-scheduled manager failure. `wave-seats restart` refuses a seat
-// this returns, so every caller that waits for a seat to leave must use it.
-func PresentNames(ps, holders string, status any, names []string) map[string]struct{} {
+// this returns, so every caller that waits for a seat to leave must use it. An unreadable holder
+// list is an error, never an absent seat.
+func PresentNames(ps, holders string, status any, names []string) (map[string]struct{}, error) {
+	rows, err := ParseHolderList(holders)
+	if err != nil {
+		return nil, err
+	}
 	present := make(map[string]struct{})
-	_, rows, _ := cotalreach.ParsePsItems(ps)
-	for _, row := range rows {
+	_, items, _ := cotalreach.ParsePsItems(ps)
+	for _, item := range items {
 		var name string
-		if json.Unmarshal(row["name"], &name) == nil {
+		if json.Unmarshal(item["name"], &name) == nil {
 			present[name] = struct{}{}
 		}
 	}
-	for name := range runningHolderNames(holders) {
-		present[name] = struct{}{}
+	for _, row := range rows {
+		if row.Status == HolderRunning {
+			present[row.Name] = struct{}{}
+		}
 	}
 	failures, _ := managerStatusData(status)["failures"].([]any)
 	for _, name := range names {
@@ -48,7 +56,7 @@ func PresentNames(ps, holders string, status any, names []string) map[string]str
 			present[name] = struct{}{}
 		}
 	}
-	return present
+	return present, nil
 }
 
 // managerStatusData returns the static reconciliation block when present, else the envelope.
@@ -75,19 +83,35 @@ func retryingFailure(failures []any, name string) bool {
 	return false
 }
 
-// runningHolderNames parses `wave-seat-holder list --json` NDJSON and keeps running holders.
-func runningHolderNames(ndjson string) map[string]struct{} {
-	names := make(map[string]struct{})
+// HolderRunning is the status of a live seat in `wave-seat-holder list --json`.
+const HolderRunning = "running"
+
+// HolderRow is one seat of `wave-seat-holder list --json`.
+type HolderRow struct {
+	Name   string
+	Status string
+}
+
+// ParseHolderList parses the NDJSON of `wave-seat-holder list --json`; empty output is an empty
+// list. One bad row fails the whole list, because a skipped row would read as an absent seat.
+func ParseHolderList(ndjson string) ([]HolderRow, error) {
+	var rows []HolderRow
+	number := 0
 	for line := range strings.SplitSeq(ndjson, "\n") {
-		var row map[string]any
-		if strings.TrimSpace(line) == "" || json.Unmarshal([]byte(line), &row) != nil || row == nil {
+		number++
+		if line == "" {
 			continue
 		}
-		name, nameOK := row["name"].(string)
-		status, statusOK := row["status"].(string)
-		if nameOK && statusOK && status == "running" {
-			names[name] = struct{}{}
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(line), &fields); err != nil {
+			return nil, fmt.Errorf("holder list line %d: %w", number, err)
 		}
+		name, nameOK := fields["name"].(string)
+		status, statusOK := fields["status"].(string)
+		if !nameOK || name == "" || !statusOK {
+			return nil, fmt.Errorf("holder list line %d: not an object with a string name and status", number)
+		}
+		rows = append(rows, HolderRow{Name: name, Status: status})
 	}
-	return names
+	return rows, nil
 }

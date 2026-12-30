@@ -183,8 +183,8 @@ func fakeFiles(fake *fakeHolder, options fakeOptions, live map[string]bool, chil
 			}
 			return child, nil
 		},
-		Connect: func(_ context.Context, path string) bool {
-			return live[path] || (*started && path == testSocket)
+		Connect: func(_ context.Context, path string) (bool, error) {
+			return live[path] || (*started && path == testSocket), nil
 		},
 	}
 }

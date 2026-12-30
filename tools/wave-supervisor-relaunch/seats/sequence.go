@@ -2,6 +2,7 @@ package seats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -32,6 +33,13 @@ func (s sequence) relaunch(ctx context.Context, name string) (string, error) {
 	}
 	if !idle {
 		return outcomeWorking, nil
+	}
+	// Unknown is never absent: a seat whose presence cannot be read is not stopped.
+	switch _, complete, err := s.present(ctx, name); {
+	case err != nil:
+		return "", fmt.Errorf("presence check before stop: %w", err)
+	case !complete:
+		return "", errors.New("presence check before stop: manager status unavailable")
 	}
 	if err := s.stop(ctx, name); err != nil {
 		return "", fmt.Errorf("stop: %w", err)

@@ -151,6 +151,28 @@ func TestStepRecheckReadFailureNeverStops(t *testing.T) {
 	}
 }
 
+// A seat whose presence cannot be read before the stop is left alone.
+func TestStepUnknownPresenceNeverStops(t *testing.T) {
+	for name, tc := range map[string]struct {
+		configure func(*world)
+		reason    string
+	}{
+		"holder read error":     {func(w *world) { w.holderErrBefore = errors.New("holder socket gone") }, "holder socket gone"},
+		"malformed holder list": {func(w *world) { w.holdersBefore = "not json\n" }, "holder list line 1"},
+		"incomplete status":     {func(w *world) { w.statusBefore = map[string]any{"state": "idle"} }, "manager status unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(foreman(1), idleSeat("accounts", 10))
+			tc.configure(w)
+			w.run(t.Context())
+			assertCalls(t, w)
+			if len(w.logs) != 1 || !strings.Contains(w.logs[0], "presence check before stop") || !strings.Contains(w.logs[0], tc.reason) {
+				t.Fatalf("logs = %q, want a pre-stop presence error naming %q", w.logs, tc.reason)
+			}
+		})
+	}
+}
+
 func TestStepWaitsForAbsenceBeforeRestart(t *testing.T) {
 	w := newWorld(foreman(1), idleSeat("accounts", 10))
 	w.present = func(call int) (string, string, any) {
@@ -231,6 +253,7 @@ func TestWaitDeadlineIsWallClock(t *testing.T) {
 	w.present = func(int) (string, string, any) { return psEnvelope(`{"name":"accounts"}`), "", readyStatus() }
 	w.probeCost = 20 * time.Second
 	deps := w.deps()
+	w.stopped = true
 	started := w.clock
 	err := deps.sequence().waitAbsent(t.Context(), "accounts")
 	if err == nil || !strings.Contains(err.Error(), "still present after stop") {

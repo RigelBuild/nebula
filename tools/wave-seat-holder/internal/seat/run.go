@@ -149,7 +149,12 @@ func listSeats(ctx context.Context, args []string, deps Deps) int {
 			// An invalid or over-long name cannot be a seat socket, so it is skipped.
 			continue
 		}
-		if deps.Files.Connect(ctx, socketPath) {
+		live, err := deps.Files.Connect(ctx, socketPath)
+		if err != nil {
+			// An unjudged socket may be a live seat, so a partial list must not look complete.
+			return reportFailure(deps, fmt.Sprintf("probing seat socket %s: %v", socketPath, err))
+		}
+		if live {
 			quoted, quoteErr := socket.QuoteJSON(name)
 			if quoteErr != nil {
 				return reportFailure(deps, quoteErr.Error())

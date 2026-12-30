@@ -48,18 +48,23 @@ type seat struct {
 // world is a fake wave: roster, /proc, cgroup memory, holders and manager status. Every command
 // the step runs is recorded as argv in calls, the way a fake cotal and wave-seats would see it.
 type world struct {
-	seats           []seat
-	files           fstest.MapFS
-	calls           []string
-	hold            bool
-	threshold       string
-	clock           time.Time
-	logs            []string
-	stopCode        int
-	stopErr         error
-	restartRC       int
+	seats     []seat
+	files     fstest.MapFS
+	calls     []string
+	hold      bool
+	threshold string
+	clock     time.Time
+	logs      []string
+	stopCode  int
+	stopErr   error
+	restartRC int
+	// present answers the reads after a stop; the *Before fields answer them until then.
 	present         func(call int) (ps, holders string, status any)
 	presenceN       int
+	stopped         bool
+	holdersBefore   string
+	holderErrBefore error
+	statusBefore    any
 	psErrAfter      error // ps read error once the seat is stopped
 	holderErrAfter  error // holder read error once the seat is stopped
 	psOverride      func(call int) string
@@ -72,7 +77,7 @@ type world struct {
 }
 
 func newWorld(seats ...seat) *world {
-	w := &world{seats: seats, files: fstest.MapFS{}, clock: time.UnixMilli(2_000_000)}
+	w := &world{seats: seats, files: fstest.MapFS{}, clock: time.UnixMilli(2_000_000), statusBefore: readyStatus()}
 	for _, s := range seats {
 		scope := "user.slice/wave-agents.slice/run-" + s.name + ".scope"
 		w.files["cg/"+scope+"/memory.stat"] = &fstest.MapFile{Data: fmt.Appendf(nil, "anon %d\nfile %d\n", s.gib*gib, 40*gib)}
@@ -115,7 +120,6 @@ func (w *world) roster() string {
 }
 
 func (w *world) deps() Deps {
-	stopped := false
 	return Deps{
 		FS: mapFS{w.files}, CgroupRoot: "/cg",
 		Threshold: w.threshold, ReadTimeout: time.Second,
@@ -143,7 +147,7 @@ func (w *world) deps() Deps {
 		},
 		PS: func(context.Context) (string, error) {
 			w.psCalls++
-			if stopped {
+			if w.stopped {
 				if w.psErrAfter != nil {
 					return "", w.psErrAfter
 				}
@@ -156,13 +160,19 @@ func (w *world) deps() Deps {
 			return w.roster(), nil
 		},
 		Holders: func(context.Context) (string, error) {
-			if stopped && w.holderErrAfter != nil {
+			if !w.stopped {
+				return w.holdersBefore, w.holderErrBefore
+			}
+			if w.holderErrAfter != nil {
 				return "", w.holderErrAfter
 			}
 			_, holders, _ := w.present(w.presenceN)
 			return holders, nil
 		},
 		Status: func(context.Context) (any, error) {
+			if !w.stopped {
+				return w.statusBefore, nil
+			}
 			w.clock = w.clock.Add(w.probeCost)
 			_, _, status := w.present(w.presenceN)
 			w.presenceN++
@@ -179,7 +189,7 @@ func (w *world) deps() Deps {
 		},
 		Stop: func(_ context.Context, name string) error {
 			w.calls = append(w.calls, "cotal stop --name "+name+" --space main")
-			stopped = true
+			w.stopped = true
 			if w.stopErr != nil {
 				return w.stopErr
 			}

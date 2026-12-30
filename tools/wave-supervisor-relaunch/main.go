@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	spawnWindow         = time.Hour
-	noticeWindow        = 15 * time.Minute
-	spawnLimit          = 3
-	orphanStable        = 30 * time.Second
-	spawnGated          = -2
+	spawnWindow  = time.Hour
+	noticeWindow = 15 * time.Minute
+	spawnLimit   = 3
+	orphanStable = 30 * time.Second
+	spawnGated   = -2
+	// spawnHoldersUnread is spawn-agent's exit when it cannot read the holder list and starts nothing.
+	spawnHoldersUnread  = 7
 	outcomeFailed       = "failed"
 	outcomeSkipped      = "skipped"
 	reasonHold          = "hold"

@@ -33,9 +33,32 @@ func TestPresentNames(t *testing.T) {
 		{name: "invalid ps envelope adds nothing", ps: "{\"name\":\"alice\"}\n", status: ready, want: []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := slices.Sorted(maps.Keys(PresentNames(tc.ps, tc.holders, tc.status, []string{"alice", "bob"})))
+			present, err := PresentNames(tc.ps, tc.holders, tc.status, []string{"alice", "bob"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.Sorted(maps.Keys(present))
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("PresentNames = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPresentNamesRefusesUnreadableHolderList(t *testing.T) {
+	const good = `{"name":"bob","status":"running"}` + "\n"
+	for _, tc := range []struct{ name, holders string }{
+		{name: "non-JSON line", holders: good + "{"},
+		{name: "array row", holders: good + `["bob"]`},
+		{name: "null row", holders: good + "null"},
+		{name: "no name", holders: good + `{"status":"running"}`},
+		{name: "non-string name", holders: good + `{"name":1,"status":"running"}`},
+		{name: "empty name", holders: good + `{"name":"","status":"running"}`},
+		{name: "no status", holders: good + `{"name":"bob"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if present, err := PresentNames("", tc.holders, nil, nil); err == nil {
+				t.Fatalf("PresentNames = %v, want an error", present)
 			}
 		})
 	}

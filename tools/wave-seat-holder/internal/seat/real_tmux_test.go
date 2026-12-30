@@ -150,8 +150,8 @@ func TestRealTmuxDeadLauncherStopsTheRealServerOnTheSeatSocket(t *testing.T) {
 	if !systemd.stopped {
 		t.Fatal("the unit was not stopped")
 	}
-	if connectSocket(context.Background(), socketPath) {
-		t.Fatal("the seat socket still accepts connections after teardown")
+	if live, err := connectSocket(t.Context(), socketPath); err != nil || live {
+		t.Fatalf("connectSocket after teardown = %t, %v; want no server", live, err)
 	}
 }
 

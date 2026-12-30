@@ -20,6 +20,9 @@ name prefix and slice can be changed with `WAVE_SEAT_UNIT_PREFIX` and
 `WAVE_SEAT_SLICE`.
 Socket paths may be at most 103 bytes on Darwin and 107 bytes on Linux.
 
+A seat socket counts as dead only when it is missing or refuses the connection. On any other
+probe error `list --json` exits 1 and names the socket, and `start` refuses to start over it.
+
 A launcher that dies at once has the last 20 pane lines captured; up to 10 non-blank lines go to the holder's stderr, which the journal keeps.
 
 ## Runtime selection and QA launch configuration

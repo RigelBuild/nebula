@@ -31,6 +31,7 @@ func testManifestStopWaveStopsThenPollsPresenceUntilClear(t *testing.T) {
 	polls := 0
 	result := stopWave(t.Context(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone: func(context.Context) (bool, error) {
 			polls++
@@ -51,6 +52,7 @@ func testManifestStopWaveStopsManagedSeatsBeforeTheSlice(t *testing.T) {
 	var events []string
 	result := stopWave(t.Context(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSeats: func(context.Context) error {
 			events = append(events, "seats")
 			return errors.New("seat stop failed")
@@ -82,6 +84,7 @@ func testManifestStopWaveAHangingSeatStopIsBounded(t *testing.T) {
 	go func() {
 		runStop <- stopWave(testCtx, stopWaveDeps{
 			CheckSubagents: func(context.Context) error { return nil },
+			ReadHolders:    noWaveHolders,
 			StopSeats: func(ctx context.Context) error {
 				events <- "seats"
 				close(seatStarted)
@@ -132,6 +135,7 @@ func testManifestStopWaveReportsStopFailureAndStuckPresence(t *testing.T) {
 	t.Helper()
 	result := stopWave(t.Context(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return false, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return true, nil },
 		Now:            func() time.Time { return time.Unix(0, 0) },
@@ -147,6 +151,7 @@ func testManifestStopWaveReportsStopFailureAndStuckPresence(t *testing.T) {
 	var delays []time.Duration
 	result = stopWave(t.Context(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return false, nil },
 		Now:            func() time.Time { return now },

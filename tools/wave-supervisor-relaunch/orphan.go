@@ -13,6 +13,7 @@ func waveStopDeps(deps runDeps) stopWaveDeps {
 			return waveLiveSubagents(checkCtx, deps.Paths.Proc, deps.FS, deps.Paths.Sessions, deps.Config.WaveSlice)
 		},
 		CheckDeadline: time.Duration(seatStopOuterDeadlineMS) * time.Millisecond,
+		ReadHolders:   deps.Holders,
 		StopSeats: func(stopCtx context.Context) error {
 			ps, err := deps.PS(stopCtx)
 			if err != nil {
@@ -74,10 +75,9 @@ func prepareOrphan(ctx context.Context, deps runDeps, state relaunch.RelaunchSta
 	if holdActive(deps) {
 		return finish(Outcome{Outcome: outcomeSkipped, Reason: reasonHold, ElapsedMS: elapsedMS(deps, startedAt)})
 	}
-	// A refusal here does not spend a spawn slot; a later stopWave check may do so.
-	if err := checkWaveSubagents(ctx, waveStopDeps(deps)); err != nil {
-		waveStopDeps(deps).noteSubagentRefusal(err)
-		return finish(Outcome{Outcome: outcomeSkipped, Reason: "skipped:subagents", State: stateOrphaned, ElapsedMS: elapsedMS(deps, startedAt)})
+	// Run the stop checks first, so a refusal here does not spend a spawn slot.
+	if reason := waveStopRefusal(ctx, waveStopDeps(deps)); reason != "" {
+		return finish(refusedStopOutcome(reason, startedAt, deps, sessionID))
 	}
 	if wedged {
 		state.Spawns = appendSpawn(recent, isoNow(deps))
@@ -129,7 +129,7 @@ func stopOrphan(ctx context.Context, deps runDeps, manifest *WaveManifest, censu
 		return new(failed("census-failed", startedAt, deps, stateOrphaned, ""))
 	}
 	stopResult := stopWave(ctx, waveStopDeps(deps))
-	if stopResult == "skipped:subagents" {
+	if stopResult == skippedSubagents || stopResult == skippedHolders {
 		return &Outcome{Outcome: outcomeSkipped, Reason: stopResult, State: stateOrphaned, ElapsedMS: elapsedMS(deps, startedAt)}
 	}
 	if stopResult != "stopped" {

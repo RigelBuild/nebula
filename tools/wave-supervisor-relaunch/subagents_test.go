@@ -255,6 +255,7 @@ func TestStopWaveRefusesSubagentStateBeforeSliceStop(t *testing.T) {
 			checks, seats, slices := 0, 0, 0
 			deps := stopWaveDeps{
 				CheckDeadline: 5 * time.Millisecond,
+				ReadHolders:   noWaveHolders,
 				StopSeats:     func(context.Context) error { seats++; return nil },
 				StopSlice:     func(context.Context) (bool, error) { slices++; return true, nil },
 				PresenceGone:  func(context.Context) (bool, error) { return true, nil },

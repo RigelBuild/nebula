@@ -1,6 +1,7 @@
 """The retired-session marker is the deletion fence: the prune pass reclaims a deleted session's
 tombstones after the retry horizon, but never a user delete's marker, so the id stays deleted.
 A housekeeping sweep's marker ages out at the horizon (it retires thousands of ids a pass)."""
+import json
 import time
 from types import SimpleNamespace
 
@@ -98,3 +99,66 @@ def test_a_permanent_marker_an_earlier_release_wrote_for_a_swept_api_session_sta
         assert db.get_meta(RETIRED_PREFIX + "user-42") is not None
         with db._read_ctx() as conn:
             assert create_conflict(conn, "user-42") == ("session_deleted", "Session was deleted; its id cannot be reused")
+
+
+def _set_local_policy(db, sid):
+    from hermes_state_local import POLICY_PREFIX
+    db.set_meta(POLICY_PREFIX + sid, json.dumps({"session_id": sid, "entry": {"session_id": sid}}))
+
+
+def test_a_policy_for_a_session_retired_before_the_horizon_is_pruned(tmp_path):
+    from hermes_state_local import POLICY_PREFIX
+    from hermes_state_mutation_retirement import RETIRED_PREFIX, prune_retired_tombstones
+    with SessionDB(tmp_path / "state.db") as db:
+        db.create_session("old", source="cli")
+        epoch = rt.begin_runtime_epoch(db, instance_id="owner")
+        _delete_8_days_ago(db, epoch, "old")
+        _set_local_policy(db, "old")
+        assert db.get_meta(RETIRED_PREFIX + "old") is not None
+        db._execute_write(lambda conn: prune_retired_tombstones(conn))
+        assert db.get_meta(POLICY_PREFIX + "old") is None
+
+
+@pytest.mark.parametrize("retired_at", [None, 2 * 86400], ids=["not-retired", "retired-inside-horizon"])
+def test_a_policy_without_an_old_retirement_marker_is_kept(tmp_path, retired_at):
+    from hermes_state_local import POLICY_PREFIX
+    from hermes_state_mutation_retirement import RETIRED_PREFIX, prune_retired_tombstones
+    with SessionDB(tmp_path / "state.db") as db:
+        if retired_at is None:
+            db.create_session("recent", source="cli")
+        _set_local_policy(db, "recent")
+        if retired_at is not None:
+            db.set_meta(RETIRED_PREFIX + "recent", json.dumps({"retired_at": time.time() - retired_at}))
+        db._execute_write(lambda conn: prune_retired_tombstones(conn))
+        assert db.get_meta(POLICY_PREFIX + "recent") is not None
+
+
+@pytest.mark.parametrize("status", ["queued", "started", "unknown"])
+def test_a_policy_with_live_admission_is_kept(tmp_path, status):
+    from hermes_state_local import POLICY_PREFIX
+    from hermes_state_mutation_retirement import RETIRED_PREFIX, prune_retired_tombstones
+    with SessionDB(tmp_path / "state.db") as db:
+        db.create_session("busy", source="api_server")
+        epoch = rt.begin_runtime_epoch(db, instance_id="owner")
+        rt.admit_session_input(db, epoch=epoch, principal_id="api", session_id="busy", request_id="r1",
+                               payload={"text": "queued work"})
+        if status != "queued":
+            rt.claim_session_input(db, epoch=epoch, session_id="busy")
+        if status == "unknown":
+            epoch = rt.begin_runtime_epoch(db, instance_id="replacement")
+            rt.recover_session_inputs(db, epoch=epoch)
+        _set_local_policy(db, "busy")
+        db.set_meta(RETIRED_PREFIX + "busy", json.dumps({"retired_at": time.time() - 8 * 86400}))
+        db._execute_write(lambda conn: prune_retired_tombstones(conn))
+        assert db.get_meta(POLICY_PREFIX + "busy") is not None
+
+
+def test_a_policy_is_pruned_before_its_expired_sweep_marker(tmp_path):
+    from hermes_state_local import POLICY_PREFIX
+    from hermes_state_mutation_retirement import RETIRED_PREFIX, prune_retired_tombstones
+    with SessionDB(tmp_path / "state.db") as db:
+        _set_local_policy(db, "swept")
+        db.set_meta(RETIRED_PREFIX + "swept", json.dumps({"retired_at": time.time() - 8 * 86400, "expires": True}))
+        db._execute_write(lambda conn: prune_retired_tombstones(conn))
+        assert db.get_meta(POLICY_PREFIX + "swept") is None
+        assert db.get_meta(RETIRED_PREFIX + "swept") is None

@@ -16,7 +16,6 @@ import (
 
 const (
 	CommandTimeout = 30 * time.Second
-	MappingTimeout = 120 * time.Second
 	maxOutputBytes = 64 << 20
 	killGrace      = time.Second
 )
@@ -88,7 +87,7 @@ func Text(ctx context.Context, name string, args []string, timeout time.Duration
 	stdout := &boundedBuffer{onOverflow: onOverflow}
 	stderr := &boundedBuffer{onOverflow: onOverflow}
 
-	cmd := exec.Command(name, args...) //nolint:gosec // G204: name is a fixed binary from the unit PATH (env, runuser, ss, bash, find), never caller input.
+	cmd := exec.Command(name, args...) //nolint:gosec // G204: name is a fixed binary from the unit PATH (env, runuser, ss, readlink, systemctl, find), never caller input.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

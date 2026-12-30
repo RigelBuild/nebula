@@ -265,7 +265,8 @@ func TestReportRefusesApply(t *testing.T) {
 	}
 }
 
-// treeState fingerprints every entry under root by path, mode, mtime and content.
+// treeState fingerprints every entry under root by path, mode, mtime and content. It leaves out
+// the mtime of .jj/working_copy itself: a file made and removed there changes only that.
 func treeState(t *testing.T, root string) map[string]string {
 	t.Helper()
 	state := make(map[string]string)
@@ -285,7 +286,11 @@ func treeState(t *testing.T, root string) map[string]string {
 			}
 			sum = sha256.Sum256(body)
 		}
-		state[path] = fmt.Sprintf("%v %v %x", info.Mode(), info.ModTime(), sum)
+		modTime := info.ModTime().String()
+		if path == filepath.Join(root, ".jj", "working_copy") {
+			modTime = "ignored"
+		}
+		state[path] = fmt.Sprintf("%v %v %x", info.Mode(), modTime, sum)
 		return nil
 	})
 	if err != nil {

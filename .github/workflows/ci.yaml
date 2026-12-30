@@ -417,13 +417,15 @@ jobs:
           set -euo pipefail
           # This test embeds conflict markers as fixture data.
           fixture=':(exclude)forks/hermes-agent/tests/test_audit_old_updater_imports.py'
+          # The post uses conflict-marker lines as an example.
+          blog=':(exclude)forks/devenv/docs/src/content/docs/blog/2026/10/28/keep-the-changelog-avoid-the-conflicts.mdx'
           # This docstring underlines a seven-letter heading with =======.
           heading=':(exclude)forks/hermes-agent/tests/tools/test_mcp_oauth_metadata.py'
           # git grep exits 0 on a match, 1 on no match, and higher on an error.
           sides=0
-          git grep --cached --text -nE '^(<{7}|>{7}) ' -- forks "$fixture" || sides=$?
+          git grep --cached --text -nE '^(<{7}|>{7}) ' -- forks "$fixture" "$blog" || sides=$?
           separators=0
-          git grep --cached --text -nE '^={7}[[:space:]]*$' -- forks "$fixture" "$heading" || separators=$?
+          git grep --cached --text -nE '^={7}[[:space:]]*$' -- forks "$fixture" "$blog" "$heading" || separators=$?
           if [ "$sides" -ne 1 ] || [ "$separators" -ne 1 ]; then
             echo "::error::conflict markers found under forks/, or the scan failed (git grep exits: $sides, $separators)"
             exit 1

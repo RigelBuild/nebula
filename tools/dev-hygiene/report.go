@@ -393,7 +393,8 @@ var operationIDPattern = regexp.MustCompile(`OperationId\("([0-9a-f]+)"\)`)
 
 // staleReason compares @ as the working copy last saw it with @ now, without touching either.
 func staleReason(ctx context.Context, dir string) string {
-	local, err := jjQuery(ctx, dir, "debug", "local-working-copy")
+	// The default "auto" tests the exec bit with a temporary file in .jj/working_copy; a fixed value writes nothing.
+	local, err := jjQuery(ctx, dir, "--config=working-copy.exec-bit-change=respect", "debug", "local-working-copy")
 	if err != nil {
 		return "read working-copy operation: " + err.Error()
 	}

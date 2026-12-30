@@ -254,6 +254,7 @@ func (fixture *syncFixture) synced(t *testing.T, commit, path string) string {
 func TestRerunKeepsForkOwnedFields(t *testing.T) {
 	fixture := newKeepFixture(t, bumpUpstreamManifest(), strings.NewReplacer())
 	fixture.syncMerge(t)
+	fixture.label = "conflict" // A clean rerun must clear it; a false earlier conflict would leave it.
 	commit := fixture.rerun(t, func(t *testing.T, dir string) {
 		upstream, _ := keptManifests(t)
 		next := strings.Replace(bumpUpstreamManifest().Replace(upstream), `"version": "3.14.0"`, `"version": "3.15.0"`, 1)

@@ -1265,7 +1265,9 @@ export const zhOverrides = {
       },
       memory: {
         memoryEnabled: '保存有助于未来会话的持久记忆。',
-        userProfileEnabled: '维护一份精简的用户偏好画像。'
+        userProfileEnabled: '维护一份精简的用户偏好画像。',
+        memoryCharLimit: 'Hermes 对其工作和你的环境所做的笔记。按字符计数。',
+        userCharLimit: 'Hermes 对你的了解。按字符计数。'
       },
       context: {
         engine: '在接近上下文上限时管理长对话的策略。'
@@ -3773,7 +3775,7 @@ export const zhOverrides = {
       '/hatch': '生成新的宠物（打开宠物生成器）',
       '/learn': '从你描述的任何内容（目录、URL、此聊天、笔记）学习可复用的技能',
       '/init': '扫描仓库并生成或更新 AGENTS.md 项目指引',
-      '/suggestions': '查看建议的自动化项目（接受或跳过）',
+      '/suggestions': '查看建议的自动化项目',
       '/blueprint': '使用 blueprint 模板设置自动化',
       '/browser': '管理智能体浏览器 [connect|disconnect|status]',
       '/palette': '打开模糊搜索命令面板（也可使用 Ctrl+P）',
@@ -4865,6 +4867,7 @@ export const zhOverrides = {
       stillThinking: '仍在思考',
       reviewingToolOutput: '正在分析工具输出',
       continuingWithModel: model => `正在使用 ${model} 继续`,
+      finishingUp: '正在收尾',
       resumeWhenBackgroundDone: count =>
         count === 1 ? '后台任务完成后将自动继续' : `${count} 个后台任务完成后将自动继续`,
       thinking: '思考中',
@@ -5095,6 +5098,16 @@ export const zhOverrides = {
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
       notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
+      drafting: {
+        browser: '正在准备浏览器操作…',
+        command: '正在编写命令…',
+        delegate: '正在准备任务…',
+        edit: '正在准备编辑…',
+        lookup: '正在准备查找文件…',
+        other: '正在准备工具调用…',
+        page: '正在准备打开页面…',
+        search: '正在准备搜索…'
+      },
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',

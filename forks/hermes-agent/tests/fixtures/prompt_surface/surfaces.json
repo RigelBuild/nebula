@@ -2,6 +2,7 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1920,
       "volatile": 1268
@@ -9,6 +10,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 2463,
+=======
+      "stable": 2447,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -50,6 +54,7 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1315,
       "volatile": 1268
@@ -57,6 +62,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 1852,
+=======
+      "stable": 1836,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -98,6 +106,7 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1737,
       "volatile": 1266
@@ -105,6 +114,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 2067,
+=======
+      "stable": 2051,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1245
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -146,6 +158,7 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 6554a10a3f5dd950c74ebb78afc0f069969ed874
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
@@ -168,6 +181,9 @@
 =======
       "stable": 2159,
 >>>>>>> 27477ae1f38eb650c066a268edbb1d1cf4770718
+=======
+      "stable": 2144,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1243
     },
     "tool_tokens": 10539,
@@ -201,6 +217,7 @@
   "cli.hermes": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1315,
       "volatile": 1268
@@ -208,6 +225,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 1449,
+=======
+      "stable": 1434,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -249,6 +269,7 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1302,
       "volatile": 1268
@@ -256,6 +277,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 1018,
+=======
+      "stable": 1002,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -297,6 +321,7 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1564,
       "volatile": 1269
@@ -304,6 +329,9 @@
     "tool_tokens": 12139,
 =======
       "stable": 2159,
+=======
+      "stable": 2143,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -346,6 +374,7 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1335,
       "volatile": 1269
@@ -353,6 +382,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 1871,
+=======
+      "stable": 1855,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
@@ -394,6 +426,7 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
+<<<<<<< 8061adfa6cae7b920323afc9280e6eea6ebb2cc6
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
       "stable": 1421,
       "volatile": 1269
@@ -401,6 +434,9 @@
     "tool_tokens": 11484,
 =======
       "stable": 1958,
+=======
+      "stable": 1942,
+>>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1248
     },
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47

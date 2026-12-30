@@ -964,6 +964,7 @@ export interface ModelOptionProvider {
   usage_free_models?: string[] | null
   limit?: ProviderLimit | null
   usage?: ProviderUsage | null
+  selection_warnings?: Record<string, string> | null
   [key: string]: unknown
 }
 /** ``hermes_cli/inventory.py::_apply_capabilities``. */
@@ -4450,6 +4451,7 @@ export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  desktop_bare_only?: boolean | null
   slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
@@ -8599,6 +8601,8 @@ export interface BackendGatewayEventMap {
   'tool.progress': ToolProgressPayload
   /** A tool call began (stable id + full args). */
   'tool.start': ToolStartPayload
+  /** The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete. */
+  'turn.finishing': EmptyPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8691,6 +8695,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.output_risk',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'voice.interrupted',
   'voice.partial',
   'voice.status',

@@ -3783,7 +3783,7 @@ export const en: Translations = {
       '/hatch': 'Generate a new pet (opens the pet generator)',
       '/learn': 'Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)',
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
-      '/suggestions': 'Review suggested automations (accept/dismiss)',
+      '/suggestions': 'Review suggested automations',
       '/blueprint': 'Set up an automation from a blueprint template',
       '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',
@@ -4960,6 +4960,7 @@ export const en: Translations = {
       stillThinking: 'Still thinking',
       reviewingToolOutput: 'Reviewing tool output',
       continuingWithModel: model => `Continuing with ${model}`,
+      finishingUp: 'Finishing up',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Will resume when the background task finishes'
@@ -5149,6 +5150,16 @@ export const en: Translations = {
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
       notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
+      drafting: {
+        browser: 'Preparing browser action…',
+        command: 'Writing command…',
+        delegate: 'Preparing task…',
+        edit: 'Preparing edit…',
+        lookup: 'Preparing file lookup…',
+        other: 'Preparing tool call…',
+        page: 'Preparing to open page…',
+        search: 'Preparing search…'
+      },
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',

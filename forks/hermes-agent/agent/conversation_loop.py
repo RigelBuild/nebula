@@ -49,7 +49,7 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -758,7 +758,8 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
 def _restore_pinned_tools(agent, session_row) -> list:
     """Pin ``agent.tools`` to the session's persisted array (tools freeze); returns the names
     this surface built BEFORE the pin merged a previous surface's tools back in."""
-    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, restore_agent_tool_prefix
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names
+    from gateway.session_surface import restore_tools_and_note
     built_for_this_surface = agent_tool_names(agent)
     saved_tools = session_row.get("tool_names") if session_row else None
     try:
@@ -767,7 +768,7 @@ def _restore_pinned_tools(agent, session_row) -> list:
         pin = None  # a pin hash whose row an older build's cleanup swept resolves to itself
     try:
         if pin:
-            restore_agent_tool_prefix(agent, pin)
+            restore_tools_and_note(agent, pin)
         elif session_row is not None and not getattr(agent, "_persist_disabled", False):
             # No usable pin (swept row, a session from before pins): pin what this turn sends,
             # or every later hop re-derives tools[] until the next compaction.
@@ -885,20 +886,19 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # The reused bytes may describe the surface this conversation STARTED on; correct that
-        # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
-        announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
         # Same contract for tools[]: pin the array to the order this session already
         # sent (tools freeze) instead of re-probing every check_fn on a fresh AIAgent.
         # The pin holds ON the announcing turn too.  tools[] is serialized AHEAD of the system
         # prompt this branch just preserved, so dropping the previous surface's toolset would
         # change the request at token 0 and re-prefill everything behind it — the exact cost
-        # #104414 is about, paid on the exact turn we are here to make cheap.  The merge still
-        # ADDS what the new surface brought (a tui -> desktop switch pays a break no freeze can
-        # avoid), and what it carries FORWARD is named in the note instead, so a tool that can
-        # only answer ``tool_error("desktop only")`` here does not read as a live capability.
+        # #104414 is about, paid on the exact turn we are here to make cheap.  Nor does the merge
+        # add what the Desktop brings to a terminal chat: its deferred tools answer through
+        # ``tool_call`` at once, the others wait for compaction (``joined_surface_names``).  What the
+        # pin carries FORWARD is named in the note, so a tool that can only answer
+        # ``tool_error("desktop only")`` here does not read as a live capability.
         built_for_this_surface = _restore_pinned_tools(agent, session_row)
-        if announced_switch:
+        # Correct the surface the reused prompt names at the request's tail (#104414), from the restored tools.
+        if stage_surface_switch_note(agent, stored_prompt, conversation_history):
             note_inert_pinned_tools(agent, built_for_this_surface)
         # Prompt-section callbacks are new-session-only; recover their frozen bytes
         # from the persisted prompt so a compression rebuild keeps them. The static
@@ -1849,11 +1849,10 @@ def run_conversation(
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite.
-    """
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
+    preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
+    pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1909,6 +1908,7 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    stamp_turn_outcome(result)
     turn_tool_tally.export(agent, result)
     turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)

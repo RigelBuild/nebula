@@ -86,6 +86,38 @@ func TestPruneKeepsSlotTakenWhileWaitingForQueueLock(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsTreeWhenQueueLockFileChanges(t *testing.T) {
+	for _, recreate := range []bool{true, false} {
+		t.Run(map[bool]string{true: "replaced", false: "removed"}[recreate], func(t *testing.T) {
+			root := newRbuildRoot(t)
+			tree := idleTree(t, root, "lane/repo")
+			lock, err := flockQueue(t, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := rbuildOpts(t, root)
+			path := filepath.Join(root, lockDirName, queueLockName)
+			opts.onQueueLockWait = func() {
+				// Renaming keeps the old inode alive, so the new file cannot reuse it.
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if recreate {
+					slotWrite(t, path, "")
+				}
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := pruneHome(t, opts)
+			requirePresent(t, tree, out)
+			if !strings.Contains(out, "skip lane/repo: queue lock: queue lock was replaced or removed") {
+				t.Fatalf("output %q lacks the lock skip", out)
+			}
+		})
+	}
+}
+
 func TestPruneFreesQueueLockBeforeDeleting(t *testing.T) {
 	root := newRbuildRoot(t)
 	tree := idleTree(t, root, "lane/repo")

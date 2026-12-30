@@ -31,6 +31,7 @@ var (
 	errQueueLockBusy    = errors.New("timed out waiting for the queue lock")
 	errQueueLockNotFile = errors.New("queue lock is not a regular file")
 	errBadAlternates    = errors.New("unsupported alternates file")
+	errQueueLockMoved   = errors.New("queue lock was replaced or removed")
 )
 
 // rbuildDirFor returns the rbuild directory above path, or "" when path is not
@@ -74,6 +75,9 @@ func lockQueue(rbuildDir string, onWait func()) (func() error, error) {
 	for {
 		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
+			if err := checkLockPath(rbuildDir, info); err != nil {
+				return nil, errors.Join(err, release())
+			}
 			return release, nil
 		}
 		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
@@ -89,6 +93,24 @@ func lockQueue(rbuildDir string, onWait func()) (func() error, error) {
 		case <-poll.C:
 		}
 	}
+}
+
+// checkLockPath fails unless the lock file held is still the one at its path;
+// a lock on any other file excludes no build.
+func checkLockPath(rbuildDir string, held fs.FileInfo) (err error) {
+	current, err := openQueueLock(rbuildDir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errQueueLockMoved, err)
+	}
+	defer func() { err = errors.Join(err, current.Close()) }()
+	info, err := current.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errQueueLockMoved, err)
+	}
+	if !os.SameFile(held, info) {
+		return errQueueLockMoved
+	}
+	return nil
 }
 
 // openQueueLock opens <rbuildDir>/.locks/queue.lock one component at a time.

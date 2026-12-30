@@ -81,6 +81,8 @@ def test_a_reply_that_differs_from_the_last_message_is_kept_verbatim(owner):
 def test_an_old_shape_result_committed_before_the_upgrade_replays_exactly(owner):
     owner.db.create_session('live', source='api_server')
     row, expected = _turn(owner, 'live', 1, [])
+    expected['result']['_turn_user_row'] = {
+        'role': 'user', 'content': 'question 1', 'api_content': 'memory: question 1'}
     admission_id = row['admission_id']
     # The row as the previous release wrote it: the reply both in final_response and the message.
     old = json.dumps(expected)
@@ -118,26 +120,29 @@ def test_a_deleted_session_keeps_the_exact_retry_reply(owner):
     assert raw == _json(kept)
 
 
-def test_every_raw_result_row_read_goes_through_the_decoder(owner, monkeypatch):
-    """Delivery after settlement (finish_result) and retirement read stored rows too."""
+def test_every_stored_result_read_restores_side_keys(owner, monkeypatch):
+    """Settlement readers and retirement all rebuild the exact stored result shape."""
     import gateway.session_results
     import hermes_state_terminal
     seen = []
+    real = hermes_state_terminal.load_stored
 
-    def spy(text):
-        seen.append(text)
-        return load_result(text)
-    monkeypatch.setattr(hermes_state_terminal, 'load_result', spy)
-    monkeypatch.setattr(gateway.session_results, 'load_result', spy)
+    def spy(conn, admission_id, text):
+        seen.append(admission_id)
+        return real(conn, admission_id, text)
+
+    monkeypatch.setattr(gateway.session_results, 'load_stored', spy)
+    monkeypatch.setattr(hermes_state_terminal, 'load_stored', spy)
     owner.db.create_session('gone', source='api_server')
-    row, _expected = _turn(owner, 'gone', 1, [])
+    row, expected = _turn(owner, 'gone', 1, [])
     assert finish_result(owner.db, epoch=owner.epoch, row=row, response='other', outcome='completed')[1] == REPLY
-    assert len(seen) == 1, 'finish_result read the stored row without load_result'
+    assert admission_result(owner.db, row['admission_id']) == expected
+    assert seen == [row['admission_id'], row['admission_id']]
     snap = owner.db.get_session('gone')
     mutate_runtime_session(owner.db, epoch=owner.epoch, principal_id='human', session_id='gone', request_id='del',
                            operation='delete', payload={}, expected_revision=snap['runtime_revision'],
                            expected_generation=snap['runtime_generation'])
-    assert len(seen) == 2, 'retirement read the stored row without load_result'
+    assert len(seen) == 3
 
 
 def _stored_round_trip(owner, result, request_id='r'):

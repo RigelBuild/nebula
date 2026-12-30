@@ -19,6 +19,7 @@
 - Empty `write` calls now refuse to truncate a non-empty file unless `overwrite: true` is set; non-empty writes are unchanged.
 
 ### Fixed
+- `rule://<name>` now reads the latest body from file-backed rule files during a session; built-in rules keep their loaded text, and deleted files fall back to the loaded body.
 - Fixed settings files without `disassembler.memoryMax` failing to load; the setting now uses its `6G` default when unset.
 - Task-advisory snapshots now report the host-resolved model role when available.
 - Classifier refusals wrapped in HTTP 5xx errors now walk the fallback chain without retrying the same request.

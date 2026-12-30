@@ -15,12 +15,16 @@ import {
 } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+<<<<<<< 8f0b64ff8c0d08dba3c0b6388b42ddfacc8b1242
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { AdvisoryHub, advisoryNow } from "../../src/task/advisory-hub";
 =======
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 import { TempDir } from "@oh-my-pi/pi-utils";
+=======
+import { postmortem, TempDir } from "@oh-my-pi/pi-utils";
+>>>>>>> e073fbe926e72704f307cc6e52a54b061150d0df
 
 interface SessionStub {
 	session: AgentSession;
@@ -296,6 +300,71 @@ describe("AgentLifecycleManager", () => {
 			session: revived.session,
 			sessionFile: "/tmp/3-Sub.jsonl",
 		});
+	});
+
+	describe("releaseOwned", () => {
+		const spawn = (id: string, ownerKey: string) => {
+			const stub = makeSessionStub();
+			const ref = sub(id, { ownerKey, session: stub.session, sessionFile: null, status: "idle" });
+			lifecycle.adopt(id, { idleTtlMs: 0 }, ref);
+			return { ...stub, ref };
+		};
+
+		it("releases one owner's agents, killed and reopened ones included", async () => {
+			const host = spawn("Host", "host-key");
+			const helper = spawn("Helper", "helper-key");
+			const killed = spawn("Killed", "helper-key");
+			await lifecycle.release("Killed", killed.ref, { tombstone: true });
+			const reopened = spawn("Reopened", "helper-key");
+			await lifecycle.release("Reopened", reopened.ref, { tombstone: true });
+			lifecycle.adopt("Reopened", { idleTtlMs: 0 }, registry.reopen("Reopened", reopened.ref));
+
+			await lifecycle.releaseOwned("helper-key");
+
+			expect([host, helper].map(agent => agent.disposeCalls())).toEqual([0, 1]);
+			expect(registry.list()).toEqual([host.ref]);
+		});
+
+		it("releases an agent that finishes after its owner ended, with the resources it held", async () => {
+			await lifecycle.releaseOwned("helper-key");
+			const stub = makeSessionStub();
+			const late = sub("Late", { ownerKey: "helper-key", session: stub.session, status: "idle" });
+			const released = Promise.withResolvers<void>();
+			lifecycle.adopt("Late", { idleTtlMs: 0, onRelease: async () => released.resolve() }, late);
+			const host = spawn("Host", "host-key");
+
+			await released.promise;
+			await flushAsync();
+
+			expect(stub.disposeCalls()).toBe(1);
+			expect(registry.list()).toEqual([host.ref]);
+		});
+
+		it("ends a running agent's turn as a process exit", async () => {
+			const reasons: unknown[] = [];
+			const session = {
+				dispose: async (options?: { reason?: unknown }) => void reasons.push(options?.reason),
+			} as unknown as AgentSession;
+			const ref = sub("Woken", { ownerKey: "helper-key", session, status: "running" });
+			lifecycle.adopt("Woken", { idleTtlMs: 0 }, ref);
+
+			await lifecycle.releaseOwned("helper-key");
+
+			expect(reasons).toEqual([postmortem.Reason.EXIT]);
+		});
+	});
+
+	it("dispose releases a replaced agent's resources and leaves the agent that took its id alone", async () => {
+		const onRelease = vi.fn(async () => {});
+		lifecycle.adopt("Reused", { idleTtlMs: 0, onRelease }, sub("Reused"));
+		const replacement = makeSessionStub();
+		const ref = sub("Reused", { session: replacement.session, status: "running" });
+
+		await lifecycle.dispose();
+
+		expect(onRelease).toHaveBeenCalledTimes(1);
+		expect(replacement.disposeCalls()).toBe(0);
+		expect(registry.get("Reused")).toBe(ref);
 	});
 
 	it("reclaimDeadCorpse frees a parked, session-less, unadopted id and refuses live/adopted refs (#8490)", async () => {

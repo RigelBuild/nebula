@@ -115,6 +115,7 @@ function videoCredentialTracking(
 			undefined,
 			logContext,
 		),
+<<<<<<< 8f0b64ff8c0d08dba3c0b6388b42ddfacc8b1242
 		fetch: ((input, init) => {
 			const authorization = new Headers(init?.headers).get("authorization");
 			if (authorization?.startsWith("Bearer ")) {
@@ -124,6 +125,11 @@ function videoCredentialTracking(
 			return (bootOpts.fetch ?? fetch)(input, init);
 		}) satisfies NonNullable<AuthGatewayRouteOptions["fetch"]>,
 		signal: controller.signal,
+=======
+		fetch: bootOpts.fetch,
+		signal: resolved.controller.signal,
+		sessionId: resolved.sessionId,
+>>>>>>> e073fbe926e72704f307cc6e52a54b061150d0df
 	};
 }
 
@@ -274,6 +280,7 @@ export async function handleVideoSubmit(
 		apiKey,
 	});
 	try {
+<<<<<<< 8f0b64ff8c0d08dba3c0b6388b42ddfacc8b1242
 		const job = await submitVideo(
 			model,
 			parsed.request,
@@ -290,6 +297,14 @@ export async function handleVideoSubmit(
 				},
 			),
 		);
+=======
+		const job = await submitVideo(model, parsed.request, {
+			apiKey: buildGatewayApiKeyResolver(bootOpts, model, sessionId, apiKey, controller.signal, "video", peer),
+			fetch: bootOpts.fetch,
+			signal: controller.signal,
+			sessionId,
+		});
+>>>>>>> e073fbe926e72704f307cc6e52a54b061150d0df
 		const gatewayId = videoServer.encodeGatewayJobId({
 			provider: model.provider,
 			modelId: model.id,

@@ -1,5 +1,6 @@
 {
 	"name": "@oh-my-pi/pi-catalog",
+<<<<<<< 8f0b64ff8c0d08dba3c0b6388b42ddfacc8b1242
 <<<<<<< ce80d3068c1f009c173591624c3ea5ab954b6999
 <<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
@@ -13,6 +14,9 @@
 =======
 	"version": "19.8.16",
 >>>>>>> 6e3134325931d77bf85ccdd5dc1c03488b76bda0
+=======
+	"version": "19.9.0",
+>>>>>>> e073fbe926e72704f307cc6e52a54b061150d0df
 	"description": "Model catalog for omp: bundled model database, provider discovery descriptors, model identity, classification, and equivalence",
 	"keywords": [
 		"ai",

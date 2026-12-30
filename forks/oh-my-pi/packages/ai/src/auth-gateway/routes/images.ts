@@ -218,6 +218,7 @@ async function handleImages(
 			),
 			fetch: bootOpts.fetch,
 			signal: controller.signal,
+			sessionId,
 		});
 		if (result.usage.cost.total === 0) calculateCost(model, result.usage);
 		recordGatewayUsage(bootOpts, model, client, result.usage, { requestId, outcome: "ok", account, credentialId });

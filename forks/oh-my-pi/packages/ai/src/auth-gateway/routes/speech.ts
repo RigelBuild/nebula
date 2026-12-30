@@ -144,6 +144,7 @@ export async function handleSpeech(
 			),
 			fetch: bootOpts.fetch,
 			signal: controller.signal,
+			sessionId,
 		});
 		recordGatewayUsage(bootOpts, model, client, result.usage, { requestId, outcome: "ok", account, credentialId });
 		const response = speechWire.encodeResponse(result, parsed.modelId);

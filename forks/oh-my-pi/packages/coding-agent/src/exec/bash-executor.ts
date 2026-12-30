@@ -273,9 +273,12 @@ function traceIndex(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Validate just the changed records, then assemble a complete frame without mutating earlier frames. */
-function readTraceFrame(trace: RunTrace, previous: TraceFrame | undefined): TraceFrame | undefined {
-	const update: unknown = JSON.parse(trace.snapshotSince(previous?.snapshot.seq ?? 0));
+/**
+ * Validate just the changed records of `json` (a {@link RunTrace.snapshotSince} relative to `previous`), then
+ * assemble a complete frame without mutating earlier frames.
+ */
+function readTraceFrame(json: string, previous: TraceFrame | undefined): TraceFrame | undefined {
+	const update: unknown = JSON.parse(json);
 	if (!isRecord(update)) return;
 	const { snapshot, historyStart, historyKeep, unitIndices } = update;
 	if (!isRecord(snapshot) || !traceIndex(historyStart) || !traceIndex(historyKeep)) return;
@@ -323,6 +326,9 @@ function readTraceFrame(trace: RunTrace, previous: TraceFrame | undefined): Trac
  * as long as forwarding took, between {@link TRACE_POLL_MS} and {@link LIVE_MAX_MS}
  * (a live card still presents the native run between snapshots).
  * When the trace is unchanged, double the interval up to the same ceiling.
+ * The update is serialized off the JS thread, which the wait does not count:
+ * a busy worker pool must not slow the card further. One still in flight at
+ * `stop()` is dropped.
  *
  * An invalid snapshot is logged once and skipped: the poll runs from a timer,
  * where a throw would escape as an uncaught exception and end the session,
@@ -332,15 +338,8 @@ function pollRunTrace(trace: RunTrace, onTrace: (trace: ShellTrace) => void): { 
 	let last = -1;
 	let latest: TraceFrame | undefined;
 	let warned = false;
-	const forward = (version: number, final = false): void => {
-		last = version;
-		let frame: TraceFrame | undefined;
-		if (final) {
-			const snapshot: unknown = JSON.parse(trace.snapshot());
-			if (isShellTrace(snapshot)) frame = { snapshot, historyStart: 0 };
-		} else {
-			frame = readTraceFrame(trace, latest);
-		}
+	let stopped = false;
+	const forward = (version: number, frame: TraceFrame | undefined): void => {
 		if (!frame) {
 			if (!warned) logger.warn("Native shell returned an invalid execution trace", { version });
 			warned = true;
@@ -362,23 +361,29 @@ function pollRunTrace(trace: RunTrace, onTrace: (trace: ShellTrace) => void): { 
 	};
 	let delay = TRACE_POLL_MS;
 	let timer: NodeJS.Timeout;
-	const poll = (): void => {
+	const poll = async (): Promise<void> => {
 		let started: number | undefined;
 		try {
 			const version = trace.version();
 			if (version !== last) {
+				last = version;
+				const update = await trace.snapshotSince(latest?.snapshot.seq ?? 0);
+				if (stopped) return;
 				started = performance.now();
-				forward(version);
+				forward(version, readTraceFrame(update, latest));
 			}
 		} finally {
-			const nextDelay = started === undefined ? delay * 2 : (performance.now() - started) * LIVE_IDLE_RATIO;
-			delay = Math.min(LIVE_MAX_MS, Math.max(TRACE_POLL_MS, nextDelay));
-			timer = setTimeout(poll, delay);
+			if (!stopped) {
+				const nextDelay = started === undefined ? delay * 2 : (performance.now() - started) * LIVE_IDLE_RATIO;
+				delay = Math.min(LIVE_MAX_MS, Math.max(TRACE_POLL_MS, nextDelay));
+				timer = setTimeout(poll, delay);
+			}
 		}
 	};
 	timer = setTimeout(poll, delay);
 	return {
 		stop: () => {
+<<<<<<< 8adfff2a2f2017fd2af953d0afec74002c21888f
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 			clearInterval(timer);
 			poll();
@@ -387,10 +392,16 @@ function pollRunTrace(trace: RunTrace, onTrace: (trace: ShellTrace) => void): { 
 			if (latest) detachShellTrace(latest);
 			return latest;
 =======
+=======
+			stopped = true;
+>>>>>>> 93156974729d837cfca693de7415a87d25e2a89a
 			clearTimeout(timer);
 			const version = trace.version();
-			// A rejected live update must not suppress the authoritative final snapshot.
-			if (version !== latest?.snapshot.seq) forward(version, true);
+			// A rejected or dropped live update must not suppress the authoritative final snapshot.
+			if (version !== latest?.snapshot.seq) {
+				const snapshot: unknown = JSON.parse(trace.snapshot());
+				forward(version, isShellTrace(snapshot) ? { snapshot, historyStart: 0 } : undefined);
+			}
 			return latest?.snapshot;
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 		},

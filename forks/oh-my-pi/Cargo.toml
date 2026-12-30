@@ -27,6 +27,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
+<<<<<<< 8adfff2a2f2017fd2af953d0afec74002c21888f
 <<<<<<< 8f0b64ff8c0d08dba3c0b6388b42ddfacc8b1242
 <<<<<<< ce80d3068c1f009c173591624c3ea5ab954b6999
 <<<<<<< 47b8057f7ab2f335a4c486175607fabc2f03e618
@@ -44,6 +45,9 @@ version = "19.8.16"
 =======
 version = "19.9.0"
 >>>>>>> e073fbe926e72704f307cc6e52a54b061150d0df
+=======
+version = "19.9.1"
+>>>>>>> 93156974729d837cfca693de7415a87d25e2a89a
 edition = "2024"
 rust-version = "1.101"
 license = "MIT"

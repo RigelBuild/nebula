@@ -415,14 +415,36 @@ def _reclaim_expired(conn, prefix, cutoff):
                  (prefix + '*', cutoff))
 
 
+def _reclaim_policies(conn, cutoff):
+    """Drop local policies for sessions retired before *cutoff* once no live admission uses them."""
+    from hermes_state_local import POLICY_PREFIX
+    policies = conn.execute('SELECT key FROM state_meta WHERE key GLOB ?', (POLICY_PREFIX + '*',)).fetchall()
+    for (key,) in policies:
+        sid = key[len(POLICY_PREFIX):]
+        marker = conn.execute('SELECT value FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone()
+        if marker is None or not _retired_before(marker[0], cutoff):
+            continue
+        if conn.execute("SELECT 1 FROM session_admissions WHERE target_session_id=? "
+                        "AND status IN ('queued','started','unknown') LIMIT 1", (sid,)).fetchone():
+            continue
+        conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
+
+
+def _retired_before(raw, cutoff):
+    """Whether a retirement marker contains a valid ``retired_at`` older than *cutoff*."""
+    try:
+        at = json.loads(raw).get('retired_at')
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return isinstance(at, (int, float)) and at < cutoff
+
+
 def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
-    """Reclaim deletion tombstones retired more than *older_than* seconds ago: the terminal admission row
-    and its compacted result, terminal workers and a sweep's (``expires``) retired-session marker or shared
-    routing fence. A deleted session's identity pointer goes with its row; a live session's stays (see the
-    loop below). A user delete's marker is the deletion fence itself and is never reclaimed: it holds only
-    ``retired_at``, and without it a deleted id could be recreated, re-admitted or reissued as a Bot Chat
-    generation.
-    Tombstones written before ``retired_at`` existed are stamped now and age from this pass."""
+    """Reclaim deletion tombstones past *older_than*: terminal admissions, workers, local policies for
+    retired sessions, and expiring sweep markers or shared routing fences. A deleted session's identity
+    pointer goes with its row; a live session's stays (see the loop below). A user delete's marker is
+    never reclaimed: without it a deleted id could be recreated, re-admitted or reissued as a Bot Chat
+    generation. Tombstones written before ``retired_at`` existed are stamped now and age from this pass."""
     from hermes_state_terminal import ADMISSION_PREFIX, RESULT_PREFIX, WORKER_PREFIX, identity_key
     prefixes = (ADMISSION_PREFIX, WORKER_PREFIX)
     now = time.time()
@@ -440,6 +462,7 @@ def prune_retired_tombstones(conn, older_than=RETRY_HORIZON_S):
             doomed.append(identity_key(row['principal_id'], row['target_session_id'], row['request_id']))
         conn.execute(f"DELETE FROM state_meta WHERE key IN ({','.join('?' * len(doomed))})", doomed)
     conn.execute(f'DELETE FROM state_meta WHERE key GLOB ? AND {_EXPIRED}', (WORKER_PREFIX + '*', cutoff))
+    _reclaim_policies(conn, cutoff)  # consume sweep markers before the horizon sweep removes them
     for prefix in (RETIRED_PREFIX, ROUTE_FENCE_PREFIX):
         _reclaim_expired(conn, prefix, cutoff)
 

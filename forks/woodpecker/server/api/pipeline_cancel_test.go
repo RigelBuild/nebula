@@ -42,7 +42,7 @@ func TestCancelPendingWorkflowsRejectsMalformedRequests(t *testing.T) {
 	require.NoError(t, s.CreatePipeline(current))
 	workflow := &model.Workflow{PipelineID: current.ID, PID: 1, Name: "pending", State: model.StatusPending}
 	require.NoError(t, s.WorkflowsCreate([]*model.Workflow{workflow}))
-	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context()), s)
+	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context(), 0), s)
 	require.NoError(t, q.PushAtOnce(t.Context(), []*model.Task{{ID: strconv.FormatInt(workflow.ID, 10)}}))
 	valid := `{"workflow_ids":[1],"superseded_by":2}`
 	tooLarge := valid + strings.Repeat(" ", (64<<10)+1-len(valid))
@@ -126,7 +126,7 @@ func TestCancelPendingWorkflowsSupersedesSelectedClosure(t *testing.T) {
 	manager := manager_mocks.NewMockManager(t)
 	manager.On("ForgeFromRepo", repo).Return(mockForge, nil)
 	server.Config.Services.Manager = manager
-	q := queue.NewMemoryQueue(t.Context())
+	q := queue.NewMemoryQueue(t.Context(), 0)
 	for _, workflow := range workflows[:2] {
 		require.NoError(t, q.PushAtOnce(t.Context(), []*model.Task{{ID: strconv.FormatInt(workflow.ID, 10), PipelineID: current.ID}}))
 	}

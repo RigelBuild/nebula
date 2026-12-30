@@ -65,6 +65,7 @@ type fifo struct {
 	pending       *list.List
 	waitingOnDeps *list.List
 	expired       chan ExpiredTask
+	queuedIDs     map[string]struct{} // reused by filterWaiting as scratchpad to have less gc
 	extension     time.Duration
 	paused        bool
 }
@@ -73,16 +74,23 @@ type fifo struct {
 // as the agent pull in 10 milliseconds we should also give them work asap.
 const processTimeInterval = 100 * time.Millisecond
 
+// defaultTaskTimeout lets a lease survive two missed renewals.
+const defaultTaskTimeout = 3 * constant.TaskRenewInterval
+
 // NewMemoryQueue returns a new fifo queue.
-func NewMemoryQueue(ctx context.Context) Queue {
+// A taskTimeout of zero or less uses defaultTaskTimeout.
+func NewMemoryQueue(ctx context.Context, taskTimeout time.Duration) Queue {
+	if taskTimeout <= 0 {
+		taskTimeout = defaultTaskTimeout
+	}
 	q := &fifo{
 		ctx:           ctx,
-		workers:       map[*worker]struct{}{},
-		running:       map[string]*entry{},
+		workers:       make(map[*worker]struct{}),
+		running:       make(map[string]*entry),
 		pending:       list.New(),
 		waitingOnDeps: list.New(),
 		expired:       make(chan ExpiredTask, 64),
-		extension:     constant.TaskTimeout,
+		extension:     taskTimeout,
 		paused:        false,
 	}
 	go q.process()
@@ -124,11 +132,19 @@ func (q *fifo) Expired() <-chan ExpiredTask {
 	return q.expired
 }
 
-// PushAtOnce pushes multiple tasks to this queue, each into its creation-order
-// position among the tasks already pending.
+// PushAtOnce pushes tasks in creation order. Tasks with an agent are restored
+// as running and get a new lease.
 func (q *fifo) PushAtOnce(_ context.Context, tasks []*model.Task) error {
 	q.Lock()
 	for _, task := range tasks {
+		if task.AgentID != 0 {
+			q.running[task.ID] = &entry{
+				item:     task,
+				done:     make(chan bool),
+				deadline: time.Now().Add(q.extension),
+			}
+			continue
+		}
 		q.pushPending(task)
 	}
 	q.Unlock()
@@ -433,47 +449,70 @@ func (q *fifo) process() {
 	}
 }
 
+// filterWaiting moves pending tasks whose dependencies are still queued or
+// running to waitingOnDeps, and waiting tasks whose dependencies have cleared
+// back to the tail of pending. Tasks that keep their state stay where they are,
+// so a steady queue is checked without moving anything.
+//
+// The result is ordered as if all waiting tasks were appended to pending and
+// the combined list was filtered again: newly blocked tasks go in front of the
+// tasks that are still waiting, and released tasks keep their relative order.
 func (q *fifo) filterWaiting() {
-	// Resubmit all waiting tasks to pending; deps may have cleared. Both lists
-	// are ordered by taskOrderLess — waitingOnDeps is rebuilt below by scanning
-	// pending in order — so this is a merge of two sorted lists, walked once,
-	// rather than a search per task. A drained task from an older pipeline
-	// therefore costs no more than the newer tail it sorts ahead of.
-	at := q.pending.Front()
-	for element := q.waitingOnDeps.Front(); element != nil; element = element.Next() {
-		task, _ := element.Value.(*model.Task)
-		for at != nil {
-			other, _ := at.Value.(*model.Task)
-			if taskOrderLess(task, other) {
-				break
+	// The index of queued IDs is only built when the first task with
+	// dependencies shows up, which is before any task moves. It also holds the
+	// waiting tasks, as they can themselves be dependencies.
+	indexed := false
+	blocked := func(task *model.Task) bool {
+		if len(task.Dependencies) == 0 {
+			return false
+		}
+		if !indexed {
+			indexed = true
+			if q.queuedIDs == nil {
+				q.queuedIDs = make(map[string]struct{}, q.pending.Len()+q.waitingOnDeps.Len())
 			}
-			at = at.Next()
+			clear(q.queuedIDs)
+			for _, tasks := range []*list.List{q.pending, q.waitingOnDeps} {
+				for element := tasks.Front(); element != nil; element = element.Next() {
+					queued, _ := element.Value.(*model.Task)
+					q.queuedIDs[queued.ID] = struct{}{}
+				}
+			}
 		}
-		if at == nil {
-			q.pending.PushBack(task)
-			continue
-		}
-		q.pending.InsertBefore(task, at)
+		return q.depsInQueue(task, q.queuedIDs)
 	}
 
-	// rebuild waitingDeps
-	q.waitingOnDeps = list.New()
-	var filtered []*list.Element
-	for element := q.pending.Front(); element != nil; element = element.Next() {
-		task, _ := element.Value.(*model.Task)
-		if q.depsInQueue(task) {
-			q.waitingOnDeps.PushBack(task)
-			filtered = append(filtered, element)
+	// Insert newly blocked tasks before the first task that was already
+	// waiting. Inserted tasks are never revisited by the waiting loop below,
+	// as it starts at this element.
+	firstWaiting := q.waitingOnDeps.Front()
+	for element := q.pending.Front(); element != nil; {
+		next := element.Next()
+		if task, _ := element.Value.(*model.Task); blocked(task) {
+			q.pending.Remove(element)
+			if firstWaiting != nil {
+				q.waitingOnDeps.InsertBefore(task, firstWaiting)
+			} else {
+				q.waitingOnDeps.PushBack(task)
+			}
 		}
+		element = next
 	}
 
-	// filter waiting tasks
-	for _, f := range filtered {
-		q.pending.Remove(f)
+	for element := firstWaiting; element != nil; {
+		next := element.Next()
+		if task, _ := element.Value.(*model.Task); !blocked(task) {
+			q.waitingOnDeps.Remove(element)
+			q.pushPending(task)
+		}
+		element = next
 	}
 }
 
 func (q *fifo) assignToWorker() (*list.Element, *worker) {
+	if len(q.workers) == 0 {
+		return nil, nil
+	}
 	var bestWorker *worker
 	var bestScore int
 
@@ -535,21 +574,12 @@ func (q *fifo) pushPending(task *model.Task) {
 			return
 		}
 	}
-	// Unreachable: the front-check above returns when the task sorts before the
-	// head, so the back-to-front scan always finds an insertion point. Kept as a
-	// defensive fallback.
 	q.pending.PushFront(task)
 }
 
 // pushPendingFront inserts a task ahead of the tasks it compares equal to,
-// otherwise keeping the taskOrderLess order pushPending maintains. A resubmitted
-// expired task has already been dispatched once, so it keeps the head position
-// among its equals that a plain list push-front used to give it.
-// Expects the queue to be locked by the caller.
-//
-// The scan runs front-to-back, the good end for a resubmitted task from an
-// older pipeline. A task sorting past the whole list is taken by a back check
-// first, on a strict less-than so equals are never reordered.
+// otherwise keeping the taskOrderLess order pushPending maintains. Expects the
+// queue to be locked by the caller.
 func (q *fifo) pushPendingFront(task *model.Task) {
 	if back := q.pending.Back(); back == nil {
 		q.pending.PushBack(task)
@@ -566,9 +596,6 @@ func (q *fifo) pushPendingFront(task *model.Task) {
 			return
 		}
 	}
-	// Unreachable: the back-check above returns when the task sorts after the
-	// tail, so the front-to-back scan always finds an insertion point. Kept as a
-	// defensive fallback.
 	q.pending.PushBack(task)
 }
 
@@ -576,11 +603,8 @@ func (q *fifo) pushPendingFront(task *model.Task) {
 // The oldest pipeline owns the turn, including while its tasks wait on
 // dependencies. Running tasks from every pipeline count against the smallest
 // positive live limit. Without an opt-in, only ready tasks of other pipelines
-// reserve slots; tasks waiting on dependencies do not.
-// Same-pipeline pending tasks do not reserve slots against each other, so a
-// dependency can run before the task waiting for it.
-//
-// Expects the queue to be locked by the caller.
+// reserve slots; tasks waiting on dependencies do not. Same-pipeline pending
+// tasks do not reserve slots against each other, so a dependency can run first.
 func (q *fifo) canRunConcurrent(task *model.Task) bool {
 	if task.ConcurrencyGroup != "" {
 		ordered := task.ConcurrencyPipelineOrder
@@ -622,8 +646,6 @@ func (q *fifo) canRunConcurrent(task *model.Task) bool {
 	}
 
 	group := task.ConcurrencyGroup
-
-	// count tasks of the same group that already occupy a running slot.
 	running := 0
 	for _, e := range q.running {
 		if e.item.ConcurrencyGroup == group {
@@ -634,19 +656,9 @@ func (q *fifo) canRunConcurrent(task *model.Task) bool {
 		return false
 	}
 
-	// count ready members of the group from earlier pipelines. Tasks still
-	// waiting on their dependencies hold no slot, so a ready task is not blocked
-	// behind them.
 	ahead := 0
 	countAhead := func(other *model.Task) {
-		if other.ConcurrencyGroup != group || other.ID == task.ID {
-			return
-		}
-		// only reserve order across pipelines; see the function doc above.
-		if other.PipelineID == task.PipelineID {
-			return
-		}
-		if taskOrderLess(other, task) {
+		if other.ConcurrencyGroup == group && other.ID != task.ID && other.PipelineID != task.PipelineID && taskOrderLess(other, task) {
 			ahead++
 		}
 	}
@@ -676,7 +688,6 @@ func taskOrderLess(a, b *model.Task) bool {
 	}
 	return a.Name < b.Name
 }
-
 func isPullTask(task *model.Task) bool {
 	switch model.WebhookEvent(task.Labels[pipeline.LabelEvent]) {
 	case model.EventPull, model.EventPullMetadata, model.EventPullClosed:
@@ -685,6 +696,8 @@ func isPullTask(task *model.Task) bool {
 	return false
 }
 
+// resubmitExpiredPipelines marks expired leases and retries expiry events that
+// could not be sent because the consumer channel was full.
 func (q *fifo) resubmitExpiredPipelines() {
 	now := time.Now()
 	for taskID, taskState := range q.running {
@@ -694,7 +707,7 @@ func (q *fifo) resubmitExpiredPipelines() {
 			taskState.error = ErrTaskExpired
 			taskState.closeDone()
 		}
-		if !taskState.expired || taskState.reserved || (taskState.lastSentSet && now.Sub(taskState.lastSent) < constant.TaskTimeout) {
+		if !taskState.expired || taskState.reserved || (taskState.lastSentSet && now.Sub(taskState.lastSent) < q.extension) {
 			continue
 		}
 		select {
@@ -706,17 +719,12 @@ func (q *fifo) resubmitExpiredPipelines() {
 	}
 }
 
-func (q *fifo) depsInQueue(task *model.Task) bool {
-	for element := q.pending.Front(); element != nil; element = element.Next() {
-		possibleDep, ok := element.Value.(*model.Task)
-		for _, dep := range task.Dependencies {
-			if ok && possibleDep.ID == dep {
-				return true
-			}
+func (q *fifo) depsInQueue(task *model.Task, queuedIDs map[string]struct{}) bool {
+	for _, dep := range task.Dependencies {
+		if _, ok := queuedIDs[dep]; ok {
+			return true
 		}
-	}
-	for possibleDepID := range q.running {
-		if slices.Contains(task.Dependencies, possibleDepID) {
+		if _, ok := q.running[dep]; ok {
 			return true
 		}
 	}

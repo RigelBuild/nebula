@@ -100,7 +100,7 @@ func TestPendingCancelRacesLastWorkflowCompletion(t *testing.T) {
 				{PipelineID: p.ID, PID: 3, Name: "running", State: model.StatusRunning, Started: 1, AgentID: 1},
 			}
 			require.NoError(t, s.WorkflowsCreate(workflows))
-			q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context()), s)
+			q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context(), 0), s)
 			ids := []string{strconv.FormatInt(workflows[0].ID, 10), strconv.FormatInt(workflows[1].ID, 10)}
 			require.NoError(t, q.PushAtOnce(t.Context(), []*model.Task{{ID: ids[0]}, {ID: ids[1], Dependencies: []string{ids[0]}}}))
 			sched := scheduler.NewScheduler(t.Context(), s, q, memory.New())
@@ -235,7 +235,7 @@ func TestBlockedForgeReportDoesNotBlockWorkflowCompletion(t *testing.T) {
 	require.NoError(t, s.CreatePipeline(p))
 	workflows := []*model.Workflow{{PipelineID: p.ID, PID: 1, Name: "running", State: model.StatusRunning, Started: 1, AgentID: agent.ID}}
 	require.NoError(t, s.WorkflowsCreate(workflows))
-	q := queue.NewMemoryQueue(t.Context())
+	q := queue.NewMemoryQueue(t.Context(), 0)
 	sched := scheduler.NewScheduler(t.Context(), s, q, memory.New())
 	f := &blockingAggregateForge{entered: make(chan struct{}), release: make(chan struct{})}
 	manager := manager_mocks.NewMockManager(t)
@@ -280,7 +280,7 @@ func TestNextDoesNotReturnCanceledWorkflows(t *testing.T) {
 		{PipelineID: 1, PID: 2, Name: "b", State: model.StatusPending, DependsOn: []string{"a"}},
 	}
 	require.NoError(t, s.WorkflowsCreate(workflows))
-	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context()), s)
+	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context(), 0), s)
 	ids := []string{strconv.FormatInt(workflows[0].ID, 10), strconv.FormatInt(workflows[1].ID, 10)}
 	require.NoError(t, q.PushAtOnce(t.Context(), []*model.Task{{ID: ids[0]}, {ID: ids[1], Dependencies: []string{ids[0]}}}))
 	require.NoError(t, q.CancelPending(t.Context(), ids, func() error {

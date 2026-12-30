@@ -46,10 +46,52 @@ func setupTestQueue(t *testing.T) (context.Context, context.CancelCauseFunc, *fi
 	ctx, cancel := context.WithCancelCause(t.Context())
 	t.Cleanup(func() { cancel(nil) })
 
-	q, _ := NewMemoryQueue(ctx).(*fifo)
+	q, _ := NewMemoryQueue(ctx, 0).(*fifo)
 	require.NotNil(t, q, "Failed to create queue")
 
 	return ctx, cancel, q
+}
+
+type blockedDoneContext struct {
+	context.Context
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockedDoneContext) Done() <-chan struct{} {
+	close(c.entered)
+	<-c.release
+	return c.Context.Done()
+}
+
+func startWait(ctx context.Context, q *fifo, taskID string) (<-chan error, func()) {
+	waitCtx := &blockedDoneContext{
+		Context: ctx,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	result := make(chan error, 1)
+	go func() { result <- q.Wait(waitCtx, taskID) }()
+	<-waitCtx.entered
+	return result, func() { close(waitCtx.release) }
+}
+
+func waitForWorkers(t *testing.T, q *fifo, count int) {
+	t.Helper()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(time.Second)
+	defer deadline.Stop()
+	for {
+		if workers := q.Info(t.Context()).Stats.Workers; workers == count {
+			return
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("registered %d workers, want %d", q.Info(t.Context()).Stats.Workers, count)
+		case <-ticker.C:
+		}
+	}
 }
 
 func receiveExpiredTask(t *testing.T, q *fifo) ExpiredTask {
@@ -206,17 +248,12 @@ func TestFifoBasicOperations(t *testing.T) {
 		got1, err := q.Poll(ctx, 1, filterFnTrue)
 		assert.NoError(t, err)
 
-		// Start waiting on the task
-		waitDone := make(chan error, 1)
-		go func() {
-			waitDone <- q.Wait(ctx, got1.ID)
-		}()
-
-		time.Sleep(10 * time.Millisecond)
+		waitDone, releaseWait := startWait(ctx, q, got1.ID)
 
 		// Report an external error (agent reported error)
 		externalErr := fmt.Errorf("agent reported error")
 		assert.NoError(t, q.Error(ctx, got1.ID, externalErr))
+		releaseWait()
 
 		// Wait should return nil (external error filtered out)
 		select {
@@ -235,13 +272,9 @@ func TestFifoBasicOperations(t *testing.T) {
 		assert.NoError(t, err)
 
 		waitCtx, waitCancel := context.WithCancelCause(ctx)
-		waitDone2 := make(chan error, 1)
-		go func() {
-			waitDone2 <- q.Wait(waitCtx, got2.ID)
-		}()
-
-		time.Sleep(10 * time.Millisecond)
+		waitDone2, releaseWait2 := startWait(waitCtx, q, got2.ID)
 		waitCancel(nil)
+		releaseWait2()
 
 		// Context cancellation should cause Wait to return (internal error handling)
 		select {
@@ -266,23 +299,25 @@ func TestFifoBasicOperations(t *testing.T) {
 
 		// Start multiple waiters
 		numWaiters := 3
-		waitResults := make(chan error, numWaiters)
+		waitResults := make([]<-chan error, 0, numWaiters)
+		releases := make([]func(), 0, numWaiters)
 		for range numWaiters {
-			go func() {
-				waitResults <- q.Wait(ctx, got3.ID)
-			}()
+			result, release := startWait(ctx, q, got3.ID)
+			waitResults = append(waitResults, result)
+			releases = append(releases, release)
 		}
-
-		time.Sleep(10 * time.Millisecond)
 
 		// Report an external error
 		batchErr := fmt.Errorf("external batch failure")
 		assert.NoError(t, q.ErrorAtOnce(ctx, []string{got3.ID}, batchErr))
+		for _, release := range releases {
+			release()
+		}
 
 		// All waiters should return nil (external error filtered)
-		for i := range numWaiters {
+		for i, result := range waitResults {
 			select {
-			case err := <-waitResults:
+			case err := <-result:
 				assert.NoError(t, err, "All waiters should get nil when ErrExternal is filtered")
 			case <-time.After(time.Second):
 				t.Fatalf("Waiter %d didn't return in time", i)
@@ -748,6 +783,299 @@ func TestFifoDependencies(t *testing.T) {
 	})
 }
 
+func TestFifoFilterWaiting(t *testing.T) {
+	tests := []struct {
+		name    string
+		pending []*model.Task
+		waiting []*model.Task
+		running []string
+		ready   []string
+		blocked []string
+	}{
+		{
+			name: "independent tasks keep their order",
+			pending: []*model.Task{
+				{ID: "first"},
+				{ID: "second"},
+			},
+			ready: []string{"first", "second"},
+		},
+		{
+			name: "chain checks the full pending snapshot",
+			pending: []*model.Task{
+				{ID: "child", Dependencies: []string{"parent"}},
+				{ID: "parent", Dependencies: []string{"grandparent"}},
+				{ID: "grandparent"},
+			},
+			ready:   []string{"grandparent"},
+			blocked: []string{"child", "parent"},
+		},
+		{
+			name: "waiting tasks can be dependencies",
+			pending: []*model.Task{
+				{ID: "child", Dependencies: []string{"parent"}},
+			},
+			waiting: []*model.Task{
+				{ID: "parent", Dependencies: []string{"root"}},
+			},
+			running: []string{"root"},
+			blocked: []string{"child", "parent"},
+		},
+		{
+			name: "missing dependencies release waiting tasks at the tail",
+			pending: []*model.Task{
+				{ID: "ready"},
+			},
+			waiting: []*model.Task{
+				{ID: "released", Dependencies: []string{"finished"}},
+			},
+			ready: []string{"ready", "released"},
+		},
+		{
+			name: "only changed tasks move and keep their order",
+			pending: []*model.Task{
+				{ID: "newly-blocked-1", Dependencies: []string{"root"}},
+				{ID: "ready"},
+				{ID: "newly-blocked-2", Dependencies: []string{"root"}},
+			},
+			waiting: []*model.Task{
+				{ID: "still-blocked", Dependencies: []string{"root"}},
+				{ID: "released", Dependencies: []string{"finished"}},
+			},
+			running: []string{"root"},
+			ready:   []string{"ready", "released"},
+			blocked: []string{"newly-blocked-1", "newly-blocked-2", "still-blocked"},
+		},
+		{
+			name: "cycles remain blocked",
+			pending: []*model.Task{
+				{ID: "first", Dependencies: []string{"second"}},
+				{ID: "second", Dependencies: []string{"first"}},
+			},
+			blocked: []string{"first", "second"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &fifo{
+				pending:       list.New(),
+				waitingOnDeps: list.New(),
+				running:       make(map[string]*entry),
+			}
+			for _, task := range tt.pending {
+				q.pending.PushBack(task)
+			}
+			for _, task := range tt.waiting {
+				q.waitingOnDeps.PushBack(task)
+			}
+			for _, id := range tt.running {
+				q.running[id] = &entry{item: &model.Task{ID: id}}
+			}
+			q.queuedIDs = make(map[string]struct{})
+			for _, tasks := range [][]*model.Task{tt.pending, tt.waiting} {
+				for _, task := range tasks {
+					for _, dep := range task.Dependencies {
+						q.queuedIDs[dep] = struct{}{}
+					}
+				}
+			}
+			ids := func(tasks *list.List) []string {
+				var result []string
+				for element := tasks.Front(); element != nil; element = element.Next() {
+					task, _ := element.Value.(*model.Task)
+					result = append(result, task.ID)
+				}
+				return result
+			}
+			for range 2 {
+				q.filterWaiting()
+				assert.Equal(t, tt.ready, ids(q.pending))
+				assert.Equal(t, tt.blocked, ids(q.waitingOnDeps))
+			}
+		})
+	}
+}
+
+func TestFifoAssignToWorker(t *testing.T) {
+	group := func(id string, pipeline int64) *model.Task {
+		return &model.Task{ID: id, PipelineID: pipeline, Created: pipeline, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1}
+	}
+	only := func(id string, score int) func(*model.Task) (bool, int) {
+		return func(task *model.Task) (bool, int) { return task.ID == id, score }
+	}
+	tests := []struct {
+		name    string
+		pending []*model.Task
+		running []*model.Task
+		workers map[int64]func(*model.Task) (bool, int)
+		task    string
+		agent   int64
+	}{
+		{
+			name:    "no idle worker",
+			pending: []*model.Task{{ID: "free"}},
+		},
+		{
+			name:    "first task with a matching worker wins",
+			pending: []*model.Task{{ID: "unmatched"}, {ID: "matched"}},
+			workers: map[int64]func(*model.Task) (bool, int){1: only("matched", 1)},
+			task:    "matched",
+			agent:   1,
+		},
+		{
+			name:    "highest score wins",
+			pending: []*model.Task{{ID: "free"}},
+			workers: map[int64]func(*model.Task) (bool, int){1: only("free", 1), 2: only("free", 5)},
+			task:    "free",
+			agent:   2,
+		},
+		{
+			name:    "blocked task is skipped for the next one",
+			pending: []*model.Task{group("blocked", 2), {ID: "free"}},
+			running: []*model.Task{group("active", 1)},
+			workers: map[int64]func(*model.Task) (bool, int){1: filterFnTrue},
+			task:    "free",
+			agent:   1,
+		},
+		{
+			name:    "blocked task does not leak its worker",
+			pending: []*model.Task{group("blocked", 2), {ID: "unmatched"}},
+			running: []*model.Task{group("active", 1)},
+			workers: map[int64]func(*model.Task) (bool, int){1: only("blocked", 1)},
+		},
+		{
+			name:    "earlier pipeline keeps its slot without a worker",
+			pending: []*model.Task{group("first", 1), group("second", 2)},
+			workers: map[int64]func(*model.Task) (bool, int){1: only("second", 1)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &fifo{
+				pending:       list.New(),
+				waitingOnDeps: list.New(),
+				running:       make(map[string]*entry),
+				workers:       make(map[*worker]struct{}),
+			}
+			for _, task := range tt.pending {
+				q.pending.PushBack(task)
+			}
+			for _, task := range tt.running {
+				q.running[task.ID] = &entry{item: task}
+			}
+			for agent, filter := range tt.workers {
+				q.workers[&worker{agentID: agent, filter: filter}] = struct{}{}
+			}
+
+			element, worker := q.assignToWorker()
+			if tt.task == "" {
+				assert.Nil(t, element)
+				assert.Nil(t, worker)
+				return
+			}
+			require.NotNil(t, element)
+			require.NotNil(t, worker)
+			task, _ := element.Value.(*model.Task)
+			assert.Equal(t, tt.task, task.ID)
+			assert.Equal(t, tt.agent, worker.agentID)
+		})
+	}
+}
+
+func TestFifoConcurrencySlots(t *testing.T) {
+	member := func(id string, pipeline, created int64, limit int) *model.Task {
+		return &model.Task{ID: id, Name: id, PipelineID: pipeline, Created: created, ConcurrencyGroup: "deploy", ConcurrencyLimit: limit}
+	}
+	tests := []struct {
+		name    string
+		pending []*model.Task
+		waiting []*model.Task
+		running []*model.Task
+		task    string
+	}{
+		{
+			name:    "same pipeline does not reserve slots",
+			pending: []*model.Task{member("b", 1, 2, 1), member("a", 1, 1, 1)},
+			task:    "b",
+		},
+		{
+			name: "earlier waiting pipeline reserves the slot when pipeline order is enabled",
+			pending: []*model.Task{
+				// matrix workflows of one pipeline share the same name
+				{ID: "late-1", Name: "late", PipelineID: 2, Created: 2, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1},
+				{ID: "late-2", Name: "late", PipelineID: 2, Created: 2, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1},
+			},
+			waiting: []*model.Task{{ID: "early", Name: "early", PipelineID: 1, Created: 1, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1, ConcurrencyPipelineOrder: true}},
+		},
+		{
+			name:    "later waiting pipeline does not reserve the slot",
+			pending: []*model.Task{member("early", 1, 1, 1)},
+			waiting: []*model.Task{member("late", 2, 2, 1)},
+			task:    "early",
+		},
+		{
+			name:    "name breaks a creation tie",
+			pending: []*model.Task{member("b", 1, 5, 1), member("a", 2, 5, 1)},
+			task:    "a",
+		},
+		{
+			name: "equal order does not reserve the slot",
+			pending: []*model.Task{
+				{ID: "x", Name: "deploy", PipelineID: 1, Created: 5, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1},
+				{ID: "y", Name: "deploy", PipelineID: 2, Created: 5, ConcurrencyGroup: "deploy", ConcurrencyLimit: 1},
+			},
+			task: "x",
+		},
+		{
+			name:    "running task leaves capacity when waiting does not reserve",
+			pending: []*model.Task{member("late", 3, 3, 2)},
+			waiting: []*model.Task{member("early", 1, 1, 2)},
+			running: []*model.Task{member("active", 2, 2, 2)},
+		},
+		{
+			name:    "free slot is granted",
+			pending: []*model.Task{member("next", 3, 3, 2), member("strict", 4, 4, 1)},
+			running: []*model.Task{member("active", 2, 2, 2)},
+			task:    "next",
+		},
+		{
+			name:    "other groups do not count",
+			pending: []*model.Task{member("deploy", 2, 2, 1)},
+			waiting: []*model.Task{{ID: "build", PipelineID: 1, Created: 1, ConcurrencyGroup: "build", ConcurrencyLimit: 1}},
+			running: []*model.Task{{ID: "test", PipelineID: 1, Created: 1, ConcurrencyGroup: "test", ConcurrencyLimit: 1}},
+			task:    "deploy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &fifo{
+				pending:       list.New(),
+				waitingOnDeps: list.New(),
+				running:       make(map[string]*entry),
+				workers:       map[*worker]struct{}{{filter: filterFnTrue}: {}},
+			}
+			for _, task := range tt.pending {
+				q.pending.PushBack(task)
+			}
+			for _, task := range tt.waiting {
+				q.waitingOnDeps.PushBack(task)
+			}
+			for _, task := range tt.running {
+				q.running[task.ID] = &entry{item: task}
+			}
+
+			element, _ := q.assignToWorker()
+			if tt.task == "" {
+				assert.Nil(t, element)
+				return
+			}
+			require.NotNil(t, element)
+			task, _ := element.Value.(*model.Task)
+			assert.Equal(t, tt.task, task.ID)
+		})
+	}
+}
+
 func TestFifoConcurrency(t *testing.T) {
 	ctx, cancel, q := setupTestQueue(t)
 	defer cancel(nil)
@@ -944,34 +1272,19 @@ func TestFifoConcurrency(t *testing.T) {
 	})
 
 	t.Run("task ordering uses Created, blocked count, then name", func(t *testing.T) {
-		// Earlier Created sorts first, regardless of ID.
-		assert.True(t, taskOrderLess(
-			&model.Task{ID: "999", Created: 100},
-			&model.Task{ID: "1", Created: 200},
-		))
-		assert.False(t, taskOrderLess(
-			&model.Task{ID: "1", Created: 200},
-			&model.Task{ID: "999", Created: 100},
-		))
-		// Created outranks blocked count.
-		assert.True(t, taskOrderLess(
-			&model.Task{ID: "1", Created: 100, BlockedCount: 0},
-			&model.Task{ID: "2", Created: 200, BlockedCount: 9},
-		))
+		assert.True(t, taskOrderLess(&model.Task{ID: "999", Created: 100}, &model.Task{ID: "1", Created: 200}))
+		assert.False(t, taskOrderLess(&model.Task{ID: "1", Created: 200}, &model.Task{ID: "999", Created: 100}))
+		assert.True(t, taskOrderLess(&model.Task{ID: "1", Created: 100}, &model.Task{ID: "2", Created: 200, BlockedCount: 9}))
 
-		// Higher blocked count wins even when its name sorts later and its ID is higher.
 		moreBlocked := &model.Task{ID: "2", Created: 100, Name: "zzz", BlockedCount: 5}
 		lessBlocked := &model.Task{ID: "1", Created: 100, Name: "aaa", BlockedCount: 0}
 		assert.True(t, taskOrderLess(moreBlocked, lessBlocked))
 		assert.False(t, taskOrderLess(lessBlocked, moreBlocked))
-
-		// Equal Created and blocked count use the workflow name alphabetically.
 		alpha := &model.Task{ID: "2", Created: 100, Name: "alpha", BlockedCount: 3}
 		beta := &model.Task{ID: "1", Created: 100, Name: "beta", BlockedCount: 3}
 		assert.True(t, taskOrderLess(alpha, beta))
 		assert.False(t, taskOrderLess(beta, alpha))
 
-		// Push, tag, manual, and deploy events outrank PRs and cron, even when created later.
 		ev := func(e model.WebhookEvent) map[string]string {
 			return map[string]string{pipeline.LabelEvent: string(e)}
 		}
@@ -980,27 +1293,46 @@ func TestFifoConcurrency(t *testing.T) {
 			{ID: "2", Created: 100, Labels: ev(model.EventPullMetadata)},
 			{ID: "3", Created: 100, Labels: ev(model.EventPullClosed)},
 		}
-		for _, e := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
-			later := &model.Task{ID: "9", Created: 900, Labels: ev(e)}
+		for _, event := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
+			nonPR := &model.Task{ID: "9", Created: 900, Labels: ev(event)}
 			for _, pr := range prs {
-				assert.True(t, taskOrderLess(later, pr), "%s before %s", e, pr.Labels[pipeline.LabelEvent])
-				assert.False(t, taskOrderLess(pr, later), "%s after %s", pr.Labels[pipeline.LabelEvent], e)
+				assert.True(t, taskOrderLess(nonPR, pr))
+				assert.False(t, taskOrderLess(pr, nonPR))
 			}
 		}
 		cron := &model.Task{ID: "cron", Created: 50, Labels: ev(model.EventCron)}
 		for _, pr := range prs {
-			assert.True(t, taskOrderLess(pr, cron), "%s before cron even when cron is older", pr.Labels[pipeline.LabelEvent])
-			assert.False(t, taskOrderLess(cron, pr), "cron after %s even when cron is older", pr.Labels[pipeline.LabelEvent])
+			assert.True(t, taskOrderLess(pr, cron))
+			assert.False(t, taskOrderLess(cron, pr))
 		}
-		for _, e := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
-			later := &model.Task{ID: "later", Created: 900, Labels: ev(e)}
-			assert.True(t, taskOrderLess(later, cron), "%s before cron regardless of Created", e)
-			assert.False(t, taskOrderLess(cron, later), "cron after %s regardless of Created", e)
+		for _, event := range []model.WebhookEvent{model.EventPush, model.EventTag, model.EventManual, model.EventDeploy} {
+			nonCron := &model.Task{ID: "event", Created: 900, Labels: ev(event)}
+			assert.True(t, taskOrderLess(nonCron, cron))
+			assert.False(t, taskOrderLess(cron, nonCron))
 		}
-		// Within a tier, Created still decides.
 		assert.True(t, taskOrderLess(prs[0], &model.Task{ID: "4", Created: 200, Labels: ev(model.EventPullMetadata)}))
-		assert.True(t, taskOrderLess(&model.Task{ID: "6", Created: 60, Labels: ev(model.EventPush)}, &model.Task{ID: "5", Created: 50, Labels: ev(model.EventCron)}))
 	})
+
+	t.Run("pending PR dispatches before an older cron task", func(t *testing.T) {
+		ctx, cancel, queue := setupTestQueue(t)
+		defer cancel(nil)
+		ev := func(event model.WebhookEvent) map[string]string {
+			return map[string]string{pipeline.LabelEvent: string(event)}
+		}
+		assert.NoError(t, queue.PushAtOnce(ctx, []*model.Task{
+			{ID: "cron", Created: 50, Labels: ev(model.EventCron)},
+			{ID: "pr", Created: 100, Labels: ev(model.EventPull)},
+		}))
+		task, err := queue.Poll(ctx, 1, filterFnTrue)
+		assert.NoError(t, err)
+		assert.Equal(t, "pr", task.ID)
+		assert.NoError(t, queue.Done(ctx, task.ID, model.StatusSuccess))
+		task, err = queue.Poll(ctx, 2, filterFnTrue)
+		assert.NoError(t, err)
+		assert.Equal(t, "cron", task.ID)
+		assert.NoError(t, queue.Done(ctx, task.ID, model.StatusSuccess))
+	})
+
 }
 
 func TestPipelineTurnAdmission(t *testing.T) {
@@ -1213,14 +1545,10 @@ func TestFifoLeaseManagement(t *testing.T) {
 		waitForProcess()
 		got, _ := q.Poll(ctx, 1, filterFnTrue)
 
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			assert.NoError(t, q.Wait(ctx, got.ID))
-		})
-
-		time.Sleep(time.Millisecond)
+		waitDone, releaseWait := startWait(ctx, q, got.ID)
 		assert.NoError(t, q.Done(ctx, got.ID, model.StatusSuccess))
-		wg.Wait()
+		releaseWait()
+		assert.NoError(t, <-waitDone)
 
 		// Edge case: Wait on non-existent task should return immediately
 		assert.NoError(t, q.Wait(ctx, "non-existent"))
@@ -1231,19 +1559,10 @@ func TestFifoLeaseManagement(t *testing.T) {
 		got2, _ := q.Poll(ctx, 1, filterFnTrue)
 
 		waitCtx, waitCancel := context.WithCancelCause(ctx)
-		errCh := make(chan error, 1)
-		go func() { errCh <- q.Wait(waitCtx, got2.ID) }()
-
-		time.Sleep(50 * time.Millisecond)
+		waitDone, releaseWait := startWait(waitCtx, q, got2.ID)
 		waitCancel(nil)
-
-		select {
-		case err := <-errCh:
-			assert.NoError(t, err)
-		case <-time.After(time.Second):
-			t.Fatal("Wait should return when context is canceled")
-		}
-
+		releaseWait()
+		assert.NoError(t, <-waitDone)
 		// Clean up - complete the second wait task
 		assert.NoError(t, q.Done(ctx, got2.ID, model.StatusSuccess))
 		waitForProcess()
@@ -1254,18 +1573,20 @@ func TestFifoLeaseManagement(t *testing.T) {
 		waitForProcess()
 		got3, _ := q.Poll(ctx, 1, filterFnTrue)
 
-		var wg2 sync.WaitGroup
-		wg2.Add(3)
+		waitResults := make([]<-chan error, 0, 3)
+		releases := make([]func(), 0, 3)
 		for range 3 {
-			go func() {
-				assert.NoError(t, q.Wait(ctx, got3.ID))
-				wg2.Done()
-			}()
+			result, release := startWait(ctx, q, got3.ID)
+			waitResults = append(waitResults, result)
+			releases = append(releases, release)
 		}
-
-		time.Sleep(10 * time.Millisecond)
 		assert.NoError(t, q.Done(ctx, got3.ID, model.StatusSuccess))
-		wg2.Wait()
+		for _, release := range releases {
+			release()
+		}
+		for _, result := range waitResults {
+			assert.NoError(t, <-result)
+		}
 
 		// Verify cleanup
 		info = q.Info(ctx)
@@ -1423,7 +1744,7 @@ func TestFifoExpiredEvents(t *testing.T) {
 	}
 
 	q.Lock()
-	q.running[got.ID].lastSent = time.Now().Add(-constant.TaskTimeout - time.Second)
+	q.running[got.ID].lastSent = time.Now().Add(-q.extension - time.Second)
 	q.resubmitExpiredPipelines()
 	q.Unlock()
 	assert.Equal(t, first, receiveExpiredTask(t, q))
@@ -1555,18 +1876,6 @@ func TestFifoFinishExpiredEntries(t *testing.T) {
 	}
 }
 
-type blockedDoneContext struct {
-	context.Context
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (c *blockedDoneContext) Done() <-chan struct{} {
-	close(c.entered)
-	<-c.release
-	return c.Context.Done()
-}
-
 func TestFifoWaitPreservesFirstCompletionError(t *testing.T) {
 	ctx, cancel, q := setupTestQueue(t)
 	defer cancel(nil)
@@ -1575,23 +1884,11 @@ func TestFifoWaitPreservesFirstCompletionError(t *testing.T) {
 	got, err := q.Poll(ctx, 1, filterFnTrue)
 	assert.NoError(t, err)
 
-	waitCtx := &blockedDoneContext{
-		Context: ctx,
-		entered: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	waitResult := make(chan error, 1)
-	go func() { waitResult <- q.Wait(waitCtx, got.ID) }()
-	select {
-	case <-waitCtx.entered:
-	case <-time.After(time.Second):
-		close(waitCtx.release)
-		t.Fatal("Wait did not reach its done-channel select")
-	}
+	waitResult, releaseWait := startWait(ctx, q, got.ID)
 
 	assert.NoError(t, q.Reserve(ctx, got.ID, 1, false))
 	assert.NoError(t, q.Done(ctx, got.ID, model.StatusSuccess))
-	close(waitCtx.release)
+	releaseWait()
 	select {
 	case err := <-waitResult:
 		assert.ErrorIs(t, err, ErrTaskExpired)
@@ -1612,15 +1909,42 @@ func TestFifoReserveAfterExpiryDoesNotRewriteWaitError(t *testing.T) {
 	q.Unlock()
 
 	// Wait reads the entry error without the lock; Reserve must not write it again.
-	waitResult := make(chan error, 1)
-	go func() { waitResult <- q.Wait(ctx, got.ID) }()
+	waitResult, releaseWait := startWait(ctx, q, got.ID)
 	assert.NoError(t, q.Reserve(ctx, got.ID, 1, true))
+	releaseWait()
 	select {
 	case err := <-waitResult:
 		assert.ErrorIs(t, err, ErrTaskExpired)
 	case <-time.After(time.Second):
 		t.Fatal("Wait did not return for an expired task")
 	}
+}
+
+func TestFifoCustomTaskTimeout(t *testing.T) {
+	ctx, cancel, q := setupTestQueue(t)
+	defer cancel(nil)
+
+	q.extension = 500 * time.Millisecond
+	assert.Equal(t, 500*time.Millisecond, q.extension)
+
+	task := &model.Task{ID: "custom-timeout-1"}
+	require.NoError(t, q.PushAtOnce(ctx, []*model.Task{task}))
+	got, err := q.Poll(ctx, 1, filterFnTrue)
+	require.NoError(t, err)
+	require.Equal(t, task.ID, got.ID)
+
+	q.Lock()
+	entry := q.running[got.ID]
+	assert.WithinDuration(t, time.Now().Add(q.extension), entry.deadline, time.Second)
+	entry.deadline = time.Now().Add(-time.Second)
+	q.resubmitExpiredPipelines()
+	q.Unlock()
+
+	assert.Equal(t, ExpiredTask{ID: got.ID, AgentID: 1}, receiveExpiredTask(t, q))
+	assert.ErrorIs(t, q.Wait(ctx, got.ID), ErrTaskExpired)
+	info := q.Info(ctx)
+	assert.Len(t, info.Running, 1, "expired task remains reserved until requeued")
+	assert.Len(t, info.Pending, 0)
 }
 
 func TestFifoWorkerManagement(t *testing.T) {
@@ -1634,8 +1958,7 @@ func TestFifoWorkerManagement(t *testing.T) {
 			_, err := q.Poll(pollCtx, 1, filterFnTrue)
 			errCh <- err
 		}()
-
-		time.Sleep(50 * time.Millisecond)
+		waitForWorkers(t, q, 1)
 		pollCancel(nil)
 
 		select {
@@ -1659,7 +1982,7 @@ func TestFifoWorkerManagement(t *testing.T) {
 			}()
 		}
 
-		time.Sleep(50 * time.Millisecond)
+		waitForWorkers(t, q, 5)
 
 		// Edge case: verify workers are registered before kicking
 		info := q.Info(ctx)
@@ -1681,7 +2004,6 @@ func TestFifoWorkerManagement(t *testing.T) {
 		assert.Equal(t, 5, kickedCount)
 
 		// Edge case: verify workers are removed after kicking
-		waitForProcess()
 		info = q.Info(ctx)
 		assert.Equal(t, 0, info.Stats.Workers)
 
@@ -1718,7 +2040,7 @@ func TestFifoWorkerManagement(t *testing.T) {
 			}()
 		}
 
-		time.Sleep(50 * time.Millisecond)
+		waitForWorkers(t, q, 6)
 		info := q.Info(ctx)
 		assert.Equal(t, 6, info.Stats.Workers)
 
@@ -1757,7 +2079,7 @@ func TestFifoLabelBasedScoring(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 
-	q := NewMemoryQueue(ctx)
+	q := NewMemoryQueue(ctx, 0)
 
 	tasks := []*model.Task{
 		{ID: "1", Labels: map[string]string{"org-id": "123", "platform": "linux"}},
@@ -2292,23 +2614,6 @@ func TestFifoBranchEventsDispatchBeforePullRequests(t *testing.T) {
 		require.NoError(t, q.Done(ctx, task.ID, model.StatusSuccess))
 	}
 	assert.Equal(t, []string{"push", "pr", "meta"}, order)
-}
-
-func TestFifoPullRequestsDispatchBeforeCron(t *testing.T) {
-	ctx, cancel, q := setupTestQueue(t)
-	defer cancel(nil)
-
-	ev := func(e model.WebhookEvent) map[string]string {
-		return map[string]string{pipeline.LabelEvent: string(e)}
-	}
-	require.NoError(t, q.PushAtOnce(ctx, []*model.Task{
-		{ID: "cron", Created: 50, Labels: ev(model.EventCron)},
-		{ID: "pr", Created: 100, Labels: ev(model.EventPull)},
-	}))
-
-	task, err := q.Poll(ctx, 1, filterFnTrue)
-	require.NoError(t, err)
-	assert.Equal(t, "pr", task.ID)
 }
 
 func TestFifoPendingInsertOrder(t *testing.T) {

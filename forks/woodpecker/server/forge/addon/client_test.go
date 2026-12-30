@@ -19,17 +19,21 @@ import (
 	"errors"
 	"net"
 	"net/rpc"
+	"os"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"go.woodpecker-ci.org/woodpecker/v3/server/forge"
 	forge_mocks "go.woodpecker-ci.org/woodpecker/v3/server/forge/mocks"
 	"go.woodpecker-ci.org/woodpecker/v3/server/model"
 )
 
-func newStatusRPCClient(t *testing.T, impl *forge_mocks.MockForge) *RPC {
+func newStatusRPCForge(t *testing.T, impl *forge_mocks.MockForge) *rpcForge {
 	t.Helper()
 
 	server := rpc.NewServer()
@@ -47,7 +51,7 @@ func newStatusRPCClient(t *testing.T, impl *forge_mocks.MockForge) *RPC {
 		}
 	})
 
-	return &RPC{client: client}
+	return &rpcForge{client: client}
 }
 
 func TestRPCStatusDeadline(t *testing.T) {
@@ -55,7 +59,7 @@ func TestRPCStatusDeadline(t *testing.T) {
 		impl := forge_mocks.NewMockForge(t)
 		remoteContext := make(chan context.Context, 1)
 		remoteResult := make(chan error, 1)
-		client := newStatusRPCClient(t, impl)
+		client := newStatusRPCForge(t, impl)
 		impl.On("Status", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(func(ctx context.Context, _ *model.User, _ *model.Repo, _ *model.Pipeline, _ *model.Workflow) error {
 				remoteContext <- ctx
@@ -101,7 +105,7 @@ func TestRPCStatusDeadline(t *testing.T) {
 		impl := forge_mocks.NewMockForge(t)
 		remoteContext := make(chan context.Context, 1)
 		remoteResult := make(chan error, 1)
-		client := newStatusRPCClient(t, impl)
+		client := newStatusRPCForge(t, impl)
 		impl.On("Status", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(func(ctx context.Context, _ *model.User, _ *model.Repo, _ *model.Pipeline, _ *model.Workflow) error {
 				remoteContext <- ctx
@@ -147,7 +151,7 @@ func TestRPCStatusDeadline(t *testing.T) {
 	for _, sentinel := range []error{context.DeadlineExceeded, context.Canceled} {
 		t.Run("plugin "+sentinel.Error()+" keeps its sentinel when the caller context is still live", func(t *testing.T) {
 			impl := forge_mocks.NewMockForge(t)
-			client := newStatusRPCClient(t, impl)
+			client := newStatusRPCForge(t, impl)
 			impl.On("Status", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 				Return(sentinel)
 
@@ -158,7 +162,7 @@ func TestRPCStatusDeadline(t *testing.T) {
 
 	t.Run("other plugin errors pass through unchanged", func(t *testing.T) {
 		impl := forge_mocks.NewMockForge(t)
-		client := newStatusRPCClient(t, impl)
+		client := newStatusRPCForge(t, impl)
 		impl.On("Status", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 			Return(errors.New("forge said no"))
 
@@ -176,7 +180,7 @@ func TestRPCStatusDeadline(t *testing.T) {
 				return nil
 			})
 
-		client := newStatusRPCClient(t, impl)
+		client := newStatusRPCForge(t, impl)
 		require.NoError(t, client.Status(t.Context(), testUser(), testRepo(), &model.Pipeline{}, &model.Workflow{}))
 
 		select {
@@ -189,12 +193,98 @@ func TestRPCStatusDeadline(t *testing.T) {
 	})
 }
 
-// testUser returns a user for the Status RPC tests.
-func testUser() *model.User {
-	return &model.User{ID: 1, ForgeID: 2, ForgeRemoteID: "3", Login: "octocat", Email: "octocat@example.com"}
+type closeTestForge struct{ forge.Forge }
+
+func (closeTestForge) Name() string { return strconv.Itoa(os.Getpid()) }
+
+func (closeTestForge) Close() error { return nil }
+
+func (closeTestForge) Teams(_ context.Context, u *model.User, _ *model.ListOptions) ([]*model.Team, error) {
+	conn, err := net.Dial("tcp", u.Login)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ready")); err != nil {
+		return nil, err
+	}
+	var release [1]byte
+	if _, err := conn.Read(release[:]); err != nil {
+		return nil, err
+	}
+	return nil, nil
 }
 
-// testRepo returns a repo for the Status RPC tests.
-func testRepo() *model.Repo {
-	return &model.Repo{ID: 4, UserID: 1, ForgeRemoteID: "5", Owner: "octocat", Name: "hello", FullName: "octocat/hello"}
+func TestMain(m *testing.M) {
+	if os.Getenv(HandshakeConfig.MagicCookieKey) == HandshakeConfig.MagicCookieValue {
+		Serve(closeTestForge{})
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func addonProcessAlive(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
+
+func TestCloseStopsAddonProcess(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	f, err := Load(executable)
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(f.Name())
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.Eventually(t, func() bool { return !addonProcessAlive(pid) }, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestCloseWaitsForInflightAddonRPC(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	tcpListener := listener.(*net.TCPListener)
+	require.NoError(t, tcpListener.SetDeadline(time.Now().Add(5*time.Second)))
+
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	f, err := Load(executable)
+	require.NoError(t, err)
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.Teams(t.Context(), &model.User{Login: listener.Addr().String()}, nil)
+		result <- err
+	}()
+
+	conn, err := listener.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	var ready [5]byte
+	_, err = conn.Read(ready[:])
+	require.NoError(t, err)
+	require.Equal(t, "ready", string(ready[:]))
+
+	closed := make(chan error, 1)
+	go func() { closed <- f.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before the in-flight RPC finished: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	_, err = conn.Write([]byte{'x'})
+	require.NoError(t, err)
+	require.NoError(t, <-result)
+	require.NoError(t, <-closed)
+}
+
+func TestCallAfterCloseFails(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	f, err := Load(executable)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.NoError(t, f.Close())
+	_, err = f.Teams(t.Context(), &model.User{Login: "127.0.0.1:1"}, nil)
+	require.ErrorIs(t, err, ErrAddonClosed)
 }

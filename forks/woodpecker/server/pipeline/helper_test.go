@@ -861,3 +861,19 @@ func TestUpdatePipelineStatusPerWorkflowStatusesAreNotGated(t *testing.T) {
 	assert.Zero(t, f.aggregateCalls,
 		"the shared aggregate context is still suppressed on a stale pending")
 }
+
+// A status the forge refuses for one workflow must not keep the other
+// workflows of the pipeline from getting theirs.
+func TestUpdatePipelineStatusSendsEveryWorkflow(t *testing.T) {
+	setStatusPerWorkflow(t, true)
+	repo := &model.Repo{ID: 1, FullName: "octocat/hello-world"}
+	user := &model.User{ID: 1}
+	failing := &model.Workflow{ID: 1, State: model.StatusSuccess}
+	next := &model.Workflow{ID: 2, State: model.StatusFailure}
+	pipeline := &model.Pipeline{ID: 1, Status: model.StatusSuccess, Workflows: []*model.Workflow{failing, next}}
+
+	f := &aggregateResilienceForge{statusErrForWorkflowID: 1}
+	updatePipelineStatus(context.Background(), f, store_mocks.NewMockStore(t), pipeline, repo, user)
+
+	assert.Equal(t, []int64{1, 2}, f.statusCalledFor)
+}

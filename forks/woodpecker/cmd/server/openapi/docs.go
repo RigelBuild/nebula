@@ -1059,6 +1059,49 @@ const docTemplate = `{
                         "description": "No Content"
                     }
                 }
+            },
+            "patch": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Organization"
+                ],
+                "summary": "Update an organization",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cpersonal access token\u003e",
+                        "description": "Insert your personal access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "the organization's id",
+                        "name": "org_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the org's updated data",
+                        "name": "org",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/OrgPatch"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/Org"
+                        }
+                    }
+                }
             }
         },
         "/orgs/{org_id}/agents": {
@@ -3085,7 +3128,7 @@ const docTemplate = `{
                     },
                     {
                         "description": "the options for the pipeline to run",
-                        "name": "options",
+                        "name": "pipelineOptions",
                         "in": "body",
                         "required": true,
                         "schema": {
@@ -3506,6 +3549,57 @@ const docTemplate = `{
                         "description": "Pending assignment or dependent closure changed",
                         "schema": {
                             "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/repos/{repo_id}/pipelines/{pipeline_number}/workflows/{workflow_id}/agent": {
+            "get": {
+                "description": "Returns the snapshot of the agent taken when it got the workflow assigned, so it is also available after the agent got deleted.\nIt holds no secrets, so every logged in user who can see the pipeline may read it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pipelines"
+                ],
+                "summary": "Get the agent a workflow got assigned to",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cpersonal access token\u003e",
+                        "description": "Insert your personal access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "the repository id",
+                        "name": "repo_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "the number of the pipeline",
+                        "name": "pipeline_number",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "the workflow id",
+                        "name": "workflow_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/AgentSnapshot"
                         }
                     }
                 }
@@ -4046,6 +4140,52 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/Secret"
+                        }
+                    }
+                }
+            }
+        },
+        "/repos/{repo_id}/workflows": {
+            "get": {
+                "description": "Fetches the pipeline config of the branch head and lists the workflows that run on the manual event.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Pipelines"
+                ],
+                "summary": "List workflows a manual pipeline would run",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cpersonal access token\u003e",
+                        "description": "Insert your personal access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "the repository id",
+                        "name": "repo_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "the branch to load the config from, defaults to the default branch",
+                        "name": "branch",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/WorkflowInfo"
+                            }
                         }
                     }
                 }
@@ -4801,6 +4941,33 @@ const docTemplate = `{
                 }
             }
         },
+        "AgentSnapshot": {
+            "type": "object",
+            "properties": {
+                "backend": {
+                    "type": "string"
+                },
+                "custom_labels": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "description": "AgentID is the id of the agent that got the workflow assigned. It is not stored with\nthe snapshot but taken from the workflow, so agents with the same metadata share one.",
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "org_id": {
+                    "type": "integer"
+                },
+                "platform": {
+                    "type": "string"
+                }
+            }
+        },
         "CancelInfo": {
             "type": "object",
             "properties": {
@@ -4986,6 +5153,9 @@ const docTemplate = `{
                 "id": {
                     "type": "integer"
                 },
+                "name": {
+                    "type": "string"
+                },
                 "oauth_host": {
                     "description": "public url for oauth if different from url",
                     "type": "string"
@@ -5020,6 +5190,9 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "integer"
+                },
+                "name": {
+                    "type": "string"
                 },
                 "oauth_client_secret": {
                     "type": "string"
@@ -5103,6 +5276,18 @@ const docTemplate = `{
                 },
                 "name": {
                     "type": "string"
+                },
+                "require_org_agents": {
+                    "description": "RequireOrgAgents restricts workflows of the organization's repos to agents of this organization",
+                    "type": "boolean"
+                }
+            }
+        },
+        "OrgPatch": {
+            "type": "object",
+            "properties": {
+                "require_org_agents": {
+                    "type": "boolean"
                 }
             }
         },
@@ -5268,6 +5453,10 @@ const docTemplate = `{
                 "reviewed_by": {
                     "type": "string"
                 },
+                "selected_workflow": {
+                    "description": "only run this workflow and its hard dependencies",
+                    "type": "string"
+                },
                 "sender": {
                     "description": "uses reported user for webhooks and name of cron for cron pipelines",
                     "type": "string"
@@ -5322,6 +5511,10 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "workflow": {
+                    "description": "only run this workflow and its hard dependencies",
+                    "type": "string"
                 }
             }
         },
@@ -5355,27 +5548,30 @@ const docTemplate = `{
                     }
                 },
                 "stats": {
-                    "type": "object",
-                    "properties": {
-                        "pending_count": {
-                            "type": "integer"
-                        },
-                        "running_count": {
-                            "type": "integer"
-                        },
-                        "waiting_on_deps_count": {
-                            "type": "integer"
-                        },
-                        "worker_count": {
-                            "type": "integer"
-                        }
-                    }
+                    "$ref": "#/definitions/QueueStats"
                 },
                 "waiting_on_deps": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/model.QueueTask"
                     }
+                }
+            }
+        },
+        "QueueStats": {
+            "type": "object",
+            "properties": {
+                "pending_count": {
+                    "type": "integer"
+                },
+                "running_count": {
+                    "type": "integer"
+                },
+                "waiting_on_deps_count": {
+                    "type": "integer"
+                },
+                "worker_count": {
+                    "type": "integer"
                 }
             }
         },
@@ -5532,6 +5728,9 @@ const docTemplate = `{
                 },
                 "visibility": {
                     "$ref": "#/definitions/RepoVisibility"
+                },
+                "visibility_sync": {
+                    "type": "boolean"
                 }
             }
         },
@@ -5654,6 +5853,9 @@ const docTemplate = `{
                 },
                 "visibility": {
                     "$ref": "#/definitions/RepoVisibility"
+                },
+                "visibility_sync": {
+                    "type": "boolean"
                 }
             }
         },
@@ -5719,6 +5921,9 @@ const docTemplate = `{
                 },
                 "visibility": {
                     "type": "string"
+                },
+                "visibility_sync": {
+                    "type": "boolean"
                 }
             }
         },
@@ -5965,6 +6170,10 @@ const docTemplate = `{
                     "description": "ConcurrencyLimit is the maximum number of tasks sharing the same\nConcurrencyGroup that may run at once. A value \u003c= 0 means unlimited.",
                     "type": "integer"
                 },
+                "concurrency_pipeline_order": {
+                    "description": "ConcurrencyPipelineOrder reserves the group turn for the earliest pipeline.",
+                    "type": "boolean"
+                },
                 "created": {
                     "description": "Created is the unix timestamp the task's pipeline was created at. It\ndefines the queue ordering across pipelines.",
                     "type": "integer"
@@ -6028,6 +6237,10 @@ const docTemplate = `{
                 "admin_env": {
                     "type": "boolean"
                 },
+                "admin_revoked": {
+                    "description": "AdminRevoked is set when the user is listed in WOODPECKER_ADMIN, but admin\nwas revoked and is not granted again before the next server restart.",
+                    "type": "boolean"
+                },
                 "avatar_url": {
                     "description": "the avatar url for this user.",
                     "type": "string"
@@ -6080,6 +6293,20 @@ const docTemplate = `{
                 "EventCron",
                 "EventManual"
             ]
+        },
+        "WorkflowInfo": {
+            "type": "object",
+            "properties": {
+                "depends_on": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
         },
         "api.CancelPendingWorkflowsRequest": {
             "type": "object",
@@ -6231,6 +6458,9 @@ const docTemplate = `{
         "metadata.Forge": {
             "type": "object",
             "properties": {
+                "host": {
+                    "type": "string"
+                },
                 "type": {
                     "type": "string"
                 },
@@ -6506,6 +6736,10 @@ const docTemplate = `{
                 "concurrency_limit": {
                     "description": "ConcurrencyLimit is the maximum number of tasks sharing the same\nConcurrencyGroup that may run at once. A value \u003c= 0 means unlimited.",
                     "type": "integer"
+                },
+                "concurrency_pipeline_order": {
+                    "description": "ConcurrencyPipelineOrder reserves the group turn for the earliest pipeline.",
+                    "type": "boolean"
                 },
                 "created": {
                     "description": "Created is the unix timestamp the task's pipeline was created at. It\ndefines the queue ordering across pipelines.",

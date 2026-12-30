@@ -56,11 +56,11 @@ func TestPostHookRefusesCreationDuringDrain(t *testing.T) {
 		Name:          "name",
 		IsActive:      true,
 		UserID:        user.ID,
-		Hash:          "secret-123-this-is-a-secret",
+		WebhookSecret: "secret-123-this-is-a-secret",
 	}
 	repoToken := token.New(token.HookToken)
 	repoToken.Set("repo-id", fmt.Sprintf("%d", repo.ID))
-	signedToken, err := repoToken.Sign(repo.Hash)
+	signedToken, err := repoToken.Sign(repo.WebhookSecret)
 	require.NoError(t, err)
 
 	header := http.Header{}
@@ -71,7 +71,7 @@ func TestPostHookRefusesCreationDuringDrain(t *testing.T) {
 	c.Request = &http.Request{Header: header, URL: &url.URL{Scheme: "https"}}
 
 	_manager.On("ForgeFromRepo", repo).Return(_forge, nil)
-	_forge.On("Hook", mock.Anything, mock.Anything).Return(repo, &model.Pipeline{Event: model.EventPush, Message: "[skip ci]"}, nil)
+	_forge.On("Hook", mock.Anything, mock.Anything, mock.Anything).Return(repo, &model.Pipeline{Event: model.EventPush, Message: "[skip ci]"}, nil)
 	_store.On("GetRepo", repo.ID).Return(repo, nil)
 	_store.On("GetUser", user.ID).Return(user, nil)
 	_store.On("UpdateRepo", repo).Return(nil)

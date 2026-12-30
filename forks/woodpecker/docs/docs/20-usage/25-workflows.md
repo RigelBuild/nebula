@@ -98,6 +98,17 @@ A custom name replaces the file name everywhere, so reference the workflow by it
 
 Each workflow will report its own status back to your forge, using its [name](#workflow-name) (the file name by default, or a custom `name` if set).
 
+## Agent information
+
+If available, the WebUI shows which agent runs or ran a workflow.
+Select a step and click the information icon in the **Step Logs** toolbar to see the agent's name, platform and backend.
+**Show labels** lists the agent's custom labels.
+
+The server stores this information when the agent gets the workflow assigned, so it stays available after the agent was changed or deleted.
+
+The information holds no secrets, so every logged in user who can see the pipeline can see it.
+The icon is grayed out while no agent is assigned yet or no agent information is available.
+
 ## Flow control
 
 The workflows run in parallel on separate agents and share nothing.
@@ -118,6 +129,8 @@ The name for a `depends_on` entry is the filename without the path, leading dots
 +  - build
 +  - test
 ```
+
+When triggering a pipeline manually, a single workflow can be selected. Only workflows whose `when` conditions match the `manual` event can be selected. Woodpecker then runs only this workflow and, recursively, the workflows it hard depends on.
 
 Workflows that need to run even on failures should set the `status` filter.
 
@@ -195,7 +208,7 @@ concurrency: 1
 
 ### Ordering
 
-Ready workflows start in this order: workflows from other events such as push, tag, manual and deployment, then pull requests, then cron. Within each of these, they start in creation order. A workflow that is still waiting on its `depends_on` does not hold a slot, so a ready workflow from a later pipeline can start before it. To give the earliest live pipeline the whole group turn instead, use `pipeline_order` below.
+Ready workflows start in creation order. A workflow that is still waiting on its `depends_on` does not hold a slot, so a ready workflow from a later pipeline can start before it. To give the earliest live pipeline the whole group turn instead, use `pipeline_order` below.
 
 For a group that permits multiple workflows at once, set `pipeline_order: true` to give the earliest live pipeline the entire group turn:
 

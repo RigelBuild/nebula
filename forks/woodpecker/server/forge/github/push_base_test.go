@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-github/v92/github"
+	"github.com/google/go-github/v93/github"
 	github_mock "github.com/migueleliasweb/go-github-mock/src/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -162,7 +162,7 @@ func TestHookPushBefore(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-GitHub-Event", "push")
 
-			_, pipeline, err := c.Hook(ctx, req)
+			_, pipeline, err := c.Hook(ctx, req, "")
 			require.NoError(t, err)
 			require.NotNil(t, pipeline)
 			require.Equal(t, model.EventPush, pipeline.Event)

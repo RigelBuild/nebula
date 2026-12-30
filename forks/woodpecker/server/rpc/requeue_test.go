@@ -69,9 +69,6 @@ type requeueEnv struct {
 // leases last lease.
 func newRequeueEnv(t *testing.T, lease time.Duration) *requeueEnv {
 	t.Helper()
-	orig := constant.TaskTimeout
-	constant.TaskTimeout = lease
-	t.Cleanup(func() { constant.TaskTimeout = orig })
 
 	raw, err := datastore.NewEngine(&store.Opts{
 		Driver: "sqlite3",
@@ -89,7 +86,7 @@ func newRequeueEnv(t *testing.T, lease time.Duration) *requeueEnv {
 
 	ctx, cancel := context.WithCancelCause(t.Context())
 	t.Cleanup(func() { cancel(nil) })
-	q, err := queue.New(ctx, queue.Config{Backend: queue.TypeMemory, Store: s})
+	q, err := queue.New(ctx, queue.Config{Backend: queue.TypeMemory, Store: s, TaskTimeout: lease})
 	require.NoError(t, err)
 	sched := scheduler.NewScheduler(ctx, s, q, memory.New())
 

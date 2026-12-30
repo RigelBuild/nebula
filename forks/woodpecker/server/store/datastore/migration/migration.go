@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"github.com/rs/zerolog/log"
 	"src.techknowlogick.com/xormigrate"
 	"xorm.io/xorm"
 
@@ -52,7 +53,6 @@ var migrationTasks = []*xormigrate.Migration{
 	&renameTokenFields,
 	&setNewDefaultsForRequireApproval,
 	&removeRepoScm,
-	&unsanitizeOrgAndUserNames,
 	&replaceZeroForgeIDsInOrgs,
 	&fixForgeColumns,
 	&addCronField,
@@ -67,10 +67,14 @@ var migrationTasks = []*xormigrate.Migration{
 	&addStepOutputs,
 	&addWorkflowSupersededBy,
 	&addTaskPipelineOrder,
+	&drop024MigrationArtifacts,
+	&removeSQLiteLegacyInlineUnique,
+	&addAgentTokenHash,
 }
 
 var allBeans = []any{
 	new(model.Agent),
+	new(model.AgentSnapshot),
 	new(model.Pipeline),
 	new(model.PipelineConfig),
 	new(model.Config),
@@ -126,6 +130,14 @@ func Migrate(_ context.Context, e *xorm.Engine, allowLong bool) error {
 		return err
 	}
 
+	pending, err := pendingLongMigrations(e)
+	if err != nil {
+		return err
+	}
+	for _, id := range pending {
+		log.Warn().Msgf("long migration '%s' has not run yet, set WOODPECKER_MIGRATIONS_ALLOW_LONG to run it", id)
+	}
+
 	e.SetDisableGlobalCache(false)
 
 	if err := syncAll(e); err != nil {
@@ -133,6 +145,24 @@ func Migrate(_ context.Context, e *xorm.Engine, allowLong bool) error {
 	}
 
 	return nil
+}
+
+// pendingLongMigrations returns the IDs of long migrations that have not run yet.
+func pendingLongMigrations(e *xorm.Engine) ([]string, error) {
+	var pending []string
+	for _, task := range migrationTasks {
+		if !task.Long {
+			continue
+		}
+		done, err := e.In("id", task.ID).Count(new(xormigrate.Migration))
+		if err != nil {
+			return nil, err
+		}
+		if done == 0 {
+			pending = append(pending, task.ID)
+		}
+	}
+	return pending, nil
 }
 
 func syncAll(sess *xorm.Engine) error {

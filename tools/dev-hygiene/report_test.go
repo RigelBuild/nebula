@@ -163,6 +163,21 @@ func TestReportWorkspaceFindings(t *testing.T) {
 		mustWrite(t, filepath.Join(dir, jjDir, "repo"), filepath.Join(t.TempDir(), "gone")+"\n")
 		wantStates(t, inspectLater(t, dir, idle), answerUnknown, answerUnknown, answerYes)
 	})
+	t.Run("executable inside", func(t *testing.T) {
+		dir := f.secondary("exe")
+		proc := fakeProc(t, "/", "/dev/null")
+		if err := os.Symlink(filepath.Join(dir, "tool")+" (deleted)", filepath.Join(proc, "7", "exe")); err != nil {
+			t.Fatal(err)
+		}
+		wantStates(t, inspectLater(t, dir, proc), answerYes, answerYes, answerNo)
+	})
+	t.Run("mapped file inside", func(t *testing.T) {
+		dir := f.secondary("mapped")
+		proc := fakeProc(t, "/", "/dev/null")
+		mapping := "7f00-7f01 r-xp 00000000 08:01 42    " + filepath.Join(dir, "lib so") + " (deleted)\n"
+		mustWrite(t, filepath.Join(proc, "7", "maps"), "7ffd-7ffe rw-p 00000000 00:00 0    [stack]\n"+mapping)
+		wantStates(t, inspectLater(t, dir, proc), answerYes, answerYes, answerNo)
+	})
 }
 
 func TestReportLeavesDivergentOperationsUnmerged(t *testing.T) {

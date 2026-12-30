@@ -13,7 +13,26 @@ rbuild-workspace-prune \
 
 The exact-level patterns leave bare `*.git` caches and the rjc-hook `tools`, `slots`, and `queue` directories untouched. Use `--dry-run` to inspect candidates. `--max-idle` defaults to 24 hours.
 
-Each candidate must have no recently modified entry anywhere in its tree. The tool checks process working directories and open files, stages each candidate by renaming it, and scans processes again before deletion. It then rechecks the staged tree for recent changes. Staged leftovers are also rescanned and rechecked for idleness. The second process scan matches the staged name as a path component, including when a parent moves outside the root; duplicate staged names can therefore keep an otherwise idle candidate. A process can be missed during or after the last scan, and renaming the staged directory itself defeats detection. If the original name is recreated before a restore, the staged copy is kept and the restore returns an error. A held slot lock does not block pruning; a run that has acquired a slot but has not yet opened or entered an idle tree is not visible to the process scan.
+Each candidate must have no recently modified entry anywhere in its tree. The tool checks process working directories and open files, stages each candidate by renaming it, and scans processes again before deletion. It then rechecks the staged tree for recent changes. Staged leftovers are also rescanned and rechecked for idleness. The second process scan matches the staged name as a path component, including when a parent moves outside the root; duplicate staged names can therefore keep an otherwise idle candidate. A process can be missed during or after the last scan, and renaming the staged directory itself defeats detection. If the original name is recreated before a restore, the staged copy is kept and the restore returns an error.
+
+## Trees under `rbuild/`
+
+rbuild takes a slot before it creates or fills the slot's folder, so a process scan alone can miss a live run. For a tree under `rbuild/`, a real run takes rbuild's `rbuild/.locks/queue.lock` and holds it while it checks the tree and renames it. It waits up to 30 seconds. It never creates the lock or `.locks`; if either is missing, or the wait times out, the tree is skipped. Deletion starts after the lock is released.
+
+Under the lock, a tree is kept when:
+
+- `.locks/slot-N` or `.locks/slot-N.reclaim` exists and the tree is an `sN` folder, is inside one or contains one;
+- it holds a `.rbuild-keep` file anywhere;
+- a mount is inside it;
+- a clone under `rbuild/` borrows its Git objects through `objects/info/alternates`;
+- any process, idle-age, Git or unsaved-work check fails.
+
+A dry run takes no lock, changes nothing and reports these skips. To keep a folder, create an empty `.rbuild-keep` file in it. Borrowers are only searched for under `rbuild/`, as deep as `<lane>/<repo>/sN`.
+
+## Leftover names
+
+- `.prune-<name>-<pid>` is staged: checks were not finished. A later run repeats every check.
+- `.prune-delete-<name>-<pid>.approved` passed every check under `rbuild/`. A later real run finishes deleting it without the Git and idle checks, unless a process uses it or a mount is inside it. A dry run only lists it.
 
 Busy or non-idle candidates are restored; restoration works only on Linux.
 If both names are busy, the staged copy stays and no error is returned.

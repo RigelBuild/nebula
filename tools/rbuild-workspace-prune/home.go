@@ -104,12 +104,31 @@ func selectCandidates(root *os.Root, now time.Time, opts options, out *printer) 
 				candidates = append(candidates, rel)
 			}
 		}
+		// Approved names come from their own glob and skip the idle check.
+		base := filepath.Base(opts.pattern)
+		approvedPattern := filepath.Join(filepath.Dir(opts.pattern), pruneDeletePrefix+base+"-*"+pruneDeleteSuffix)
+		approved, err := fs.Glob(root.FS(), filepath.ToSlash(approvedPattern))
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, rel := range approved {
+			ok, err := safeGlobPath(root, rel, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
+				leftovers = append(leftovers, rel)
+			}
+		}
 		stagedPattern := filepath.Join(filepath.Dir(opts.pattern), pruneStagePrefix+filepath.Base(opts.pattern)+"-*")
 		staged, err := fs.Glob(root.FS(), filepath.ToSlash(stagedPattern))
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, rel := range staged {
+			if isApprovedName(filepath.Base(rel)) {
+				continue
+			}
 			ok, err := safeGlobPath(root, rel, true)
 			if err != nil {
 				return nil, nil, err

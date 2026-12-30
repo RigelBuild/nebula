@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,8 @@ type workspaceReport struct {
 	Unused         finding    `json:"unused"`
 	NewestActivity *time.Time `json:"newest_activity"`
 	Unlanded       []string   `json:"unlanded"`
+	// IgnoredTrees are directories the file checks pass over, holding output that git ignore rules cover.
+	IgnoredTrees []string `json:"ignored_trees"`
 	// UnreadableProcesses counts processes this user may not read, which unused does not cover.
 	UnreadableProcesses int  `json:"unreadable_processes"`
 	Safe                bool `json:"safe"`
@@ -90,7 +93,7 @@ func runReport(ctx context.Context, cfg config, stdout io.Writer) error {
 // inspect judges one workspace. Anything that cannot be checked stays unknown.
 func (r *reporter) inspect(ctx context.Context, dir string) workspaceReport {
 	ctx = context.WithValue(ctx, pinOpKey{}, true)
-	rep := workspaceReport{Path: dir, Unlanded: []string{}, UnreadableProcesses: r.procs.denied}
+	rep := workspaceReport{Path: dir, Unlanded: []string{}, IgnoredTrees: []string{}, UnreadableProcesses: r.procs.denied}
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		reason := "resolve path: " + err.Error()
@@ -112,7 +115,9 @@ func (r *reporter) inspect(ctx context.Context, dir string) workspaceReport {
 	if scanErr != nil {
 		rep.Clean = unknown("scan files: " + scanErr.Error())
 	} else {
-		rep.Clean = cleanFinding(ctx, resolved, scan)
+		var ignored []string
+		rep.Clean, ignored = cleanFinding(ctx, resolved, scan)
+		rep.IgnoredTrees = append(rep.IgnoredTrees, ignored...)
 	}
 	rep.Landed, rep.Unlanded = r.landed(ctx, resolved)
 	rep.Safe = rep.Clean.State == answerYes && rep.Landed.State == answerYes && rep.Unused.State == answerYes
@@ -177,39 +182,184 @@ func (r *reporter) landed(ctx context.Context, dir string) (finding, []string) {
 }
 
 // cleanFinding judges the recorded working copy, then requires that disk has not changed since it was recorded.
-func cleanFinding(ctx context.Context, dir string, scan treeScan) finding {
+// It also returns the passed-over trees known to hold ignored output.
+func cleanFinding(ctx context.Context, dir string, scan treeScan) (finding, []string) {
 	if reason := staleReason(ctx, dir); reason != "" {
-		return unknown(reason)
+		return unknown(reason), nil
 	}
 	dirty, err := jjQuery(ctx, dir, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "change_id.short()")
 	if err != nil {
-		return unknown("check working copy: " + err.Error())
+		return unknown("check working copy: " + err.Error()), nil
 	}
 	if strings.TrimSpace(dirty.stdout) != "" {
-		return finding{answerNo, "working-copy commit has changes"}
+		return finding{answerNo, "working-copy commit has changes"}, nil
 	}
 	if scan.nested {
-		return finding{answerNo, "nested .jj"}
+		return finding{answerNo, "nested .jj"}, nil
 	}
 	listed, err := jjQuery(ctx, dir, "file", "list")
 	if err != nil {
-		return unknown("list tracked files: " + err.Error())
+		return unknown("list tracked files: " + err.Error()), nil
 	}
 	tracked := make(map[string]bool)
 	for _, path := range nonEmptyLines(listed.stdout) {
 		tracked[path] = true
 	}
 	if extra := unclaimedFiles(scan.files, tracked); len(extra) > 0 {
-		return finding{answerNo, fmt.Sprintf("%d untracked or ignored file(s), first %s", len(extra), extra[0])}
+		return finding{answerNo, fmt.Sprintf("%d untracked or ignored file(s), first %s", len(extra), extra[0])}, nil
 	}
 	changed, err := changedSinceSnapshot(dir, tracked)
 	if err != nil {
-		return unknown("compare with last snapshot: " + err.Error())
+		return unknown("compare with last snapshot: " + err.Error()), nil
 	}
 	if changed != "" {
-		return unknown("changed since the last snapshot: " + changed)
+		return unknown("changed since the last snapshot: " + changed), nil
 	}
-	return finding{answerYes, "unchanged since a snapshot with no changes"}
+	ignored, reason, err := hiddenTrees(ctx, dir, scan.files, tracked)
+	if err != nil {
+		return unknown("check skipped trees: " + err.Error()), nil
+	}
+	if reason != "" {
+		return unknown(reason), ignored
+	}
+	return finding{answerYes, "unchanged since a snapshot with no changes"}, ignored
+}
+
+// hiddenTrees checks the trees that scanTree and unclaimedFiles pass over. It lists those holding ignored output,
+// and gives a reason when one holds a file not known to be ignored.
+func hiddenTrees(ctx context.Context, root string, files []string, tracked map[string]bool) (ignored []string, reason string, err error) {
+	trees := make(map[string]bool)
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path == root || !entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if !excluded(rel, entry) {
+			return nil
+		}
+		if entry.Name() != jjDir && rel != ".git" {
+			trees[filepath.ToSlash(rel)] = true
+		}
+		return fs.SkipDir
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	dropped := make(map[string]bool)
+	for _, rel := range files {
+		if !tracked[rel] {
+			underUntrackedBuildTree(rel, tracked, dropped)
+		}
+	}
+	for dir, untracked := range dropped {
+		if untracked {
+			trees[dir] = true
+		}
+	}
+	if len(trees) == 0 {
+		return nil, "", nil
+	}
+	gitDir, err := storeGitDir(root)
+	if err != nil {
+		return nil, "", err
+	}
+	names := slices.Sorted(maps.Keys(trees))
+	ignoredDirs, err := checkIgnored(ctx, root, gitDir, names)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, tree := range names {
+		if ignoredDirs[tree] {
+			ignored = append(ignored, tree)
+			continue
+		}
+		// The tree itself is not ignored, so each untracked file in it has to be.
+		inside, err := untrackedUnder(root, tree, tracked)
+		if err != nil {
+			return nil, "", err
+		}
+		ignoredFiles, err := checkIgnored(ctx, root, gitDir, inside)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, rel := range inside {
+			if !ignoredFiles[rel] {
+				return ignored, "files not known to be ignored in " + tree + ", first " + rel, nil
+			}
+		}
+		if len(inside) > 0 {
+			ignored = append(ignored, tree)
+		}
+	}
+	return ignored, "", nil
+}
+
+// untrackedUnder lists the untracked non-directories under tree, as slash-separated paths relative to root.
+func untrackedUnder(root, tree string, tracked map[string]bool) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(filepath.Join(root, tree), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if rel = filepath.ToSlash(rel); !tracked[rel] {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	return files, err
+}
+
+// storeGitDir finds the git repo behind a secondary workspace, which has no .git of its own.
+func storeGitDir(root string) (string, error) {
+	repo, err := pointerTarget(root)
+	if err != nil {
+		return "", err
+	}
+	store := filepath.Join(repo, "store")
+	raw, err := os.ReadFile(filepath.Join(store, "git_target"))
+	if err != nil {
+		return "", fmt.Errorf("find git store: %w", err)
+	}
+	target := strings.TrimSpace(string(raw))
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(store, target)
+	}
+	return target, nil
+}
+
+// ignoreBatch keeps one check-ignore command line well under the argument size limit.
+const ignoreBatch = 500
+
+// checkIgnored returns which paths git's ignore rules match. A path git prints quoted counts as not ignored.
+func checkIgnored(ctx context.Context, root, gitDir string, paths []string) (map[string]bool, error) {
+	ignored := make(map[string]bool, len(paths))
+	for batch := range slices.Chunk(paths, ignoreBatch) {
+		args := []string{"--git-dir=" + gitDir, "--work-tree=.", "-c", "core.quotePath=false", "check-ignore", "--no-index", "--"}
+		for _, path := range batch {
+			// The prefix stops a leading colon from reading as pathspec magic.
+			args = append(args, "./"+path)
+		}
+		result, err := commandRun(ctx, root, nil, "git", args...)
+		// Exit 1 only means that nothing matched.
+		var exit interface {
+			error
+			ExitCode() int
+		}
+		if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+			return nil, fmt.Errorf("check ignored files: %w", err)
+		}
+		for _, line := range nonEmptyLines(result.stdout) {
+			ignored[strings.TrimPrefix(line, "./")] = true
+		}
+	}
+	return ignored, nil
 }
 
 var operationIDPattern = regexp.MustCompile(`OperationId\("([0-9a-f]+)"\)`)

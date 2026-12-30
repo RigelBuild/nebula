@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,6 +178,28 @@ func TestReportWorkspaceFindings(t *testing.T) {
 		mapping := "7f00-7f01 r-xp 00000000 08:01 42    " + filepath.Join(dir, "lib so") + " (deleted)\n"
 		mustWrite(t, filepath.Join(proc, "7", "maps"), "7ffd-7ffe rw-p 00000000 00:00 0    [stack]\n"+mapping)
 		wantStates(t, inspectLater(t, dir, proc), answerYes, answerYes, answerNo)
+	})
+	t.Run("unsnapshotted file in nested dist is not safe", func(t *testing.T) {
+		dir := f.secondary("nested-dist")
+		mustWrite(t, filepath.Join(dir, "foo", "dist", "notes.md"), "work\n")
+		rep := inspectLater(t, dir, idle)
+		wantStates(t, rep, answerUnknown, answerYes, answerYes)
+		if !strings.Contains(rep.Clean.Reason, "foo/dist") {
+			t.Fatalf("reason does not name the tree: %q", rep.Clean.Reason)
+		}
+	})
+	t.Run("ignored build output is listed", func(t *testing.T) {
+		dir := f.secondary("ignored-output")
+		// Each file ignores everything beside it, itself included.
+		for _, tree := range []string{"target", "foo/dist"} {
+			mustWrite(t, filepath.Join(dir, tree, ".gitignore"), "*\n")
+			mustWrite(t, filepath.Join(dir, tree, "out"), "build\n")
+		}
+		rep := inspectLater(t, dir, idle)
+		wantStates(t, rep, answerYes, answerYes, answerYes)
+		if want := []string{"foo/dist", "target"}; !slices.Equal(rep.IgnoredTrees, want) {
+			t.Fatalf("ignored trees = %q, want %q", rep.IgnoredTrees, want)
+		}
 	})
 }
 

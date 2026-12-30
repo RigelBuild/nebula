@@ -242,6 +242,7 @@ workflow: #Workflow & {
 				{
 					#comment: "Builds each nix sub-flake the CD batch leg releases, with the same command, so a\nbad hash or a missing system fails here before a release. Reads attr from component.cue."
 					name:     "Build release nix sub-flakes"
+					id:       "build-release-nix-sub-flakes"
 					run: #"""
 						set -euo pipefail
 						for f in tools/*/component.cue forks/*/component.cue; do
@@ -256,7 +257,7 @@ workflow: #Workflow & {
 				},
 				{
 					name:                "Diagnose macOS DNS lookup failures"
-					"if":                "failure()"
+					"if":                "failure() && steps.build-release-nix-sub-flakes.outcome == 'failure'"
 					"continue-on-error": true
 					run: #"""
 						if [ "${RUNNER_OS:-}" != "macOS" ]; then

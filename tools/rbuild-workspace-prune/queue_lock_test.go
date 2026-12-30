@@ -146,6 +146,40 @@ func TestPruneKeepsSlotTakenAfterTheGuard(t *testing.T) {
 	}
 }
 
+func TestPruneChecksWithoutTheQueueLock(t *testing.T) {
+	skipRestoreUnsupported(t)
+	root := newRbuildRoot(t)
+	tree := idleTree(t, root, "lane/repo")
+	opts := rbuildOpts(t, root)
+	staged := filepath.Join(root, stagedName("lane/repo"))
+	rebuilt := false
+	opts.mountPoints = func() ([]string, error) {
+		lock, err := flockQueue(t, root)
+		if err != nil {
+			t.Fatalf("queue lock held during a slow check: %v", err)
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(staged); err != nil {
+			return []string{}, nil
+		}
+		// After the rename a build fills the path again, and the check says keep.
+		rebuilt = true
+		slotWrite(t, filepath.Join(tree, "new"), "")
+		return []string{filepath.Join(staged, "mnt")}, nil
+	}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); !errors.Is(err, unix.EEXIST) {
+		t.Fatalf("prune error = %v, want EEXIST; %s", err, out.String())
+	}
+	if !rebuilt {
+		t.Fatalf("staged tree was not rechecked: %s", out.String())
+	}
+	requirePresent(t, filepath.Join(tree, "new"), out.String())
+	requirePresent(t, filepath.Join(staged, "data"), out.String())
+}
+
 func TestPruneFreesQueueLockBeforeDeleting(t *testing.T) {
 	root := newRbuildRoot(t)
 	tree := idleTree(t, root, "lane/repo")

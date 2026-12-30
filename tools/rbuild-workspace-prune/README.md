@@ -17,15 +17,25 @@ Each candidate must have no recently modified entry anywhere in its tree. The to
 
 ## Trees under `rbuild/`
 
-rbuild takes a slot before it creates or fills the slot's folder, so a process scan alone can miss a live run. For a tree under `rbuild/`, a real run takes rbuild's `rbuild/.locks/queue.lock` and holds it while it checks the tree and renames it. It waits up to 30 seconds. It never creates the lock or `.locks`; if either is missing, or the wait times out, the tree is skipped. Deletion starts after the lock is released.
+rbuild takes a slot before it creates or fills the slot's folder, so a process scan alone can miss a live run. For a tree under `rbuild/`, a real run does its first folder and Git checks without a lock. Then it takes rbuild's `rbuild/.locks/queue.lock`. It never creates the lock or `.locks`; if either is missing, the tree is skipped.
 
-Under the lock, a tree is kept when:
+Only these run under the lock:
+
+- a check that the locked file is still the file at that path; if it was replaced or removed, the tree is skipped;
+- the held-slot check;
+- one rename: a candidate to its staged name, or a leftover to its approved name.
+
+The tool waits up to 30 seconds to get the lock, then skips the tree. Under the lock, the held-slot check lists folders no deeper than `<lane>/<repo>/sN`; if that listing passes 30 seconds, the tree is kept. The identity check and the rename are single filesystem operations with no time limit of their own.
+
+A tree is kept when:
 
 - `.locks/slot-N` or `.locks/slot-N.reclaim` exists and the tree is an `sN` folder, is inside one or contains one;
 - it holds a `.rbuild-keep` file anywhere;
 - a mount is inside it;
 - a clone under `rbuild/` borrows its Git objects through `objects/info/alternates`;
 - any process, idle-age, Git or unsaved-work check fails.
+
+The checks after the rename run without the lock, so a new build can create a folder at the original path meanwhile. The tool never overwrites it. If a check then says to put the old tree back, the old tree stays under its staged name and the run returns an error.
 
 A dry run takes no lock, changes nothing and reports these skips. To keep a folder, create an empty `.rbuild-keep` file in it. Borrowers are only searched for under `rbuild/`, as deep as `<lane>/<repo>/sN`.
 

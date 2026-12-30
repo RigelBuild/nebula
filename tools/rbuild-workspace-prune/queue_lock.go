@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -133,21 +132,32 @@ func openQueueLock(rbuildDir string) (_ *os.File, err error) {
 	return os.NewFile(uintptr(fd), filepath.Join(rbuildDir, lockDirName, queueLockName)), nil
 }
 
-// lockAndGuard takes the queue lock and runs rbuildGuard under it. When ok is
-// false the reason is already printed and the lock is released.
-func lockAndGuard(rbuildDir, current, original, label string, opts options, out *printer) (release func() error, ok bool) {
-	release, err := lockQueue(rbuildDir, opts.onQueueLockWait)
-	if err != nil {
-		out.printf("skip %s: queue lock: %v\n", label, err)
-		return nil, false
-	}
-	if !guardAllows(rbuildDir, current, original, label, opts, out) {
-		if err := release(); err != nil {
-			out.printf("release queue lock after %s: %v\n", label, err)
+// renameUnlessHeld renames the tree at current to dest in parent. Under rbuild/
+// it holds the queue lock for the held-slot check and the rename only, so a new
+// build never waits on a slower check.
+func renameUnlessHeld(
+	rbuildDir, current, original, dest, label string, parent *os.Root, opts options, out *printer,
+) (renamed bool, err error) {
+	if rbuildDir != "" {
+		release, lockErr := lockQueue(rbuildDir, opts.onQueueLockWait)
+		if lockErr != nil {
+			out.printf("skip %s: queue lock: %v\n", label, lockErr)
+			return false, nil
 		}
-		return nil, false
+		// Only reported: an error after the rename must not abandon the renamed tree.
+		defer func() {
+			if releaseErr := release(); releaseErr != nil {
+				out.printf("release queue lock after %s: %v\n", label, releaseErr)
+			}
+		}()
+		if reason, checkErr := heldSlotReason(rbuildDir, current, original); !allows(label, reason, checkErr, out) {
+			return false, nil
+		}
 	}
-	return release, true
+	if err := stageCandidate(parent, filepath.Base(current), dest); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // guardAllows prints why a tree must be kept and reports whether it may go.
@@ -176,7 +186,13 @@ func rbuildGuard(rbuildDir, current, original string, opts options) (string, err
 	if reason != "" || err != nil {
 		return reason, err
 	}
-	reason, err = keepMarkerIn(current)
+	return keptReason(rbuildDir, current, original, opts)
+}
+
+// keptReason is rbuildGuard without held slots. A slot taken after the tree was
+// renamed belongs to a build that cannot see this copy.
+func keptReason(rbuildDir, current, original string, opts options) (string, error) {
+	reason, err := keepMarkerIn(current)
 	if reason != "" || err != nil {
 		return reason, err
 	}
@@ -242,37 +258,42 @@ func heldSlotReason(rbuildDir, current, original string) (string, error) {
 			return "slot " + number + " is held", nil
 		}
 	}
+	if len(parts) >= slotDepth {
+		return "", nil
+	}
+	return heldSlotBelow(current, len(parts), held)
+}
+
+// heldSlotBelow looks for a held slot folder inside tree, which sits base
+// levels below the rbuild directory and above slot depth.
+func heldSlotBelow(tree string, base int, held map[string]bool) (string, error) {
 	var reason string
 	deadline := time.Now().Add(defaultWalkBudget)
-	err = filepath.WalkDir(current, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if time.Now().After(deadline) {
 			return errWalkBound
 		}
-		if path == current || !entry.IsDir() {
+		if path == tree || !entry.IsDir() {
 			return nil
 		}
-		rel, err := filepath.Rel(current, path)
+		rel, err := filepath.Rel(tree, path)
 		if err != nil {
 			return err
-		}
-		depth := len(parts) + strings.Count(rel, string(filepath.Separator)) + 1
-		if depth > slotDepth {
-			return fs.SkipDir
 		}
 		if number, ok := slotNumber(entry.Name()); ok && held[number] {
 			reason = "slot " + number + " is held"
 			return fs.SkipAll
 		}
-		if depth == slotDepth {
+		if base+strings.Count(rel, string(filepath.Separator))+1 == slotDepth {
 			return fs.SkipDir
 		}
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("walk %s: %w", current, err)
+		return "", fmt.Errorf("walk %s: %w", tree, err)
 	}
 	return reason, nil
 }
@@ -306,61 +327,6 @@ func keepMarkerIn(tree string) (string, error) {
 		return "", fmt.Errorf("walk %s: %w", tree, err)
 	}
 	return reason, nil
-}
-
-// mountInside returns a mount point at or below any of the paths.
-func mountInside(opts options, paths ...string) (string, error) {
-	list := opts.mountPoints
-	if list == nil {
-		list = systemMountPoints
-	}
-	mounts, err := list()
-	if err != nil {
-		return "", fmt.Errorf("list mounts: %w", err)
-	}
-	for _, mount := range mounts {
-		for _, path := range paths {
-			if _, ok := relativeUnder(path, mount); ok {
-				return mount, nil
-			}
-		}
-	}
-	return "", nil
-}
-
-// systemMountPoints reads the mount points of this process's mount namespace.
-func systemMountPoints() ([]string, error) {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return nil, err
-	}
-	var mounts []string
-	for line := range strings.Lines(string(data)) {
-		fields := strings.Fields(line)
-		if len(fields) > 4 {
-			mounts = append(mounts, unescapeMount(fields[4]))
-		}
-	}
-	return mounts, nil
-}
-
-// unescapeMount decodes the octal escapes mountinfo uses, such as \040.
-func unescapeMount(path string) string {
-	if !strings.Contains(path, `\`) {
-		return path
-	}
-	var out strings.Builder
-	for i := 0; i < len(path); i++ {
-		if path[i] == '\\' && i+3 < len(path) {
-			if value, err := strconv.ParseUint(path[i+1:i+4], 8, 8); err == nil {
-				out.WriteByte(byte(value))
-				i += 3
-				continue
-			}
-		}
-		out.WriteByte(path[i])
-	}
-	return out.String()
 }
 
 // borrowerOf returns a clone under rbuildDir, outside current, whose Git
@@ -466,11 +432,8 @@ func isApprovedName(name string) bool {
 	return strings.HasPrefix(name, pruneDeletePrefix) && strings.HasSuffix(name, pruneDeleteSuffix)
 }
 
-// deleteApproved releases the queue lock, then deletes the approved tree.
-func deleteApproved(parent *os.Root, approved, label string, opts options, release func() error, out *printer) error {
-	if err := release(); err != nil {
-		return fmt.Errorf("release queue lock before removing %s: %w", label, err)
-	}
+// deleteApproved deletes the approved tree. The queue lock is never held here.
+func deleteApproved(parent *os.Root, approved, label string, opts options, out *printer) error {
 	if opts.afterApproval != nil {
 		if err := opts.afterApproval(filepath.Join(opts.root, filepath.Dir(label), approved)); err != nil {
 			return err

@@ -23,9 +23,11 @@ type importOptions struct {
 }
 
 type upstreamRecord struct {
-	Repo   string `json:"repo"`
-	Branch string `json:"branch"`
-	Commit string `json:"commit"`
+	Repo string `json:"repo"`
+	// Keep lists, per fork file, the top-level JSON fields whose upstream changes a sync ignores.
+	Keep   map[string][]string `json:"keep,omitempty"`
+	Branch string              `json:"branch"`
+	Commit string              `json:"commit"`
 }
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -47,6 +49,9 @@ func decodeUpstreamRecord(data []byte) (upstreamRecord, error) {
 	}
 	if record.Repo == "" || record.Branch == "" || record.Commit == "" {
 		return record, errors.New("upstream record must contain repo, branch and commit")
+	}
+	if err := validateKeep(record.Keep); err != nil {
+		return record, err
 	}
 	return record, validateRepo(record.Repo)
 }

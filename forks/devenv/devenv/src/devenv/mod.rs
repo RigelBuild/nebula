@@ -5998,7 +5998,14 @@ BOOTSTRAP_KEY = { description = "bootstrap key", as_path = true }
         // shell entry clear the policy and resolve. Remove it -> `Err(ReasonRequired)`.
         let mut cell: OnceCell<ResolvedSecrets> = OnceCell::new();
         let mut as_paths = HashSet::new();
-        let result = resolve_secretspec_into(project.path(), &settings, &mut cell, &mut as_paths);
+        let result = resolve_secretspec_into(
+            project.path(),
+            &settings,
+            &mut cell,
+            &mut as_paths,
+            None,
+            &crate::secret_files::SecretFiles::new(Some(std::process::id())),
+        );
 
         assert!(
             result.is_ok(),

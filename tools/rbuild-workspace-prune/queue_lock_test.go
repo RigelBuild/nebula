@@ -118,6 +118,34 @@ func TestPruneKeepsTreeWhenQueueLockFileChanges(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsSlotTakenAfterTheGuard(t *testing.T) {
+	for _, rel := range []string{"lane/repo/s0", "lane/repo/.prune-s0-123"} {
+		t.Run(filepath.Base(rel), func(t *testing.T) {
+			root := newRbuildRoot(t)
+			tree := idleTree(t, root, rel)
+			opts := rbuildOpts(t, root)
+			opts.pattern = "*/*/*"
+			taken := false
+			// The mount list is read after the guard has looked at held slots.
+			opts.mountPoints = func() ([]string, error) {
+				if !taken {
+					taken = true
+					holdSlot(t, root, "slot-0")
+				}
+				return []string{}, nil
+			}
+			out := pruneHome(t, opts)
+			if !taken {
+				t.Fatalf("guard never listed mounts: %s", out)
+			}
+			requirePresent(t, tree, out)
+			if !strings.Contains(out, "slot 0 is held") {
+				t.Fatalf("output %q lacks the slot skip", out)
+			}
+		})
+	}
+}
+
 func TestPruneFreesQueueLockBeforeDeleting(t *testing.T) {
 	root := newRbuildRoot(t)
 	tree := idleTree(t, root, "lane/repo")

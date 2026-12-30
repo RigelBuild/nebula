@@ -153,6 +153,11 @@ func lockAndGuard(rbuildDir, current, original, label string, opts options, out 
 // guardAllows prints why a tree must be kept and reports whether it may go.
 func guardAllows(rbuildDir, current, original, label string, opts options, out *printer) bool {
 	reason, err := rbuildGuard(rbuildDir, current, original, opts)
+	return allows(label, reason, err, out)
+}
+
+// allows prints the skip line for a check that failed or gave a reason.
+func allows(label, reason string, err error, out *printer) bool {
 	if err != nil {
 		out.printf("skip %s: safety check failed: %v\n", label, err)
 		return false
@@ -167,21 +172,11 @@ func guardAllows(rbuildDir, current, original, label string, opts options, out *
 // rbuildGuard returns why the tree now at current, first named original, must
 // be kept: a held slot, a keep marker, a mount or a borrowed object store.
 func rbuildGuard(rbuildDir, current, original string, opts options) (string, error) {
-	held, err := heldSlots(rbuildDir)
-	if err != nil {
-		return "", err
+	reason, err := heldSlotReason(rbuildDir, current, original)
+	if reason != "" || err != nil {
+		return reason, err
 	}
-	rel, err := filepath.Rel(rbuildDir, original)
-	if err != nil {
-		return "", fmt.Errorf("locate %s: %w", original, err)
-	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	for _, part := range parts {
-		if number, ok := slotNumber(part); ok && held[number] {
-			return "slot " + number + " is held", nil
-		}
-	}
-	reason, err := keptInTree(current, len(parts), held)
+	reason, err = keepMarkerIn(current)
 	if reason != "" || err != nil {
 		return reason, err
 	}
@@ -230,9 +225,60 @@ func slotNumber(name string) (string, bool) {
 	return number, true
 }
 
-// keptInTree looks for a keep marker anywhere in tree and for a held slot
-// folder at slot depth. base is the depth of tree below the rbuild directory.
-func keptInTree(tree string, base int, held map[string]bool) (string, error) {
+// heldSlotReason reports a held slot that the tree is, is inside or contains.
+// It lists no deeper than slot folders, so it is cheap enough for the lock.
+func heldSlotReason(rbuildDir, current, original string) (string, error) {
+	held, err := heldSlots(rbuildDir)
+	if err != nil || len(held) == 0 {
+		return "", err
+	}
+	rel, err := filepath.Rel(rbuildDir, original)
+	if err != nil {
+		return "", fmt.Errorf("locate %s: %w", original, err)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for _, part := range parts {
+		if number, ok := slotNumber(part); ok && held[number] {
+			return "slot " + number + " is held", nil
+		}
+	}
+	var reason string
+	deadline := time.Now().Add(defaultWalkBudget)
+	err = filepath.WalkDir(current, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errWalkBound
+		}
+		if path == current || !entry.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(current, path)
+		if err != nil {
+			return err
+		}
+		depth := len(parts) + strings.Count(rel, string(filepath.Separator)) + 1
+		if depth > slotDepth {
+			return fs.SkipDir
+		}
+		if number, ok := slotNumber(entry.Name()); ok && held[number] {
+			reason = "slot " + number + " is held"
+			return fs.SkipAll
+		}
+		if depth == slotDepth {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("walk %s: %w", current, err)
+	}
+	return reason, nil
+}
+
+// keepMarkerIn looks for a keep marker anywhere in tree.
+func keepMarkerIn(tree string) (string, error) {
 	var reason string
 	deadline := time.Now().Add(defaultWalkBudget)
 	err := filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
@@ -252,13 +298,6 @@ func keptInTree(tree string, base int, held map[string]bool) (string, error) {
 		}
 		if entry.Name() == keepMarkerName {
 			reason = "keep marker " + path
-			return fs.SkipAll
-		}
-		if depth == 0 || !entry.IsDir() || base+depth > slotDepth {
-			return nil
-		}
-		if number, ok := slotNumber(entry.Name()); ok && held[number] {
-			reason = "slot " + number + " is held"
 			return fs.SkipAll
 		}
 		return nil

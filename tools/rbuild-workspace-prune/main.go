@@ -282,6 +282,12 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 	}
 	base := filepath.Base(rel)
 	staged := stagedName(rel)
+	// A slot can be taken while the checks above run.
+	if rbuildDir != "" {
+		if reason, err := heldSlotReason(rbuildDir, path, path); !allows(rel, reason, err, out) {
+			return nil
+		}
+	}
 	if err := stageCandidate(parent, base, filepath.Base(staged)); err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
@@ -404,6 +410,10 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 	}
 	if release == nil {
 		return removeStaged(parent, filepath.Base(staged), staged, out)
+	}
+	// A slot can be taken while the checks above run.
+	if reason, err := heldSlotReason(rbuildDir, path, originalPath); !allows(staged, reason, err, out) {
+		return nil
 	}
 	approved := approvedName(filepath.Base(staged))
 	if err := stageCandidate(parent, filepath.Base(staged), approved); err != nil {

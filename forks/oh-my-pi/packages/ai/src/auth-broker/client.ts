@@ -14,6 +14,8 @@ import type {
 	ClientUsageReportRequest,
 	ClientUsageReportResponse,
 	ClientUsageSummaryResponse,
+	CredentialAdoptRequest,
+	CredentialAdoptResponse,
 	CredentialBlockDeleteRequest,
 	CredentialBlockRequest,
 	CredentialBlockResponse,
@@ -41,7 +43,11 @@ import {
 	AUTH_BROKER_CAPABILITY_CODEX_METER_BLOCK_SCOPES,
 	AUTH_BROKER_CLIENT_VERSION_HEADER,
 	AUTH_BROKER_VERSION_HEADER,
+<<<<<<< 7d09f671de2934958d79c130f6a5539998d6534f
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+	DEFAULT_ADOPT_TIMEOUT_MS,
+>>>>>>> 7b5ec28dd3c837da61846376f60f5d7a062ed003
 } from "./types";
 import { parseGenerationTag } from "./protocol";
 import {
@@ -51,6 +57,7 @@ import {
 	credentialBlocksDeleteResponseSchema,
 	credentialDisableResponseSchema,
 	credentialRefreshResponseSchema,
+	credentialAdoptResponseSchema,
 	credentialUploadResponseSchema,
 	disabledCredentialsResponseSchema,
 	healthzResponseSchema,
@@ -71,6 +78,7 @@ const CLIENT_CAPABILITIES = [
 const RESPONSE_SCHEMAS = {
 	clientUsageReportResponseSchema,
 	clientUsageSummaryResponseSchema,
+	credentialAdoptResponseSchema,
 	credentialBlockResponseSchema,
 	credentialBlocksDeleteResponseSchema,
 	credentialDisableResponseSchema,
@@ -462,6 +470,32 @@ export class AuthBrokerClient {
 			schema: "credentialUploadResponseSchema",
 			signal,
 		});
+	}
+
+	/**
+	 * Hand a login over to the broker, which refreshes it before answering, so
+	 * this can take as long as {@link DEFAULT_ADOPT_TIMEOUT_MS}. A thrown error
+	 * leaves the outcome unknown; asking again with the same request is safe.
+	 * Throws without touching the login on brokers predating the route.
+	 */
+	async adoptCredential(request: CredentialAdoptRequest, signal?: AbortSignal): Promise<CredentialAdoptResponse> {
+		try {
+			return await this.#request<CredentialAdoptResponse>("POST", "/v1/credential/adopt", {
+				body: request,
+				schema: "credentialAdoptResponseSchema",
+				signal,
+				timeoutMs: Math.max(this.#timeoutMs, DEFAULT_ADOPT_TIMEOUT_MS),
+			});
+		} catch (error) {
+			if (error instanceof AuthBrokerError && error.status === 404 && isBrokerNoRouteBody(error.body)) {
+				throw new AuthBrokerError("Auth broker is too old to take over logins; update it", {
+					status: error.status,
+					body: error.body,
+					cause: error,
+				});
+			}
+			throw error;
+		}
 	}
 
 	async upsertCredentialBlock(

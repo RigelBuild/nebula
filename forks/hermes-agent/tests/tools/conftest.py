@@ -9,6 +9,8 @@ depend on the registry being populated should use it explicitly or via
 """
 
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 import pytest
@@ -224,4 +226,32 @@ def dispatch_vault(args, *, task_id="default", preview_callback=None):
     redact._ENV_POLICY_BY_HOME.clear()
     redact._CONFIG_POLICY_BY_HOME.clear()
     assert not ledger._path_locks, f"leaked path locks after test: {list(ledger._path_locks)}"
+<<<<<<< 977e1413ecd3ecd363fc307c8cee1ef1d8ed9841
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+
+
+@pytest.fixture
+def schema_server():
+    """Loopback server that records every request and serves a string schema."""
+    requests = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            body = b'{"type": "string"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", requests
+    server.shutdown()
+    server.server_close()
+>>>>>>> 3ea14a82391f77a0ec0f8de30dbb147c8c81c895

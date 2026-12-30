@@ -15,9 +15,13 @@ import (
 )
 
 const (
-	defaultMaxIdle   = 24 * time.Hour
-	lockDirName      = ".locks"
-	pruneStagePrefix = ".prune-"
+	defaultMaxIdle    = 24 * time.Hour
+	lockDirName       = ".locks"
+	pruneStagePrefix  = ".prune-"
+	pruneDeletePrefix = ".prune-delete-"
+	// pruneDeleteSuffix keeps an approved name apart from the staged name of a
+	// folder called delete-*, which ends in a PID.
+	pruneDeleteSuffix = ".approved"
 )
 
 // options holds settings for one prune root.
@@ -33,6 +37,9 @@ type options struct {
 	walk            homeWalk                     // bounds the home idle walk; the zero value uses the defaults
 	readCwd         func(string) (string, error) // reads one cwd link; tests substitute it
 	afterOpenParent func()                       // tests move the held parent before staging
+	onQueueLockWait func()                       // tests coordinate a blocked queue lock
+	mountPoints     func() ([]string, error)     // lists mount points; tests inject a fixed list
+	afterApproval   func(string) error           // tests interrupt after approval and before deletion
 	patchLimits     patchLimits
 }
 
@@ -233,8 +240,9 @@ func prune(opts options, now time.Time, stdout io.Writer) error {
 
 // pruneCandidate stages a candidate, rescans processes and rechecks its idle
 // tree before deletion. Busy or non-idle copies are restored unless their name
-// was recreated, in which case the staged copy is kept.
-func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now time.Time, out *printer) error {
+// was recreated, in which case the staged copy is kept. Under rbuild/ the queue
+// lock is held from before the rename until the tree is approved for deletion.
+func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now time.Time, out *printer) (err error) {
 	if isBusy(rel, busy) {
 		out.printf("skip busy %s\n", rel)
 		return nil
@@ -244,6 +252,11 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		return fmt.Errorf("stage %s: %w", rel, err)
 	}
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
+	path := filepath.Join(opts.root, rel)
+	rbuildDir := rbuildDirFor(opts, path)
+	if opts.dryRun && rbuildDir != "" && !guardAllows(rbuildDir, path, path, rel, opts, out) {
+		return nil
+	}
 	var slots []slotPatch
 	if !repositorySlots(root, rel, rel, out, opts.patchDir != "", &slots) {
 		return nil
@@ -257,6 +270,15 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 	}
 	if opts.afterOpenParent != nil {
 		opts.afterOpenParent()
+	}
+	var release func() error
+	if rbuildDir != "" {
+		var ok bool
+		release, ok = lockAndGuard(rbuildDir, path, path, rel, opts, out)
+		if !ok {
+			return nil
+		}
+		defer func() { err = errors.Join(err, release()) }()
 	}
 	base := filepath.Base(rel)
 	staged := stagedName(rel)
@@ -300,11 +322,19 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		}
 		return nil
 	}
-	return removeStaged(parent, filepath.Base(staged), rel, out)
+	if release == nil {
+		return removeStaged(parent, filepath.Base(staged), rel, out)
+	}
+	approved := approvedName(filepath.Base(staged))
+	if err := stageCandidate(parent, filepath.Base(staged), approved); err != nil {
+		return errors.Join(fmt.Errorf("approve %s for deletion: %w", rel, err), restoreStaged(parent, staged, base))
+	}
+	return deleteApproved(parent, approved, rel, opts, release, out)
 }
 
 // pruneStaged deletes a workspace left staged by a crashed run, if it is idle.
-func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) error {
+// A tree already approved for deletion is finished instead.
+func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) (err error) {
 	if isBusy(staged, busy) {
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
@@ -319,6 +349,15 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 	}
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
 	original := stagedOriginal(staged)
+	path, originalPath := filepath.Join(opts.root, staged), filepath.Join(opts.root, original)
+	rbuildDir := rbuildDirFor(opts, path)
+	// Only rbuild trees are ever approved; elsewhere the name gets every check.
+	if rbuildDir != "" && isApprovedName(filepath.Base(staged)) {
+		return finishApproved(root, parent, staged, opts, out)
+	}
+	if opts.dryRun && rbuildDir != "" && !guardAllows(rbuildDir, path, originalPath, staged, opts, out) {
+		return nil
+	}
 	var slots []slotPatch
 	if !repositorySlots(root, staged, original, out, opts.patchDir != "", &slots) {
 		return nil
@@ -329,6 +368,15 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		}
 		out.printf("would remove leftover %s\n", staged)
 		return nil
+	}
+	var release func() error
+	if rbuildDir != "" {
+		var ok bool
+		release, ok = lockAndGuard(rbuildDir, path, originalPath, staged, opts, out)
+		if !ok {
+			return nil
+		}
+		defer func() { err = errors.Join(err, release()) }()
 	}
 	rescan, err := scanBusy(opts, staged)
 	if err != nil {
@@ -354,7 +402,14 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		!archiveSlots(parent, filepath.Base(staged), original, slots, opts, now, out) {
 		return nil
 	}
-	return removeStaged(parent, filepath.Base(staged), staged, out)
+	if release == nil {
+		return removeStaged(parent, filepath.Base(staged), staged, out)
+	}
+	approved := approvedName(filepath.Base(staged))
+	if err := stageCandidate(parent, filepath.Base(staged), approved); err != nil {
+		return fmt.Errorf("approve %s for deletion: %w", staged, err)
+	}
+	return deleteApproved(parent, approved, staged, opts, release, out)
 }
 
 func stagedOriginal(staged string) string {
@@ -518,6 +573,11 @@ func stagedLeftovers(root *os.Root, now time.Time, maxIdle time.Duration, out *p
 				continue
 			}
 			rel := filepath.Join(seat, workspace.Name())
+			// An approved tree may be partly deleted, so its age says nothing.
+			if isApprovedName(workspace.Name()) {
+				leftovers = append(leftovers, rel)
+				continue
+			}
 			idle, err := idleLongerThan(root, rel, now, maxIdle, out)
 			if err != nil {
 				return nil, err

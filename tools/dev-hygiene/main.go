@@ -191,7 +191,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	flags.DurationVar(&cfg.shmAge, "shm-age", 6*time.Hour, "Shared memory entries untouched this long are pruned.")
 	flags.BoolVar(&cfg.shmOnly, "shm-only", false, "Run only the shared memory pass.")
 	flags.BoolVar(&cfg.apply, "apply", false, "Prune caches, trim build output, reap stale shared-memory entries, and report idle workspaces. Default: dry run.")
-	flags.BoolVar(&cfg.report, "report", false, "Print one JSON line per workspace and change nothing. Processes this user cannot read are counted, not inspected. Excludes -apply and -shm-only.")
+	flags.BoolVar(&cfg.report, "report", false, "Print one JSON line per workspace and change nothing. Processes this user cannot read are counted, not inspected. Hand-written files inside an ignored tree do not block safe, so read ignored_trees before deleting. Excludes -apply and -shm-only.")
 	if err := flags.Parse(args); err != nil {
 		return config{}, err
 	}

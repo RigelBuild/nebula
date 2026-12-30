@@ -201,6 +201,16 @@ func TestReportWorkspaceFindings(t *testing.T) {
 			t.Fatalf("ignored trees = %q, want %q", rep.IgnoredTrees, want)
 		}
 	})
+	t.Run("repository inside ignored output is not safe", func(t *testing.T) {
+		dir := f.secondary("nested-repo")
+		mustWrite(t, filepath.Join(dir, "target", ".gitignore"), "*\n")
+		mustMkdir(t, filepath.Join(dir, "target", "clone", jjDir))
+		rep := inspectLater(t, dir, idle)
+		wantStates(t, rep, answerUnknown, answerYes, answerYes)
+		if !strings.Contains(rep.Clean.Reason, "target/clone/.jj") {
+			t.Fatalf("reason does not name the repository: %q", rep.Clean.Reason)
+		}
+	})
 }
 
 func TestReportLeavesDivergentOperationsUnmerged(t *testing.T) {

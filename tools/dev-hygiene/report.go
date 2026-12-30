@@ -226,7 +226,7 @@ func cleanFinding(ctx context.Context, dir string, scan treeScan) (finding, []st
 }
 
 // hiddenTrees checks the trees that scanTree and unclaimedFiles pass over. It lists those holding ignored output,
-// and gives a reason when one holds a file not known to be ignored.
+// and gives a reason when one holds a repository or a file not known to be ignored.
 func hiddenTrees(ctx context.Context, root string, files []string, tracked map[string]bool) (ignored []string, reason string, err error) {
 	trees := make(map[string]bool)
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -262,11 +262,21 @@ func hiddenTrees(ctx context.Context, root string, files []string, tracked map[s
 	if len(trees) == 0 {
 		return nil, "", nil
 	}
+	names := slices.Sorted(maps.Keys(trees))
+	// A repository can hold unlanded work, so ignore rules do not cover it.
+	for _, tree := range names {
+		repo, err := nestedRepo(root, tree)
+		if err != nil {
+			return nil, "", err
+		}
+		if repo != "" {
+			return nil, "nested repository " + repo, nil
+		}
+	}
 	gitDir, err := storeGitDir(root)
 	if err != nil {
 		return nil, "", err
 	}
-	names := slices.Sorted(maps.Keys(trees))
 	ignoredDirs, err := checkIgnored(ctx, root, gitDir, names)
 	if err != nil {
 		return nil, "", err
@@ -295,6 +305,23 @@ func hiddenTrees(ctx context.Context, root string, files []string, tracked map[s
 		}
 	}
 	return ignored, "", nil
+}
+
+// nestedRepo returns the first .jj or .git entry, directory or file, under tree, or "".
+func nestedRepo(root, tree string) (string, error) {
+	var found string
+	err := filepath.WalkDir(filepath.Join(root, tree), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || (entry.Name() != jjDir && entry.Name() != ".git") {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		found = filepath.ToSlash(rel)
+		return fs.SkipAll
+	})
+	return found, err
 }
 
 // untrackedUnder lists the untracked non-directories under tree, as slash-separated paths relative to root.

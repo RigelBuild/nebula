@@ -41,6 +41,7 @@ type fakeIO struct {
 	dirs            map[string][]string
 	logs            []fakeLog
 	unavailableLast bool
+	presenceLast    string
 }
 
 func newFakeIO() *fakeIO {
@@ -75,7 +76,7 @@ func (f *fakeIO) Now() int64 { return f.clockFn() }
 
 func (f *fakeIO) Sleep(context.Context, time.Duration) error { return nil }
 
-func (f *fakeIO) Identity() string { return f.identityFn() }
+func (f *fakeIO) Identity(context.Context) string { return f.identityFn() }
 
 func (f *fakeIO) ReadDir(path string) ([]string, error) {
 	return slices.Clone(f.dirs[path]), nil
@@ -171,6 +172,10 @@ func (f *fakeIO) RecordUnavailableTransition(identity string) bool {
 	changed := unavailable && !f.unavailableLast
 	f.unavailableLast = unavailable
 	return changed
+}
+
+func (f *fakeIO) RecordPresenceTransition(identity string) (bool, bool) {
+	return recordPresenceTransition(&f.presenceLast, identity)
 }
 
 func (f *fakeIO) Log(level, message string) {

@@ -93,6 +93,9 @@ func TestParseConfigBuildsPathsFromTheUserUID(t *testing.T) {
 			if cfg.User != testUser || cfg.Session != testSession || cfg.JournalUnit != testJournalUnit || cfg.ClientTmpDir != tmp {
 				t.Fatalf("cfg = %+v", cfg)
 			}
+			if cfg.ServerUnit != "zellij-server.service" {
+				t.Fatalf("ServerUnit = %q", cfg.ServerUnit)
+			}
 			if cfg.LogDirectory != "/tmp/zellij-4242/zellij-log" {
 				t.Fatalf("LogDirectory = %q, want /tmp/zellij-4242/zellij-log", cfg.LogDirectory)
 			}
@@ -100,6 +103,17 @@ func TestParseConfigBuildsPathsFromTheUserUID(t *testing.T) {
 				t.Fatalf("RuntimeDir = %q, want %q", cfg.RuntimeDir, tc.wantRuntime)
 			}
 		})
+	}
+}
+
+func TestParseConfigServerUnit(t *testing.T) {
+	args := []string{"--user", testUser, "--session", testSession, "--journal-unit", testJournalUnit, "--client-tmpdir", t.TempDir(), "--server-unit", "custom.service"}
+	cfg, err := parseConfig(args, func(string) string { return "" }, func(string) (string, error) { return "4242", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerUnit != "custom.service" {
+		t.Fatalf("ServerUnit = %q", cfg.ServerUnit)
 	}
 }
 

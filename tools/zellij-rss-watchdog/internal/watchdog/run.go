@@ -48,6 +48,7 @@ func parseConfig(args []string, getenv func(string) string, uidOf func(string) (
 	account := flags.String("user", "", "account that owns the zellij server (required)")
 	session := flags.String("session", "", "zellij session name whose server is sampled (required)")
 	journal := flags.String("journal-unit", "", "user systemd unit whose journal is captured (required)")
+	serverUnit := flags.String("server-unit", "zellij-server.service", "user systemd unit whose MainPID is sampled")
 	clientTmp := flags.String("client-tmpdir", "", "existing directory used as TMPDIR for the zellij client-list command (required)")
 	if err := flags.Parse(args); err != nil {
 		return seam.Config{}, fmt.Errorf("parsing flags: %w", err)
@@ -82,6 +83,7 @@ func parseConfig(args []string, getenv func(string) string, uidOf func(string) (
 		Session:        *session,
 		LogDirectory:   "/tmp/zellij-" + uid + "/zellij-log",
 		JournalUnit:    *journal,
+		ServerUnit:     *serverUnit,
 		ClientTmpDir:   *clientTmp,
 	}, nil
 }
@@ -112,7 +114,14 @@ func sampleFailed(err error) string {
 // sampleOnce takes one sample of the session server and acts on the decision.
 // A sampling failure is logged and swallowed; only state I/O errors return.
 func sampleOnce(ctx context.Context, io seam.IO) error {
-	identity := io.Identity()
+	identity := io.Identity(ctx)
+	absent, appeared := io.RecordPresenceTransition(identity)
+	if absent {
+		io.Log("info", "event=server_absent")
+	}
+	if appeared {
+		io.Log("info", "event=server_appeared identity="+identity)
+	}
 	switch identity {
 	case "none":
 		io.RecordUnavailableTransition(identity)
@@ -135,7 +144,7 @@ func sampleOnce(ctx context.Context, io seam.IO) error {
 	if err != nil {
 		return err
 	}
-	if io.Identity() != identity {
+	if io.Identity(ctx) != identity {
 		io.Log("error", "event=identity_changed message=server identity changed before status read")
 		return nil
 	}
@@ -190,6 +199,10 @@ func requestRestart(ctx context.Context, io seam.IO, statePath, identity string,
 	relaunch := io.Config().RelaunchBinary
 	if len(relaunch) == 0 || relaunch[0] != '/' {
 		io.Log("error", "event=restart_request_failed message=absolute relaunch path unavailable")
+		return nil
+	}
+	if io.Identity(ctx) != identity {
+		io.Log("error", "event=identity_changed message=server identity changed before restart request")
 		return nil
 	}
 	err := func() error {

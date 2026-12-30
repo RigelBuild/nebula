@@ -63,6 +63,7 @@ omp auth-broker migrate   --from-local [--include-oauth] [--include-env] [--dry-
 omp auth-broker status    [--json]
 ```
 
+<<<<<<< ea89255fff54417fd0086137e40a10ffd50374ad
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 - `serve` opens the local SQLite store at `getAgentDbPath()` and binds an HTTP listener (default `127.0.0.1:8765`). On startup a token is ensured at `<config-dir>/auth-broker.token` (mode `0600`, newly created parent directory `0700`). The background refresher runs immediately and then every `refreshIntervalMs` (default 60 s), targeting OAuth credentials whose expiry is within `refreshSkewMs` (default 5 min). `--enable-metrics` exposes `GET /metrics`; enablement and scrape-token setup are described below.
 - Logs attribute requests to the socket peer address. Behind a trusted reverse proxy, pass `--trust-proxy-headers` to use `X-Forwarded-For` / `X-Real-IP` for authenticated requests; unauthorized requests are always logged with the socket peer, and paths outside the broker's routes are logged as `<unrouted>`.
@@ -75,6 +76,9 @@ omp auth-broker status    [--json]
 - `status` health-pings the configured remote broker.
 =======
 - `serve` opens the local SQLite store at `getAgentDbPath()` and binds an HTTP listener (default `127.0.0.1:8765`). On startup a token is ensured at `<config-dir>/auth-broker.token` (mode `0600`, newly created parent directory `0700`). The background refresher runs immediately and then every `refreshIntervalMs` (default 60 s), targeting OAuth credentials whose expiry is within `refreshSkewMs` (default 5 min).
+=======
+- `serve` opens the local SQLite store at `getAgentDbPath()` and binds an HTTP listener (default `127.0.0.1:8765`). On startup a token is ensured at `<config-dir>/auth-broker.token` (mode `0600`, newly created parent directory `0700`). The background refresher runs immediately and then every `refreshIntervalMs` (default 60 s), targeting OAuth credentials that have a refresh token and expire within `refreshSkewMs` (default 5 min).
+>>>>>>> 8f2f05e128fd1ad398f94b9d7e93290fd4e8c600
 - On SIGTERM or SIGINT `serve` stops listening, then exits 0 once a refresh still in flight has saved its rotated token, waiting up to 125 s. Give a process supervisor a stop timeout above that wait (systemd `TimeoutStopSec=130` or more); a kill during the wait leaves the store with a spent refresh token.
 - Logs attribute requests to the socket peer address. Behind a trusted reverse proxy, pass `--trust-proxy-headers` to use `X-Forwarded-For` / `X-Real-IP` for authenticated requests; unauthorized requests are always logged with the socket peer, and paths outside the broker's routes are logged as `<unrouted>`.
 - `token` prints the stored bearer or generates a new one. `--regenerate` replaces the token file; restart a running broker to load the replacement into its in-memory allow-list.
@@ -231,8 +235,12 @@ The entrypoint reads one non-empty bearer token from `COMPASS_GATEWAY_TOKEN_FILE
 omp auth-gateway serve   [--bind=host:port] [--no-auth] [--trust-proxy-headers] [--api-key-limit-model-classes=<file>] [--clients=<file>]
 =======
 ```
+<<<<<<< ea89255fff54417fd0086137e40a10ffd50374ad
 omp auth-gateway serve   [--bind=host:port] [--no-auth] [--trust-proxy-headers] [--clients=<file>] [-e <path>]... [--no-extensions]
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+omp auth-gateway serve   [--bind=host:port] [--no-auth] [--trust-proxy-headers] [--clients=<file>] [--session-memory=<MB>] [-e <path>]... [--no-extensions]
+>>>>>>> 8f2f05e128fd1ad398f94b9d7e93290fd4e8c600
 omp auth-gateway stdio
 omp auth-gateway token   [--regenerate] [--json]
 omp auth-gateway status  [--json]
@@ -247,8 +255,12 @@ omp auth-gateway validate [--clients=<file>] [--api-key-limit-model-classes=<fil
 - `serve` ignores the host's `models.yml`; set `auth.gateway.extensions: true` in `config.yml` (or pass `-e <path>`) to load extension providers so an extension provider the broker holds a login for is listed and routed like a bundled one. `-e <path>` / `--extension <path>` and `--no-extensions` choose the extensions as for `omp auth-broker serve`.
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 - Logs attribute requests to the socket peer address. Behind a trusted reverse proxy, pass `--trust-proxy-headers` to use `X-Forwarded-For` / `X-Real-IP` for authenticated requests; unauthorized requests are always logged with the socket peer. An authenticated request that also carries the gateway token, or its own client token, in its URL or in a forwarded, logged, or identity header is rejected with `400` before any credential lookup. Each `auth-gateway request` log line carries the broker `credentialId` the request started on, and `client` for a [client token](#client-tokens).
+<<<<<<< ea89255fff54417fd0086137e40a10ffd50374ad
 - Embedders of `startAuthGateway` pass `authorize(req)`, which returns the caller (`{ kind: "agent", agentAccountId }`) or `null` for `401`; a throw answers `503`. The gateway confines only the `Authorization: Bearer` token, so it answers `401` when an authorizer admits a request without one. The CLI uses `bearerTokenAuthorizer(tokens)`. With `resolveStorage(caller)` set, each caller's requests select only from its tenant's `AuthStorage`, keyed on `ownerUserId` when the authorizer sets it (a throw answers `503`), and retained provider session state and provider session ids are kept per caller. `/v1/models` lists the process-wide catalog for every caller.
 - Wrapping the authorizer in `withEnrollToken(token, authorize)` admits that token as the enroll caller. The enroll caller reaches only `/internal/enroll/*`: `GET providers` lists each enrollable provider's `pasteCodeFlow` and `subscriptionTosTier`, `POST authorize-url` takes `{provider, state, redirectUri, pkceChallenge}`, and `POST exchange` takes `{provider, code, state, redirectUri, pkceVerifier}` and returns `{credential}`. A rejected code answers `422`, bad input `400`, a provider rate limit `503`, and a provider failure (including a refused gateway client) `502` or `504`; the provider's response is never logged. Agent bearers get `401` on these routes, and the enroll token gets `401` on every other authenticated route (`/healthz` and CORS preflight stay public). Enroll responses carry no CORS grant.
+=======
+- `--session-memory=<MB>` (default 1024) bounds the memory for conversations kept between turns so that a provider that supports it can be sent only what is new. The size is an estimate. Past the budget, or past 256 conversations, the least recently used one is dropped, and its next turn is sent to the provider in full. A conversation with a request in progress is never dropped. Lower it on a device with 2 GB of memory or less; the gateway itself uses memory on top.
+>>>>>>> 8f2f05e128fd1ad398f94b9d7e93290fd4e8c600
 - `token` manages the token file; `--regenerate` requires a running gateway to restart before accepting the replacement. `status` checks the local token file and an authenticated broker snapshot; it does not probe the gateway listener.
 - `check` constructs its own broker-backed store and probes the credentials the gateway would use, without calling a running gateway. Without `--strict` it uses provider usage probes. `--strict` additionally tries suitable bundled chat models and can consume quota; providers with no suitable candidate (including pi-native forwarding, Bedrock, Vertex, and Cursor transports) cannot be completion-probed.
 

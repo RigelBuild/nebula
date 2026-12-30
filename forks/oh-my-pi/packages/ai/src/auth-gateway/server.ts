@@ -2209,6 +2209,7 @@ function scopeRouteOptions(opts: AuthGatewayRouteOptions, client: AuthGatewayCli
  * The gateway's routes over host options, owning their per-session provider state.
  */
 export function createAuthGatewayRouter(hostOpts: AuthGatewayRouteOptions): AuthGatewayRouter {
+<<<<<<< ea89255fff54417fd0086137e40a10ffd50374ad
 	assertApiKeyLimitModelClasses(hostOpts.apiKeyLimitModelClasses);
 	const sessionStates = new AuthGatewaySessionStateStore();
 	const route = async (
@@ -2217,6 +2218,11 @@ export function createAuthGatewayRouter(hostOpts: AuthGatewayRouteOptions): Auth
 		caller: AgentCaller,
 		client?: AuthGatewayClientScope,
 	): Promise<Response> => {
+=======
+	const { sessionMemoryMb } = hostOpts;
+	const sessionStates = new AuthGatewaySessionStateStore(sessionMemoryMb && sessionMemoryMb * 1024 * 1024);
+	const route = async (req: Request, peer: string, client?: AuthGatewayClientScope): Promise<Response> => {
+>>>>>>> 8f2f05e128fd1ad398f94b9d7e93290fd4e8c600
 		const pathname = new URL(req.url).pathname;
 		const body = async (): Promise<Response> => {
 			const opts = client ? scopeRouteOptions(hostOpts, client) : hostOpts;

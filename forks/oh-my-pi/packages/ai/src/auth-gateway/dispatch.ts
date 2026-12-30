@@ -180,8 +180,13 @@ export interface AuthGatewayRouteOptions {
 	listModels?: () => Iterable<Model<Api>>;
 	/** Providers the host does not serve; `/v1/usage` and `/v1/credentials/check` leave their accounts out. */
 	excludeProviders?: ReadonlySet<string>;
+<<<<<<< ea89255fff54417fd0086137e40a10ffd50374ad
 	/** Optional stable-name rows, projected independently from provider-qualified model rows. */
 	listAliases?: () => Iterable<{ id: string; model: Model<Api> }>;
+=======
+	/** Megabytes of memory for conversations kept between turns. Default `AUTH_GATEWAY_SESSION_MEMORY_MB`. */
+	sessionMemoryMb?: number;
+>>>>>>> 8f2f05e128fd1ad398f94b9d7e93290fd4e8c600
 	/** Upstream transport for every provider call; defaults to global `fetch`. Test seam. */
 	fetch?: FetchImpl;
 	/** Chat routes retry an eligible pre-output failure on the next candidate, if any; unset keeps one attempt. */

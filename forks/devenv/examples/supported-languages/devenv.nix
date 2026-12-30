@@ -4,12 +4,16 @@
 {
 
   # Enable all languages tooling!
+  languages.ada.enable = true;
   languages.ansible.enable = true;
+  languages.asm.enable = true;
   languages.c.enable = true;
   languages.clojure.enable = true;
+  languages.coffeescript.enable = true;
   languages.cplusplus.enable = true;
   languages.crystal.enable = true;
   languages.cue.enable = true;
+  languages.d.enable = true;
   languages.dart.enable = true;
   languages.deno.enable = true;
   languages.dotnet.enable = true;
@@ -20,6 +24,7 @@
   languages.gawk.enable = true;
   languages.gleam.enable = true;
   languages.go.enable = true;
+  languages.groovy.enable = true;
   languages.hare.enable = pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.hare;
   languages.haskell.enable = true;
   languages.helm.enable = true;
@@ -47,6 +52,7 @@
   languages.racket.enable = true;
   languages.raku.enable = true;
   languages.robotframework.enable = true;
+  languages.rocq.enable = true;
   languages.ruby.enable = true;
   languages.rust.enable = true;
   languages.scala.enable = true;
@@ -61,6 +67,8 @@
   languages.unison.enable = true;
   languages.v.enable = true;
   languages.vala.enable = true;
+  languages.verilog.enable = true;
+  languages.vhdl.enable = true;
   languages.zig.enable = true;
 
   # If you're missing a language, please contribute it by following examples of other languages <3

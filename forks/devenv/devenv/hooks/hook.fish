@@ -3,9 +3,8 @@
 
 # The project dir we last auto-activated. Lets you `exit` a devenv shell back to
 # the parent shell without it immediately re-spawning; cleared once you cd
-# elsewhere. `devenv hook-should-activate` is cheap (static binary), so apart
-# from this guard the hook runs it every prompt — no result caching, so
-# `devenv allow`/`revoke` take effect on the next prompt without a re-`cd`.
+# elsewhere. Recheck project markers and trust on every prompt so changes
+# take effect without a re-`cd`.
 set -q _DEVENV_HOOK_ACTIVATED; or set -g _DEVENV_HOOK_ACTIVATED ""
 # Last directory reported as untrusted, so the "not allowed" hint is shown once
 # per entry rather than on every prompt.
@@ -47,7 +46,7 @@ function _devenv_builtin_cd_with_history
     return $cd_status
 end
 
-# Spawn devenv shell in $project_dir and follow the user if they cd'd out.
+# Spawn devenv shell for $project_dir and follow the user if they cd'd out.
 function _devenv_hook_activate
     set -l project_dir $argv[1]
     # Something else (direnv loading a `.envrc` with `use devenv`, a manually
@@ -58,7 +57,7 @@ function _devenv_hook_activate
     end
     # `command` skips user functions shadowing external tools (e.g. grc wraps
     # `env` and pipes stdout, so `devenv shell` never sees the terminal).
-    command env -C $project_dir _DEVENV_HOOK_DIR=$project_dir _DEVENV_CALLER=hook _DEVENV_SHELL_HINT=fish devenv shell@DEVENV_SHELL_ARGS@
+    command env _DEVENV_HOOK_DIR=$project_dir _DEVENV_CALLER=hook _DEVENV_SHELL_HINT=fish devenv shell@DEVENV_SHELL_ARGS@
     # If the devenv shell exited due to cd outside the project, follow the user there
     set -l exit_dir_file "$project_dir/.devenv/exit-dir"
     if test -f "$exit_dir_file"
@@ -69,8 +68,8 @@ function _devenv_hook_activate
             # when the user overrides `cd` (e.g. `zoxide init --cmd=cd`).
             _devenv_builtin_cd_with_history "$target_dir"
             # We followed the user out, so the "don't re-spawn" guard in
-            # `_devenv_hook` no longer applies: it only exists for exiting the
-            # shell and staying put. Leaving it set to the project dir would
+            # `_devenv_hook_check` no longer applies: it only exists for exiting
+            # the shell and staying put. Leaving it set to the project dir would
             # silently skip activation the next time the user cd's back in.
             set -g _DEVENV_HOOK_ACTIVATED ""
         end
@@ -95,11 +94,57 @@ function _devenv_hook --on-event fish_prompt
         return
     end
 
+    # Following the user out of a devenv shell can land them in another
+    # project. Check again whenever the directory changed, so that project
+    # activates now rather than on the next prompt (#3129). A loop rather than
+    # recursion, so hopping between projects doesn't grow the call stack.
+    set -l checked_dir
+    while test "$PWD" != "$checked_dir"
+        set checked_dir $PWD
+        _devenv_hook_check
+    end
+end
+
+# Rust still decides trust, including out-of-tree projects from allow --from.
+function _devenv_hook_may_activate
+    set -l dir (builtin pwd -P)
+    test (count $dir) -eq 1; or return 0
+    while true
+        test -e "$dir/devenv.nix"; and return 0
+        test "$dir" = /; and break
+        set dir (builtin path dirname "$dir"); or return 0
+    end
+
+    set -l home "$DEVENV_HOME"
+    if test -z "$home"
+        if string match -q '/*' -- "$XDG_DATA_HOME"
+            set home "$XDG_DATA_HOME/devenv"
+        else
+            test -n "$HOME"; or return 0
+            set home "$HOME/.local/share/devenv"
+        end
+    end
+    test -e "$home/allowed"; or return 1
+    # A JSON entry with a source can activate without a local marker.
+    # Defer to the CLI on escaped keys, unusual files or read errors.
+    test -f "$home/allowed"; and test -r "$home/allowed"; or return 0
+    string match -rq '"from"|\x5c' <"$home/allowed"
+    test $status -ne 1
+end
+
+# One activation check for $PWD; `_devenv_hook` repeats it after following the
+# user out of a devenv shell.
+function _devenv_hook_check
     # Just exited the devenv shell for this dir — don't re-spawn until you leave.
     if test "$_DEVENV_HOOK_ACTIVATED" = "$PWD"
         return
     end
     set -g _DEVENV_HOOK_ACTIVATED ""
+
+    if not _devenv_hook_may_activate
+        set -g _DEVENV_HOOK_UNTRUSTED ""
+        return
+    end
 
     # Suppress stderr when re-checking the same untrusted PWD (hint already shown).
     set -l project_dir

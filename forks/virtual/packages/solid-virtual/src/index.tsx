@@ -41,6 +41,7 @@ function createVirtualizerBase<
     resolvedOptions,
   )
 
+<<<<<<< 18211fd4a9c0acd31907cd97beec3901d7112f41
   const [virtualItems, setVirtualItems] = createStore(
     instance.getVirtualItems(),
   )
@@ -51,6 +52,15 @@ function createVirtualizerBase<
     // not app state escaping a computation, so opt in to owned writes.
     ownedWrite: true,
   })
+=======
+  // `reconcile` writes into the objects the store holds, and core returns its
+  // cached items, so the store gets copies.
+  const copyVirtualItems = () =>
+    instance.getVirtualItems().map((item) => ({ ...item }))
+
+  const [virtualItems, setVirtualItems] = createStore(copyVirtualItems())
+  const [totalSize, setTotalSize] = createSignal(instance.getTotalSize())
+>>>>>>> cb31582a3ae4f2f5e293ef6ead6bdcf9210593b2
 
   const handler = {
     get(
@@ -77,6 +87,7 @@ function createVirtualizerBase<
     return cleanup
   })
 
+<<<<<<< 18211fd4a9c0acd31907cd97beec3901d7112f41
   createEffect(
     () => {
       // Compute phase: (re)apply options, tracking every reactive getter
@@ -106,6 +117,30 @@ function createVirtualizerBase<
       setTotalSize(instance.getTotalSize())
     },
   )
+=======
+  createComputed(() => {
+    virtualizer.setOptions(
+      mergeProps(resolvedOptions, options, {
+        onChange: (
+          instance: Virtualizer<TScrollElement, TItemElement, TKey>,
+          sync: boolean,
+        ) => {
+          instance._willUpdate()
+          setVirtualItems(
+            reconcile(copyVirtualItems(), {
+              key: 'index',
+            }),
+          )
+          setTotalSize(instance.getTotalSize())
+          options.onChange?.(instance, sync)
+        },
+      }),
+    )
+    virtualizer._willUpdate()
+    setVirtualItems(reconcile(copyVirtualItems(), { key: 'index' }))
+    setTotalSize(instance.getTotalSize())
+  })
+>>>>>>> cb31582a3ae4f2f5e293ef6ead6bdcf9210593b2
 
   return virtualizer
 }

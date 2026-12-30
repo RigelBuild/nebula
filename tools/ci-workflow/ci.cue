@@ -201,10 +201,13 @@ workflow: #Workflow & {
 						  [ "${s%/}" = "${NIX_CACHE_SUBSTITUTER%/}" ] || public="$public $s"
 						done
 						echo "NIX_CONFIG=substituters =$public" >> "$GITHUB_ENV"
-						# The action points macOS DNS at the tailnet resolver, which stops answering after logout.
+						# Restore macOS DNS before logout, then verify that the resolver can answer a DNS query for static.crates.io.
 						if [ "$RUNNER_OS" = macOS ]; then
 						  { networksetup -setdnsservers Ethernet Empty && networksetup -setsearchdomains Ethernet Empty; } ||
 						    echo "::warning::could not reset macOS DNS"
+						  if ! dns_answers="$(dig +time=5 +tries=1 +short static.crates.io)" || [ -z "$dns_answers" ]; then
+						    echo "::warning::macOS DNS lookup for static.crates.io failed after reset"
+						  fi
 						fi
 						sudo -E tailscale logout || echo "::warning::tailscale logout failed; the action's post step retries it"
 

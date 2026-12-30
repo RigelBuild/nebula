@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -50,6 +51,16 @@ type reporter struct {
 	patches patchCache
 }
 
+type pinOpKey struct{}
+
+// pinOp keeps a report query from merging divergent operations, which writes one; jj errors on them instead.
+func pinOp(ctx context.Context, args []string) []string {
+	if ctx.Value(pinOpKey{}) == nil || slices.Contains(args, "--at-op") {
+		return args
+	}
+	return append([]string{"--at-op=@"}, args...)
+}
+
 // runReport writes one JSON line per workspace and changes nothing.
 func runReport(ctx context.Context, cfg config, stdout io.Writer) error {
 	r := reporter{idle: cfg.idle, now: time.Now(), procs: scanProcs("/proc"), patches: make(patchCache)}
@@ -78,6 +89,7 @@ func runReport(ctx context.Context, cfg config, stdout io.Writer) error {
 
 // inspect judges one workspace. Anything that cannot be checked stays unknown.
 func (r *reporter) inspect(ctx context.Context, dir string) workspaceReport {
+	ctx = context.WithValue(ctx, pinOpKey{}, true)
 	rep := workspaceReport{Path: dir, Unlanded: []string{}, UnreadableProcesses: r.procs.denied}
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {

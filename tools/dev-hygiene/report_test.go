@@ -165,6 +165,47 @@ func TestReportWorkspaceFindings(t *testing.T) {
 	})
 }
 
+func TestReportLeavesDivergentOperationsUnmerged(t *testing.T) {
+	f := newJJFixture(t)
+	f.secondary("ws")
+	base := strings.TrimSpace(f.jj(f.primary, "op", "log", "--no-graph", "-n", "1", "-T", "id"))
+	f.jj(f.primary, "describe", "-m", "one")
+	f.jj(f.primary, "--at-op="+base, "describe", "-m", "two")
+	heads := func() string {
+		entries, err := os.ReadDir(filepath.Join(f.primary, jjDir, "repo", "op_heads", "heads"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, len(entries))
+		for i, entry := range entries {
+			names[i] = entry.Name()
+		}
+		return strings.Join(names, " ")
+	}
+	before := heads()
+	if len(strings.Fields(before)) != 2 {
+		t.Fatalf("want 2 divergent operation heads, got %q", before)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runIsolated(t, []string{"-report", "-root", f.root}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d; stderr %q", code, stderr.String())
+	}
+	if after := heads(); after != before {
+		t.Fatalf("operation heads changed: %q, was %q", after, before)
+	}
+	// The primary checkout is unknown anyway, so only the secondary shows the jj error is not read as a verdict.
+	for _, line := range nonEmptyLines(stdout.String()) {
+		var rep workspaceReport
+		if err := json.Unmarshal([]byte(line), &rep); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		if rep.Clean.State != answerUnknown || rep.Landed.State != answerUnknown || rep.Safe {
+			t.Fatalf("divergent repo judged: %q", line)
+		}
+	}
+}
+
 func TestReportRefusesApply(t *testing.T) {
 	isolateHome(t)
 	var stdout, stderr bytes.Buffer

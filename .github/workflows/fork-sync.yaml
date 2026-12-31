@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      refresh:
+        description: Rebuild open sync branches from main even without an upstream change or conflict
+        required: false
+        type: boolean
+        default: false
 
 # Pushes and pull requests use the App token, not GITHUB_TOKEN, so the PRs start CI.
 permissions: {}
@@ -111,4 +116,6 @@ jobs:
           CGO_ENABLED: '0'
           FORK: ${{ matrix.fork }}
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        run: go -C tools/fork-sync run . sync --name "$FORK" --root "$GITHUB_WORKSPACE"
+          # False on the schedule, which has no inputs.
+          REFRESH: ${{ inputs.refresh == true }}
+        run: go -C tools/fork-sync run . sync --name "$FORK" --root "$GITHUB_WORKSPACE" --refresh="$REFRESH"

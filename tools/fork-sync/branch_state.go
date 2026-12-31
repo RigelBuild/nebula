@@ -36,7 +36,7 @@ func mergeSelectedBranch(ctx context.Context, config forkConfig, temporary strin
 			return mergeResult{}, err
 		}
 	}
-	trees, err := prepareUpstreamTrees(ctx, config, temporary, branchRecord, tip)
+	trees, err := prepareUpstreamTrees(ctx, config, temporary, branchRecord, tip, mainRecord.Keep)
 	if err != nil {
 		return mergeResult{}, err
 	}
@@ -49,7 +49,7 @@ func mergeSelectedBranch(ctx context.Context, config forkConfig, temporary strin
 		return mergeResult{}, err
 	}
 	if !firstSync {
-		if err := addEarlierConflicts(ctx, config, temporary, mainRecord, trees.tip, &merged); err != nil {
+		if err := addEarlierConflicts(ctx, config, temporary, mainRecord, tip, &merged); err != nil {
 			return mergeResult{}, err
 		}
 	}
@@ -63,12 +63,10 @@ func mergeSelectedBranch(ctx context.Context, config forkConfig, temporary strin
 
 // addEarlierConflicts merges the pull request's whole upstream range into main's fork tree without applying it.
 // That finds conflicts from earlier sync commits, which the merge from the branch's own record no longer reports.
-func addEarlierConflicts(ctx context.Context, config forkConfig, temporary string, mainRecord upstreamRecord, tipTree string, merged *mergeResult) error {
-	base, err := treeWithoutGitlinks(ctx, temporary, mainRecord.Commit)
+func addEarlierConflicts(ctx context.Context, config forkConfig, temporary string, mainRecord upstreamRecord, tip string, merged *mergeResult) error {
+	// Kept fields must come from this range's base, not the branch record's.
+	base, tipTree, err := mergeTrees(ctx, config, temporary, mainRecord.Commit, tip, mainRecord.Keep)
 	if err != nil {
-		return err
-	}
-	if err := transferTrees(ctx, temporary, config.Root, base); err != nil {
 		return err
 	}
 	_, whole, err := mergeForkTree(ctx, config, syncMainRef, base, tipTree)

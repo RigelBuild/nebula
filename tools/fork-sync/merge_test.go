@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -302,4 +303,131 @@ func removeTestFile(t *testing.T, dir, path string) {
 // mergeLines returns a file whose first and last lines are far enough apart to merge separately.
 func mergeLines(first, last string) string {
 	return first + "\none\ntwo\nthree\nfour\nfive\nsix\nseven\n" + last + "\n"
+}
+
+const keptManifestPath = "packages/solid-virtual/package.json"
+
+// keptManifests returns the fork's real manifest and the upstream one it was renamed from.
+func keptManifests(t *testing.T) (upstream, fork string) {
+	t.Helper()
+	fork = string(mustRead(t, "testdata/solid-virtual-package.json"))
+	upstream = strings.NewReplacer(
+		`"@rigelbuild/solid-virtual"`, `"@tanstack/solid-virtual"`,
+		`"version": "3.0.0-rc.0"`, `"version": "3.13.0"`,
+		"  \"publishConfig\": {\n    \"access\": \"public\"\n  },\n", "",
+	).Replace(fork)
+	return upstream, fork
+}
+
+// newKeepFixture is newMergeFixture for the real manifest, with its fork-owned fields declared on main.
+func newKeepFixture(t *testing.T, upstreamEdit, forkEdit *strings.Replacer) *syncFixture {
+	t.Helper()
+	upstream, fork := keptManifests(t)
+	fixture := newMergeFixture(t, map[string]string{keptManifestPath: upstream},
+		func(t *testing.T, dir string) {
+			writeTestFile(t, dir, keptManifestPath, upstreamEdit.Replace(upstream))
+		},
+		func(t *testing.T, dir string) { writeTestFile(t, dir, keptManifestPath, forkEdit.Replace(fork)) })
+	encoded, err := json.Marshal(upstreamRecord{
+		Repo: fixture.repo, Branch: "main", Commit: fixture.oldCommit,
+		Keep: map[string][]string{keptManifestPath: {"name", "version", "publishConfig"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, fixture.root, "forks/widget/upstream.json", string(encoded)+"\n")
+	commitAll(t, fixture.root, "declare kept fields")
+	gitTest(t, fixture.root, "push", "origin", "main")
+	return fixture
+}
+
+func bumpUpstreamManifest() *strings.Replacer {
+	return strings.NewReplacer(`"version": "3.13.0"`, `"version": "3.14.0"`, `"3.0.0-next.27"`, `"3.0.0-next.28"`)
+}
+
+// requireKeptManifest checks the synced manifest is the fork's, plus only the upstream dependency change.
+func requireKeptManifest(t *testing.T, fixture *syncFixture, commit string) {
+	t.Helper()
+	_, fork := keptManifests(t)
+	want := strings.Replace(fork, `"3.0.0-next.27"`, `"3.0.0-next.28"`, 1)
+	if got := fixture.synced(t, commit, keptManifestPath); got != want {
+		t.Errorf("manifest = %q, want %q", got, want)
+	}
+	if fixture.label != "" {
+		t.Errorf("label = %q, want none", fixture.label)
+	}
+	record, err := decodeUpstreamRecord([]byte(fixture.synced(t, commit, "upstream.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Keep[keptManifestPath]) != 3 {
+		t.Errorf("keep = %v, want the three declared fields", record.Keep)
+	}
+}
+
+func TestMergeKeepsForkOwnedFields(t *testing.T) {
+	tests := []struct {
+		name     string
+		upstream *strings.Replacer
+	}{
+		{name: "upstream bumps version", upstream: bumpUpstreamManifest()},
+		{name: "upstream adds publishConfig", upstream: strings.NewReplacer(
+			`"version": "3.13.0",`, "\"version\": \"3.14.0\",\n  \"publishConfig\": {\n    \"access\": \"restricted\"\n  },",
+			`"3.0.0-next.27"`, `"3.0.0-next.28"`,
+		)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newKeepFixture(t, test.upstream, strings.NewReplacer())
+			requireKeptManifest(t, fixture, fixture.syncMerge(t))
+		})
+	}
+}
+
+func TestMergeConflictsInUndeclaredField(t *testing.T) {
+	const old = "Headless UI for virtualizing scrollable elements in Solid"
+	fixture := newKeepFixture(t, strings.NewReplacer(old, "upstream text"), strings.NewReplacer(old, "fork text"))
+	got := fixture.synced(t, fixture.syncMerge(t), keptManifestPath)
+	for _, want := range []string{"<<<<<<<", "fork text", "upstream text", ">>>>>>>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("manifest = %q, want it to contain %q", got, want)
+		}
+	}
+	if fixture.label != "conflict" {
+		t.Errorf("label = %q, want conflict", fixture.label)
+	}
+}
+
+func TestMergeRefusesKeptFileThatIsNotAnObject(t *testing.T) {
+	upstream, _ := keptManifests(t)
+	fixture := newKeepFixture(t, strings.NewReplacer(upstream, "[]\n"), strings.NewReplacer())
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err == nil || !strings.Contains(err.Error(), keptManifestPath) {
+		t.Errorf("sync error = %v, want it to name %s", err, keptManifestPath)
+	}
+	if _, err := git(t.Context(), fixture.outbox, nil, "show-ref", "--verify", "--quiet", "refs/heads/sync/widget"); gitExitCode(err) != 1 {
+		t.Errorf("sync/widget ref lookup error = %v, want absent ref", err)
+	}
+}
+
+func TestDecodeUpstreamRecordRefusesInvalidKeep(t *testing.T) {
+	tests := map[string]string{
+		"empty path":  `{"":["name"]}`,
+		"fork root":   `{".":["name"]}`,
+		"absolute":    `{"/etc/package.json":["name"]}`,
+		"parent":      `{"../package.json":["name"]}`,
+		"unclean":     `{"a/./package.json":["name"]}`,
+		"no fields":   `{"package.json":[]}`,
+		"empty field": `{"package.json":[""]}`,
+	}
+	for name, keep := range tests {
+		t.Run(name, func(t *testing.T) {
+			data := `{"repo":"https://fixture.invalid/upstream","branch":"main","commit":"abc","keep":` + keep + `}`
+			if _, err := decodeUpstreamRecord([]byte(data)); err == nil || !strings.Contains(err.Error(), "keep path") {
+				t.Errorf("decode error = %v, want the keep path refused", err)
+			}
+		})
+	}
 }

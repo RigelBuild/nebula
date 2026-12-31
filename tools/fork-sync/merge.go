@@ -25,7 +25,8 @@ type mergeResult struct {
 	keptDeleted     []string
 }
 
-func prepareUpstreamTrees(ctx context.Context, config forkConfig, temporary string, record upstreamRecord, tip string) (upstreamTrees, error) {
+// prepareUpstreamTrees merges from record's commit; keep comes from main's record, which the branch may predate.
+func prepareUpstreamTrees(ctx context.Context, config forkConfig, temporary string, record upstreamRecord, tip string, keep map[string][]string) (upstreamTrees, error) {
 	rawDiff, err := git(ctx, temporary, nil, "diff", "--raw", "-z", "--find-renames", "--full-index", record.Commit, tip)
 	if err != nil {
 		return upstreamTrees{}, fmt.Errorf("create upstream raw diff: %w", err)
@@ -43,16 +44,27 @@ func prepareUpstreamTrees(ctx context.Context, config forkConfig, temporary stri
 		}
 	}
 	trees := upstreamTrees{changed: len(entries) > 0}
-	if trees.base, err = treeWithoutGitlinks(ctx, temporary, record.Commit); err != nil {
-		return upstreamTrees{}, err
-	}
-	if trees.tip, err = treeWithoutGitlinks(ctx, temporary, tip); err != nil {
-		return upstreamTrees{}, err
-	}
-	if err := transferTrees(ctx, temporary, config.Root, trees.base, trees.tip); err != nil {
+	if trees.base, trees.tip, err = mergeTrees(ctx, config, temporary, record.Commit, tip, keep); err != nil {
 		return upstreamTrees{}, err
 	}
 	return trees, nil
+}
+
+// mergeTrees stores the base and tip upstream trees to merge in nebula, with tip's kept fields taken from base.
+func mergeTrees(ctx context.Context, config forkConfig, temporary, baseCommit, tipCommit string, keep map[string][]string) (base, tip string, err error) {
+	if base, err = treeWithoutGitlinks(ctx, temporary, baseCommit); err != nil {
+		return "", "", err
+	}
+	if tip, err = treeWithoutGitlinks(ctx, temporary, tipCommit); err != nil {
+		return "", "", err
+	}
+	if tip, err = keepBaseFields(ctx, temporary, base, tip, keep); err != nil {
+		return "", "", err
+	}
+	if err := transferTrees(ctx, temporary, config.Root, base, tip); err != nil {
+		return "", "", err
+	}
+	return base, tip, nil
 }
 
 // treeWithoutGitlinks writes commit's tree minus its gitlinks, using the temporary repository's own index.

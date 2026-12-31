@@ -56,3 +56,10 @@ a hit. Its allowlist is `tools/ref-gate/ref-gate.config.json`.
   and release component inside each fork tree; `fork-sync export` leaves them
   out of upstream patches.
 - `tools/<name>/` — first-party public tools, each with its own `moon.yml`.
+
+## Fork-owned manifest fields
+
+A fork's `upstream.json` can list top-level JSON fields that the fork owns:
+`"keep": {"packages/a/package.json": ["name", "version"]}`. `fork-sync` ignores
+upstream changes to those fields, so the fork's values stay. Other changes to
+the file still merge.

@@ -640,6 +640,7 @@ func cgoPreambleLines(text string) ([]bool, bool) {
 	}
 	return preambleLines, true
 }
+
 // IsCgo reports whether Go source imports the special C pseudo-package.
 func IsCgo(text string) bool { return isCgoTokens(goTokens(text)) }
 func isCgoTokens(tokens []goToken) bool {

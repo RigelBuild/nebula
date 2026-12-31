@@ -304,7 +304,7 @@ const (
 					"// int one;\n// int two;\n// int three;\n// int four;\n// int five;\nimport \"C\"",
 			},
 			{
-				name: "block preamble",
+				name:   "block preamble",
 				source: "package p\n/*\nint one;\nint two;\nint three;\nint four;\nint five;\n*/\nimport \"C\"",
 			},
 			{
@@ -313,7 +313,7 @@ const (
 					"\t// #include <stdio.h>\n\t\"C\"\n)",
 			},
 			{
-				name: "single grouped import declaration preamble",
+				name:   "single grouped import declaration preamble",
 				source: "package p\n/* #include <stdio.h> */\nimport (\n\t\"C\"\n)",
 			},
 		}

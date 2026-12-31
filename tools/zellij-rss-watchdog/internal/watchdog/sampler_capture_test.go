@@ -29,7 +29,7 @@ func TestRecordsCommandTimeoutsInErrorsTxt(t *testing.T) {
 				t.Errorf("ss timeout = %v, want %v", timeout, command.CommandTimeout)
 			}
 			return command.Result{}, errors.New("command timed out after 30s")
-		case "runuser", "bash":
+		case "runuser":
 			return command.Result{}, nil
 		}
 		return command.Result{}, fmt.Errorf("unexpected command: %s", name)
@@ -52,7 +52,7 @@ func TestRecordsMissingServerSocketRow(t *testing.T) {
 	}
 	io.runFn = func(_ context.Context, name string, _ []string, _ time.Duration) (command.Result, error) {
 		switch name {
-		case "ss", "runuser", "bash":
+		case "ss", "runuser":
 			return command.Result{}, nil
 		}
 		return command.Result{}, fmt.Errorf("unexpected command: %s", name)
@@ -85,7 +85,7 @@ func TestChangedServerStarttimeSkipsEveryProcStep(t *testing.T) {
 	}
 	io.runFn = func(_ context.Context, name string, _ []string, _ time.Duration) (command.Result, error) {
 		switch name {
-		case "ss", "runuser", "bash":
+		case "ss", "runuser":
 			return command.Result{}, nil
 		}
 		return command.Result{}, fmt.Errorf("unexpected command: %s", name)

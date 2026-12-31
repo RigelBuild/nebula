@@ -76,7 +76,6 @@ type ServerView interface {
 	Identity(context.Context) string
 	ReadDir(path string) ([]string, error)
 	ReadText(path string) (string, error)
-	CopyMemory(pid string, start, end uint64, outputPath, identity string) error
 }
 
 // FileStore reads and writes capture files under the watchdog's own directories.

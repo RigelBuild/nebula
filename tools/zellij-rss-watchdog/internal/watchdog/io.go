@@ -76,10 +76,6 @@ func (s *systemIO) ReadText(path string) (string, error) {
 	return string(data), nil
 }
 
-func (s *systemIO) CopyMemory(pid string, start, end uint64, outputPath, identity string) error {
-	return proc.CopyProcMemory(s.cfg.ProcRoot, pid, start, end, outputPath, identity)
-}
-
 func (s *systemIO) Identity(ctx context.Context) string {
 	return lookupIdentity(ctx, s)
 }
@@ -135,13 +131,13 @@ func (s *systemIO) ReadUserLogs(ctx context.Context, maxBytes int64) (seam.LogRe
 	}), nil
 }
 
-// Captures are published group-readable so the server user can read them.
+// Captures hold log tails and process details, so only root may read them.
 func (s *systemIO) WriteText(path, text string) error {
-	return os.WriteFile(path, []byte(text), 0o640) //nolint:gosec // G306: 0640 is the published capture mode; group users reads the captures.
+	return os.WriteFile(path, []byte(text), 0o600)
 }
 
 func (s *systemIO) WriteBytes(path string, data []byte) error {
-	return os.WriteFile(path, data, 0o640) //nolint:gosec // G306: 0640 is the published capture mode; group users reads the captures.
+	return os.WriteFile(path, data, 0o600)
 }
 
 func (s *systemIO) Stat(path string) (seam.DirEntry, error) {
@@ -153,7 +149,7 @@ func (s *systemIO) Stat(path string) (seam.DirEntry, error) {
 }
 
 func (s *systemIO) Mkdir(path string) error {
-	return os.MkdirAll(path, 0o750)
+	return os.MkdirAll(path, 0o700)
 }
 
 func (s *systemIO) Remove(path string) error {

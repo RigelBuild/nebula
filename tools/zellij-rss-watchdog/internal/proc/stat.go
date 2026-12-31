@@ -1,10 +1,7 @@
 package proc
 
 import (
-	"errors"
 	"fmt"
-	"io"
-	"math"
 	"strings"
 )
 
@@ -44,29 +41,6 @@ func IdentityPid(identity string) (string, error) {
 		return "", fmt.Errorf("invalid server identity: %s", identity)
 	}
 	return identity[:separator], nil
-}
-
-// CopyRanges copies [start, end) from mem to out in 4 MiB chunks, rejecting short reads.
-func CopyRanges(mem io.ReaderAt, out io.Writer, start, end uint64) error {
-	chunk := make([]byte, 4<<20)
-	for address := start; address < end; {
-		length := min(end-address, uint64(len(chunk)))
-		if address > math.MaxInt64 || length > math.MaxInt64 {
-			return fmt.Errorf("proc memory offset %#x out of range", address)
-		}
-		n, err := mem.ReadAt(chunk[:length], int64(address))
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		if n < 0 || uint64(n) != length {
-			return fmt.Errorf("short proc memory read: expected=%d actual=%d", length, n)
-		}
-		if _, err := out.Write(chunk[:n]); err != nil {
-			return err
-		}
-		address += length
-	}
-	return nil
 }
 
 // MaxSafeInteger is the largest integer a JSON number can carry exactly, 2^53-1.

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,10 +18,7 @@ import (
 )
 
 const (
-	maxMappingBytes = int64(512) << 20
-	minMappingBytes = int64(64) << 20
-	maxMappings     = 4
-	MaxCaptures     = 3
+	MaxCaptures = 3
 	// MaxLogBytes caps the zellij log tail copied into one capture.
 	MaxLogBytes     int64 = 20 << 20
 	userTimeoutSecs       = 25
@@ -90,87 +85,6 @@ func captureStep(name string, errs *[]string, operation func() error) {
 	}
 }
 
-type mappingRange struct {
-	start string
-	end   string
-}
-
-var (
-	mappingHeader = regexp.MustCompile(`(?m)^[0-9a-f]+-[0-9a-f]+\s`)
-	rwHeader      = regexp.MustCompile(`(?m)^([0-9a-f]+)-([0-9a-f]+)\s+rw[^\n]*$`)
-	sizeLine      = regexp.MustCompile(`(?m)^Size:\s+(\d+)\s+kB$`)
-)
-
-// mappingRanges picks the four largest anonymous rw regions of at least 64 MiB, each capped at 512 MiB.
-func mappingRanges(smaps string) []mappingRange {
-	type candidate struct {
-		start, end, size *big.Int
-	}
-	var candidates []candidate
-	for _, chunk := range splitSmaps(smaps) {
-		header := rwHeader.FindStringSubmatch(chunk)
-		sizeMatch := sizeLine.FindStringSubmatch(chunk)
-		if header == nil || sizeMatch == nil {
-			continue
-		}
-		pathname := pathnameOf(chunk)
-		if pathname != "" && pathname != "[anon]" && !strings.HasPrefix(pathname, "[anon:") && pathname != "[heap]" {
-			continue
-		}
-		kilobytes, ok := new(big.Int).SetString(sizeMatch[1], 10)
-		if !ok {
-			continue
-		}
-		size := new(big.Int).Mul(kilobytes, big.NewInt(1024))
-		if size.Cmp(big.NewInt(minMappingBytes)) < 0 {
-			continue
-		}
-		start, _ := new(big.Int).SetString(header[1], 16)
-		end, _ := new(big.Int).SetString(header[2], 16)
-		candidates = append(candidates, candidate{start: start, end: end, size: size})
-	}
-	slices.SortStableFunc(candidates, func(left, right candidate) int {
-		return right.size.Cmp(left.size)
-	})
-	if len(candidates) > maxMappings {
-		candidates = candidates[:maxMappings]
-	}
-	ranges := make([]mappingRange, 0, len(candidates))
-	for _, c := range candidates {
-		limit := new(big.Int).Add(c.start, big.NewInt(maxMappingBytes))
-		end := c.end
-		if end.Cmp(limit) >= 0 {
-			end = limit
-		}
-		ranges = append(ranges, mappingRange{start: c.start.Text(16), end: end.Text(16)})
-	}
-	return ranges
-}
-
-// splitSmaps splits smaps text into per-mapping chunks, each starting at a "<hex>-<hex>" header line.
-func splitSmaps(smaps string) []string {
-	starts := mappingHeader.FindAllStringIndex(smaps, -1)
-	chunks := make([]string, 0, len(starts))
-	for i, span := range starts {
-		end := len(smaps)
-		if i+1 < len(starts) {
-			end = starts[i+1][0]
-		}
-		chunks = append(chunks, smaps[span[0]:end])
-	}
-	return chunks
-}
-
-// pathnameOf returns the mapping's pathname from its header line, from column 6 onward.
-func pathnameOf(chunk string) string {
-	firstLine, _, _ := strings.Cut(chunk, "\n")
-	fields := strings.Fields(strings.TrimSpace(firstLine))
-	if len(fields) <= 5 {
-		return ""
-	}
-	return strings.Join(fields[5:], " ")
-}
-
 // parseSsPeers returns the server rows and the peer pids that share a local socket inode.
 func parseSsPeers(sockets, serverPID string) (serverLines []string, peerPIDs []string) {
 	lines := strings.Split(sockets, "\n")
@@ -222,56 +136,4 @@ func inodesFor(line string) (socketInodes, bool) {
 		return socketInodes{}, false
 	}
 	return socketInodes{local: fields[localInodeIndex], peer: fields[peerInodeIndex]}, true
-}
-
-// verifyIdentity fails the step when the server identity moved since the sample.
-func verifyIdentity(ctx context.Context, io seam.IO, identity, message string) error {
-	if io.Identity(ctx) != identity {
-		return errors.New(message)
-	}
-	return nil
-}
-
-// captureMaps dumps and reduces up to four large anonymous mappings, one at a time.
-func captureMaps(ctx context.Context, io seam.IO, pid, directory, identity string, errs *[]string) error {
-	if err := verifyIdentity(ctx, io, identity, "server identity changed before smaps read"); err != nil {
-		return err
-	}
-	smaps, err := io.ReadText(io.Config().ProcRoot + "/" + pid + "/smaps")
-	if err != nil {
-		return err
-	}
-	for index, r := range mappingRanges(smaps) {
-		if err := verifyIdentity(ctx, io, identity, "server identity changed before proc memory attach"); err != nil {
-			return err
-		}
-		start, _ := new(big.Int).SetString(r.start, 16)
-		end, _ := new(big.Int).SetString(r.end, 16)
-		rawFile := filepath.Join(directory, fmt.Sprintf("mapping-%d.raw", index))
-		if reduceErr := reduceMapping(ctx, io, pid, rawFile, directory, index, start, end, identity); reduceErr != nil {
-			*errs = append(*errs, fmt.Sprintf("mapping-%d: %s", index, reduceErr))
-		}
-		if removeErr := io.Remove(rawFile); removeErr != nil {
-			*errs = append(*errs, fmt.Sprintf("mapping-%d cleanup: %s", index, removeErr))
-		}
-	}
-	return nil
-}
-
-// reduceMapping copies one range to rawFile and writes its reduced strings beside it.
-func reduceMapping(ctx context.Context, io seam.IO, pid, rawFile, directory string, index int, start, end *big.Int, identity string) error {
-	if err := io.CopyMemory(pid, start.Uint64(), end.Uint64(), rawFile, identity); err != nil {
-		return err
-	}
-	result, err := io.Run(ctx, "bash", []string{
-		"-c",
-		`set -o pipefail; strings -n 8 "$1" | sort -T "$2" | uniq -c | sort -T "$2" -rn | { head -n 500; cat >/dev/null; }`,
-		"watchdog",
-		rawFile,
-		directory,
-	}, command.MappingTimeout)
-	if err != nil {
-		return err
-	}
-	return io.WriteText(filepath.Join(directory, fmt.Sprintf("mapping-%d.strings.txt", index)), result.Stdout)
 }

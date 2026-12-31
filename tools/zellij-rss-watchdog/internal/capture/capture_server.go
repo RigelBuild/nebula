@@ -40,12 +40,6 @@ func CaptureServer(ctx context.Context, io seam.IO, identity string, rssBytes in
 		{"smaps", func() error { return captureProcFile(io, verify, pid, "smaps", directory, "smaps.txt") }},
 		{"status", func() error { return captureProcFile(io, verify, pid, "status", directory, "status.txt") }},
 		{"socket-peers", func() error { return captureSocketPeers(ctx, io, directory, pid, verify) }},
-		{"mapping-dumps", func() error {
-			if err := verify(); err != nil {
-				return err
-			}
-			return captureMaps(ctx, io, pid, directory, identity, &errs)
-		}},
 		{"unit-journal", func() error { return captureUnitJournal(ctx, io, directory) }},
 		{"zellij-clients", func() error { return captureZellijClients(ctx, io, directory) }},
 	}

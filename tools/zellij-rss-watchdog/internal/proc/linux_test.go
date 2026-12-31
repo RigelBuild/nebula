@@ -6,13 +6,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/RigelBuild/nebula/tools/zellij-rss-watchdog/internal/command"
 )
@@ -106,36 +104,6 @@ func TestTimedOutCommandWholeProcessGroupIsKilled(t *testing.T) {
 	}
 	grandchild := readPIDFile(t, pidFile)
 	requireUntil(t, 5*time.Second, "grandchild to exit", func() bool { return procGone(grandchild) })
-}
-
-func TestCopyProcMemoryCopiesLiveRangeAndRefusesReusedPid(t *testing.T) {
-	directory := t.TempDir()
-	// A heap-backed marker keeps one address for the copy window; KeepAlive pins it.
-	marker := []byte("watchdog-proc-memory-marker")
-	address := uint64(uintptr(unsafe.Pointer(&marker[0])))
-	defer runtime.KeepAlive(marker)
-
-	stat, err := os.ReadFile("/proc/self/stat")
-	if err != nil {
-		t.Fatal(err)
-	}
-	starttime := StatStartTime(string(stat))
-	pid := strconv.Itoa(os.Getpid())
-	output := filepath.Join(directory, "copy.bin")
-	must(t, CopyProcMemory("/proc", pid, address, address+uint64(len(marker)), output, pid+":"+starttime))
-	got, err := os.ReadFile(output)
-	must(t, err)
-	if string(got) != string(marker) {
-		t.Fatalf("copied %q, want %q", got, marker)
-	}
-	stale := filepath.Join(directory, "stale.bin")
-	err = CopyProcMemory("/proc", pid, address, address+1, stale, pid+":1")
-	if err == nil || !strings.Contains(err.Error(), "server identity changed before proc memory open") {
-		t.Fatalf("err = %v, want identity-change refusal", err)
-	}
-	if _, statErr := os.Stat(stale); !os.IsNotExist(statErr) {
-		t.Fatalf("stale output exists after refusal: %v", statErr)
-	}
 }
 
 func TestReadLogTailReadsTailAndRefusesSymlinksAndNonRegularFiles(t *testing.T) {

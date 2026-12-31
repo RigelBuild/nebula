@@ -2,7 +2,6 @@ package capture
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -28,25 +27,5 @@ func TestSSParserIgnoresMalformedFieldRows(t *testing.T) {
 	serverLines, peers = parseSsPeers("", "123")
 	if len(serverLines) != 0 || len(peers) != 0 {
 		t.Fatalf("empty input gave serverLines=%v peerPIDs=%v", serverLines, peers)
-	}
-}
-
-func TestMappingSelectionChoosesFourLargestAnonymousRWAndCapsEachRange(t *testing.T) {
-	smaps := strings.Join([]string{
-		"10000000-35800000 rw-p 00000000 00:00 0\nSize: 614400 kB",
-		"40000000-46400000 rw-p 00000000 00:00 0 [heap]\nSize: 102400 kB",
-		"50000000-5a000000 rw-p 00000000 00:00 0\nSize: 163840 kB",
-		"60000000-65000000 rw-p 00000000 00:00 0\nSize: 81920 kB",
-		"70000000-74000000 rw-p 00000000 00:00 0\nSize: 65536 kB",
-		"80000000-8c800000 rw-p 00000000 00:00 0 /tmp/file\nSize: 204800 kB",
-	}, "\n")
-	want := []mappingRange{
-		{start: "10000000", end: "30000000"},
-		{start: "50000000", end: "5a000000"},
-		{start: "40000000", end: "46400000"},
-		{start: "60000000", end: "65000000"},
-	}
-	if got := mappingRanges(smaps); !reflect.DeepEqual(got, want) {
-		t.Fatalf("mappingRanges = %v, want %v", got, want)
 	}
 }

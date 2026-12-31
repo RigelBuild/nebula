@@ -33,9 +33,7 @@ type fakeIO struct {
 	readTextFn      func(path string) (string, error)
 	writeTextFn     func(path, text string) error
 	writeBytesFn    func(path string, data []byte) error
-	removeFn        func(path string) error
 	runFn           func(ctx context.Context, name string, args []string, timeout time.Duration) (command.Result, error)
-	copyFn          func(pid string, start, end uint64, outputPath, identity string) error
 	userLogsFn      func(ctx context.Context, maxBytes int64) (seam.LogRead, error)
 	files           map[string]string
 	dirs            map[string][]string
@@ -93,14 +91,6 @@ func (f *fakeIO) ReadText(path string) (string, error) {
 	return value, nil
 }
 
-func (f *fakeIO) CopyMemory(pid string, start, end uint64, outputPath, identity string) error {
-	if f.copyFn != nil {
-		return f.copyFn(pid, start, end, outputPath, identity)
-	}
-	f.files[outputPath] = "memory"
-	return nil
-}
-
 func (f *fakeIO) ReadUserLogs(ctx context.Context, maxBytes int64) (seam.LogRead, error) {
 	if f.userLogsFn != nil {
 		return f.userLogsFn(ctx, maxBytes)
@@ -139,9 +129,6 @@ func (f *fakeIO) Mkdir(path string) error {
 }
 
 func (f *fakeIO) Remove(path string) error {
-	if f.removeFn != nil {
-		return f.removeFn(path)
-	}
 	delete(f.files, path)
 	delete(f.dirs, path)
 	parent, child := filepath.Dir(path), filepath.Base(path)
@@ -156,7 +143,7 @@ func (f *fakeIO) Run(ctx context.Context, name string, args []string, timeout ti
 		return f.runFn(ctx, name, args, timeout)
 	}
 	switch {
-	case name == "ss" || name == "bash":
+	case name == "ss":
 		return command.Result{}, nil
 	case name == "runuser" && slices.Contains(args, "journalctl"):
 		return command.Result{Stdout: "journal"}, nil

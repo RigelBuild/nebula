@@ -137,3 +137,58 @@ func openFilesRelative(procDir, root, staged string) ([]string, error) {
 	}
 	return open, nil
 }
+
+// mountInside returns a mount point at or below any of the paths.
+func mountInside(opts options, paths ...string) (string, error) {
+	list := opts.mountPoints
+	if list == nil {
+		list = systemMountPoints
+	}
+	mounts, err := list()
+	if err != nil {
+		return "", fmt.Errorf("list mounts: %w", err)
+	}
+	for _, mount := range mounts {
+		for _, path := range paths {
+			if _, ok := relativeUnder(path, mount); ok {
+				return mount, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// systemMountPoints reads the mount points of this process's mount namespace.
+func systemMountPoints() ([]string, error) {
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	var mounts []string
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) > 4 {
+			mounts = append(mounts, unescapeMount(fields[4]))
+		}
+	}
+	return mounts, nil
+}
+
+// unescapeMount decodes the octal escapes mountinfo uses, such as \040.
+func unescapeMount(path string) string {
+	if !strings.Contains(path, `\`) {
+		return path
+	}
+	var out strings.Builder
+	for i := 0; i < len(path); i++ {
+		if path[i] == '\\' && i+3 < len(path) {
+			if value, err := strconv.ParseUint(path[i+1:i+4], 8, 8); err == nil {
+				out.WriteByte(byte(value))
+				i += 3
+				continue
+			}
+		}
+		out.WriteByte(path[i])
+	}
+	return out.String()
+}

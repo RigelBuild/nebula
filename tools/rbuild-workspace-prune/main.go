@@ -240,9 +240,9 @@ func prune(opts options, now time.Time, stdout io.Writer) error {
 
 // pruneCandidate stages a candidate, rescans processes and rechecks its idle
 // tree before deletion. Busy or non-idle copies are restored unless their name
-// was recreated, in which case the staged copy is kept. Under rbuild/ the queue
-// lock is held from before the rename until the tree is approved for deletion.
-func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now time.Time, out *printer) (err error) {
+// was recreated, in which case the staged copy is kept. Under rbuild/ only the
+// rename to the staged name runs under the queue lock.
+func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now time.Time, out *printer) error {
 	if isBusy(rel, busy) {
 		out.printf("skip busy %s\n", rel)
 		return nil
@@ -254,7 +254,7 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 	defer func() { _ = parent.Close() }() // The read-only directory handle has no buffered writes.
 	path := filepath.Join(opts.root, rel)
 	rbuildDir := rbuildDirFor(opts, path)
-	if opts.dryRun && rbuildDir != "" && !guardAllows(rbuildDir, path, path, rel, opts, out) {
+	if rbuildDir != "" && !guardAllows(rbuildDir, path, path, rel, opts, out) {
 		return nil
 	}
 	var slots []slotPatch
@@ -271,19 +271,14 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 	if opts.afterOpenParent != nil {
 		opts.afterOpenParent()
 	}
-	var release func() error
-	if rbuildDir != "" {
-		var ok bool
-		release, ok = lockAndGuard(rbuildDir, path, path, rel, opts, out)
-		if !ok {
-			return nil
-		}
-		defer func() { err = errors.Join(err, release()) }()
-	}
 	base := filepath.Base(rel)
 	staged := stagedName(rel)
-	if err := stageCandidate(parent, base, filepath.Base(staged)); err != nil {
+	renamed, err := renameUnlessHeld(rbuildDir, path, path, filepath.Base(staged), rel, parent, opts, out)
+	if err != nil {
 		return fmt.Errorf("stage %s: %w", rel, err)
+	}
+	if !renamed {
+		return nil
 	}
 	rescan, err := scanBusy(opts, staged)
 	if err != nil {
@@ -322,19 +317,23 @@ func pruneCandidate(root *os.Root, rel string, busy []string, opts options, now 
 		}
 		return nil
 	}
-	if release == nil {
+	if rbuildDir == "" {
 		return removeStaged(parent, filepath.Base(staged), rel, out)
+	}
+	// A marker, mount or borrower can appear after the first checks.
+	if reason, err := keptReason(rbuildDir, filepath.Join(opts.root, staged), path, opts); !allows(rel, reason, err, out) {
+		return restoreStaged(parent, staged, base)
 	}
 	approved := approvedName(filepath.Base(staged))
 	if err := stageCandidate(parent, filepath.Base(staged), approved); err != nil {
 		return errors.Join(fmt.Errorf("approve %s for deletion: %w", rel, err), restoreStaged(parent, staged, base))
 	}
-	return deleteApproved(parent, approved, rel, opts, release, out)
+	return deleteApproved(parent, approved, rel, opts, out)
 }
 
 // pruneStaged deletes a workspace left staged by a crashed run, if it is idle.
 // A tree already approved for deletion is finished instead.
-func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) (err error) {
+func pruneStaged(root *os.Root, staged string, busy []string, opts options, now time.Time, out *printer) error {
 	if isBusy(staged, busy) {
 		out.printf("skip busy leftover %s\n", staged)
 		return nil
@@ -355,7 +354,7 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 	if rbuildDir != "" && isApprovedName(filepath.Base(staged)) {
 		return finishApproved(root, parent, staged, opts, out)
 	}
-	if opts.dryRun && rbuildDir != "" && !guardAllows(rbuildDir, path, originalPath, staged, opts, out) {
+	if rbuildDir != "" && !guardAllows(rbuildDir, path, originalPath, staged, opts, out) {
 		return nil
 	}
 	var slots []slotPatch
@@ -368,15 +367,6 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		}
 		out.printf("would remove leftover %s\n", staged)
 		return nil
-	}
-	var release func() error
-	if rbuildDir != "" {
-		var ok bool
-		release, ok = lockAndGuard(rbuildDir, path, originalPath, staged, opts, out)
-		if !ok {
-			return nil
-		}
-		defer func() { err = errors.Join(err, release()) }()
 	}
 	rescan, err := scanBusy(opts, staged)
 	if err != nil {
@@ -402,14 +392,22 @@ func pruneStaged(root *os.Root, staged string, busy []string, opts options, now 
 		!archiveSlots(parent, filepath.Base(staged), original, slots, opts, now, out) {
 		return nil
 	}
-	if release == nil {
+	if rbuildDir == "" {
 		return removeStaged(parent, filepath.Base(staged), staged, out)
 	}
+	// The checks above take long enough for a marker, mount or borrower to appear.
+	if reason, err := keptReason(rbuildDir, path, originalPath, opts); !allows(staged, reason, err, out) {
+		return nil
+	}
 	approved := approvedName(filepath.Base(staged))
-	if err := stageCandidate(parent, filepath.Base(staged), approved); err != nil {
+	renamed, err := renameUnlessHeld(rbuildDir, path, originalPath, approved, staged, parent, opts, out)
+	if err != nil {
 		return fmt.Errorf("approve %s for deletion: %w", staged, err)
 	}
-	return deleteApproved(parent, approved, staged, opts, release, out)
+	if !renamed {
+		return nil
+	}
+	return deleteApproved(parent, approved, staged, opts, out)
 }
 
 func stagedOriginal(staged string) string {

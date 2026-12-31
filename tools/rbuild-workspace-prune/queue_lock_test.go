@@ -86,6 +86,100 @@ func TestPruneKeepsSlotTakenWhileWaitingForQueueLock(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsTreeWhenQueueLockFileChanges(t *testing.T) {
+	for _, recreate := range []bool{true, false} {
+		t.Run(map[bool]string{true: "replaced", false: "removed"}[recreate], func(t *testing.T) {
+			root := newRbuildRoot(t)
+			tree := idleTree(t, root, "lane/repo")
+			lock, err := flockQueue(t, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := rbuildOpts(t, root)
+			path := filepath.Join(root, lockDirName, queueLockName)
+			opts.onQueueLockWait = func() {
+				// Renaming keeps the old inode alive, so the new file cannot reuse it.
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if recreate {
+					slotWrite(t, path, "")
+				}
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := pruneHome(t, opts)
+			requirePresent(t, tree, out)
+			if !strings.Contains(out, "skip lane/repo: queue lock: queue lock was replaced or removed") {
+				t.Fatalf("output %q lacks the lock skip", out)
+			}
+		})
+	}
+}
+
+func TestPruneKeepsSlotTakenAfterTheGuard(t *testing.T) {
+	for _, rel := range []string{"lane/repo/s0", "lane/repo/.prune-s0-123"} {
+		t.Run(filepath.Base(rel), func(t *testing.T) {
+			root := newRbuildRoot(t)
+			tree := idleTree(t, root, rel)
+			opts := rbuildOpts(t, root)
+			opts.pattern = "*/*/*"
+			taken := false
+			// The mount list is read after the guard has looked at held slots.
+			opts.mountPoints = func() ([]string, error) {
+				if !taken {
+					taken = true
+					holdSlot(t, root, "slot-0")
+				}
+				return []string{}, nil
+			}
+			out := pruneHome(t, opts)
+			if !taken {
+				t.Fatalf("guard never listed mounts: %s", out)
+			}
+			requirePresent(t, tree, out)
+			if !strings.Contains(out, "slot 0 is held") {
+				t.Fatalf("output %q lacks the slot skip", out)
+			}
+		})
+	}
+}
+
+func TestPruneChecksWithoutTheQueueLock(t *testing.T) {
+	skipRestoreUnsupported(t)
+	root := newRbuildRoot(t)
+	tree := idleTree(t, root, "lane/repo")
+	opts := rbuildOpts(t, root)
+	staged := filepath.Join(root, stagedName("lane/repo"))
+	rebuilt := false
+	opts.mountPoints = func() ([]string, error) {
+		lock, err := flockQueue(t, root)
+		if err != nil {
+			t.Fatalf("queue lock held during a slow check: %v", err)
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(staged); err != nil {
+			return []string{}, nil
+		}
+		// After the rename a build fills the path again, and the check says keep.
+		rebuilt = true
+		slotWrite(t, filepath.Join(tree, "new"), "")
+		return []string{filepath.Join(staged, "mnt")}, nil
+	}
+	var out strings.Builder
+	if err := prune(opts, testNow, &out); !errors.Is(err, unix.EEXIST) {
+		t.Fatalf("prune error = %v, want EEXIST; %s", err, out.String())
+	}
+	if !rebuilt {
+		t.Fatalf("staged tree was not rechecked: %s", out.String())
+	}
+	requirePresent(t, filepath.Join(tree, "new"), out.String())
+	requirePresent(t, filepath.Join(staged, "data"), out.String())
+}
+
 func TestPruneFreesQueueLockBeforeDeleting(t *testing.T) {
 	root := newRbuildRoot(t)
 	tree := idleTree(t, root, "lane/repo")

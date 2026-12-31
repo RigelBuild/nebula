@@ -39,7 +39,8 @@ use napi::{Env, Error, Result, Status, Task, bindgen_prelude::*};
 use pi_shell::cancel as core_cancel;
 pub use pi_shell::cancel::{AbortReason, AbortToken};
 use pi_vfs::{BlockingFs, Fs};
-use tokio::task::JoinHandle;
+use pi_walker::walk::Stop;
+use tokio::{runtime::Handle, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
@@ -467,9 +468,28 @@ where
 	Fut: Future<Output = Result<T>> + Send + 'static,
 	T: ToNapiValue + Send + 'static,
 {
+	filesystem_walk(env, tag, cancel_token, fs, move |fs, _| work(fs))
+}
+
+/// [`filesystem_future`] for work that walks: `work` also gets a [`Stop`] to
+/// hand its walk, set before the Promise settles.
+pub fn filesystem_walk<'env, T, F, Fut>(
+	env: &'env Env,
+	tag: &'static str,
+	cancel_token: CancelToken,
+	fs: Fs,
+	work: F,
+) -> Result<PromiseRaw<'env, T>>
+where
+	F: FnOnce(Fs, Stop) -> Fut + Send + 'static,
+	Fut: Future<Output = Result<T>> + Send + 'static,
+	T: ToNapiValue + Send + 'static,
+{
 	let settlement_token = cancel_token.clone();
 	let promise = env.spawn_future_with_callback(
-		async move { Ok(run_filesystem_future(tag, cancel_token, fs, work).await) },
+		async move {
+			Ok(run_filesystem_future(FS_RUNTIME.handle(), tag, cancel_token, fs, work).await)
+		},
 		move |env, result| {
 			if let Some(reason) = settlement_token.abort_reason() {
 				return Err(match reason {
@@ -508,32 +528,37 @@ static FS_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
 
 /// Drive the work future until it settles or its caller cancels.
 ///
-/// The work and everything it spawns run on [`FS_RUNTIME`], not on the
-/// addon's scheduler pool. The filesystem callers that reach here (`glob`,
-/// `grep`, `fuzzy_find`, `ast_grep`, `ast_edit`) end in synchronous syscalls —
-/// `getdents64` for a directory listing, `statx` for an entry — and an
-/// uncached inode parks the calling thread in uninterruptible IO for as long
-/// as the device takes. The scheduler pool has one worker per CPU and is
-/// shared with `shell.run`, so enough simultaneous walks there leave no worker
-/// to poll anything else and every native call in the process stops.
-async fn run_filesystem_future<T, F, Fut>(
+/// The work and everything it spawns run on `runtime` ([`FS_RUNTIME`] outside
+/// tests), not on the addon's scheduler pool. The filesystem callers that reach
+/// here (`glob`, `grep`, `fuzzy_find`, `ast_grep`, `ast_edit`) end in
+/// synchronous syscalls — `getdents64` for a directory listing, `statx` for an
+/// entry — and an uncached inode parks the calling thread in uninterruptible IO
+/// for as long as the device takes. The scheduler pool has one worker per CPU
+/// and is shared with `shell.run`, so enough simultaneous walks there leave no
+/// worker to poll anything else and every native call in the process stops.
+pub(crate) async fn run_filesystem_future<T, F, Fut>(
+	runtime: &Handle,
 	tag: &'static str,
 	cancel_token: CancelToken,
 	fs: Fs,
 	work: F,
 ) -> Option<Result<Settled<T>>>
 where
-	F: FnOnce(Fs) -> Fut + Send + 'static,
+	F: FnOnce(Fs, Stop) -> Fut + Send + 'static,
 	Fut: Future<Output = Result<T>> + Send + 'static,
 	T: Send + 'static,
 {
 	let cancellation = CancellationToken::new();
 	let _cancel_on_exit = cancellation.clone().drop_guard();
 	let fs = fs.with_cancellation(cancellation.clone());
-	let spawned = FS_RUNTIME.spawn(async move {
+	// Set from this frame: a task abort reaches a walk only when a worker next
+	// polls it, and every worker may be inside a listing that does not yield.
+	let stop = Stop::new();
+	let _stop_on_exit = stop.clone().on_drop();
+	let spawned = runtime.spawn(async move {
 		let _guard = profile_region(tag);
 		let _work = native_work();
-		let mut work = pin!(work(fs));
+		let mut work = pin!(work(fs, stop));
 		let scoped = future::poll_fn(|cx| {
 			crate::crash_handler::blocking_task_panic_scope(|| work.as_mut().poll(cx))
 		});
@@ -739,23 +764,27 @@ mod tests {
 		let child: Arc<Mutex<Option<ThreadId>>> = Arc::new(Mutex::new(None));
 		let parent_probe = Arc::clone(&parent);
 		let child_probe = Arc::clone(&child);
-		let walk = host.spawn(run_filesystem_future(
-			"placement",
-			CancelToken::new(None, None),
-			Fs::native(),
-			move |_fs| async move {
-				*parent_probe.lock().unwrap() = Some(std::thread::current().id());
-				// Exactly what the walkers do: spawn the directory work rather
-				// than run it inline.
-				let spawned = tokio::spawn(async {
-					// Stands in for the syscall that parks the thread.
-					std::thread::sleep(Duration::from_millis(50));
-					std::thread::current().id()
-				});
-				*child_probe.lock().unwrap() = Some(spawned.await.unwrap());
-				Ok(1_u32)
-			},
-		));
+		let walk = host.spawn(async move {
+			run_filesystem_future(
+				FS_RUNTIME.handle(),
+				"placement",
+				CancelToken::new(None, None),
+				Fs::native(),
+				move |_fs, _stop| async move {
+					*parent_probe.lock().unwrap() = Some(std::thread::current().id());
+					// Exactly what the walkers do: spawn the directory work rather
+					// than run it inline.
+					let spawned = tokio::spawn(async {
+						// Stands in for the syscall that parks the thread.
+						std::thread::sleep(Duration::from_millis(50));
+						std::thread::current().id()
+					});
+					*child_probe.lock().unwrap() = Some(spawned.await.unwrap());
+					Ok(1_u32)
+				},
+			)
+			.await
+		});
 		assert!(matches!(host.block_on(walk).unwrap(), Some(Ok(_))));
 
 		let parent_thread = parent.lock().unwrap().expect("the walk never ran");
@@ -798,10 +827,11 @@ mod tests {
 
 		host.block_on(async move {
 			let walk = Box::pin(run_filesystem_future(
+				FS_RUNTIME.handle(),
 				"dropped",
 				CancelToken::new(None, None),
 				Fs::native(),
-				move |_fs| async move {
+				move |_fs, _stop| async move {
 					started_probe.store(true, Ordering::SeqCst);
 					// The yield point a walker has between directories.
 					tokio::time::sleep(Duration::from_millis(200)).await;

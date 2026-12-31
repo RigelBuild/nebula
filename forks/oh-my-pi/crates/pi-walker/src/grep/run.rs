@@ -3,16 +3,13 @@
 //! [`walk::walk_sink`]), the budgeted ordered search (a path-ordered [`Tree`]
 //! feeding a pool whose results come back in path order, [`exec::ordered`]),
 //! and pi's result aggregation. Each worker keeps its scratch buffers and
-//! filesystem session across files. Dropping the grep future raises the halt
-//! flag and aborts the workers.
+//! filesystem session across files. The caller's [`walk::Stop`], also set by
+//! dropping the grep future, ends the walk and the search.
 
 use std::{
 	io,
 	path::{Path, PathBuf},
-	sync::{
-		Arc,
-		atomic::{AtomicBool, Ordering},
-	},
+	sync::Arc,
 };
 
 use futures::{Stream, StreamExt, stream};
@@ -29,7 +26,7 @@ use crate::{
 	exec,
 	fs::{Detail, Dir, File, FileInfo, FileType, Fs, Session},
 	glob::Selector,
-	walk::{self, Action, Entry, Event, Follow, Order, Tree, TreeOptions, WalkError, Worker},
+	walk::{self, Action, Entry, Event, Follow, Order, Stop, Tree, TreeOptions, WalkError, Worker},
 };
 
 /// Largest batch sent to the sink.
@@ -182,7 +179,7 @@ async fn file_root<M: Matcher + Sync>(
 	opts: &GrepOptions,
 	sink: Option<&mpsc::Sender<Vec<Match>>>,
 	types: Option<&TypeFilter>,
-	halt: &AtomicBool,
+	halt: &Stop,
 ) -> Result<GrepResult, GrepError> {
 	if let Some(types) = types {
 		let name = pi_vfs::file_name(root);
@@ -293,7 +290,7 @@ async fn stream_file<M: Matcher + Sync>(
 	file: &mut File,
 	params: &ScanParams,
 	matches: &mut Vec<Match>,
-	halt: &AtomicBool,
+	halt: &Stop,
 ) -> io::Result<ScanOutcome> {
 	if let Some(reader) = file.native_reader() {
 		return scan_reader(matcher, Halting { reader, halt }, params, matches);
@@ -308,12 +305,12 @@ async fn stream_file<M: Matcher + Sync>(
 /// A reader that fails once the search is halted.
 struct Halting<'a, R> {
 	reader: R,
-	halt:   &'a AtomicBool,
+	halt:   &'a Stop,
 }
 
 impl<R: io::Read> io::Read for Halting<'_, R> {
 	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-		if self.halt.load(Ordering::Relaxed) {
+		if self.halt.stopped() {
 			return Err(io::Error::other("grep stopped"));
 		}
 		self.reader.read(buf)
@@ -516,16 +513,6 @@ fn aggregate(
 	result
 }
 
-/// Raises the halt flag when the grep future is dropped, so spawned tasks
-/// stop before their next file.
-struct HaltOnDrop(Arc<AtomicBool>);
-
-impl Drop for HaltOnDrop {
-	fn drop(&mut self) {
-		self.0.store(true, Ordering::Relaxed);
-	}
-}
-
 /// Everything a search task needs, owned so tasks can be spawned.
 struct Shared {
 	engine:    Arc<Engine>,
@@ -537,7 +524,7 @@ struct Shared {
 	root:      PathBuf,
 	filter:    PathFilter,
 	opts:      GrepOptions,
-	halt:      Arc<AtomicBool>,
+	halt:      Stop,
 }
 
 /// A search worker's state, kept across the files it searches.
@@ -550,7 +537,7 @@ impl Shared {
 	}
 
 	fn halted(&self) -> bool {
-		self.halt.load(Ordering::Relaxed)
+		self.halt.stopped()
 	}
 }
 
@@ -644,8 +631,10 @@ pub async fn grep(fs: &Fs, root: &Path, mut opts: GrepOptions) -> Result<GrepRes
 	// The sink stays with this future, so every sender is gone once it
 	// returns even if a search task outlives it.
 	let sink = opts.sink.take();
-	let halt = Arc::new(AtomicBool::new(false));
-	let _halt = HaltOnDrop(halt.clone());
+	// The caller's flag when it has one, so it stops the search without this
+	// future being dropped.
+	let halt = opts.walk.stop.clone().unwrap_or_default();
+	let _halt = halt.clone().on_drop();
 	let shared = Arc::new(Shared {
 		engine: opts.engine.clone(),
 		multiline: opts.multiline,
@@ -660,8 +649,8 @@ pub async fn grep(fs: &Fs, root: &Path, mut opts: GrepOptions) -> Result<GrepRes
 	});
 	if file_type == Some(FileType::File) {
 		// Its own task: a streamed native file is searched by a synchronous
-		// reader, so this future stays free to be dropped (raising the halt
-		// flag the reader checks) while it runs.
+		// reader, so this future stays free to be dropped (setting the flag
+		// the reader checks) while it runs.
 		let task = Arc::clone(&shared);
 		let searched = tokio::spawn(async move {
 			with_search!(&task, |search| file_root(
@@ -694,6 +683,7 @@ pub async fn grep(fs: &Fs, root: &Path, mut opts: GrepOptions) -> Result<GrepRes
 		max_depth: shared.filter.scope.as_ref().and_then(Selector::max_depth),
 		workers: shared.opts.walk.workers,
 		cache: shared.opts.walk.cache,
+		stop: Some(shared.halt.clone()),
 		..walk::Options::default()
 	};
 	match shared.opts.max_count {

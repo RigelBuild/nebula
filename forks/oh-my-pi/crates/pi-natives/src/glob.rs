@@ -18,6 +18,7 @@ use napi::{
 	threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode},
 };
 use napi_derive::napi;
+use pi_walker::walk::Stop;
 
 use crate::{shell::vfs::ShellFilesystem, task};
 
@@ -182,26 +183,37 @@ pub fn glob<'env>(
 	};
 
 	let ct = task::CancelToken::new(timeout_ms, signal);
-	task::filesystem_future(env, "glob", ct, filesystem, move |filesystem| async move {
-		let root = pi_walker::fs::resolve_dir(&filesystem, std::path::Path::new(&path))
-			.await
-			.map_err(task::walk_failure)?;
-		let fs = pi_walker::Fs::new(&filesystem, &root);
-		let matches: Vec<GlobMatch> = pi_walker::glob::glob(&fs, &root, &opts)
-			.await
-			.map_err(|err| match err {
-				pi_walker::glob::GlobError::Walk(err) => task::walk_failure(err),
-				err @ pi_walker::glob::GlobError::Pattern(_) => Error::from_reason(err.to_string()),
-			})?
-			.into_iter()
-			.map(GlobMatch::from)
-			.collect();
-		if let Some(callback) = &on_match {
-			for matched in &matches {
-				callback.call(Ok(matched.clone()), ThreadsafeFunctionCallMode::NonBlocking);
-			}
-		}
-		let total_matches = crate::utils::clamp_u32(matches.len() as u64);
-		Ok(GlobResult { matches, total_matches })
+	task::filesystem_walk(env, "glob", ct, filesystem, move |filesystem, stop| {
+		glob_async(filesystem, path, opts, stop, on_match)
 	})
+}
+
+pub(crate) async fn glob_async(
+	filesystem: pi_vfs::Fs,
+	path: String,
+	mut opts: pi_walker::glob::GlobOptions,
+	stop: Stop,
+	on_match: Option<ThreadsafeFunction<GlobMatch>>,
+) -> Result<GlobResult> {
+	opts.walk.stop = Some(stop);
+	let root = pi_walker::fs::resolve_dir(&filesystem, std::path::Path::new(&path))
+		.await
+		.map_err(task::walk_failure)?;
+	let fs = pi_walker::Fs::new(&filesystem, &root);
+	let matches: Vec<GlobMatch> = pi_walker::glob::glob(&fs, &root, &opts)
+		.await
+		.map_err(|err| match err {
+			pi_walker::glob::GlobError::Walk(err) => task::walk_failure(err),
+			err @ pi_walker::glob::GlobError::Pattern(_) => Error::from_reason(err.to_string()),
+		})?
+		.into_iter()
+		.map(GlobMatch::from)
+		.collect();
+	if let Some(callback) = &on_match {
+		for matched in &matches {
+			callback.call(Ok(matched.clone()), ThreadsafeFunctionCallMode::NonBlocking);
+		}
+	}
+	let total_matches = crate::utils::clamp_u32(matches.len() as u64);
+	Ok(GlobResult { matches, total_matches })
 }

@@ -102,15 +102,15 @@ pub struct WorkspaceDirectoryError {
 	pub message: String,
 }
 
-struct WorkspaceConfig {
-	root:                    PathBuf,
-	max_depth:               usize,
-	walk_max_depth:          usize,
-	include_hidden:          bool,
-	use_gitignore:           bool,
-	prune_excluded_dirs:     bool,
-	collect_agents_md:       bool,
-	report_directory_errors: bool,
+pub(crate) struct WorkspaceConfig {
+	pub(crate) root:                    PathBuf,
+	pub(crate) max_depth:               usize,
+	pub(crate) walk_max_depth:          usize,
+	pub(crate) include_hidden:          bool,
+	pub(crate) use_gitignore:           bool,
+	pub(crate) prune_excluded_dirs:     bool,
+	pub(crate) collect_agents_md:       bool,
+	pub(crate) report_directory_errors: bool,
 }
 
 #[derive(Default)]
@@ -208,7 +208,7 @@ fn probe_agents_md_at_walk_limit(
 	}
 }
 
-async fn run_list_workspace(
+pub(crate) async fn run_list_workspace(
 	fs: &pi_vfs::Fs,
 	config: WorkspaceConfig,
 ) -> Result<ListWorkspaceResult> {

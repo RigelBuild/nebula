@@ -29,6 +29,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -90,13 +91,15 @@ func Watch(ctx context.Context, watchPath string, notify chan<- string, ready ..
 		return
 	}
 
-	defer func() { _ = watcher.Close() }()
+	var scanner sync.WaitGroup
+
+	defer stopWatcher(&scanner, watcher.Close, watcher.Events)
 
 	// rescan asks the scanning goroutine to look for new folders right away.
 	// One slot is enough: a request made during a scan stays queued for the next one.
 	rescan := make(chan struct{}, 1)
 
-	go func() {
+	scanner.Go(func() {
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Log(logger.LevelError, nil,
@@ -111,7 +114,7 @@ func Watch(ctx context.Context, watchPath string, notify chan<- string, ready ..
 		}
 
 		periodicallyWatchSubfolders(ctx, watcher, notify, watchPath, subFolderWatchInterval, rescan, r)
-	}()
+	})
 
 	for {
 		select {
@@ -137,6 +140,20 @@ func Watch(ctx context.Context, watchPath string, notify chan<- string, ready ..
 		case err := <-watcher.Errors:
 			logger.Log(logger.LevelError, nil, err, "Plugin watcher Error")
 		}
+	}
+}
+
+// stopWatcher waits for the scanner and fsnotify reader to stop using watched file descriptors.
+func stopWatcher(scanner *sync.WaitGroup, closeWatcher func() error, events <-chan fsnotify.Event) {
+	// The scanner calls watcher.Add, which must not overlap Close.
+	scanner.Wait()
+
+	if err := closeWatcher(); err != nil {
+		logger.Log(logger.LevelError, nil, err, "closing plugin watcher")
+	}
+
+	// fsnotify closes Events when its reader goroutine exits.
+	for range events {
 	}
 }
 

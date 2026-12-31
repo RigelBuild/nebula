@@ -226,7 +226,7 @@ describe("workspace suffix recovery", () => {
 
 	test.each([
 		["at one level", "target.ts", "checkout/target.ts"],
-		["at two levels", "src/target.ts", "checkout/src/target.ts"],
+		["at two levels", "target.ts", "checkout/nested/target.ts"],
 	])("resolves a relative path %s below cwd", async (_depth, rawPath, target) => {
 		await withTempDirectory(async cwd => {
 			const absolutePath = path.join(cwd, target);
@@ -240,6 +240,24 @@ describe("workspace suffix recovery", () => {
 			});
 
 			expect(result).toEqual({ absolutePath, displayPath: target });
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("checks the candidate inside a first-level repository without descending", async () => {
+		await withTempDirectory(async cwd => {
+			const checkout = path.join(cwd, "checkout");
+			const absolutePath = path.join(checkout, "target.ts");
+			await fs.mkdir(path.join(checkout, ".git"), { recursive: true });
+			await fs.writeFile(absolutePath, "target");
+			let globCalls = 0;
+
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("target.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+
+			expect(result).toEqual({ absolutePath, displayPath: "checkout/target.ts" });
 			expect(globCalls).toBe(0);
 		});
 	});

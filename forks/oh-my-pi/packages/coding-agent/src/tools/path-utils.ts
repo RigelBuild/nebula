@@ -1395,6 +1395,108 @@ function escapeGlobMetachars(value: string): string {
 	return value.replace(/[*?[{]/g, "[$&]");
 }
 
+async function awaitWorkspaceSuffixIO<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+	const { promise: aborted, reject } = Promise.withResolvers<never>();
+	const onAbort = (): void => reject(signal.reason);
+	signal.addEventListener("abort", onAbort, { once: true });
+	if (signal.aborted) onAbort();
+	try {
+		return await Promise.race([operation, aborted]);
+	} finally {
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
+const WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES: Record<string, true> = {
+	node_modules: true,
+	".git": true,
+	".jj": true,
+};
+
+async function hasRepositoryMarker(dir: string, signal: AbortSignal): Promise<boolean> {
+	for (const marker of [".git", ".jj"]) {
+		try {
+			await awaitWorkspaceSuffixIO(fs.promises.access(path.join(dir, marker), fs.constants.F_OK), signal);
+			return true;
+		} catch {
+			signal.throwIfAborted();
+		}
+	}
+	return false;
+}
+
+async function isInRepository(cwd: string, signal: AbortSignal): Promise<boolean> {
+	let dir = path.resolve(cwd);
+	while (true) {
+		if (await hasRepositoryMarker(dir, signal)) return true;
+		const parent = path.dirname(dir);
+		if (parent === dir) return false;
+		dir = parent;
+	}
+}
+
+async function findUniqueShallowWorkspaceSuffix(
+	normalized: string,
+	cwd: string,
+	combinedSignal: AbortSignal,
+	callerSignal: AbortSignal | undefined,
+): Promise<{ absolutePath: string; displayPath: string } | null> {
+	const targetParts = normalized.split("/");
+	const candidatePaths: string[] = [];
+
+	try {
+		const firstLevel = await awaitWorkspaceSuffixIO(fs.promises.readdir(cwd, { withFileTypes: true }), combinedSignal);
+		for (const entry of firstLevel) {
+			combinedSignal.throwIfAborted();
+			if (!entry.isDirectory() || WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[entry.name]) continue;
+			const directory = path.join(cwd, entry.name);
+			try {
+				await awaitWorkspaceSuffixIO(fs.promises.access(path.join(directory, normalized), fs.constants.F_OK), combinedSignal);
+				candidatePaths.push(path.join(entry.name, ...targetParts));
+			} catch {
+				combinedSignal.throwIfAborted();
+			}
+			if (candidatePaths.length > 1) return null;
+			if (await hasRepositoryMarker(directory, combinedSignal)) continue;
+
+			let secondLevel: fs.Dirent[];
+			try {
+				secondLevel = await awaitWorkspaceSuffixIO(
+					fs.promises.readdir(directory, { withFileTypes: true }),
+					combinedSignal,
+				);
+			} catch {
+				combinedSignal.throwIfAborted();
+				continue;
+			}
+			for (const child of secondLevel) {
+				combinedSignal.throwIfAborted();
+				if (!child.isDirectory() || WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[child.name]) continue;
+				const childPath = path.join(directory, child.name);
+				try {
+					await awaitWorkspaceSuffixIO(
+						fs.promises.access(path.join(childPath, normalized), fs.constants.F_OK),
+						combinedSignal,
+					);
+					candidatePaths.push(path.join(entry.name, child.name, ...targetParts));
+				} catch {
+					combinedSignal.throwIfAborted();
+				}
+				if (candidatePaths.length > 1) return null;
+			}
+		}
+	} catch {
+		if (callerSignal?.aborted) throw new ToolAbortError();
+		return null;
+	}
+
+	if (callerSignal?.aborted) throw new ToolAbortError();
+	if (combinedSignal.aborted || candidatePaths.length !== 1) return null;
+	const [displayPath] = candidatePaths;
+	if (!displayPath) return null;
+	return { absolutePath: path.resolve(cwd, displayPath), displayPath };
+}
+
 async function findUniqueWorkspaceSuffixWithGlob(
 	rawPath: string,
 	cwd: string,
@@ -1405,9 +1507,19 @@ async function findUniqueWorkspaceSuffixWithGlob(
 	if (!normalized) return null;
 	// Workspace walks are relative, so absolute authored paths cannot match and only waste scan time and memory.
 	if (path.posix.isAbsolute(normalized) || path.win32.isAbsolute(normalized)) return null;
+	if (signal?.aborted) throw new ToolAbortError();
 
 	const timeoutSignal = AbortSignal.timeout(WORKSPACE_SUFFIX_TIMEOUT_MS);
 	const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+	let inRepository: boolean;
+	try {
+		inRepository = await isInRepository(cwd, combinedSignal);
+	} catch {
+		if (signal?.aborted) throw new ToolAbortError();
+		return null;
+	}
+	if (combinedSignal.aborted) return null;
+	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, combinedSignal, signal);
 
 	let matches: string[];
 	try {

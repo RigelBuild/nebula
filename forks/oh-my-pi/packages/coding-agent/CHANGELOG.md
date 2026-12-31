@@ -27,6 +27,7 @@
 - The auth gateway retries its first broker snapshot for up to 30s on connection refused or reset, so a gateway that starts with its broker no longer exits while the broker binds. `omp auth-gateway status` and `check` can now wait that long when the broker is down before they report it.
 - Disconnecting a disassembler database now reports it as not connected at once, so a closed reference fails with the reopen hint instead of a host-exited error.
 - Fixed bash original-output artifacts (`*.bash-original.log` spills of minimized output) being written unredacted, so secrets an extension masks in the tool result still reached disk; the artifact text now passes through the new `artifact_text` extension event before it is written
+- Missing relative paths now resolve from nearby workspace checkouts without scanning deeper directories.
 - Workspace suffix recovery skips absolute paths instead of walking every directory for an impossible match.
 - Fixed task-advisory token accounting to recognize persisted `totalTokens` usage without treating zero-output messages as disabled accounting.
 

@@ -219,7 +219,12 @@ func startLinuxSeat(ctx context.Context, name string, command []string, deps Dep
 		return reportFailure(deps, err.Error())
 	}
 	unit := envOr(deps.Getenv, "WAVE_SEAT_UNIT_PREFIX", defaultUnitPrefix) + name
-	if deps.Files.Connect(ctx, socketPath) {
+	live, err := deps.Files.Connect(ctx, socketPath)
+	if err != nil {
+		// The socket may belong to a live holder; never start a second one over it.
+		return reportFailure(deps, fmt.Sprintf("probing seat socket %s: %v", socketPath, err))
+	}
+	if live {
 		return seatAlreadyLive(name, deps)
 	}
 	loaded, err := unitLoaded(ctx, unit, deps)
@@ -340,17 +345,21 @@ func finishSeat(ctx context.Context, launch seatLaunch, deps Deps) error {
 }
 
 // waitForSocket polls until a server accepts a connection on socketPath or the startup timeout passes.
+// A probe error does not end the wait; the last one is reported when the wait gives up.
 func waitForSocket(ctx context.Context, socketPath string, deps Deps) error {
 	deadline := deps.Now().Add(startupTimeout)
-	for !deps.Files.Connect(ctx, socketPath) {
+	for {
+		live, probeErr := deps.Files.Connect(ctx, socketPath)
+		if live {
+			return nil
+		}
 		if !deps.Now().Before(deadline) {
-			return fmt.Errorf("timed out waiting for socket %s", socketPath)
+			return errors.Join(fmt.Errorf("timed out waiting for socket %s", socketPath), probeErr)
 		}
 		if err := deps.Sleep(ctx, socketPollInterval); err != nil {
-			return err
+			return errors.Join(err, probeErr)
 		}
 	}
-	return nil
 }
 
 // waitForProcessIDs polls until the agent is forked, then prints the holder and agent PIDs.

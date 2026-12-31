@@ -135,7 +135,7 @@ func (deps Deps) subagentsBlock(ctx context.Context, name string) bool {
 
 // present is the presence test `wave-seats restart` applies (liveNames): ps rows, running
 // holders, and retrying manager failures. complete is false when manager status is unavailable.
-// A failed ps or holder read is an error, so the wait holds.
+// A failed or unreadable ps or holder read is an error, so nothing is stopped and the wait holds.
 func (deps Deps) present(ctx context.Context, name string) (bool, bool, error) {
 	ps, err := bounded(ctx, deps.ReadTimeout, deps.PS)
 	if err != nil {
@@ -152,7 +152,11 @@ func (deps Deps) present(ctx context.Context, name string) (bool, bool, error) {
 	if err != nil {
 		status = nil
 	}
-	_, present := waveseats.PresentNames(ps, holders, status, []string{name})[name]
+	names, err := waveseats.PresentNames(ps, holders, status, []string{name})
+	if err != nil {
+		return false, false, err
+	}
+	_, present := names[name]
 	return present, waveseats.ManagerStatusAvailable(status), nil
 }
 

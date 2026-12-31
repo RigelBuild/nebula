@@ -27,6 +27,7 @@ func testStopWaveStopsThenPollsPresenceUntilClear(t *testing.T) {
 	polls := 0
 	got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone: func(context.Context) (bool, error) {
 			polls++
@@ -50,6 +51,7 @@ func testStopWaveStopsManagedSeatsBeforeTheSlice(t *testing.T) {
 	events := []string{}
 	got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSeats: func(context.Context) error {
 			events = append(events, "seats")
 			return errors.New("seat stop failed")
@@ -73,6 +75,7 @@ func testStopWaveAHangingFakeSeatStopIs(t *testing.T) {
 	var requestedDeadline time.Duration
 	got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSeats: func(ctx context.Context) error {
 			close(seatStarted)
 			<-ctx.Done()
@@ -101,6 +104,7 @@ func testStopWaveReportsSliceFailureAndStuckPresence(t *testing.T) {
 	t.Helper()
 	if got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return false, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return true, nil },
 	}); got != "wave-stop" {
@@ -109,6 +113,7 @@ func testStopWaveReportsSliceFailureAndStuckPresence(t *testing.T) {
 	now := time.Unix(0, 0)
 	if got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return false, nil },
 		Now:            func() time.Time { return now },
@@ -129,6 +134,7 @@ func testStopWaveUsesDefaultStopPollIntervalAnd(t *testing.T) {
 	var delays []time.Duration
 	got := stopWave(context.Background(), stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return false, nil },
 		Now:            func() time.Time { return now },
@@ -149,6 +155,7 @@ func testStopWaveTreatsCallerCancellationWhilePollingAs(t *testing.T) {
 	defer cancel()
 	got := stopWave(ctx, stopWaveDeps{
 		CheckSubagents: func(context.Context) error { return nil },
+		ReadHolders:    noWaveHolders,
 		StopSlice:      func(context.Context) (bool, error) { return true, nil },
 		PresenceGone:   func(context.Context) (bool, error) { return false, nil },
 		Sleep: func(context.Context, time.Duration) error {

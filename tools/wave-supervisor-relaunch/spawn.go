@@ -22,6 +22,9 @@ func completeSpawn(ctx context.Context, deps runDeps, state relaunch.RelaunchSta
 			return *outcome
 		}
 	}
+	if spawnCode == spawnHoldersUnread {
+		return refundSpawn(deps, state, supervisorState.Kind, sessionID, startedAt)
+	}
 	if spawnCode == 1 || spawnCode == cotalreach.NOT_REACHABLE {
 		return failedSpawnSession(ctx, deps, state, trigger, supervisorState.Kind, sessionID, startedAt, spawnCode)
 	}
@@ -57,6 +60,18 @@ func failedSpawnSession(ctx context.Context, deps runDeps, state relaunch.Relaun
 		return failed("state-unreadable", startedAt, deps, supervisorState, sessionID)
 	}
 	return failed("no-session", startedAt, deps, supervisorState, sessionID)
+}
+
+// refundSpawn reports a spawn that started nothing for want of a holder list. The session stays
+// unburned, and this run's charge, the newest entry, is removed.
+func refundSpawn(deps runDeps, state relaunch.RelaunchState, supervisorState, sessionID string, startedAt time.Time) Outcome {
+	if len(state.Spawns) != 0 {
+		state.Spawns = state.Spawns[:len(state.Spawns)-1]
+		if err := relaunch.WriteState(deps.Paths.State, state, deps.FS); err != nil {
+			return failed("state-unreadable", startedAt, deps, supervisorState, sessionID)
+		}
+	}
+	return failed("holder-probe-failed", startedAt, deps, supervisorState, sessionID)
 }
 
 func retrySpawn(ctx context.Context, deps runDeps, trigger Trigger, manifestWritten bool, state, sessionID string, startedAt time.Time) (int, *Outcome) {

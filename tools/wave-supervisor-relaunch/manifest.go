@@ -33,7 +33,9 @@ const seatStopDeadlineMS = 60_000
 const seatStopOuterDeadlineMS = seatStopDeadlineMS + 5_000
 
 type stopWaveDeps struct {
-	CheckSubagents    func(context.Context) error
+	CheckSubagents func(context.Context) error
+	// ReadHolders returns `wave-seat-holder list --json`. A nil reader refuses the stop.
+	ReadHolders       func(context.Context) (string, error)
 	CheckDeadline     time.Duration
 	StopSeats         func(context.Context) error
 	StopSeatsDeadline time.Duration
@@ -280,16 +282,15 @@ func writeAtomicJSON(path string, value any, fileSystem relaunch.FileSystem) err
 	return nil
 }
 
-// stopWave refuses to stop the wave when a subagent check fails before seat or slice shutdown.
+// stopWave stops the whole wave only while the subagent and holder checks are clear. Both run
+// again right before the slice stop, after the seat stops.
 func stopWave(ctx context.Context, deps stopWaveDeps) string {
-	if err := checkWaveSubagents(ctx, deps); err != nil {
-		deps.noteSubagentRefusal(err)
-		return "skipped:subagents"
+	if reason := waveStopRefusal(ctx, deps); reason != "" {
+		return reason
 	}
 	stopWaveSeats(ctx, deps)
-	if err := checkWaveSubagents(ctx, deps); err != nil {
-		deps.noteSubagentRefusal(err)
-		return "skipped:subagents"
+	if reason := waveStopRefusal(ctx, deps); reason != "" {
+		return reason
 	}
 	stopped, err := deps.StopSlice(ctx)
 	if err != nil || !stopped {
@@ -334,19 +335,27 @@ func checkWaveSubagents(ctx context.Context, deps stopWaveDeps) error {
 	if deps.CheckSubagents == nil {
 		return errors.New("no subagent check wired")
 	}
-	deadline := deps.CheckDeadline
+	return checkWithDeadline(ctx, deps.CheckDeadline, "subagent check", deps.CheckSubagents)
+}
+
+// checkWithDeadline runs check under its own deadline, even when check ignores its context. A
+// check that outlives the deadline is an error, whatever it returns.
+func checkWithDeadline(ctx context.Context, deadline time.Duration, name string, check func(context.Context) error) error {
 	if deadline == 0 {
 		deadline = time.Duration(seatStopOuterDeadlineMS) * time.Millisecond
 	}
 	checkCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	finished := make(chan error, 1)
-	go func() { finished <- deps.CheckSubagents(checkCtx) }()
+	go func() { finished <- check(checkCtx) }()
 	select {
 	case err := <-finished:
+		if err == nil && checkCtx.Err() != nil {
+			return fmt.Errorf("%s: %w", name, checkCtx.Err())
+		}
 		return err
 	case <-checkCtx.Done():
-		return fmt.Errorf("subagent check: %w", checkCtx.Err())
+		return fmt.Errorf("%s: %w", name, checkCtx.Err())
 	}
 }
 

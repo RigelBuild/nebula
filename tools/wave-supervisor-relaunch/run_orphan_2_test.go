@@ -16,7 +16,7 @@ import (
 func testRunOrphanAndSpawnFlowUnexpectedNonzeroSpawnRacingToLive(t *testing.T) {
 	t.Helper()
 	h := newRunHarness()
-	h.spawnCodes = []int{7}
+	h.spawnCodes = []int{99}
 	var calls int
 	h.deps.PS = func(context.Context) (string, error) {
 		calls++
@@ -34,7 +34,7 @@ func testRunOrphanAndSpawnFlowUnexpectedNonzeroSpawnRacingToLive(t *testing.T) {
 func testRunOrphanAndSpawnFlowUnexpectedNonzeroSpawnRacingToLiveBesideOrphanLane(t *testing.T) {
 	t.Helper()
 	h := newRunHarness()
-	h.spawnCodes = []int{7}
+	h.spawnCodes = []int{99}
 	var psCalls, endpointCalls int
 	h.deps.PS = func(context.Context) (string, error) {
 		psCalls++

@@ -130,7 +130,7 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 			var connectCalls int
 			if test.noRead {
 				connect := fake.deps.Files.Connect
-				fake.deps.Files.Connect = func(ctx context.Context, path string) bool {
+				fake.deps.Files.Connect = func(ctx context.Context, path string) (bool, error) {
 					connectCalls++
 					return connect(ctx, path)
 				}
@@ -142,12 +142,12 @@ func TestStartReadsNamedSeatRuntime(t *testing.T) {
 			if test.seatName != "" {
 				connect := fake.deps.Files.Connect
 				connectCalls := 0
-				fake.deps.Files.Connect = func(ctx context.Context, path string) bool {
+				fake.deps.Files.Connect = func(ctx context.Context, path string) (bool, error) {
 					if path != "/run/test-seats/"+seatName+".sock" {
 						return connect(ctx, path)
 					}
 					connectCalls++
-					return connectCalls > 1
+					return connectCalls > 1, nil
 				}
 			}
 

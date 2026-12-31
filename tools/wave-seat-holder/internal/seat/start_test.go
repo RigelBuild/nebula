@@ -186,7 +186,7 @@ func TestStartRefusesBeforeStartingAUnitWhenTmuxIsNotOnPath(t *testing.T) {
 
 func TestStartTimesOutAndStopsTheUnitWhenTheSocketNeverGoesLive(t *testing.T) {
 	fake := testStartFake(fakeOptions{})
-	fake.deps.Files.Connect = func(context.Context, string) bool { return false }
+	fake.deps.Files.Connect = func(context.Context, string) (bool, error) { return false, nil }
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, "timed out waiting for socket")
 	assertDeepEqual(t, fake.calls[len(fake.calls)-1], recordedCall{
@@ -243,7 +243,7 @@ func TestStartStopsTheUnitWhenTheWorkingDirectoryCannotBeRead(t *testing.T) {
 
 func TestStartAbortsSocketPollWhenTheContextIsCancelled(t *testing.T) {
 	fake := testStartFake(fakeOptions{sleepErr: context.Canceled})
-	fake.deps.Files.Connect = func(context.Context, string) bool { return false }
+	fake.deps.Files.Connect = func(context.Context, string) (bool, error) { return false, nil }
 	assertDeepEqual(t, Run(context.Background(), []string{"start", "--name", "seat", "--", "omp"}, fake.deps), 1)
 	assertContainsLine(t, fake.errors, context.Canceled.Error())
 }

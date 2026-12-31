@@ -337,8 +337,8 @@ const (
 			"// ordinary comment one\n// ordinary comment two\n// ordinary comment three\n" +
 			"// ordinary comment four\n// ordinary comment five\n// ordinary comment six\nvar _ = C.int(1)"
 		got := blockWant(t, text, ".go")
-		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 4 || got.Blocks[0].Lines != 6 {
-			t.Fatalf("scan = %+v, want one six-line block at line 4 and no ambiguity", got)
+		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 3 || got.Blocks[0].Lines != 6 {
+			t.Fatalf("scan = %+v, want one six-line block at line 3 and no ambiguity", got)
 		}
 	})
 	t.Run("line directives do not move cgo preambles or later comments", func(t *testing.T) {

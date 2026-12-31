@@ -280,7 +280,7 @@ const (
 			t.Fatal("unknown extension had a scanner")
 		}
 	})
-	t.Run("cgo files are ambiguous for both import forms", func(t *testing.T) {
+ 	t.Run("cgo files are scanned for both import forms", func(t *testing.T) {
 		for _, text := range []string{
 			"package p\n/* preamble */\nimport \"C\"", "package p\nimport (\n\t\"fmt\"\n\t\"C\"\n)",
 		} {
@@ -288,9 +288,71 @@ const (
 				t.Errorf("not recognized as cgo: %q", text)
 			}
 			got := blockWant(t, text, ".go")
-			if !got.Ambiguous {
-				t.Errorf("not ambiguous: %+v", got)
+			if got.Ambiguous {
+				t.Errorf("cgo source is ambiguous: %+v", got)
 			}
+		}
+	})
+	t.Run("C preambles are excluded for line, block, and grouped imports", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			source string
+		}{
+			{
+				name: "line preamble",
+				source: "package p\n// #include <stdio.h>\n" +
+					"// int one;\n// int two;\n// int three;\n// int four;\n// int five;\nimport \"C\"",
+			},
+			{
+				name: "block preamble",
+				source: "package p\n/*\nint one;\nint two;\nint three;\nint four;\nint five;\n*/\nimport \"C\"",
+			},
+			{
+				name: "grouped import spec preamble",
+				source: "package p\nimport (\n\t\"fmt\"\n" +
+					"\t// #include <stdio.h>\n\t\"C\"\n)",
+			},
+			{
+				name: "single grouped import declaration preamble",
+				source: "package p\n/* #include <stdio.h> */\nimport (\n\t\"C\"\n)",
+			},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				got := blockWant(t, test.source, ".go")
+				if got.Ambiguous || len(got.Blocks) != 0 {
+					t.Fatalf("scan = %+v, want no blocks and no ambiguity", got)
+				}
+			})
+		}
+	})
+	t.Run("short cgo files without comments are unambiguous", func(t *testing.T) {
+		got := blockWant(t, "package p\nimport \"C\"\nvar _ = C.int(1)", ".go")
+		if got.Ambiguous || len(got.Blocks) != 0 {
+			t.Fatalf("scan = %+v, want no blocks and no ambiguity", got)
+		}
+	})
+	t.Run("ordinary comments outside the preamble are reported in cgo files", func(t *testing.T) {
+		text := "package p\nimport \"C\"\n" +
+			"// ordinary comment one\n// ordinary comment two\n// ordinary comment three\n" +
+			"// ordinary comment four\n// ordinary comment five\n// ordinary comment six\nvar _ = C.int(1)"
+		got := blockWant(t, text, ".go")
+		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 4 || got.Blocks[0].Lines != 6 {
+			t.Fatalf("scan = %+v, want one six-line block at line 4 and no ambiguity", got)
+		}
+	})
+	t.Run("a comment separated from the C import by a blank line is ordinary", func(t *testing.T) {
+		text := "package p\n// ordinary comment one\n// ordinary comment two\n// ordinary comment three\n" +
+			"// ordinary comment four\n// ordinary comment five\n// ordinary comment six\n\nimport \"C\""
+		got := blockWant(t, text, ".go")
+		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 2 || got.Blocks[0].Lines != 6 {
+			t.Fatalf("scan = %+v, want one six-line block at line 2 and no ambiguity", got)
+		}
+	})
+	t.Run("an unclosed construct in a cgo file is ambiguous", func(t *testing.T) {
+		got := blockWant(t, "package p\nimport \"C\"\nvar _ = C.int(1)\n/* unfinished", ".go")
+		if !got.Ambiguous {
+			t.Fatalf("scan = %+v, want ambiguity", got)
 		}
 	})
 	t.Run("non-cgo imports do not classify as cgo", func(t *testing.T) {

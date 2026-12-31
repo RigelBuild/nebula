@@ -21,6 +21,7 @@ from hermes_state_pidns import holder_namespace_token
 from agent.activity_tracking import save_idle_gap
 =======
 from agent.agent_init_session import agent_interface
+from agent.quoted_memory_block import relabel_imitated_memory_block
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
@@ -611,8 +612,8 @@ def carry_unadmitted_user_message(
     deferred_user: dict[str, Any] = {
         "role": "user", "content": durable_content, _PERSIST_AFTER_ADMISSION_INTERRUPT: True,
     }
-    if isinstance(user_message, str) and user_message != durable_content:
-        deferred_user["api_content"] = user_message
+    if isinstance(user_message, str) and (sent := relabel_imitated_memory_block(user_message)) != durable_content:
+        deferred_user["api_content"] = sent
     if display_kind:
         deferred_user["display_kind"] = display_kind
     if display_metadata:

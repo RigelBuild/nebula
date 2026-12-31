@@ -17,7 +17,7 @@ import time
 
 from agent.managed_worker import (
     ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, CACHE_MISS_FIELD, UNWATCHED_WITHDRAW, accept_result, activity_interval,
-    encode_frame, read_frame,
+    encode_frame, read_frame, worker_request,
 )
 from agent.redact_approval_display import ShellCommand
 from approval import preapproved
@@ -187,8 +187,12 @@ def worker_turn_scope(frame):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_display import display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
+<<<<<<< 909f2c095f38fcc954f57d29a2e6ecfd4503a165
     from gateway.session_ingress import plugin_origin_turn
     turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1')
+=======
+    turn = worker_request(frame).get('turn_v1')
+>>>>>>> f09ab88e97d3575976fd53d9431b6d2790163c31
     if turn is None:
         yield
         return

@@ -96,8 +96,8 @@ import {
   withIssuerSession,
   renderOnceTask,
 } from "@cotal-ai/core";
-import { loadLaunchPersonaFile, PersonaSourceError } from "@cotal-ai/workspace";
-import { agentAuthState, agentCredsDir, agentLifecycleSecretFilePaths, agentSecretFilePaths, agentSecretKeyForFile, authDir, claimIdentityRecord, claimManagerSiblingIdentities, connectorInstallHint, DEFAULT_SEAT_CAP, DELIVERY_CREDS_KIND, extensionConnectors, findCotalRoot, getSpaceAuth, hasUserAuthState, loadExtensionsManifest, loadManagerInstanceIdentity, loadMeshes, localTrustOfSpace, manifestExtensionNames, materializeFromManifest, materializeSecretToFile, MEMBERSHIP_RW_CREDS_KIND, mergeLaunchOptions, probeLiveness, remintDaemonCreds, resolveAgentType, resolveOnPath, runtimeInstallHint, createManagerInstanceIdentity, SEAT_CAP_UNLIMITED, spaceKey, spaceMaterialKey, SYSTEM_CREDS_FILES, userAuthStateDir, workspaceSecretStore, writeRenewalRecord, type ManagerInstanceIdentity, type MeshEntry, type RenewalRecord, type SeatCap, type UserAuthInfo } from "@cotal-ai/workspace";
+import { defaultStartToken, loadLaunchPersonaFile, PersonaSourceError, agentAuthState, agentCredsDir, agentLifecycleSecretFilePaths, agentSecretFilePaths, agentSecretKeyForFile, authDir, claimIdentityRecord, claimManagerSiblingIdentities, connectorInstallHint, DEFAULT_SEAT_CAP, DELIVERY_CREDS_KIND, extensionConnectors, findCotalRoot, getSpaceAuth, hasUserAuthState, loadExtensionsManifest, loadManagerInstanceIdentity, loadMeshes, localTrustOfSpace, manifestExtensionNames, materializeFromManifest, materializeSecretToFile, MEMBERSHIP_RW_CREDS_KIND, mergeLaunchOptions, remintDaemonCreds, resolveAgentType, resolveOnPath, runtimeInstallHint, createManagerInstanceIdentity, SEAT_CAP_UNLIMITED, spaceKey, spaceMaterialKey, SYSTEM_CREDS_FILES, userAuthStateDir, workspaceSecretStore, writeRenewalRecord, type ManagerInstanceIdentity, type MeshEntry, type RenewalRecord, type SeatCap, type UserAuthInfo } from "@cotal-ai/workspace";
+import { probeLiveness, type LivenessProbe } from "@cotal-ai/workspace/liveness";
 import type { ActionContext, AgentDef, RunAdmission, RunRevocation, AttachSession, Connector, ConnectorModelCatalog, ControlReply, CredHealth, DaemonStoreAnswer, DelegatedGrant, DeliveryLeaseInfo, EpCaller, EpErrorCode, EpErrorDetail, GrantOverreach, InlinePersona, IssuedSubjectPermissions, LaunchOpts, LaunchSpec, ManagedLifecycleHandoff, ManagerLeaseInfo, MeshLaunchAgent, Presence, RuntimeProvider, RuntimeReference, SecretStore, SecretStoreIdentity, SpaceAuth, StartupOutcome, UserAuthLaunch } from "@cotal-ai/core";
 import {
   createRuntime,
@@ -1234,6 +1234,11 @@ interface UserAgentRefusal {
   details?: EpErrorDetail[];
 }
 
+interface ManagedProcessIdentity {
+  pid?: number;
+  startToken?: string;
+}
+
 interface ManagedAgent {
   name: string;
   role?: string;
@@ -1277,6 +1282,10 @@ interface ManagedAgent {
   authorityParent?: string;
   startedAt: number;
   handle: AgentHandle;
+  /** Process identity captured when this exact runtime handle was launched or adopted. Missing
+   *  fields are intentional: some runtimes expose no PID, and a PID without a readable start token
+   *  cannot later prove which process it names. */
+  processIdentity?: ManagedProcessIdentity;
   /** This agent's local control endpoint (path + first-frame auth token), when its connector runs
    *  one. Kept in memory only (never persisted — token hygiene) so a graceful stop on a signal-less
    *  runtime (ConPTY/Windows) can send a cooperative `{op:"shutdown"}` over it instead of a hard
@@ -2048,7 +2057,9 @@ export class Manager {
   private preservationAttemptId?: string;
   private preservationStarted = false;
   private preservationFailures: ManagerPreserveFailure[] = [];
-  private unverifiedStops: Array<{ name: string; id: string; handle: AgentHandle; authoritative?: boolean; error?: string }> = [];
+  private unverifiedStops: Array<{ name: string; id: string; handle: AgentHandle; processIdentity?: ManagedProcessIdentity; error?: string }> = [];
+  private processStartTokenAt: (pid: number) => string | undefined = defaultStartToken;
+  private processLiveness: LivenessProbe = probeLiveness;
   private preservationInventory?: ManagerResumeInventory;
   private resumeAttemptId?: string;
   private resumeInventoryDigest?: string;
@@ -3420,9 +3431,7 @@ export class Manager {
       if (a.once) failures.push({ name: a.name, id: a.id, error: "a once seat runs its one task in this process, and a later manager would start it again; let its task end or stop it before preserving" });
     }
     const unverifiedStops = this.unverifiedStops.filter((stopped) => {
-      try {
-        if (!stopped.authoritative && stopped.handle.status() === "exited") return false;
-      } catch { /* fail closed below */ }
+      if (this.staleStopProcessExited(stopped)) return false;
       failures.push({
         name: stopped.name,
         id: stopped.id,
@@ -3878,6 +3887,7 @@ export class Manager {
       authorityParent: record.agent.authorityParent,
       startedAt: Date.parse(record.agent.startedAt) || Date.now(),
       handle,
+      processIdentity: this.processIdentityFor(handle),
       launch: {
         source: launch.source,
         runtime: launch.runtime,
@@ -5219,14 +5229,16 @@ export class Manager {
   private trackStoppedHandle(a: ManagedAgent, floor: boolean, cause: FreeSlotStopCause, requireAuthoritativeExit = false): void {
     // What a once seat's task is cancelled with if this stop ends it before the task has a terminal.
     if (a.once) a.once.stopReason ??= onceStopReason(cause);
+    const handle = a.handle;
+    const processIdentity = a.processIdentity;
     if (!a.handle.waitForExit) {
       // Preserve ordinary external-runtime stop behavior, but retain enough evidence for a later
       // maintenance prepare to fail if that runtime still cannot prove the surface disappeared.
       this.unverifiedStops.push({
         name: a.name,
         id: a.id,
-        handle: a.handle,
-        authoritative: requireAuthoritativeExit,
+        handle,
+        processIdentity,
         error: requireAuthoritativeExit
           ? `recursive reap cannot prove exit on runtime "${a.handle.kind}" (AgentHandle.waitForExit is not implemented)`
           : undefined,
@@ -5237,18 +5249,47 @@ export class Manager {
     }
     if (!requireAuthoritativeExit) this.freeSlot(a, floor, cause, true);
     this.lifecycleInFlight++;
-    void this.awaitHandleExit(a.handle)
+    void this.awaitHandleExit(handle)
       .then(() => this.freeSlot(a, floor, cause, true)) // no-op once an accepted stop already freed it
       .catch((e) => {
         this.unverifiedStops.push({
           name: a.name,
           id: a.id,
-          handle: a.handle,
-          authoritative: true,
+          handle,
+          processIdentity,
           error: `accepted stop could not prove exit: ${rejectionText(e)}`,
         });
       })
       .finally(() => this.releaseLifecycle());
+  }
+
+  /** Capture the process start identity belonging to this exact runtime handle. */
+  private processIdentityFor(handle: AgentHandle): ManagedProcessIdentity | undefined {
+    try {
+      const pid = handle.pid;
+      if (pid === undefined) return undefined;
+      const startToken = this.processStartTokenAt(pid);
+      return startToken === undefined ? { pid } : { pid, startToken };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** A stale stop clears only on proof that its old PID died or has a different start token.
+   *  Handle status is not proof because that PID may now belong to a replacement process. */
+  private staleStopProcessExited(stopped: { handle: AgentHandle; processIdentity?: ManagedProcessIdentity }): boolean {
+    const identity = stopped.processIdentity;
+    const pid = identity === undefined ? stopped.handle.pid : identity.pid;
+    if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) return false;
+    try {
+      const liveness = this.processLiveness(pid);
+      if (liveness === "dead") return true;
+      if (liveness !== "alive" || identity?.startToken === undefined) return false;
+      const currentStartToken = this.processStartTokenAt(pid);
+      return currentStartToken !== undefined && currentStartToken !== identity.startToken;
+    } catch {
+      return false;
+    }
   }
 
   /** The served spawn a hosted enrollment forwards. A run's spawn also names its run, so the host
@@ -6392,6 +6433,7 @@ export class Manager {
     void (async () => {
       let replacement: AgentHandle | undefined;
       let replacementControl: ManagedAgent["control"];
+      let replacementProcessIdentity: ManagedProcessIdentity | undefined;
       // The attempt's token settles in the finally, after this when it is set.
       let settle: Promise<unknown> | undefined;
       try {
@@ -6427,6 +6469,7 @@ export class Manager {
         }
         const handle = await this.spawnCustodied(runtime, a.name, spec, a.launch.cwd, custody, a, launchToken);
         replacement = handle;
+        replacementProcessIdentity = this.processIdentityFor(handle);
         replacementControl = spec.control;
         // A runtime that names its seats without reserving the name (no custody reservation above)
         // is recorded here, before any await on the replacement. Until then the row names the
@@ -6439,8 +6482,10 @@ export class Manager {
           this.recordContinuity(a, continueSession);
         } else {
           const previousHandle = a.handle;
+          const previousProcessIdentity = a.processIdentity;
           const previousControl = a.control;
           a.handle = handle;
+          a.processIdentity = replacementProcessIdentity;
           a.control = spec.control;
           try {
             const readiness = await this.awaitReadiness(a, connector.readinessTimeoutMs ?? this.readinessTimeoutMs, {
@@ -6450,6 +6495,7 @@ export class Manager {
             if (!readiness.ok) throw new Error(readiness.detail);
           } catch (error) {
             a.handle = previousHandle;
+            a.processIdentity = previousProcessIdentity;
             a.control = previousControl;
             throw error;
           }
@@ -6461,6 +6507,7 @@ export class Manager {
           return;
         }
         a.handle = handle;
+        a.processIdentity = replacementProcessIdentity;
         a.control = spec.control;
         replacement = undefined;
         exited.release?.();
@@ -6492,6 +6539,7 @@ export class Manager {
             exited.release?.();
             if (this.agents.get(a.name) === a) {
               a.handle = replacement;
+              a.processIdentity = replacementProcessIdentity;
               a.control = replacementControl;
               this.watchExit(a);
             }
@@ -8088,11 +8136,13 @@ export class Manager {
         handle = await this.spawnCustodied(runtime, name, spec, cwd, custody, { id: identity.id, lifecycleUid }, launchToken);
       }
       uninstalled = handle;
+      const launchedAt = Date.now();
+      const processIdentity = this.processIdentityFor(handle);
       if (onceTask && !handle.waitForExit)
         throw new Error(`once: runtime "${handle.kind}" cannot prove the seat's exit, which is what ends its task when the seat goes first`);
-      const launchedAt = Date.now();
       hooks?.onLaunched?.(); // The "launched" progress edge (process spawned, pre-presence)
       const managed: ManagedAgent = {
+        processIdentity,
         name,
         role,
         agent,
@@ -8913,7 +8963,9 @@ export class Manager {
       this.recheckLaunch(launchToken);
       prepared.spawned = true;
       const handle = await this.spawnCustodied(runtime, entry.name, prepared.spec, entry.launch.cwd, custody, resumeSlot, launchToken);
+      const processIdentity = this.processIdentityFor(handle);
       const managed: ManagedAgent = {
+        processIdentity,
         name: entry.name,
         role: entry.role,
         agent: entry.launch.connector,
@@ -12214,6 +12266,7 @@ export class Manager {
       lifecycleUid: entry.identity.lifecycleUid, secretPaths: { creds: entry.identity.credential.path },
       spawner: entry.spawner, authorityParent: entry.authorityParent, startedAt: Date.parse(entry.startedAt),
       handle: { ...adopted, name: entry.name },
+      processIdentity: this.processIdentityFor(adopted),
       launch: {
         runtime: entry.launch.runtime, source: entry.launch.source, cwd: entry.launch.cwd, model: entry.launch.model,
         variant: entry.launch.variant, subscribe: entry.launch.subscribe, allowSubscribe: entry.launch.allowSubscribe,

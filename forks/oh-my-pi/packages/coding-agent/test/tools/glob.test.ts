@@ -346,8 +346,8 @@ describe("workspace suffix recovery", () => {
 		expect(result).toBeNull();
 		expect(globCalls).toBe(0);
 	});
-
 });
+
 
 describe("GlobTool hard-cap limit notice", () => {
 	const files230 = Array.from({ length: 230 }, (_, i) => `file-${String(i).padStart(3, "0")}.txt`);

@@ -280,7 +280,7 @@ const (
 			t.Fatal("unknown extension had a scanner")
 		}
 	})
- 	t.Run("cgo files are scanned for both import forms", func(t *testing.T) {
+	t.Run("cgo files are scanned for both import forms", func(t *testing.T) {
 		for _, text := range []string{
 			"package p\n/* preamble */\nimport \"C\"", "package p\nimport (\n\t\"fmt\"\n\t\"C\"\n)",
 		} {
@@ -339,6 +339,15 @@ const (
 		got := blockWant(t, text, ".go")
 		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 4 || got.Blocks[0].Lines != 6 {
 			t.Fatalf("scan = %+v, want one six-line block at line 4 and no ambiguity", got)
+		}
+	})
+	t.Run("line directives do not move cgo preambles or later comments", func(t *testing.T) {
+		text := "package p\n//line other.go:9000\n// #include <stdio.h>\nimport \"C\"\n" +
+			"// ordinary comment one\n// ordinary comment two\n// ordinary comment three\n" +
+			"// ordinary comment four\n// ordinary comment five\n// ordinary comment six\nvar _ = C.int(1)"
+		got := blockWant(t, text, ".go")
+		if got.Ambiguous || len(got.Blocks) != 1 || got.Blocks[0].Start != 5 || got.Blocks[0].Lines != 6 {
+			t.Fatalf("scan = %+v, want one six-line block at line 5 and no ambiguity", got)
 		}
 	})
 	t.Run("a comment separated from the C import by a blank line is ordinary", func(t *testing.T) {

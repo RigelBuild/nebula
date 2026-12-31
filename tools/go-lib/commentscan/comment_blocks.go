@@ -3,6 +3,9 @@
 package commentscan
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"regexp"
 	"strings"
 	"unicode"
@@ -538,10 +541,15 @@ func CommentBlocks(text, ext string) (BlockScan, bool) {
 		return BlockScan{Blocks: []CommentBlock{}, Ambiguous: false}, false
 	}
 	var tokens []goToken
+	var preambleLines []bool
 	if ext == ".go" {
 		tokens = goTokens(text)
 		if isCgoTokens(tokens) {
-			return BlockScan{Blocks: []CommentBlock{}, Ambiguous: true}, true
+			var parsed bool
+			preambleLines, parsed = cgoPreambleLines(text)
+			if !parsed {
+				return BlockScan{Blocks: []CommentBlock{}, Ambiguous: true}, true
+			}
 		}
 	}
 	scan := scanner(text)
@@ -553,6 +561,9 @@ func CommentBlocks(text, ext string) (BlockScan, bool) {
 	for i, line := range lines {
 		if i == 5 {
 			break
+		}
+		if preambleLines != nil && preambleLines[i] {
+			continue
 		}
 		var directive *regexp.Regexp
 		if config := langByExt()[ext]; config != nil {
@@ -574,6 +585,13 @@ func CommentBlocks(text, ext string) (BlockScan, bool) {
 	runs := commentRuns(lines, scan.Residues)
 	blocks := make([]CommentBlock, 0, len(runs))
 	for _, run := range runs {
+		preamble := preambleLines != nil
+		for line := run.start; line < run.start+run.count && preamble; line++ {
+			preamble = preambleLines[line]
+		}
+		if preamble {
+			continue
+		}
 		first := lines[run.start]
 		next := run.start + run.count
 		attached := next < len(lines) && jstext.Trim(lines[next]) != "" && jstext.Trim(scan.Residues[next]) != ""
@@ -589,6 +607,39 @@ func CommentBlocks(text, ext string) (BlockScan, bool) {
 	return BlockScan{Blocks: blocks, Ambiguous: false}, true
 }
 
+func cgoPreambleLines(text string) ([]bool, bool) {
+	fileSet := token.NewFileSet()
+	file, err := parser.ParseFile(fileSet, "", text, parser.ParseComments)
+	if err != nil {
+		return nil, false
+	}
+	preambleLines := make([]bool, strings.Count(text, "\n")+1)
+	for _, declaration := range file.Decls {
+		importDeclaration, ok := declaration.(*ast.GenDecl)
+		if !ok || importDeclaration.Tok != token.IMPORT {
+			continue
+		}
+		for _, spec := range importDeclaration.Specs {
+			importSpec, ok := spec.(*ast.ImportSpec)
+			if !ok || importSpec.Path.Value != `"C"` {
+				continue
+			}
+			preamble := importSpec.Doc
+			if preamble == nil && len(importDeclaration.Specs) == 1 {
+				preamble = importDeclaration.Doc
+			}
+			if preamble == nil {
+				continue
+			}
+			firstLine := fileSet.PositionFor(preamble.Pos(), false).Line - 1
+			lastLine := fileSet.PositionFor(preamble.End(), false).Line - 1
+			for line := firstLine; line <= lastLine; line++ {
+				preambleLines[line] = true
+			}
+		}
+	}
+	return preambleLines, true
+}
 // IsCgo reports whether Go source imports the special C pseudo-package.
 func IsCgo(text string) bool { return isCgoTokens(goTokens(text)) }
 func isCgoTokens(tokens []goToken) bool {

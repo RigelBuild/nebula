@@ -1463,6 +1463,21 @@ contexts:
 	require.NoError(t, err)
 }
 
+func TestClosedWatcherAddFailureIsLogged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	writeTokenFileKubeConfig(t, path, "", "context")
+
+	fsWatcher, err := fsnotify.NewWatcher()
+	require.NoError(t, err)
+	require.NoError(t, fsWatcher.Close())
+	watcher := kubeconfig.NewFileWatcher(fsWatcher)
+
+	logs := captureErrorLogs(t)
+	kubeconfig.ReAddMissingFiles(watcher, kubeconfig.NewContextStore(), path, kubeconfig.KubeConfig, nil)
+
+	require.Contains(t, logs(), "adding path to watcher")
+}
+
 // captureErrorLogs records the messages logged at error level until the test ends.
 func captureErrorLogs(t *testing.T) func() []string {
 	t.Helper()

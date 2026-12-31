@@ -1395,28 +1395,13 @@ function escapeGlobMetachars(value: string): string {
 	return value.replace(/[*?[{]/g, "[$&]");
 }
 
-async function awaitWorkspaceSuffixIO<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-	const { promise: aborted, reject } = Promise.withResolvers<never>();
-	const onAbort = (): void => reject(signal.reason);
-	signal.addEventListener("abort", onAbort, { once: true });
-	if (signal.aborted) onAbort();
-	try {
-		return await Promise.race([operation, aborted]);
-	} finally {
-		signal.removeEventListener("abort", onAbort);
-	}
-}
-
-const WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES: Record<string, true> = {
-	node_modules: true,
-	".git": true,
-	".jj": true,
-};
+const WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES: Record<string, true> = { node_modules: true, ".git": true, ".jj": true };
 
 async function hasRepositoryMarker(dir: string, signal: AbortSignal): Promise<boolean> {
 	for (const marker of [".git", ".jj"]) {
+		signal.throwIfAborted();
 		try {
-			await awaitWorkspaceSuffixIO(fs.promises.access(path.join(dir, marker), fs.constants.F_OK), signal);
+			await fs.promises.access(path.join(dir, marker), fs.constants.F_OK);
 			return true;
 		} catch {
 			signal.throwIfAborted();
@@ -1429,6 +1414,7 @@ async function isInRepository(cwd: string, signal: AbortSignal): Promise<boolean
 	let dir = path.resolve(cwd);
 	while (true) {
 		if (await hasRepositoryMarker(dir, signal)) return true;
+		signal.throwIfAborted();
 		const parent = path.dirname(dir);
 		if (parent === dir) return false;
 		dir = parent;
@@ -1438,65 +1424,47 @@ async function isInRepository(cwd: string, signal: AbortSignal): Promise<boolean
 async function findUniqueShallowWorkspaceSuffix(
 	normalized: string,
 	cwd: string,
-	combinedSignal: AbortSignal,
 	callerSignal: AbortSignal | undefined,
 ): Promise<{ absolutePath: string; displayPath: string } | null> {
-	const targetParts = normalized.split("/");
-	const candidatePaths: string[] = [];
-
+	const signal = AbortSignal.any([AbortSignal.timeout(WORKSPACE_SUFFIX_TIMEOUT_MS), ...(callerSignal ? [callerSignal] : [])]);
 	try {
-		const firstLevel = await awaitWorkspaceSuffixIO(fs.promises.readdir(cwd, { withFileTypes: true }), combinedSignal);
-		for (const entry of firstLevel) {
-			combinedSignal.throwIfAborted();
-			if (!entry.isDirectory() || WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[entry.name]) continue;
-			const directory = path.join(cwd, entry.name);
-			try {
-				await awaitWorkspaceSuffixIO(fs.promises.access(path.join(directory, normalized), fs.constants.F_OK), combinedSignal);
-				candidatePaths.push(path.join(entry.name, ...targetParts));
-			} catch {
-				combinedSignal.throwIfAborted();
-			}
-			if (candidatePaths.length > 1) return null;
-			if (await hasRepositoryMarker(directory, combinedSignal)) continue;
-
-			let secondLevel: fs.Dirent[];
-			try {
-				secondLevel = await awaitWorkspaceSuffixIO(
-					fs.promises.readdir(directory, { withFileTypes: true }),
-					combinedSignal,
-				);
-			} catch {
-				combinedSignal.throwIfAborted();
-				continue;
-			}
-			for (const child of secondLevel) {
-				combinedSignal.throwIfAborted();
-				if (!child.isDirectory() || WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[child.name]) continue;
-				const childPath = path.join(directory, child.name);
+		const folders = (await fs.promises.readdir(cwd, { withFileTypes: true }))
+			.filter(entry => entry.isDirectory() && !WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[entry.name])
+			.map(entry => entry.name);
+		const firstLevelCount = folders.length;
+		let match: { absolutePath: string; displayPath: string } | undefined;
+		for (let i = 0; i < folders.length; i++) {
+			signal.throwIfAborted();
+			const folder = folders[i];
+			if (!folder) continue;
+			const directory = path.join(cwd, folder);
+			if (i < firstLevelCount && !(await hasRepositoryMarker(directory, signal))) {
 				try {
-					await awaitWorkspaceSuffixIO(
-						fs.promises.access(path.join(childPath, normalized), fs.constants.F_OK),
-						combinedSignal,
-					);
-					candidatePaths.push(path.join(entry.name, child.name, ...targetParts));
+					for (const child of await fs.promises.readdir(directory, { withFileTypes: true })) {
+						if (child.isDirectory() && !WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[child.name]) {
+							folders.push(path.join(folder, child.name));
+						}
+					}
 				} catch {
-					combinedSignal.throwIfAborted();
+					signal.throwIfAborted();
 				}
-				if (candidatePaths.length > 1) return null;
+			}
+			signal.throwIfAborted();
+			try {
+				await fs.promises.access(path.join(directory, normalized), fs.constants.F_OK);
+				if (match) return null;
+				match = { absolutePath: path.join(directory, normalized), displayPath: path.join(folder, normalized) };
+			} catch {
+				signal.throwIfAborted();
 			}
 		}
+		if (callerSignal?.aborted) throw new ToolAbortError();
+		return signal.aborted ? null : (match ?? null);
 	} catch {
 		if (callerSignal?.aborted) throw new ToolAbortError();
 		return null;
 	}
-
-	if (callerSignal?.aborted) throw new ToolAbortError();
-	if (combinedSignal.aborted || candidatePaths.length !== 1) return null;
-	const [displayPath] = candidatePaths;
-	if (!displayPath) return null;
-	return { absolutePath: path.resolve(cwd, displayPath), displayPath };
 }
-
 async function findUniqueWorkspaceSuffixWithGlob(
 	rawPath: string,
 	cwd: string,
@@ -1519,7 +1487,7 @@ async function findUniqueWorkspaceSuffixWithGlob(
 		return null;
 	}
 	if (combinedSignal.aborted) return null;
-	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, combinedSignal, signal);
+	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, signal);
 
 	let matches: string[];
 	try {

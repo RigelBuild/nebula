@@ -1424,9 +1424,9 @@ async function isInRepository(cwd: string, signal: AbortSignal): Promise<boolean
 async function findUniqueShallowWorkspaceSuffix(
 	normalized: string,
 	cwd: string,
+	signal: AbortSignal,
 	callerSignal: AbortSignal | undefined,
 ): Promise<{ absolutePath: string; displayPath: string } | null> {
-	const signal = AbortSignal.any([AbortSignal.timeout(WORKSPACE_SUFFIX_TIMEOUT_MS), ...(callerSignal ? [callerSignal] : [])]);
 	try {
 		const folders = (await fs.promises.readdir(cwd, { withFileTypes: true }))
 			.filter(entry => entry.isDirectory() && !WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[entry.name])
@@ -1465,6 +1465,7 @@ async function findUniqueShallowWorkspaceSuffix(
 		return null;
 	}
 }
+
 async function findUniqueWorkspaceSuffixWithGlob(
 	rawPath: string,
 	cwd: string,
@@ -1487,7 +1488,7 @@ async function findUniqueWorkspaceSuffixWithGlob(
 		return null;
 	}
 	if (combinedSignal.aborted) return null;
-	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, signal);
+	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, combinedSignal, signal);
 
 	let matches: string[];
 	try {

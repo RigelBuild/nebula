@@ -31,7 +31,12 @@ from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
+<<<<<<< 31b2cc9be733aa84301979cf621d9bef06d11112
 from agent.think_scrubber import THINK_TAG_NAMES, _strip_visible_text
+=======
+from agent.dsml_markup import strip_dsml_markup
+from agent.think_scrubber import THINK_TAG_NAMES
+>>>>>>> bc9924a569799973cfe29256f36db526ca9ca77c
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
@@ -887,16 +892,26 @@ _THINK_STRIP_PATTERNS = (
 
 
 def strip_think_blocks(agent, content: str) -> str:
+<<<<<<< 31b2cc9be733aa84301979cf621d9bef06d11112
     """Use the shared visible-text cut for reasoning tags: text after a bare opener and before the
     last bare closer is dropped. Also remove leaked tool-call blocks and orphan tags."""
+=======
+    """Remove reasoning/thinking blocks from content, returning only visible text: closed tag
+    pairs, unterminated open tags at a block boundary (mirrors ``gateway/stream_consumer.py``),
+    stray orphan tags, tool-call XML blocks and DeepSeek DSML calls (prose mentions survive)."""
+>>>>>>> bc9924a569799973cfe29256f36db526ca9ca77c
     content = _flatten_content_text(content) if content else ""
 <<<<<<< d9fd73ede24f2d21b38a045016059e7d59dd2975
     return _strip_visible_text(content) if content else ""
 =======
     for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
+<<<<<<< 31b2cc9be733aa84301979cf621d9bef06d11112
     return content
 >>>>>>> f6d8a25675653c9d60a805f2243ea69726e45489
+=======
+    return strip_dsml_markup(content)
+>>>>>>> bc9924a569799973cfe29256f36db526ca9ca77c
 
 
 def sync_credential_pool_entry_id(agent) -> None:

@@ -190,6 +190,17 @@ workflow: #Workflow & {
 						"""#
 				},
 				{
+					#comment: "The OMP release build uses Cargo crates from Cargo.lock. Prefetch the locked vendor tree before macOS leaves the tailnet."
+					name:     "Prefetch OMP Cargo crates"
+					"if":     "runner.os == 'macOS' && vars.TS_OIDC_CLIENT_ID != ''"
+					run: #"""
+						set -euo pipefail
+						system="$(nix eval --impure --raw --expr builtins.currentSystem)"
+						nix build --no-link --option eval-cache false "./forks/oh-my-pi#packages.${system}.omp.nativeBuild.cargoVendorDir"
+
+						"""#
+				},
+				{
 					#comment: "Drops the tailnet cache from Nix first, so later steps never wait on a host they cannot reach."
 					name:     "Leave the tailnet"
 					"if":     "vars.TS_OIDC_CLIENT_ID != ''"
@@ -201,10 +212,13 @@ workflow: #Workflow & {
 						  [ "${s%/}" = "${NIX_CACHE_SUBSTITUTER%/}" ] || public="$public $s"
 						done
 						echo "NIX_CONFIG=substituters =$public" >> "$GITHUB_ENV"
-						# The action points macOS DNS at the tailnet resolver, which stops answering after logout.
+						# Restore macOS DNS before logout, then verify that the resolver can answer a DNS query for static.crates.io.
 						if [ "$RUNNER_OS" = macOS ]; then
 						  { networksetup -setdnsservers Ethernet Empty && networksetup -setsearchdomains Ethernet Empty; } ||
 						    echo "::warning::could not reset macOS DNS"
+						  if ! dns_answers="$(dig +time=5 +tries=1 +short static.crates.io)" || [ -z "$dns_answers" ]; then
+						    echo "::warning::macOS DNS lookup for static.crates.io failed after reset"
+						  fi
 						fi
 						sudo -E tailscale logout || echo "::warning::tailscale logout failed; the action's post step retries it"
 
@@ -239,6 +253,7 @@ workflow: #Workflow & {
 				{
 					#comment: "Builds each nix sub-flake the CD batch leg releases, with the same command, so a\nbad hash or a missing system fails here before a release. Reads attr from component.cue."
 					name:     "Build release nix sub-flakes"
+					id:       "build-release-nix-sub-flakes"
 					run: #"""
 						set -euo pipefail
 						for f in tools/*/component.cue forks/*/component.cue; do
@@ -248,6 +263,35 @@ workflow: #Workflow & {
 						  [ -n "$attr" ] || { echo "no attr in $f" >&2; exit 1; }
 						  nix build --no-link "./$project#$attr"
 						done
+
+						"""#
+				},
+				{
+					name:                "Diagnose macOS DNS lookup failures"
+					"if":                "failure() && steps.build-release-nix-sub-flakes.outcome == 'failure'"
+					"continue-on-error": true
+					run: #"""
+						if [ "${RUNNER_OS:-}" != "macOS" ]; then
+						  exit 0
+						fi
+						echo "UTC timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+						probe() {
+						  label=$1
+						  seconds=$2
+						  shift 2
+						  echo "--- $label (timeout ${seconds}s) ---"
+						  if output="$(perl -e 'alarm shift; exec @ARGV' "$seconds" "$@" 2>&1)"; then
+						    if [ -n "$output" ]; then echo "$output"; else echo "::warning::macOS DNS diagnostic returned no output: $label"; fi
+						  else
+						    status=$?
+						    [ -z "$output" ] || echo "$output"
+						    echo "::warning::macOS DNS diagnostic failed or timed out: $label (exit $status)"
+						  fi
+						}
+						probe "scutil --dns" 10 scutil --dns
+						probe "dig via default resolver: static.crates.io" 10 dig +time=5 +tries=1 +short static.crates.io
+						probe "dig via 1.1.1.1: static.crates.io" 10 dig +time=5 +tries=1 +short @1.1.1.1 static.crates.io
+						probe "HTTPS headers: static.crates.io" 15 curl -sSI --max-time 10 https://static.crates.io
 
 						"""#
 				},

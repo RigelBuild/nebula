@@ -176,6 +176,34 @@ def test_line_after_a_one_line_base64_key_is_kept(surface):
     assert SURFACES[surface]("\n".join([blob, body[0]])) == f"{MARK}\n{body[0]}"
 
 
+# (prefix, filler body), joined at run time so no token-shaped literal is committed.
+TOKENS = {
+    "plain": ("ghp_", "A" * 24),
+    "underscore": ("github_pat_", "A_" * 12),
+    "dash": ("glpat-", "A-" * 12),
+    "dots": ("eyJ", ".".join(["A" * 24] * 3)),
+}
+
+
+@pytest.mark.parametrize("surface", ["text", "terminal"])
+@pytest.mark.parametrize("kind", TOKENS)
+@pytest.mark.parametrize("padding", [0, 1, 2])
+def test_token_joined_to_one_line_base64_key_is_redacted(padding, kind, surface):
+    label, body = _fake("rsa")
+    pem = "\n".join([_marker("BEGIN", label), *body, _marker("END", label)])
+    # Trailing newlines bring the byte count to the wanted base64 padding.
+    pem += "\n" * ((-padding - len(pem)) % 3)
+    key = base64.b64encode(pem.encode()).decode()
+    assert len(key) - len(key.rstrip("=")) == padding
+    prefix, filler = TOKENS[kind]
+
+    out = SURFACES[surface](key + prefix + filler)
+
+    leaked = _leaks(out, [key, filler, filler[-12:]])
+    assert leaked == 0, f"visible secrets: {leaked}"
+    assert MARK in out
+
+
 def _unchanged_inputs():
     _, body = _fake("rsa")
     begin, end = _marker("BEGIN", "RSA PRIVATE KEY"), _marker("END", "RSA PRIVATE KEY")
@@ -222,3 +250,24 @@ def test_many_lone_marker_lines_stay_linear(kind):
     elapsed = time.perf_counter() - started
     print(f"{kind}-only {len(text)} bytes: {elapsed:.3f}s")
     assert elapsed < 5.0
+
+
+@pytest.mark.parametrize("surface", ["text", "terminal"])
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_ordinary_base64_before_text_is_unchanged(separator, surface):
+    blob = base64.b64encode(b"ordinary text, not a key. " * 4).decode()
+    text = f"{blob}{separator}and then normal text"
+    assert SURFACES[surface](text) == text
+
+
+@pytest.mark.parametrize("surface", ["text", "terminal"])
+@pytest.mark.parametrize("start", ["", "LS0tLS1CRUdJTi"], ids=["plain", "key-prefix"])
+def test_long_non_key_base64_line_is_unchanged_and_finishes(start, surface):
+    text = start + "A" * (1_000_000 - len(start))
+    started = time.perf_counter()
+    out = SURFACES[surface](text)
+    elapsed = time.perf_counter() - started
+    print(f"long line {surface} prefix={bool(start)}: {elapsed:.3f}s")
+    unchanged = out == text  # a bare assert would diff a million characters
+    assert unchanged
+    assert elapsed < 30.0  # loose: only catches a hang

@@ -15,7 +15,8 @@ _PRIVATE_KEY_RE = re.compile(
 # terminal path deliberately skips the assignment passes on source-shaped output — so the
 # rule keys on the payload: base64 that decodes to a ``BEGIN … PRIVATE KEY`` header.
 _B64_PEM_PREFIX = "LS0tLS1CRUdJTi"
-_B64_PEM_RE = re.compile(_B64_PEM_PREFIX + r"[A-Za-z0-9+/=]{60,}")
+# Without padding nothing marks where the key ends, so a token joined to it is masked too.
+_B64_PEM_RE = re.compile(_B64_PEM_PREFIX + r"[A-Za-z0-9+/]{60,}={0,2}[A-Za-z0-9_.\-]*")
 # Private-key formats that are not PEM. All three reach the model on their own: PGP's
 # armour carries a \` BLOCK\` suffix so the PEM pattern never matched it, PuTTY's .ppk is
 # base64 under a \`Private-Lines:\` header (the usual SSH key format on Windows), and age

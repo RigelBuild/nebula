@@ -244,6 +244,22 @@ describe("workspace suffix recovery", () => {
 		});
 	});
 
+	test("checks a matching path in a first-level repository without descending", async () => {
+		await withTempDirectory(async cwd => {
+			const checkout = path.join(cwd, "checkout");
+			const absolutePath = path.join(checkout, "target.ts");
+			await fs.mkdir(path.join(checkout, ".git"), { recursive: true });
+			await fs.writeFile(absolutePath, "target");
+			let globCalls = 0;
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("target.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+			expect(result).toEqual({ absolutePath, displayPath: "checkout/target.ts" });
+			expect(globCalls).toBe(0);
+		});
+	});
+
 	test("returns null when two shallow folders match", async () => {
 		await withTempDirectory(async cwd => {
 			for (const folder of ["checkout-one", "checkout-two"]) {

@@ -30,6 +30,44 @@ func TestCheckedInWorkflowIsRender(t *testing.T) {
 	}
 }
 
+// TestWorkflowConcurrency keeps pull request runs supersedable per pull
+// request and matrix system, while main push jobs have independent groups.
+func TestWorkflowConcurrency(t *testing.T) {
+	got, err := renderFile("ci.cue")
+	if err != nil {
+		t.Fatalf("render ci.cue: %v", err)
+	}
+
+	if bytes.Contains(got, []byte("\nconcurrency:\n")) {
+		t.Fatal("workflow-level concurrency must not be configured")
+	}
+
+	tests := []struct {
+		name string
+		want string
+	}{
+		{
+			name: "same-repository pull request",
+			want: "  ci:\n    concurrency:\n      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}\n      cancel-in-progress: true\n",
+		},
+		{
+			name: "fork pull request",
+			want: "  external:\n    concurrency:\n      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}\n      cancel-in-progress: true\n",
+		},
+		{
+			name: "main push",
+			want: "  main:\n    concurrency:\n      group: ${{ github.workflow }}-${{ github.run_id }}-${{ matrix.system }}\n      cancel-in-progress: false\n      queue: max\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !bytes.Contains(got, []byte(tt.want)) {
+				t.Errorf("rendered workflow is missing concurrency block:\n%s", tt.want)
+			}
+		})
+	}
+}
+
 // firstDiffLine returns the 1-based number of the first line where a and b differ.
 func firstDiffLine(a, b []byte) int {
 	al := bytes.Split(a, []byte("\n"))

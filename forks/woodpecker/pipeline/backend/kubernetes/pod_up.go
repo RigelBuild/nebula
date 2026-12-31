@@ -21,14 +21,15 @@ import (
 )
 
 // observePodUp records what one pod observation says about startup and closes up when the
-// pod has started or failed to start. A Running pod is marked started: WaitStep only
-// recreates pods that reached Running.
-func (e *kube) observePodUp(pod *kube_core_v1.Pod, podName string, up chan struct{}, upOnce *sync.Once) {
+// pod has started or cannot start. A failed pull is left to grace, which may see it recover.
+// A Running pod is marked started: WaitStep only recreates pods that reached Running.
+func (e *kube) observePodUp(pod *kube_core_v1.Pod, podName string, grace *imagePullGrace, up chan struct{}, upOnce *sync.Once) {
 	if pod.Name != podName {
 		return
 	}
 	e.recordNode(pod)
-	if isImagePullBackOffState(pod) || isInvalidImageName(pod) {
+	grace.observe(pod)
+	if isInvalidImageName(pod) {
 		upOnce.Do(func() { close(up) })
 	}
 	switch pod.Status.Phase {

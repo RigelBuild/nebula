@@ -328,6 +328,10 @@ func (r *Runtime) traceStep(processState *backend_types.State, err error, step *
 			Exited:    true,
 			OOMKilled: false,
 		}
+		// A canceled step did not fail on its own, so it keeps exit code 0.
+		if !errors.Is(err, pipeline_errors.ErrCancel) {
+			s.CurrStepState.ExitCode = 1
+		}
 	case processState != nil:
 		s.CurrStepState = *processState
 		// processState == nil && err == nil: step just started, leave s.CurrStepState zero-valued.

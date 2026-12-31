@@ -68,11 +68,13 @@ type kube struct {
 	waitLogReopen   func(context.Context, time.Duration) error
 	// snapshotObserved is called after WaitStep's informer stores a Running snapshot for the pod.
 	// Only tests set it; production leaves it nil.
-	snapshotObserved    func(podName string)
-	nodes               sync.Map
-	started             sync.Map
-	workflowResourcesMu sync.RWMutex
-	workflowResources   map[string]Resources
+	snapshotObserved func(podName string)
+	// imagePullGraceWindow overrides defaultImagePullGrace. Only tests set it.
+	imagePullGraceWindow time.Duration
+	nodes                sync.Map
+	started              sync.Map
+	workflowResourcesMu  sync.RWMutex
+	workflowResources    map[string]Resources
 }
 
 func (e *kube) openPodLogStream(ctx context.Context, namespace, podName string, opts *kube_core_v1.PodLogOptions) (io.ReadCloser, error) {
@@ -176,17 +178,24 @@ func (e *kube) podLoss(ctx context.Context, podName, step, reason, taskUUID stri
 }
 
 // waitPodUp reports gone when the pod is deleted before it starts, so WaitStep classifies the loss.
+// It fails when the image cannot be pulled, as the pod then has no log to tail.
 func (e *kube) waitPodUp(ctx context.Context, step *types.Step, podName string) (gone bool, err error) {
 	up := make(chan struct{})
 	var upOnce sync.Once
 	var deleted atomic.Bool
+	var last atomic.Pointer[kube_core_v1.Pod]
+	grace := e.newImagePullGrace()
+	defer grace.stop()
 	podUp := func(obj any) {
 		pod, ok := obj.(*kube_core_v1.Pod)
 		if !ok {
 			log.Error().Msgf("could not parse pod: %v", obj)
 			return
 		}
-		e.observePodUp(pod, podName, up, &upOnce)
+		if pod.Name == podName {
+			last.Store(pod.DeepCopy())
+		}
+		e.observePodUp(pod, podName, grace, up, &upOnce)
 	}
 	podDeleted := func(obj any) {
 		pod, ok := obj.(*kube_core_v1.Pod)
@@ -228,12 +237,38 @@ func (e *kube) waitPodUp(ctx context.Context, step *types.Step, podName string) 
 		}
 		return false, err
 	}
+	windowClosed := false
 	select {
 	case <-up:
-		return deleted.Load(), nil
+	case <-grace.expired:
+		windowClosed = true
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
+	if deleted.Load() {
+		return true, nil
+	}
+	current := last.Load()
+	if !windowClosed && (current == nil || !isInvalidImageName(current)) {
+		return false, nil
+	}
+	// Recheck the pod: the informer snapshot can trail a pull that just succeeded.
+	fresh, err := e.client.CoreV1().Pods(namespace).Get(ctx, podName, kube_meta_v1.GetOptions{})
+	switch {
+	case kube_errors.IsNotFound(err):
+		return true, nil
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case err != nil:
+		log.Warn().Err(err).Str("pod", podName).Msg("could not recheck image pull, using the last observed pod")
+	default:
+		current = fresh
+		e.observePodUp(current, podName, grace, up, &upOnce)
+	}
+	if _, lost := podLost(current, false); lost {
+		return false, nil
+	}
+	return false, imagePullError(current, windowClosed)
 }
 
 type config struct {
@@ -494,6 +529,8 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 	var deletedOnce sync.Once
 	finished := make(chan struct{})
 	var finishedOnce sync.Once
+	grace := e.newImagePullGrace()
+	defer grace.stop()
 	podChanged := func(obj any) {
 		pod, ok := obj.(*kube_core_v1.Pod)
 		if !ok {
@@ -508,7 +545,8 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		if e.snapshotObserved != nil && pod.Status.Phase == kube_core_v1.PodRunning {
 			e.snapshotObserved(podName)
 		}
-		if isImagePullBackOffState(pod) || isInvalidImageName(pod) {
+		grace.observe(pod)
+		if isInvalidImageName(pod) {
 			finishedOnce.Do(func() { close(finished) })
 		}
 		switch pod.Status.Phase {
@@ -580,10 +618,44 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		e.recordNode(pod)
 	}
 
-	select {
-	case <-finished:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	expired := grace.expired
+	for waiting := true; waiting; {
+		windowClosed := false
+		select {
+		case <-finished:
+			waiting = false
+		case <-expired:
+			windowClosed = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if !windowClosed && imagePullError(last.Load(), false) == nil {
+			break
+		}
+		// Recheck the pod: the informer snapshot can trail a pull that just succeeded.
+		current, err := e.client.CoreV1().Pods(namespace).Get(ctx, podName, kube_meta_v1.GetOptions{})
+		switch {
+		case kube_errors.IsNotFound(err):
+			// The terminated-state wait below classifies a deleted pod.
+			waiting = false
+			continue
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
+			log.Warn().Err(err).Str("pod", podName).Msg("could not recheck image pull, using the last observed pod")
+			current = last.Load()
+		default:
+			e.recordNode(current)
+			last.Store(current.DeepCopy())
+		}
+		if _, lost := podLost(current, false); lost {
+			break
+		}
+		if err := imagePullError(current, windowClosed); err != nil {
+			return nil, err
+		}
+		// The pull recovered as the window closed; only finished ends the wait now.
+		expired = nil
 	}
 	pod, err := backoff.Retry(
 		ctx,
@@ -634,9 +706,6 @@ func (e *kube) waitStepAttempt(ctx context.Context, step *types.Step, taskUUID s
 		return nil, err
 	}
 
-	if isImagePullBackOffState(pod) || isInvalidImageName(pod) {
-		return nil, fmt.Errorf("could not pull image for pod %s", podName)
-	}
 	if !types.InTeardown(ctx) {
 		if reason, lost := podLost(pod, false); lost {
 			return nil, e.podLoss(ctx, podName, step.Name, reason, taskUUID, lossTime(pod))

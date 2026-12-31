@@ -14,6 +14,7 @@
 	id?:                  string
 	"if"?:                string
 	"continue-on-error"?: bool
+	"timeout-minutes"?:   int
 	uses?:                string
 	with?: {[string]: _}
 	env?: #Env
@@ -220,6 +221,12 @@ workflow: #Workflow & {
 						"""#
 				},
 				{
+					#comment: "Built while DNS still works: go build may need to download modules."
+					name:     "Build the DNS wait helper"
+					"if":     "runner.os == 'macOS'"
+					run:      #"go -C tools/ci-workflow build -o "$RUNNER_TEMP/ci-workflow" ."#
+				},
+				{
 					#comment: "Drops the tailnet cache from Nix first, so later steps never wait on a host they cannot reach."
 					name:     "Leave the tailnet"
 					"if":     "vars.TS_OIDC_CLIENT_ID != ''"
@@ -286,9 +293,26 @@ workflow: #Workflow & {
 						"""#
 				},
 				{
+					#comment: "The job may have just left the tailnet. Moon setup must not start before the system resolver answers again."
+					name:     "Wait for DNS"
+					id:       "wait-for-dns"
+					"if":     "runner.os == 'macOS'"
+					run: #"""
+						set -euo pipefail
+						"$RUNNER_TEMP/ci-workflow" wait-dns
+
+						"""#
+				},
+				{
+					name: "Set up Moon"
+					id:   "set-up-moon"
+					run:  "nix develop --command moon --version"
+				},
+				{
 					name:                "Diagnose macOS DNS lookup failures"
-					"if":                "failure() && steps.build-release-nix-sub-flakes.outcome == 'failure'"
+					"if":                "runner.os == 'macOS' && failure() && (steps.build-release-nix-sub-flakes.outcome == 'failure' || steps.wait-for-dns.outcome == 'failure' || steps.set-up-moon.outcome == 'failure')"
 					"continue-on-error": true
+					"timeout-minutes":   3
 					run: #"""
 						if [ "${RUNNER_OS:-}" != "macOS" ]; then
 						  exit 0
@@ -311,12 +335,10 @@ workflow: #Workflow & {
 						probe "dig via default resolver: static.crates.io" 10 dig +time=5 +tries=1 +short static.crates.io
 						probe "dig via 1.1.1.1: static.crates.io" 10 dig +time=5 +tries=1 +short @1.1.1.1 static.crates.io
 						probe "HTTPS headers: static.crates.io" 15 curl -sSI --max-time 10 https://static.crates.io
+						probe "dig via default resolver: cache.nixos.org" 10 dig +time=5 +tries=1 +short cache.nixos.org
+						probe "dig via default resolver: cyberelk.net" 10 dig +time=5 +tries=1 +short cyberelk.net
 
 						"""#
-				},
-				{
-					name: "Set up Moon"
-					run:  "nix develop --command moon --version"
 				},
 				{
 					#comment: "Ubuntu 24.04 runners block unprivileged user namespaces via AppArmor; the seat's\nreused-pid cell needs one to own ns_last_pid."

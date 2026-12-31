@@ -31,7 +31,7 @@ func TestCheckedInWorkflowIsRender(t *testing.T) {
 }
 
 // TestWorkflowConcurrency keeps pull request runs supersedable per pull
-// request and matrix system, while main push jobs queue without cancellation.
+// request and matrix system, while main push jobs have independent groups.
 func TestWorkflowConcurrency(t *testing.T) {
 	got, err := renderFile("ci.cue")
 	if err != nil {

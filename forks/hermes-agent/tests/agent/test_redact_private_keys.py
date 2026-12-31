@@ -42,6 +42,49 @@ def _leaks(out, lines):
     return sum(line in out for line in lines)
 
 
+def _assert_masked(out, body):
+    leaked = _leaks(out, body)
+    assert leaked == 0, f"visible key lines: {leaked}"
+    assert MARK in out
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("side", ["head", "tail"])
+def test_gAAAA_inside_cut_key_does_not_expose_the_rest(surface, side):
+    label, body = _fake("rsa")
+    body[1] = "gAAAA" + "A" * 30 + body[1][35:]
+    if side == "head":
+        text = "\n".join([_marker("BEGIN", label), *body])
+    else:
+        text = "\n".join([*body, _marker("END", label)])
+    _assert_masked(SURFACES[surface](text), body)
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("width", [57, 64, 70, 75, 76])
+def test_wrapped_base64_key_masks_non_quad_widths(surface, width):
+    label, body = _fake("rsa")
+    pem = "\n".join([_marker("BEGIN", label), *body, _marker("END", label), ""])
+    blob = _wrap(base64.b64encode(pem.encode()).decode(), width)
+    out = SURFACES[surface]("\n".join(blob))
+    _assert_masked(out, blob)
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+def test_fixed_seed_random_key_bodies_have_no_visible_lines(surface):
+    for seed in range(20):
+        label = "RSA PRIVATE KEY"
+        body = _wrap(
+            base64.b64encode(random.Random(seed).randbytes(512 + seed)).decode(), 64
+        )
+        body[1] = "gAAAA" + "A" * 30 + body[1][35:]
+        for text in (
+            "\n".join([_marker("BEGIN", label), *body]),
+            "\n".join([*body, _marker("END", label)]),
+        ):
+            _assert_masked(SURFACES[surface](text), body)
+
+
 def _render(lines, style):
     if style == "lf":
         return "\n".join(lines)

@@ -56,10 +56,12 @@ _B64_START_RE = re.compile(
 
 
 def _is_b64_pem_key(blob: str) -> bool:
-    """True when ``blob`` is base64 of a PEM private key block."""
-    padded = blob + "=" * (-len(blob) % 4)
+    """True when ``blob`` starts with base64 of a PEM private-key header."""
+    # Wrapped lines can end inside a base64 quantum. The header fits in the first 88 chars.
+    prefix = blob[:88]
+    prefix = prefix[: len(prefix) - len(prefix) % 4]
     try:
-        decoded = base64.b64decode(padded, validate=False)
+        decoded = base64.b64decode(prefix, validate=False)
     except (binascii.Error, ValueError):
         return False
     text = decoded[:64]
@@ -118,15 +120,19 @@ def _mask_wrapped_b64(parts: list[str], i: int, found: "re.Match[str]") -> None:
     if width > 76 or not _is_b64_pem_key(found.group(0)):
         return
     j = i
+    total_size = width
     while _continues(parts, j):
         line = _B64_LINE_RE.match(parts[2 * j + 2])
         size = len(line.group("body")) if line else 0
-        if not size or size > width or size % 4:
+        if not size or size > width:
+            break
+        if size < width and (total_size + size) % 4:
             break
         # A short last line must not be a plain word that merely follows the blob.
         if size < 16 and not _SHORT_BODY_RE.match(parts[2 * j + 2]):
             break
         j += 1
+        total_size += size
         if size < width:
             break
     # A one-line blob is left to _B64_PEM_RE.

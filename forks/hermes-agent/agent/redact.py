@@ -1722,9 +1722,12 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not text:
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
+    # They match whole stored values, so this runs before anything else changes the text.
     text = redact_registered_vault_values(text)
     if not (force or _redact_enabled()):
         return text
+    # Mask key bodies before the token passes can rewrite a line and break the PEM scan.
+    text = redact_private_key_blocks(text)
     # ``secret_file`` is authoritative: a caller that classified the source as secret-bearing must not
     # be silently fail-open because another flag (code_file, or file_read implying it) was also set.
     code_file = (code_file or file_read) and not secret_file
@@ -1743,8 +1746,6 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         _zhipu_sub = _mask_token_nonreusable if file_read else _mask_token
         text = _ZHIPU_API_KEY_RE.sub(lambda m: _zhipu_sub(m.group(1)), text)
 
-    # PEM blocks first: a multi-line key under a secret env name must be masked as a whole block.
-    text = redact_private_key_blocks(text)
     # Kubernetes Secret data / secret env values run in every mode: the source is a live object,
     # never a code fixture, and kubectl output is how the model sees them (RIG-11725).
     text = redact_kubernetes(text, _mask_token_nonreusable("") if file_read else "***")

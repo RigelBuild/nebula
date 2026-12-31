@@ -9,11 +9,21 @@ permissions: {}
 
 jobs:
   ci:
-    name: CI (${{ matrix.system }})
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}
+      cancel-in-progress: true
+    env:
+      # Repository variables. An unset variable leaves its setting empty.
+      NIX_CACHE_SUBSTITUTER: ${{ vars.NIX_CACHE_SUBSTITUTER }}
+      NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+    environment: ci
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    environment: ci
+    name: CI (${{ matrix.system }})
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -25,13 +35,6 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: aarch64-darwin
             runner: macos-latest
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      # Repository variables. An unset variable leaves its setting empty.
-      NIX_CACHE_SUBSTITUTER: ${{ vars.NIX_CACHE_SUBSTITUTER }}
-      NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
     steps:
       - name: Check out approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -210,11 +213,16 @@ jobs:
           git fetch origin main
           nix develop --command moon ci --base origin/main
   external:
-    name: CI (${{ matrix.system }})
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}
+      cancel-in-progress: true
+    environment: external
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name != github.repository
-    environment: external
+    name: CI (${{ matrix.system }})
+    permissions:
+      contents: read
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -226,8 +234,6 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: aarch64-darwin
             runner: macos-latest
-    permissions:
-      contents: read
     steps:
       - name: Check out approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -280,9 +286,22 @@ jobs:
           git fetch origin main
           nix develop --command moon ci --base origin/main
   main:
-    name: CI (${{ matrix.system }})
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.run_id }}-${{ matrix.system }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      # Repository variables. An unset variable leaves its setting empty.
+      NIX_CACHE_SUBSTITUTER: ${{ vars.NIX_CACHE_SUBSTITUTER }}
+      NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+      MOON_REMOTE_HOST: ${{ vars.TS_OIDC_CLIENT_ID != '' && vars.MOON_REMOTE_CACHE_HOST || '' }}
+      MOON_REMOTE_CACHE_INSTANCE_NAME: ${{ vars.MOON_REMOTE_CACHE_INSTANCE_NAME }}
     environment: main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: CI (${{ matrix.system }})
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -294,15 +313,6 @@ jobs:
             runner: ubuntu-24.04-arm
           - system: aarch64-darwin
             runner: macos-latest
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      # Repository variables. An unset variable leaves its setting empty.
-      NIX_CACHE_SUBSTITUTER: ${{ vars.NIX_CACHE_SUBSTITUTER }}
-      NIX_CACHE_PUBLIC_KEY: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
-      MOON_REMOTE_HOST: ${{ vars.TS_OIDC_CLIENT_ID != '' && vars.MOON_REMOTE_CACHE_HOST || '' }}
-      MOON_REMOTE_CACHE_INSTANCE_NAME: ${{ vars.MOON_REMOTE_CACHE_INSTANCE_NAME }}
     steps:
       - name: Check out approved source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

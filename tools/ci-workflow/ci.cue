@@ -28,6 +28,20 @@
 	]
 }
 
+#Queue: "single" | "max"
+
+#Concurrency: close({
+	group: string
+	"cancel-in-progress"?: bool
+	queue?: #Queue
+}) & ({
+	queue: "max"
+	"cancel-in-progress"?: false
+} | {
+	queue?: "single"
+	"cancel-in-progress"?: bool
+})
+
 #Job: close({
 	#comment?:    string
 	name:         string
@@ -42,6 +56,7 @@
 	permissions: #Permissions
 	outputs?: {[string]: _}
 	env?: #Env
+	concurrency?: #Concurrency
 	steps: [...#Step]
 })
 
@@ -65,6 +80,10 @@ workflow: #Workflow & {
 	permissions: {}
 	jobs: {
 		ci: #Job & {
+			concurrency: {
+				group:                "${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}"
+				"cancel-in-progress": true
+			}
 			name:        "CI (${{ matrix.system }})"
 			"if":        "github.event_name == 'pull_request' &&\ngithub.event.pull_request.head.repo.full_name == github.repository"
 			environment: "ci"
@@ -322,6 +341,10 @@ workflow: #Workflow & {
 			]
 		}
 		external: #Job & {
+			concurrency: {
+				group:                "${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ matrix.system }}"
+				"cancel-in-progress": true
+			}
 			name:        "CI (${{ matrix.system }})"
 			"if":        "github.event_name == 'pull_request' &&\ngithub.event.pull_request.head.repo.full_name != github.repository"
 			environment: "external"
@@ -410,6 +433,11 @@ workflow: #Workflow & {
 			]
 		}
 		main: #Job & {
+			concurrency: {
+				group:                "${{ github.workflow }}-${{ github.run_id }}-${{ matrix.system }}"
+				"cancel-in-progress": false
+				queue:                "max"
+			}
 			name:        "CI (${{ matrix.system }})"
 			"if":        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 			environment: "main"

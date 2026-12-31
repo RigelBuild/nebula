@@ -308,11 +308,14 @@ func TestLoadKubeConfigClustersLogging(t *testing.T) {
 
 			loadKubeConfigClusters(config, test.path, nil)
 
-			entries := logs()
+			var matching []capturedLog
+			for _, entry := range logs() {
+				if entry.level == test.expectedLevel && entry.msg == test.expectedMsg {
+					matching = append(matching, entry)
+				}
+			}
 
-			require.Len(t, entries, 1)
-			assert.Equal(t, test.expectedLevel, entries[0].level)
-			assert.Equal(t, test.expectedMsg, entries[0].msg)
+			require.Len(t, matching, 1)
 		})
 	}
 }

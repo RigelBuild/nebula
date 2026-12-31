@@ -1427,35 +1427,46 @@ async function findUniqueShallowWorkspaceSuffix(
 	signal: AbortSignal,
 	callerSignal: AbortSignal | undefined,
 ): Promise<{ absolutePath: string; displayPath: string } | null> {
+	let match: { absolutePath: string; displayPath: string } | undefined;
 	try {
 		const folders = (await fs.promises.readdir(cwd, { withFileTypes: true }))
 			.filter(entry => entry.isDirectory() && !WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[entry.name])
 			.map(entry => entry.name);
-		const firstLevelCount = folders.length;
-		let match: { absolutePath: string; displayPath: string } | undefined;
-		for (let i = 0; i < folders.length; i++) {
+		signal.throwIfAborted();
+		for (const folder of folders) {
 			signal.throwIfAborted();
-			const folder = folders[i];
-			if (!folder) continue;
 			const directory = path.join(cwd, folder);
-			if (i < firstLevelCount && !(await hasRepositoryMarker(directory, signal))) {
+			const absolutePath = path.join(directory, normalized);
+			try {
+				await fs.promises.access(absolutePath, fs.constants.F_OK);
+				signal.throwIfAborted();
+				if (match) return null;
+				match = { absolutePath, displayPath: path.join(folder, normalized) };
+			} catch {
+				signal.throwIfAborted();
+			}
+			if (await hasRepositoryMarker(directory, signal)) continue;
+			signal.throwIfAborted();
+			let children: fs.Dirent[];
+			try {
+				children = await fs.promises.readdir(directory, { withFileTypes: true });
+				signal.throwIfAborted();
+			} catch {
+				signal.throwIfAborted();
+				continue;
+			}
+			for (const child of children) {
+				if (!child.isDirectory() || WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[child.name]) continue;
+				signal.throwIfAborted();
+				const childPath = path.join(folder, child.name, normalized);
 				try {
-					for (const child of await fs.promises.readdir(directory, { withFileTypes: true })) {
-						if (child.isDirectory() && !WORKSPACE_SUFFIX_SKIPPED_DIRECTORIES[child.name]) {
-							folders.push(path.join(folder, child.name));
-						}
-					}
+					await fs.promises.access(path.join(cwd, childPath), fs.constants.F_OK);
+					signal.throwIfAborted();
+					if (match) return null;
+					match = { absolutePath: path.join(cwd, childPath), displayPath: childPath };
 				} catch {
 					signal.throwIfAborted();
 				}
-			}
-			signal.throwIfAborted();
-			try {
-				await fs.promises.access(path.join(directory, normalized), fs.constants.F_OK);
-				if (match) return null;
-				match = { absolutePath: path.join(directory, normalized), displayPath: path.join(folder, normalized) };
-			} catch {
-				signal.throwIfAborted();
 			}
 		}
 		if (callerSignal?.aborted) throw new ToolAbortError();
@@ -1487,7 +1498,10 @@ async function findUniqueWorkspaceSuffixWithGlob(
 		if (signal?.aborted) throw new ToolAbortError();
 		return null;
 	}
-	if (combinedSignal.aborted) return null;
+	if (combinedSignal.aborted) {
+		if (signal?.aborted) throw new ToolAbortError();
+		return null;
+	}
 	if (!inRepository) return findUniqueShallowWorkspaceSuffix(normalized, cwd, combinedSignal, signal);
 
 	let matches: string[];

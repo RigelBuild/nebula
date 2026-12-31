@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { FileType } from "@oh-my-pi/pi-natives";
 import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
@@ -19,6 +21,19 @@ function createSession(cwd = process.cwd()): ToolSession {
 		getSessionFile: () => null,
 		getSessionSpawns: () => null,
 	};
+}
+
+async function withTempDirectory<T>(run: (root: string) => Promise<T>): Promise<T> {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), "glob-suffix-"));
+	try {
+		return await run(root);
+	} finally {
+		await fs.rm(root, { recursive: true, force: true });
+	}
+}
+
+async function markAsRepository(root: string): Promise<void> {
+	await fs.mkdir(path.join(root, ".jj"));
 }
 
 const ROOT_SEARCH_ERROR = "Searching from root directory '/' is not allowed";
@@ -182,30 +197,146 @@ describe("GlobTool.execute", () => {
 		await expect(execution).rejects.toBeInstanceOf(ToolAbortError);
 		expect(settledCount).toBe(2);
 	});
-	test("suffix recovery rejects a caller abort after native completion", async () => {
-		const controller = new AbortController();
-		const nativeCompleted = Promise.withResolvers<void>();
-		const releaseResult = Promise.withResolvers<void>();
-		const execution = findUniqueWorkspaceSuffixWithGlobForTest(
-			"target.ts",
-			"/workspace",
-			controller.signal,
-			async () => {
-				nativeCompleted.resolve();
-				await releaseResult.promise;
-				return {
-					matches: [{ path: "nested/target.ts", fileType: FileType.File }],
-					totalMatches: 1,
-				};
-			},
-		);
+});
 
-		await nativeCompleted.promise;
-		controller.abort();
-		releaseResult.resolve();
-		await expect(execution).rejects.toBeInstanceOf(ToolAbortError);
+describe("workspace suffix recovery", () => {
+	test("suffix recovery rejects a caller abort after native completion", async () => {
+		await withTempDirectory(async cwd => {
+			await markAsRepository(cwd);
+			const controller = new AbortController();
+			const nativeCompleted = Promise.withResolvers<void>();
+			const releaseResult = Promise.withResolvers<void>();
+			const execution = findUniqueWorkspaceSuffixWithGlobForTest(
+				"target.ts",
+				cwd,
+				controller.signal,
+				async () => {
+					nativeCompleted.resolve();
+					await releaseResult.promise;
+					return { matches: [{ path: "nested/target.ts", fileType: FileType.File }], totalMatches: 1 };
+				},
+			);
+
+			await nativeCompleted.promise;
+			controller.abort();
+			releaseResult.resolve();
+			await expect(execution).rejects.toBeInstanceOf(ToolAbortError);
+		});
 	});
-	test.each(["/home/missing.ts", "C:\\home\\missing.ts"])("suffix recovery skips absolute paths %s", async rawPath => {
+
+	test.each([
+		["at one level", "target.ts", "checkout/target.ts"],
+		["at two levels", "target.ts", "checkout/nested/target.ts"],
+	])("resolves a relative path %s below cwd", async (_depth, rawPath, target) => {
+		await withTempDirectory(async cwd => {
+			const absolutePath = path.join(cwd, target);
+			await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+			await fs.writeFile(absolutePath, "target");
+			let globCalls = 0;
+
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest(rawPath, cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+
+			expect(result).toEqual({ absolutePath, displayPath: target });
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("checks a matching path in a first-level repository without descending", async () => {
+		await withTempDirectory(async cwd => {
+			const checkout = path.join(cwd, "checkout");
+			const absolutePath = path.join(checkout, "target.ts");
+			await fs.mkdir(path.join(checkout, ".git"), { recursive: true });
+			await fs.writeFile(absolutePath, "target");
+			let globCalls = 0;
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("target.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+			expect(result).toEqual({ absolutePath, displayPath: "checkout/target.ts" });
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("returns null when two shallow folders match", async () => {
+		await withTempDirectory(async cwd => {
+			for (const folder of ["checkout-one", "checkout-two"]) {
+				const target = path.join(cwd, folder, "target.ts");
+				await fs.mkdir(path.dirname(target), { recursive: true });
+				await fs.writeFile(target, "target");
+			}
+			let globCalls = 0;
+
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("target.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+
+			expect(result).toBeNull();
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("missing shallow suffix does not launch the native glob", async () => {
+		await withTempDirectory(async cwd => {
+			let globCalls = 0;
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("missing.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [], totalMatches: 0 };
+			});
+
+			expect(result).toBeNull();
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("keeps the native glob inside a repository", async () => {
+		await withTempDirectory(async cwd => {
+			await markAsRepository(cwd);
+			let globCalls = 0;
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("target.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [{ path: "nested/target.ts", fileType: FileType.File }], totalMatches: 1 };
+			});
+
+			expect(result).toEqual({ absolutePath: path.join(cwd, "nested/target.ts"), displayPath: "nested/target.ts" });
+			expect(globCalls).toBe(1);
+		});
+	});
+
+	test("rejects an already-aborted shallow search", async () => {
+		await withTempDirectory(async cwd => {
+			const controller = new AbortController();
+			controller.abort();
+			let globCalls = 0;
+
+			await expect(
+				findUniqueWorkspaceSuffixWithGlobForTest("missing.ts", cwd, controller.signal, async () => {
+					globCalls++;
+					return { matches: [], totalMatches: 0 };
+				}),
+			).rejects.toBeInstanceOf(ToolAbortError);
+			expect(globCalls).toBe(0);
+		});
+	});
+
+	test("still searches relative paths inside a repository", async () => {
+		await withTempDirectory(async cwd => {
+			await markAsRepository(cwd);
+			let globCalls = 0;
+			const result = await findUniqueWorkspaceSuffixWithGlobForTest("missing.ts", cwd, undefined, async () => {
+				globCalls++;
+				return { matches: [{ path: "nested/missing.ts", fileType: FileType.File }], totalMatches: 1 };
+			});
+
+			expect(result).toEqual({ absolutePath: path.join(cwd, "nested/missing.ts"), displayPath: "nested/missing.ts" });
+			expect(globCalls).toBe(1);
+		});
+	});
+
+	test.each(["/home/missing.ts", "C:\\home\\missing.ts"])("skips absolute paths %s", async rawPath => {
 		let globCalls = 0;
 		const result = await findUniqueWorkspaceSuffixWithGlobForTest(rawPath, "/workspace", undefined, async () => {
 			globCalls++;
@@ -215,18 +346,8 @@ describe("GlobTool.execute", () => {
 		expect(result).toBeNull();
 		expect(globCalls).toBe(0);
 	});
-
-	test("suffix recovery still searches relative paths", async () => {
-		let globCalls = 0;
-		const result = await findUniqueWorkspaceSuffixWithGlobForTest("missing.ts", "/workspace", undefined, async () => {
-			globCalls++;
-			return { matches: [{ path: "nested/missing.ts", fileType: FileType.File }], totalMatches: 1 };
-		});
-
-		expect(result).toEqual({ absolutePath: "/workspace/nested/missing.ts", displayPath: "nested/missing.ts" });
-		expect(globCalls).toBe(1);
-	});
 });
+
 
 describe("GlobTool hard-cap limit notice", () => {
 	const files230 = Array.from({ length: 230 }, (_, i) => `file-${String(i).padStart(3, "0")}.txt`);

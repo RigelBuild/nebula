@@ -99,6 +99,7 @@ describe("async speculative compaction", () => {
 
 	type HostOptions = {
 		asyncEnabled?: boolean;
+		prePromptTokens?: number;
 		methodOrder?: CompactionMethod[];
 		experimental?: boolean;
 		recoveryTools?: boolean;
@@ -111,6 +112,7 @@ describe("async speculative compaction", () => {
 			| "generateHandoffDocument"
 			| "extensionRunner"
 			| "nonMessageTokenSource"
+			| "printMode"
 		>
 	>;
 
@@ -145,6 +147,7 @@ describe("async speculative compaction", () => {
 =======
 	function createMaintenance({
 		asyncEnabled = true,
+		prePromptTokens,
 		methodOrder = ["soft"],
 		experimental = false,
 		recoveryTools = true,
@@ -173,6 +176,7 @@ describe("async speculative compaction", () => {
 			providerSessionState: new Map(),
 			model: () => model,
 			promptGeneration: () => 0,
+			getContextBreakdown: () => (prePromptTokens === undefined ? undefined : { usedTokens: prePromptTokens }),
 			hasExperimentalContextRolloverTools: () => recoveryTools,
 			queueExperimentalContextNotesReminder: () => events.push("notes-reminder"),
 			sessionId: () => sessionManager.getSessionId(),
@@ -412,6 +416,7 @@ describe("async speculative compaction", () => {
 		expect(events).not.toContain("notes-reminder");
 	});
 
+<<<<<<< 15f07c33457dcdc86d8b5ba86052ed10491fe374
 	it("uses compaction retry settings for speculative retries and retries again for each candidate", async () => {
 		const fallbackModel = getBundledModel("google", "gemini-2.5-flash");
 		if (!fallbackModel) throw new Error("Expected bundled fallback model");
@@ -759,6 +764,83 @@ describe("async speculative compaction", () => {
 		]);
 		expect(waitSpy).not.toHaveBeenCalled();
 	});
+=======
+	it.each([THRESHOLD - 1_000, THRESHOLD + 1_000])(
+		"does not start a summary after a final print answer at %i tokens",
+		async input => {
+			maintenance = createMaintenance({ printMode: true, prePromptTokens: THRESHOLD + 1_000 });
+			const compact = stubCompact();
+			const answer = assistantMessage("Done.", model);
+			answer.usage.totalTokens = input;
+			await maintenance.checkCompaction(answer);
+			await maintenance.speculationCompletion();
+			expect(compact).not.toHaveBeenCalled();
+
+			await maintenance.runPrePromptCompactionIfNeeded([userMessage("Continue.")]);
+			await waitForState("armed");
+			expect(compact).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("recovers from a failed compaction between print prompts without summarizing the final answer", async () => {
+		maintenance = createMaintenance({ printMode: true, asyncEnabled: false, prePromptTokens: THRESHOLD + 1_000 });
+		const compact = stubCompact(n => (n === 1 ? { summary: "expanding summary ".repeat(20_000) } : {}));
+		const high = assistantMessage("Large answer", model);
+		high.usage.totalTokens = THRESHOLD + 1_000;
+		expect((await maintenance.checkCompaction(high)).automaticContinuationBlocked).toBe(true);
+		cfgCompactionAsyncEnabled.override(maintenanceSettings, true);
+		await maintenance.runPrePromptCompactionIfNeeded([userMessage("Try again.")]);
+		expect(maintenance.speculationState).toBe("idle");
+
+		const recovered = assistantMessage("Done.", model);
+		recovered.usage.totalTokens = 39_000;
+		await maintenance.checkCompaction(recovered);
+		expect(compact).toHaveBeenCalledTimes(1);
+		await maintenance.runPrePromptCompactionIfNeeded([userMessage("Continue.")]);
+		await waitForState("armed");
+		expect(compact).toHaveBeenCalledTimes(2);
+	});
+
+	it("commits an already prepared summary when a print answer crosses the threshold", async () => {
+		maintenance = createMaintenance({ printMode: true });
+		const compact = stubCompact();
+		await arm();
+		const answer = assistantMessage("Done.", model);
+		answer.usage.totalTokens = THRESHOLD + 1_000;
+		await maintenance.checkCompaction(answer);
+		expect(lastCompaction()?.summary).toBe("summary 1");
+		expect(compact).toHaveBeenCalledTimes(1);
+	});
+
+	it("still runs blocking compaction past the grace cap in print mode", async () => {
+		maintenance = createMaintenance({ printMode: true });
+		const compact = stubCompact();
+		const answer = assistantMessage("Done.", model);
+		answer.usage.totalTokens = THRESHOLD + 8_192;
+		await maintenance.checkCompaction(answer);
+		expect(lastCompaction()?.summary).toBe("summary 1");
+		expect(compact).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["long-lived session", "print run with a queued follow-up"])(
+		"prepares a summary for the next prompt in a %s",
+		async host => {
+			if (host === "print run with a queued follow-up") {
+				maintenance = createMaintenance({ printMode: true });
+				agent.followUp(userMessage("Continue."));
+			}
+			const compact = stubCompact();
+			const answer = assistantMessage("Done.", model);
+			answer.usage.totalTokens = THRESHOLD - 1_000;
+			await maintenance.checkCompaction(answer);
+			await waitForState("armed");
+			await runThreshold();
+			expect(lastCompaction()?.summary).toBe("summary 1");
+			expect(compact).toHaveBeenCalledTimes(1);
+		},
+	);
+
+>>>>>>> 32a7b37436b611a2b068b51bbd1e93d6b5462dc1
 	it("does not call the summarizer below the speculative band, then arms inside it", async () => {
 		const compactSpy = stubCompact();
 		maintenance.maybeStartSpeculativeCompaction(SPECULATION_BAND_START - 1, CONTEXT_WINDOW);

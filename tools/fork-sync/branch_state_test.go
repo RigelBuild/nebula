@@ -243,7 +243,7 @@ func (fixture *syncFixture) editSyncBranch(t *testing.T, edit func(t *testing.T)
 	t.Helper()
 	edit(t)
 	gitTest(t, fixture.root, "add", "-A")
-	gitTest(t, fixture.root, "-c", "user.name=mintaka", "-c", "user.email=mintaka@rigel.build", "commit", "-m", "sync(widget): earlier run")
+	gitTest(t, fixture.root, "-c", "user.name=mintaka", "-c", "user.email=mintaka@rigel.build", "commit", "-m", "sync(widget): 00000000..11111111")
 	gitTest(t, fixture.root, "push", "origin", "sync/widget")
 }
 

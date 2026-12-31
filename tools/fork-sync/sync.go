@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/google/go-github/v93/github"
@@ -24,7 +25,7 @@ type forkConfig struct {
 	UpstreamTip string
 	Client      *github.Client
 	Output      io.Writer
-	// Refresh rebuilds an open sync branch from main even when it needs no update.
+	// Refresh rebuilds an open sync branch from main instead of building on it.
 	Refresh bool
 }
 
@@ -99,21 +100,23 @@ func executeSync(ctx context.Context, config forkConfig, temporary, recordPath s
 	if err != nil {
 		return err
 	}
-	branchRecord, err := recordAt(ctx, config, "HEAD", mainRecord)
-	if err != nil {
-		return err
-	}
-	if branchRecord.Commit == tip {
-		refresh := config.Refresh
-		if !refresh {
-			if refresh, err = conflictsWithMain(ctx, config, "HEAD"); err != nil {
+	branchRecord := mainRecord
+	rebuild := config.Refresh
+	if !rebuild {
+		if branchRecord, err = recordAt(ctx, config, "HEAD", mainRecord); err != nil {
+			return err
+		}
+		if branchRecord.Commit == tip {
+			if rebuild, err = conflictsWithMain(ctx, config, "HEAD"); err != nil {
 				return err
 			}
+			if !rebuild {
+				fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
+				return nil
+			}
 		}
-		if !refresh {
-			fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
-			return nil
-		}
+	}
+	if rebuild {
 		// Rebuild from main, so the branch holds only main plus the upstream tip.
 		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
 			return fmt.Errorf("reset sync branch for refresh: %w", err)
@@ -185,8 +188,11 @@ func reportUpToDate(config forkConfig, tip string) {
 	fmt.Fprintf(syncOutput(config), "%s: up to date at %s\n", config.Name, short(tip))
 }
 
+// reportForeignCommits logs why the branch is left alone and raises a GitHub Actions warning. The annotation
+// carries no commit text, which the commit's author controls.
 func reportForeignCommits(config forkConfig, branch string, reason error) {
 	fmt.Fprintf(syncOutput(config), "%s: leaving %s and its pull request unchanged: %v\n", config.Name, branch, reason)
+	fmt.Fprintf(syncOutput(config), "::warning::%s: %s has commits that sync did not make; the branch and its pull request are unchanged\n", config.Name, branch)
 }
 
 func fetchUpstreamTip(ctx context.Context, temporary string, record upstreamRecord, override string) (string, error) {
@@ -260,27 +266,35 @@ func fetchSyncMain(ctx context.Context, config forkConfig, remote string) error 
 }
 
 // automationIdentity is the author and committer of every commit sync makes, as set by commitIdentityEnv.
-// Agents commit under it too, so checkAutomationCommits also checks the subject.
+// Agents commit under it too, so checkAutomationCommits also checks the subject and parent count.
 const automationIdentity = "mintaka <mintaka@rigel.build>"
+
+// syncCommitRange matches what follows "sync(<name>): " in the subject that commitSync writes.
+var syncCommitRange = regexp.MustCompile(`^[0-9a-f]{8}\.\.[0-9a-f]{8}$`)
 
 // errForeignCommits reports a sync branch that carries commits sync did not make, so it must not be rewritten.
 var errForeignCommits = errors.New("sync branch has non-automation commits")
 
 // checkAutomationCommits returns errForeignCommits when a commit on revision, and not on main, is not one that sync made:
-// it has another author or committer, or its subject is not a sync subject for this fork.
+// it has another author or committer, its subject is not a sync subject for this fork, or it does not have exactly
+// one parent.
 func checkAutomationCommits(ctx context.Context, config forkConfig, revision string) error {
-	log, err := git(ctx, config.Root, nil, "log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%s", syncMainRef+".."+revision, "--")
+	log, err := git(ctx, config.Root, nil, "log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%P%x00%s", syncMainRef+".."+revision, "--")
 	if err != nil {
 		return fmt.Errorf("inspect sync branch commits: %w", err)
 	}
+	subjectPrefix := "sync(" + config.Name + "): "
 	for line := range strings.Lines(string(log)) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 4)
-		if len(fields) != 4 {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 5)
+		if len(fields) != 5 {
 			return fmt.Errorf("parse sync branch commit %q", line)
 		}
-		commit, author, committer, subject := fields[0], fields[1], fields[2], fields[3]
-		if author != automationIdentity || committer != automationIdentity || !strings.HasPrefix(subject, "sync("+config.Name+"): ") {
-			return fmt.Errorf("%w: %s %q by author %s, committer %s", errForeignCommits, short(commit), subject, author, committer)
+		commit, author, committer, parents, subject := fields[0], fields[1], fields[2], fields[3], fields[4]
+		commitRange, hasPrefix := strings.CutPrefix(subject, subjectPrefix)
+		generatedSubject := hasPrefix && syncCommitRange.MatchString(commitRange)
+		oneParent := parents != "" && !strings.Contains(parents, " ")
+		if author != automationIdentity || committer != automationIdentity || !generatedSubject || !oneParent {
+			return fmt.Errorf("%w: %s %q by author %s, committer %s, parents %q", errForeignCommits, short(commit), subject, author, committer, parents)
 		}
 	}
 	return nil

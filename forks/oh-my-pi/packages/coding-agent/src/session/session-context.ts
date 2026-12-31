@@ -30,6 +30,7 @@ import {
 	createCustomMessage,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	isEmptyErrorTurn,
+	isReplacedAttempt,
 	isUserWrittenPrompt,
 	liveVoiceScopeChange,
 	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
@@ -669,7 +670,7 @@ export function buildBranchContext(
 			if (
 				!options?.transcript &&
 				entry.message.role === "assistant" &&
-				(entry.message.retryRecovery ||
+				(isReplacedAttempt(entry.message) ||
 					isEmptyErrorTurn(entry.message) ||
 					(entry.message.stopReason === "error" && entry.message.errorRequiresCompaction === true))
 			) {
@@ -1068,13 +1069,21 @@ export function buildBranchContext(
 	// later user message follows through non-context entries (`session_exit`,
 	// labels, etc.); otherwise a resumed session replays a dead partial turn
 	// and can spend minutes reprocessing old context before the new prompt.
+<<<<<<< 8d06b7f16c10f80681c25ec4fb5fc8ad74970934
 	// Keep the interrupted-turn pair so convertToLlm can strip unsigned blocks
 	// and replace the hidden content with a generic notice.
+=======
+	// Keep the interrupted-thinking continuity pair: convertToLlm strips the
+	// unsafe trailing thinking from that assistant and sends the hidden
+	// continuity note instead. Keep a partial turn the session continued from
+	// as well: the reply after it starts mid-sentence without it.
+>>>>>>> 6bfb02ac424f0345c64496a2f4541e8d7669bf80
 	if (!options?.transcript) {
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const message = messages[i];
 			if (message?.role !== "assistant") continue;
 			if (message.stopReason !== "aborted" && message.stopReason !== "error") continue;
+			if (message.retryRecovery?.status === "continued") continue;
 			const next = messages[i + 1];
 			if (next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE) continue;
 			// A failed turn that emitted tool calls persists paired synthetic

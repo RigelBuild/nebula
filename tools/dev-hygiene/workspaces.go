@@ -1078,7 +1078,7 @@ func jj(ctx context.Context, dir string, args ...string) (commandResult, error) 
 
 // jjQuery runs a read-only jj command. --ignore-working-copy keeps jj from rewriting the workspace it reads.
 func jjQuery(ctx context.Context, dir string, args ...string) (commandResult, error) {
-	return jj(ctx, dir, append([]string{"--ignore-working-copy"}, args...)...)
+	return jj(ctx, dir, append([]string{"--ignore-working-copy"}, pinOp(ctx, args)...)...)
 }
 
 func nonEmptyLines(text string) []string {

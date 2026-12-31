@@ -38,6 +38,7 @@ type config struct {
 	shmAge        time.Duration
 	shmOnly       bool
 	apply         bool
+	report        bool
 }
 
 // rootFlags is a repeatable -root flag. Each occurrence adds one workspaces root to scan.
@@ -86,6 +87,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if err != nil {
 		return failure(stderr, 2, err)
+	}
+
+	if cfg.report {
+		if err := runReport(ctx, cfg, stdout); err != nil {
+			return failure(stderr, 1, err)
+		}
+		return 0
 	}
 
 	out := &printer{w: stdout}
@@ -183,13 +191,17 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	flags.DurationVar(&cfg.shmAge, "shm-age", 6*time.Hour, "Shared memory entries untouched this long are pruned.")
 	flags.BoolVar(&cfg.shmOnly, "shm-only", false, "Run only the shared memory pass.")
 	flags.BoolVar(&cfg.apply, "apply", false, "Prune caches, trim build output, reap stale shared-memory entries, and report idle workspaces. Default: dry run.")
+	flags.BoolVar(&cfg.report, "report", false, "Print one JSON line per workspace and change nothing. Processes this user cannot read are counted, not inspected. Hand-written files inside an ignored tree do not block safe, so read ignored_trees before deleting. Excludes -apply and -shm-only.")
 	if err := flags.Parse(args); err != nil {
 		return config{}, err
 	}
 	if flags.NArg() != 0 {
 		return config{}, fmt.Errorf("unexpected arguments: %v", flags.Args())
 	}
-	if cfg.to == "" {
+	if cfg.report && (cfg.apply || cfg.shmOnly) {
+		return config{}, errors.New("-report excludes -apply and -shm-only")
+	}
+	if cfg.to == "" && !cfg.report {
 		return config{}, errors.New("-to is required")
 	}
 	// A non-positive window would make every workspace look idle.

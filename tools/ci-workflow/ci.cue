@@ -112,7 +112,7 @@ workflow: #Workflow & {
 					name: "Install Nix"
 					uses: "cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086"
 					with: extra_nix_config: """
-						extra-substituters = ${{ env.NIX_CACHE_SUBSTITUTER }} https://devenv.cachix.org
+						extra-substituters = ${{ env.NIX_CACHE_SUBSTITUTER }} https://devenv.cachix.org?priority=40
 						extra-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= ${{ env.NIX_CACHE_PUBLIC_KEY }} devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
 						connect-timeout = 5
 						fallback = true
@@ -489,7 +489,7 @@ workflow: #Workflow & {
 					name: "Install Nix"
 					uses: "cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086"
 					with: extra_nix_config: """
-						extra-substituters = ${{ env.NIX_CACHE_SUBSTITUTER }} https://devenv.cachix.org
+						extra-substituters = ${{ env.NIX_CACHE_SUBSTITUTER }} https://devenv.cachix.org?priority=40
 						extra-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= ${{ env.NIX_CACHE_PUBLIC_KEY }} devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=
 						connect-timeout = 5
 						fallback = true

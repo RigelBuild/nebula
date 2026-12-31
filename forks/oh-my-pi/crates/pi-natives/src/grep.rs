@@ -17,7 +17,7 @@ use napi::{
 };
 use napi_derive::napi;
 use pi_vfs::Fs;
-use pi_walker::grep::Engine;
+use pi_walker::{grep::Engine, walk::Stop};
 use tokio::sync::mpsc;
 
 use crate::{shell::vfs::ShellFilesystem, task, utils::clamp_u32};
@@ -367,6 +367,7 @@ async fn grep_async(
 	request: GrepRequest,
 	stream: Option<GrepStreamCallback>,
 	on_match: Option<ThreadsafeFunction<GrepMatch>>,
+	stop: Stop,
 ) -> Result<GrepResult> {
 	let root = pi_walker::fs::absolute(Path::new(&request.path))
 		.map_err(|err| Error::from_reason(format!("Failed to resolve cwd: {err}")))?;
@@ -393,6 +394,7 @@ async fn grep_async(
 		walk: pi_walker::walk::Options {
 			hidden: request.hidden,
 			gitignore: request.gitignore,
+			stop: Some(stop),
 			..Default::default()
 		},
 		sink,
@@ -584,7 +586,269 @@ pub fn grep<'env>(
 
 	let ct = task::CancelToken::new(timeout_ms, signal);
 	let filesystem = ShellFilesystem::resolve(filesystem);
-	task::filesystem_future(env, "grep", ct, filesystem, move |filesystem| {
-		grep_async(filesystem, request, on_matches, on_match)
+	task::filesystem_walk(env, "grep", ct, filesystem, move |filesystem, stop| {
+		grep_async(filesystem, request, on_matches, on_match, stop)
 	})
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+	//! A settled walk must stop even when no filesystem thread is free to drop
+	//! it; inotify counts the directories the native walker opens.
+
+	use std::{
+		ffi::CString,
+		fs::File,
+		future::Future,
+		io::Read,
+		os::{
+			fd::{AsRawFd, FromRawFd},
+			unix::ffi::OsStrExt,
+		},
+		path::PathBuf,
+		task::Poll,
+	};
+
+	use super::*;
+	use crate::{
+		task::{AbortReason, CancelToken, run_filesystem_future},
+		workspace::{WorkspaceConfig, run_list_workspace},
+	};
+
+	const BRANCHES: usize = 100;
+	const LEAVES: usize = 50;
+	const DIRS: usize = 1 + BRANCHES * (LEAVES + 1);
+
+	/// A tree of empty directories, each watched for being opened, plus a marker
+	/// directory whose open the test uses to stamp the event stream.
+	struct WatchedTree {
+		root:      PathBuf,
+		marker:    PathBuf,
+		marker_wd: u32,
+		inotify:   File,
+	}
+
+	impl WatchedTree {
+		fn new(name: &str) -> Self {
+			let root =
+				std::env::temp_dir().join(format!("pi-natives-stop-{name}-{}", std::process::id()));
+			let mut dirs = vec![root.clone()];
+			for branch in 0..BRANCHES {
+				let branch = root.join(format!("b{branch}"));
+				dirs.extend((0..LEAVES).map(|leaf| branch.join(format!("l{leaf}"))));
+				dirs.push(branch);
+			}
+			for dir in &dirs {
+				std::fs::create_dir_all(dir).unwrap();
+			}
+			// SAFETY: no pointer arguments.
+			let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+			assert!(fd >= 0, "inotify_init1: {}", std::io::Error::last_os_error());
+			// SAFETY: `fd` is a fresh descriptor this `File` alone owns.
+			let inotify = unsafe { File::from_raw_fd(fd) };
+			let watch = |dir: &PathBuf| {
+				let path = CString::new(dir.as_os_str().as_bytes()).unwrap();
+				// SAFETY: `path` is NUL-terminated and outlives the call.
+				let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN) };
+				assert!(watch >= 0, "inotify_add_watch: {}", std::io::Error::last_os_error());
+				watch.cast_unsigned()
+			};
+			for dir in &dirs {
+				watch(dir);
+			}
+			let marker = root.with_extension("marker");
+			std::fs::create_dir_all(&marker).unwrap();
+			let marker_wd = watch(&marker);
+			Self { root, marker, marker_wd, inotify }
+		}
+
+		/// The walk's directory opens in one read, split at the marker's: those
+		/// queued before it, then those after. Blocks until there is an event.
+		fn read_opens(&mut self, opens: &mut Opens) {
+			const HEADER: usize = size_of::<libc::inotify_event>();
+			let mut buf = [0_u8; 4096];
+			let len = self.inotify.read(&mut buf).unwrap();
+			let mut at = 0;
+			while at < len {
+				let field = |offset: usize| {
+					u32::from_ne_bytes(buf[at + offset..at + offset + 4].try_into().unwrap())
+				};
+				let (wd, mask, name_len) = (field(0), field(4), field(12));
+				assert_eq!(mask & libc::IN_Q_OVERFLOW, 0, "inotify queue overflowed");
+				// A named event is the parent's report of the same open.
+				if name_len == 0 && mask & libc::IN_OPEN != 0 {
+					if wd == self.marker_wd {
+						opens.settled = true;
+					} else if opens.settled {
+						opens.after += 1;
+					} else {
+						opens.before += 1;
+					}
+				}
+				at += HEADER + name_len as usize;
+			}
+		}
+
+		/// Reads every queued event.
+		fn drain(&mut self, opens: &mut Opens) {
+			loop {
+				let mut ready =
+					libc::pollfd { fd: self.inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+				// SAFETY: one valid `pollfd`.
+				if unsafe { libc::poll(&raw mut ready, 1, 0) } != 1 {
+					return;
+				}
+				self.read_opens(opens);
+			}
+		}
+	}
+
+	#[derive(Default)]
+	struct Opens {
+		before:  usize,
+		after:   usize,
+		/// The marker has been read.
+		settled: bool,
+	}
+
+	impl Drop for WatchedTree {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.root);
+			let _ = std::fs::remove_dir(&self.marker);
+		}
+	}
+
+	/// Entries `listWorkspace` returns for a 2-file folder, run on `filesystem`.
+	fn list_small_folder(
+		host: &tokio::runtime::Runtime,
+		filesystem: &tokio::runtime::Runtime,
+		root: PathBuf,
+	) -> usize {
+		std::fs::create_dir_all(&root).unwrap();
+		std::fs::write(root.join("a"), "").unwrap();
+		std::fs::write(root.join("b"), "").unwrap();
+		let config = WorkspaceConfig {
+			root:                    root.clone(),
+			max_depth:               1,
+			walk_max_depth:          1,
+			include_hidden:          false,
+			use_gitignore:           true,
+			prune_excluded_dirs:     true,
+			collect_agents_md:       false,
+			report_directory_errors: false,
+		};
+		let listed = host.block_on(run_filesystem_future(
+			filesystem.handle(),
+			"list",
+			CancelToken::new(None, None),
+			Fs::native(),
+			move |fs, _| async move { run_list_workspace(&fs, config).await },
+		));
+		std::fs::remove_dir_all(root).unwrap();
+		listed.unwrap().unwrap().into_inner().entries.len()
+	}
+
+	/// Aborts `work` while its walk holds the only filesystem thread, then lists a
+	/// small folder on that thread: the settled walk may open only the directory
+	/// in flight before the listing returns.
+	fn assert_stops_on_settle<T, F, Fut>(name: &str, work: F)
+	where
+		F: FnOnce(Fs, String, Stop) -> Fut + Send + 'static,
+		Fut: Future<Output = Result<T>> + Send + 'static,
+		T: Send + 'static,
+	{
+		let mut tree = WatchedTree::new(name);
+		let path = tree.root.to_str().unwrap().to_owned();
+		let filesystem = tokio::runtime::Builder::new_multi_thread()
+			.worker_threads(1)
+			.enable_all()
+			.build()
+			.unwrap();
+		let host = tokio::runtime::Builder::new_current_thread()
+			.enable_all()
+			.build()
+			.unwrap();
+		let mut token = CancelToken::new(None, None);
+		let abort = token.emplace_abort_token();
+		let mut pending = Box::pin(run_filesystem_future(
+			filesystem.handle(),
+			"stop",
+			token,
+			Fs::native(),
+			move |fs, stop| work(fs, path, stop),
+		));
+		host.block_on(std::future::poll_fn(|cx| {
+			assert!(pending.as_mut().poll(cx).is_pending());
+			Poll::Ready(())
+		}));
+		let mut opens = Opens::default();
+		while opens.before == 0 {
+			tree.read_opens(&mut opens);
+		}
+		abort.abort(AbortReason::Signal);
+		assert!(host.block_on(pending).is_none(), "the walk finished before the abort");
+		drop(File::open(&tree.marker).unwrap());
+		let small = tree.root.with_extension("small");
+		assert_eq!(list_small_folder(&host, &filesystem, small), 2);
+		while filesystem.metrics().num_alive_tasks() > 0 {
+			std::thread::yield_now();
+		}
+		tree.drain(&mut opens);
+		let Opens { before, after, settled } = opens;
+		assert!(settled, "the marker was not reported");
+		assert!(before < DIRS, "the walk was over when it settled");
+		assert!(
+			after <= 1,
+			"{after} directories opened after settling ({before} before, {DIRS} in all)"
+		);
+	}
+
+	#[test]
+	fn aborted_glob_opens_no_directory_after_settling() {
+		assert_stops_on_settle("glob", |fs, path, stop| {
+			let opts = pi_walker::glob::GlobOptions {
+				pattern: "*.rs".to_owned(),
+				recursive: true,
+				..Default::default()
+			};
+			crate::glob::glob_async(fs, path, opts, stop, None)
+		});
+	}
+
+	fn request(path: String, max_count: Option<u64>) -> GrepRequest {
+		GrepRequest {
+			pattern: "needle".to_owned(),
+			path,
+			ignore_case: false,
+			multiline: false,
+			glob: None,
+			exclude: Vec::new(),
+			recursive: true,
+			file_type: None,
+			mode: pi_walker::grep::Mode::Content,
+			before: 0,
+			after: 0,
+			max_columns: None,
+			offset: 0,
+			max_count,
+			max_count_per_file: None,
+			hidden: true,
+			gitignore: false,
+		}
+	}
+
+	#[test]
+	fn aborted_grep_opens_no_directory_after_settling() {
+		assert_stops_on_settle("grep", |fs, path, stop| {
+			grep_async(fs, request(path, None), None, None, stop)
+		});
+	}
+
+	/// A `maxCount` search walks through the serial tree instead.
+	#[test]
+	fn aborted_budgeted_grep_opens_no_directory_after_settling() {
+		assert_stops_on_settle("grep-budgeted", |fs, path, stop| {
+			grep_async(fs, request(path, Some(1)), None, None, stop)
+		});
+	}
 }

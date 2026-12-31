@@ -46,11 +46,10 @@ pub(crate) async fn glob(
 	selector: &Selector,
 	opts: &GlobOptions,
 ) -> Option<Vec<GlobMatch>> {
-	// The daemon never follows links, cannot see a caller's stop flag, and
-	// descends into `node_modules` whenever the pattern names it; a zero
-	// depth is unlimited to it.
+	// The daemon never follows links and descends into `node_modules` whenever
+	// the pattern names it; a zero depth is unlimited to it. A stop flag needs
+	// no handling: dropping the call closes its connection.
 	if opts.walk.follow_links
-		|| opts.walk.stop.is_some()
 		|| opts.walk.max_depth == Some(0)
 		|| (opts.include_node_modules == Some(false) && selector.mentions_node_modules())
 	{
@@ -99,12 +98,11 @@ async fn glob_at(
 /// for directory roots and patterns compiled by
 /// [`GrepOptions::compile`].
 pub(crate) async fn grep(fs: &Fs, root: &Path, opts: &GrepOptions) -> Option<GrepResult> {
-	// Streaming and type filters stay native, as do a stop flag the daemon
-	// cannot see and zero limits, which mean "unlimited" to it.
+	// Streaming and type filters stay native, as do zero limits, which mean
+	// "unlimited" to the daemon.
 	if opts.source.is_none()
 		|| opts.sink.is_some()
 		|| opts.file_type.is_some()
-		|| opts.walk.stop.is_some()
 		|| opts.max_count == Some(0)
 		|| opts.max_count_per_file == Some(0)
 		|| opts.max_columns == Some(0)

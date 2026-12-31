@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed aborted or timed-out `glob` and `grep` calls continuing to walk directories while every filesystem thread was busy.
+
 ## [18.22.2] - 2026-11-18
 
 ### Added

@@ -182,6 +182,9 @@ TOKENS = {
     "underscore": ("github_pat_", "A_" * 12),
     "dash": ("glpat-", "A-" * 12),
     "dots": ("eyJ", ".".join(["A" * 24] * 3)),
+    "slash": ("aws", "aB3/" * 10),
+    "plus": ("b64", "aB3+" * 10),
+    "equals": ("=", "aB3d" * 10),
 }
 
 

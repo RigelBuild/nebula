@@ -2992,7 +2992,15 @@ func newRestrictedEndpointsHandler(t *testing.T) http.Handler {
 		},
 	}
 
-	return createHeadlampHandler(newTestHandlerCtx(t), &c)
+	ctx, cancel := context.WithCancel(context.Background())
+	// Registered after t.TempDir, so it runs first: the watchers must be gone
+	// before the plugin directories are removed.
+	t.Cleanup(func() {
+		cancel()
+		c.pluginWatchers.Wait()
+	})
+
+	return createHeadlampHandler(ctx, &c)
 }
 
 // assertRouteRequiresBackendToken runs the three auth variants (missing,

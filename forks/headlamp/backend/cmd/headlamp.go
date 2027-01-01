@@ -120,6 +120,9 @@ type HeadlampConfig struct {
 	// staticFilesCopyDir is the temporary copy of the static files made by
 	// copyStaticFiles. It is removed when the server stops.
 	staticFilesCopyDir string
+	// pluginWatchers tracks the plugin directory watchers, which stop when the
+	// handler's context is cancelled.
+	pluginWatchers sync.WaitGroup
 }
 
 const DrainNodeCacheTTL = 20 // seconds
@@ -1215,12 +1218,12 @@ func createHeadlampHandler(ctx context.Context, config *HeadlampConfig) http.Han
 	if !config.UseInCluster || config.WatchPluginsChanges {
 		// in-cluster mode is unlikely to want reloading plugins.
 		pluginEventChan := make(chan string)
-		go plugins.Watch(ctx, config.PluginDir, pluginEventChan)
+		config.pluginWatchers.Go(func() { plugins.Watch(ctx, config.PluginDir, pluginEventChan) })
 
 		// Watch user-plugins directory for catalog-installed plugins
 		if config.UserPluginDir != "" {
 			userPluginEventChan := make(chan string)
-			go plugins.Watch(ctx, config.UserPluginDir, userPluginEventChan)
+			config.pluginWatchers.Go(func() { plugins.Watch(ctx, config.UserPluginDir, userPluginEventChan) })
 			// Merge both event channels into one
 			go func() {
 				for event := range userPluginEventChan {

@@ -95,6 +95,67 @@ func TestPlanRefusesANixArtifactWithoutFlake(t *testing.T) {
 	}
 }
 
+func closureCUE(name, artifact string) string {
+	return fmt.Sprintf(`id: %q
+release: {
+	base: "1.2.0"
+	artifacts: {
+		%q: %s
+	}
+}
+images: {}
+`, name, name, artifact)
+}
+
+// TestClosureArtifactPlanning: a closure artifact needs an attr, names no binaries
+// and no windows-amd64; a valid one is planned with kind closure.
+func TestClosureArtifactPlanning(t *testing.T) {
+	cases := []struct {
+		name     string
+		artifact string
+		wantErr  error
+	}{
+		{name: "without attr", artifact: `{kind: "closure"}`, wantErr: errClosureAttr},
+		{name: "with binaries", artifact: `{kind: "closure", attr: "closuretool", binaries: ["closuretool"]}`, wantErr: errClosureBinaries},
+		{name: "on windows", artifact: `{kind: "closure", attr: "closuretool", systems: ["windows-amd64"]}`, wantErr: errClosureWindows},
+		{name: "valid", artifact: `{kind: "closure", attr: "closuretool"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newRepo(t)
+			writeFile(t, dir, "tools/closuretool/moon.yml", "layer: tool\n")
+			writeFile(t, dir, "tools/closuretool/flake.nix", "{ outputs = _: { }; }\n")
+			writeFile(t, dir, "tools/closuretool/component.cue", closureCUE("closuretool", tc.artifact))
+			commitAll(t, dir, "closure tool")
+			p, err := makePlan(context.Background(), dir)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got *Binary
+			for i := range p.Binaries {
+				if p.Binaries[i].Package == "closuretool" {
+					got = &p.Binaries[i]
+				}
+			}
+			if got == nil {
+				t.Fatalf("binaries = %+v, want a closuretool entry", p.Binaries)
+			}
+			if got.Kind != kindClosure || got.Attr != "closuretool" || got.Project != "tools/closuretool" {
+				t.Fatalf("closuretool = %+v, want kind %q attr closuretool in tools/closuretool", got, kindClosure)
+			}
+			if contains(p.NotBuilt, "closuretool") {
+				t.Fatalf("notBuilt = %v, a closure has no go.mod and must not be listed", p.NotBuilt)
+			}
+		})
+	}
+}
+
 func contains(list []string, want string) bool {
 	for _, v := range list {
 		if v == want {

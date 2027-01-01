@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { connectorServers, createSpaceAuth, loadCotalConfig, mintCreds, mintGeneration, mintAcceptedToken, mintLifecycleUid, newIdentity, STATIC_GENERATION_HORIZON_SEC, type AgentHandle, type IssuanceSeam } from "@cotal-ai/core";
 import { ompConnector } from "../../../extensions/omp/src/connector.js";
 import { agentLifecycleSecretFilePaths, createManagerInstanceIdentity, spaceSegment } from "@cotal-ai/workspace";
+import { writeInlineSnapshot } from "../src/launch.js";
 import { Manager } from "../src/manager.js";
 import { readSeatRecord, seatRecordPath } from "../src/resume.js";
 import { buildOfflineSeatRecords, recheckOfflineSeatRecords, type OfflineSeatRecordOptions, type OfflineSeatRecordResult } from "../src/seat-record-offline.js";
@@ -195,6 +196,20 @@ try {
     writeFileSync(join(x.procRoot, String(x.seats.get("alpha")!.pid), "cmdline"), "claude\0--session-id\0x\0");
   });
   await refuses("fork provenance in ps row", "alpha", "forkSource", (x) => x.setResume("alpha", { source: "source-session" }));
+  const homeSeat = await fixture();
+  const homeRoot = mkdtempSync(join(tmpdir(), "cotal-home-catalog-"));
+  temporary.push(homeRoot);
+  const homeCatalog = join(homeRoot, ".cotal", "agents");
+  mkdirSync(homeCatalog, { recursive: true });
+  const homePersona = join(homeCatalog, "alpha.md");
+  writeFileSync(homePersona, readFileSync(homeSeat.sourcePath("alpha"), "utf8"));
+  homeSeat.seats.get("alpha")!.env.COTAL_AGENT_FILE = homePersona;
+  homeSeat.writeProcess("alpha");
+  const withHomeCatalog = buildOfflineSeatRecords({ ...homeSeat.options, homeCatalog, preview: true });
+  check("explicit operator-home catalog persona is accepted", withHomeCatalog.ok, withHomeCatalog.findings);
+  const withoutHomeCatalog = buildOfflineSeatRecords({ ...homeSeat.options, preview: true });
+  check("operator-home catalog persona without option is refused on source",
+    !withoutHomeCatalog.ok && withoutHomeCatalog.findings.alpha?.includes("source") === true, withoutHomeCatalog.findings);
   await refuses("manifest-materialized source", "alpha", "source", (x) => {
     const materialized = join(x.root, ".cotal", "run", "attempt", "agents", "alpha.md");
     mkdirSync(dirname(materialized), { recursive: true });
@@ -202,32 +217,50 @@ try {
     x.seats.get("alpha")!.env.COTAL_AGENT_FILE = materialized;
     x.writeProcess("alpha");
   });
+  await refuses("inline snapshot source", "alpha", "source", (x) => {
+    const inline = writeInlineSnapshot(x.root, x.seats.get("alpha")!.uid, { name: "alpha", role: "worker", body: "Fixture inline." });
+    x.seats.get("alpha")!.env.COTAL_AGENT_FILE = inline;
+    x.writeProcess("alpha");
+  });
+  await refuses("catalog symlink into the runtime tree", "alpha", "source", (x) => {
+    const runtime = join(x.root, ".cotal", "run", "attempt", "agents", "alpha.md");
+    mkdirSync(dirname(runtime), { recursive: true });
+    writeFileSync(runtime, readFileSync(x.sourcePath("alpha"), "utf8"));
+    rmSync(x.sourcePath("alpha"));
+    symlinkSync(runtime, x.sourcePath("alpha"));
+    x.writeProcess("alpha");
+  });
   const badIdentity = await fixture();
   const identityPath = join(badIdentity.root, ".cotal", spaceSegment(space), "manager-instance.json");
-  writeFileSync(identityPath, "{\"serveIdentity\":\"secret-fragment\"\n", { mode: 0o600 });
+  writeFileSync(identityPath, "secret-fragment{", { mode: 0o600 });
   const cliPath = fileURLToPath(new URL("../src/seat-record-offline-cli.ts", import.meta.url));
   const cli = spawnSync(process.execPath, ["--import", "tsx", cliPath, "build", "--root", badIdentity.root, "--space", space,
-    "--ps", badIdentity.options.psFile, "--export-failure", badIdentity.options.exportFailureFile, "--out", badIdentity.options.out],
+    "--ps", badIdentity.options.psFile, "--export-failure", badIdentity.options.exportFailureFile,
+    "--home-catalog", join(badIdentity.root, ".cotal", "agents"), "--out", badIdentity.options.out],
   { encoding: "utf8", timeout: 15_000 });
   check("CLI reports a damaged identity without printing file contents",
     cli.status === 1 && cli.stderr.includes("failed to read or write source files")
       && !`${cli.stdout}${cli.stderr}`.includes("secret-fragment"), `${cli.status}:${cli.stderr}`);
+  const liveCli = spawnSync(process.execPath, ["--import", "tsx", cliPath, "build", "--root", badIdentity.root, "--space", space,
+    "--ps", badIdentity.options.psFile, "--export-failure", badIdentity.options.exportFailureFile, "--out", badIdentity.root],
+  { encoding: "utf8", timeout: 15_000 });
+  check("CLI reports the live-target guard without redacting its message",
+    liveCli.status === 1 && liveCli.stderr.trim() === "writing into the live workspace root needs the live flag", `${liveCli.status}:${liveCli.stderr}`);
   const failedWrite = await fixture();
   const recordsDir = join(failedWrite.options.out, ".cotal", "seat-records", space);
-  const foreign = join(recordsDir, "foreign-entry");
-  const originalError = new Error("manifest timestamp failed");
+  const notePath = join(recordsDir, "offline-records.note");
+  mkdirSync(recordsDir, { recursive: true });
+  mkdirSync(notePath);
   let thrown: unknown;
-  try {
-    buildOfflineSeatRecords({ ...failedWrite.options, now: () => {
-      writeFileSync(foreign, "preserve foreign entry\n");
-      throw originalError;
-    } });
-  } catch (error) { thrown = error; }
-  check("failed write removes records and note, preserves foreign files, and rethrows the original error",
-    thrown === originalError && !existsSync(seatRecordPath(failedWrite.options.out, space, "alpha"))
-      && !existsSync(join(recordsDir, "offline-records.note")) && existsSync(foreign), thrown);
+  try { buildOfflineSeatRecords(failedWrite.options); } catch (error) { thrown = error; }
+  check("failed note write removes both records and preserves the existing records directory and note path",
+    thrown instanceof Error
+      && !existsSync(seatRecordPath(failedWrite.options.out, space, "alpha"))
+      && !existsSync(seatRecordPath(failedWrite.options.out, space, "beta"))
+      && existsSync(recordsDir) && statSync(notePath).isDirectory(), thrown);
   const newOutput = await fixture();
   const newRecordsDir = join(newOutput.options.out, ".cotal", "seat-records", space);
+  const originalError = new Error("manifest timestamp failed");
   let newThrown: unknown;
   try { buildOfflineSeatRecords({ ...newOutput.options, now: () => { throw originalError; } }); } catch (error) { newThrown = error; }
   check("failed write removes the empty records directory created by this run",

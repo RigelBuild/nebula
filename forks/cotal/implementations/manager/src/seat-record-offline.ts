@@ -3,12 +3,11 @@
 // It never calls the manager, stops a seat or renews a credential. Findings name fields only,
 // because the sources hold credentials and accepted tokens.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { DEV_OWNER, agentFilePath, identityFromCreds, loadAgentFile, permissionsFor, writeSecretFileAtomic } from "@cotal-ai/core";
+import { DEV_OWNER, identityFromCreds, loadAgentFile, permissionsFor, writeSecretFileAtomic } from "@cotal-ai/core";
 import { agentLifecycleSecretFilePaths, loadManagerInstanceIdentity } from "@cotal-ai/workspace";
-import { z } from "zod";
 import { readSeatRecord, seatRecordPath, writeSeatRecord, type SeatRecord } from "./resume.js";
 
 export interface OfflineSeatRecordOptions {
@@ -25,6 +24,8 @@ export interface OfflineSeatRecordOptions {
   preview?: boolean;
   procRoot?: string;
   holderDir: string;
+  /** Optional explicit operator-home persona catalog directory. */
+  homeCatalog?: string;
   now?: () => number;
 }
 
@@ -70,7 +71,15 @@ const SEAT_ENV = [
 ] as const;
 type SeatEnv = Partial<Record<(typeof SEAT_ENV)[number], string>>;
 
-const manifestPath = (out: string, space: string): string => join(out, ".cotal", `offline-seat-records.${space}.json`);
+function pathWithin(directory: string, path: string): boolean {
+  const relativePath = relative(directory, path);
+  return relativePath === "" || (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
+}
+
+function isRuntimePersonaPath(root: string, resolvedPath: string): boolean {
+  const runDir = join(root, ".cotal", "run");
+  return existsSync(runDir) && pathWithin(realpathSync(runDir), resolvedPath);
+}
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 const argvOf = (procRoot: string, pid: string | number): string[] =>
   readFileSync(join(procRoot, String(pid), "cmdline"), "utf8").split("\0").filter(Boolean);
@@ -152,7 +161,13 @@ function buildSeat(options: OfflineSeatRecordOptions, row: PsRow, psSavedAt: num
     reading = "source";
     const configPath = env.COTAL_AGENT_FILE ?? "";
     const persona = statSync(configPath);
-    prove("source", configPath === agentFilePath(options.root, row.name)
+    const acceptedPaths = [
+      join(options.root, ".cotal", "agents", `${row.name}.md`),
+      ...(options.homeCatalog ? [join(options.homeCatalog, `${row.name}.md`)] : []),
+    ];
+    const resolvedConfigPath = realpathSync(configPath);
+    prove("source", isAbsolute(configPath) && acceptedPaths.some((path) => resolve(path) === resolve(configPath))
+      && !isRuntimePersonaPath(options.root, resolvedConfigPath)
       && persona.mtimeMs < startedAt && persona.ctimeMs < startedAt);
     const definition = loadAgentFile(configPath);
     prove("source", definition.name === row.name);
@@ -323,11 +338,16 @@ export function buildOfflineSeatRecords(options: OfflineSeatRecordOptions): Offl
       seats: built.map(({ identity }) => identity),
     }))}\n`);
   } catch (error) {
-    // Remove only outputs this call completed; preserve pre-existing metadata and foreign entries.
-    for (const path of writtenRecords) rmSync(path, { force: true });
-    if (noteWritten && !noteExisted) rmSync(notePath, { force: true });
+    // Remove only outputs this call completed. A failed cleanup must not mask the write error or
+    // prevent the remaining outputs from being removed.
+    for (const path of writtenRecords) {
+      try { rmSync(path, { force: true }); } catch { /* Preserve the original write error. */ }
+    }
+    if (noteWritten && !noteExisted) {
+      try { rmSync(notePath, { force: true }); } catch { /* Preserve the original write error. */ }
+    }
     if (!directoryExisted) {
-      try { rmdirSync(recordsDir); } catch { /* Keep the original write error and any foreign entries. */ }
+      try { rmdirSync(recordsDir); } catch { /* Keep foreign entries and the original write error. */ }
     }
     throw error;
   }

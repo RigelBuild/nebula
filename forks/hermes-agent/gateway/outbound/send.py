@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from gateway import platform_registry as _registry
 from gateway.config_env import seeded_platform_config
+from gateway.early_attach import still_connecting
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
 )
@@ -24,6 +25,7 @@ from gateway.outbound.senders import (
 from gateway.platform_adapter import AdapterFactory
 from gateway.platforms._shared import PARTIAL, is_peer_wait
 from gateway.platforms.docker_media_paths import stage_docker_media
+from gateway.platforms.plugin import PluginAdapter
 from gateway.platforms.plugin_send import StandaloneSender
 from tools.context import run_async
 from tools.registry import tool_error
@@ -530,11 +532,12 @@ async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
 
 
 async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None, media_files=None,
-                            force_document=False, notify=None, job_id=None, live=None):
+                            force_document=False, notify=None, job_id=None, session_id=None, live=None):
     """Live in-process gateway adapter first, else the plugin's ``standalone_sender_fn`` (cron),
     else an error naming both; media uses the adapter's native media APIs under the same rules.
-    ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify`` and ``job_id`` reach
-    only a standalone sender that takes them."""
+    ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify``, ``job_id`` and
+    ``session_id`` (the cron run's own) reach only an SDK platform's adapter or a standalone sender
+    that takes them."""
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     try:
         runner, adapter = live or _live_adapter(platform, chat_id, thread_id)
@@ -542,7 +545,11 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
         return {"error": str(e)}  # no standalone fallback: that would be the same refusal's bypass
     if adapter is not None:
         try:
-            metadata = {**({"thread_id": thread_id} if thread_id else {}),
+            # Cron's fallback may find a live adapter again: an SDK platform keeps its run link either way.
+            facts = {} if not isinstance(adapter, PluginAdapter) else {
+                key: value for key, value in (("notify", notify), ("job_id", job_id), ("session_id", session_id))
+                if value is not None}
+            metadata = {**facts, **({"thread_id": thread_id} if thread_id else {}),
                         **({"publish_topic": chat_id} if platform_name == "ntfy" and chat_id else {})} or None
             if media_files:  # always a dict result, returned as-is below
                 make_coro = lambda: _send_live_adapter_media(
@@ -567,13 +574,15 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
     except Exception:
         sender = None
     if sender is None:
+        if waiting := still_connecting(platform):
+            return {"error": waiting}
         return {"error": (f"No live adapter for platform '{platform_name}'. Is the gateway running with this platform "
                           f"connected? For out-of-process delivery (e.g. cron in a separate process), the platform "
                           f"plugin must register a standalone_sender_fn on its PlatformEntry.")}
     try:
         result = await sender(pconfig, chat_id, chunk, thread_id=thread_id, media_files=media_files,
                               force_document=force_document,
-                              **_optional_sender_kwargs(sender, notify=notify, job_id=job_id))
+                              **_optional_sender_kwargs(sender, notify=notify, job_id=job_id, session_id=session_id))
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -643,11 +652,16 @@ def _standalone_send_policy(platform_name):
 
 
 async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chunks, media_files, *, thread_id,
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3:forks/hermes-agent/tools/send_message_tool.py
                                   max_len, force_document, mentions=None, start_session=False):
 =======
                                   max_len, force_document, mentions=None, notify=None, job_id=None):
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/gateway/outbound/send.py
+=======
+                                  max_len, force_document, mentions=None, notify=None, job_id=None,
+                                  session_id=None):
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
     """Chunked send through a plugin's standalone_sender_fn; one captionable file + short text
     rides as the media caption. WhatsApp re-pings recipients on every message that carries
     ``mentions``, so only the first payload of a logical send gets them."""
@@ -656,7 +670,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
     sender, err = _plugin_standalone_sender(platform_name, label=policy.label or None)
     if err:
         return err
-    extra = _optional_sender_kwargs(sender, notify=notify, job_id=job_id)
+    extra = _optional_sender_kwargs(sender, notify=notify, job_id=job_id, session_id=session_id)
     if policy.forward_force_document:
         extra["force_document"] = force_document
     first_only = {"mentions": mentions} if mentions else {}
@@ -716,8 +730,8 @@ def _via_adapter_route(p, pc, cid, chunk, media, tid, fd, **facts):
 
 # Native-media chunked routes for built-in platforms; media rides on the final chunk, non-final
 # chunks get the sentinel. platform -> (media required, sentinel, sender(platform, pconfig,
-# chat_id, chunk, media, thread_id, force_document, **notify and job_id)). Matrix: ALL sends use the native adapter
-# (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
+# chat_id, chunk, media, thread_id, force_document, **notify, job_id and session_id)). Matrix: ALL sends
+# use the native adapter (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
 # standalone sender. A plugin whose media needs the running gateway declares
 # ``StandaloneSendPolicy.media_via_adapter`` (WeCom). Names resolve at call time so tests can
 # monkeypatch the senders.
@@ -754,11 +768,15 @@ async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3:forks/hermes-agent/tools/send_message_tool.py
                             force_document=False, mentions=None, args=None, notify=None, start_session=False):
 =======
                             force_document=False, mentions=None, args=None, notify=None, job_id=None):
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/gateway/outbound/send.py
+=======
+                            force_document=False, mentions=None, args=None, notify=None, job_id=None, session_id=None):
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Telegram (chunks itself), plugin standalone sends, native chunked, generic text. The transport is
     settled before the text is split: a live adapter and a standalone sender can have different limits."""
@@ -771,6 +789,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         return err or await sender(pconfig, chat_id, message, thread_id=thread_id, media_files=media_files,
                                    force_document=force_document, **_optional_sender_kwargs(sender, notify=notify))
     from gateway.platforms.base import BasePlatformAdapter
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3:forks/hermes-agent/tools/send_message_tool.py
     max_len = _platform_max_length(platform)
     chunks = BasePlatformAdapter.truncate_message(message, max_len) if max_len else [message]
@@ -779,6 +798,10 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
 =======
     facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5:forks/hermes-agent/gateway/outbound/send.py
+=======
+    facts = {key: value for key, value in (("notify", notify), ("job_id", job_id), ("session_id", session_id))
+             if value is not None}
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
     policy = _standalone_send_policy(platform_name)
 
     def split(limit):

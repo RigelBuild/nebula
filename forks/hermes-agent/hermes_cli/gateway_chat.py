@@ -213,8 +213,12 @@ async def run_gateway_chat(args, emitter=None):
     async with connect_gateway() as client:
 =======
     # A finite run starting the gateway itself wakes no bot or cron ticker the user never asked for.
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
     async with connect_gateway(sessions_only=oneshot) as client:
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+    async with connect_gateway(sessions_only=oneshot, early=True) as client:
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
         description = await client.rpc("runtime.describe")
         title = continue_title(args)
         create_if_missing = bool(title and getattr(args, "create_if_missing", False))

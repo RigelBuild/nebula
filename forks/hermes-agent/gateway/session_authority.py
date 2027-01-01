@@ -125,8 +125,8 @@ class LiveSession:
     # The compacted size an off-turn compaction published (``session_usage.publish_compacted_context``):
     # what ``session.stats`` / a resume snapshot answers until an agent measures the session again.
     compacted_context: dict | None = None
-    # A viewer attached while a guarded deferred pick awaits consent: the next boundary asks again.
-    reask_pick: bool = False
+    reask_pick: bool = False  # a viewer attached while a guarded deferred pick awaits consent: ask at the next boundary
+    local_pick: tuple | None = None  # ``(payload, error)`` that stops turns (session_deferred_pick._hold_for_local)
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
     # once, committed to the policy at the next boundary (gateway/session_setting_commands.py).
     pending_reasoning: tuple | None = None
@@ -769,6 +769,7 @@ class SessionAuthority:
             return
 =======
         cancel_turn_warmup(self.runner)
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
@@ -779,6 +780,12 @@ class SessionAuthority:
                 'Skipping drain of session %s: it has no live entry after failed recovery', ref.session_id)
             return
         live.rescan = True
+=======
+        from gateway import early_attach, session_retirement
+        session_retirement.restore_retired(self, ref.session_id)
+        (live := self.sessions[ref.session_id]).rescan = True
+        if early_attach.holds(self, ref): return
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
         if ref.session_id in self.detached_resume_slots:
             from gateway.run_runtime import _start_detached_resumes
             _start_detached_resumes(self.runner, self)
@@ -2015,7 +2022,7 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
-                if session_queue_hold.holds_head(live, first):
+                if session_queue_hold.waits(self, ref, live, first):
                     return None
                 continue
             if row != 'classic_busy':

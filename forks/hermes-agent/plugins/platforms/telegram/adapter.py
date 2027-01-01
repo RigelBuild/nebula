@@ -3881,15 +3881,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             approval_id = next(counter)
             buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
                        for label, choice, _ in prompt.actions]
+<<<<<<< 29e0386064e5f234692625896dc16a7e5e75b68e
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), (
                 lambda msg: self._approval_state.__setitem__(approval_id, (prompt.session_key, prompt.request_id)))
 =======
             def on_sent(_msg):
+=======
+            def on_sent(msg):
+>>>>>>> 7aa5607ffeb34665f1a00ee9e2f764d460a67190
                 self._approval_state[approval_id] = prompt.session_key
                 if prompt.request_id:
                     self._approval_request_ids[approval_id] = prompt.request_id
                 self._approval_kinds[approval_id] = prompt.kind
+                prompt.watch(self, prompt.chat_id, sent_message_id(msg), lambda: approval_id in self._approval_state)
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
         return await self._send_prompt(
@@ -4452,8 +4457,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 label = t("platform.telegram.approval." + {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(choice, "resolved_generic"))
                 edit_text = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
             else:
-                label = t("platform.telegram.approval.expired")
-                edit_text = approval_expired_text("platform.telegram.approval.expired_detail", label=label)
+                label = approval_expired_text("platform.telegram.approval.expired", request_id=request_id)
+                edit_text = approval_expired_text("platform.telegram.approval.expired_detail", request_id=request_id, label=label)
             await answer_callback(query, label[:_TOAST_LIMIT])
             await edit_keeping_prompt(self, query, edit_text)
         # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.

@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { isDeepStrictEqual } from "node:util";
 import { DEV_OWNER, identityFromCreds, loadAgentFile, permissionsFor, writeSecretFileAtomic } from "@cotal-ai/core";
 import { agentLifecycleSecretFilePaths, loadManagerInstanceIdentity } from "@cotal-ai/workspace";
+import { z } from "zod";
 import { readSeatRecord, seatRecordPath, writeSeatRecord, type SeatRecord } from "./resume.js";
 
 export interface OfflineSeatRecordOptions {
@@ -80,6 +81,7 @@ function isRuntimePersonaPath(root: string, resolvedPath: string): boolean {
   const runDir = join(root, ".cotal", "run");
   return existsSync(runDir) && pathWithin(realpathSync(runDir), resolvedPath);
 }
+const manifestPath = (out: string, space: string): string => join(out, ".cotal", `offline-seat-records.${space}.json`);
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 const argvOf = (procRoot: string, pid: string | number): string[] =>
   readFileSync(join(procRoot, String(pid), "cmdline"), "utf8").split("\0").filter(Boolean);

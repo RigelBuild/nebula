@@ -531,6 +531,58 @@ func TestSyncLeavesForeignCommits(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("different author and committer timestamps", func(t *testing.T) {
+		fixture := newSyncFixture(t, false)
+		server := fixture.github(t)
+		defer server.Close()
+		fixture.config.Client = newGitHubClient(t, server.URL)
+		if err := syncFork(t.Context(), fixture.config, false); err != nil {
+			t.Fatalf("first sync: %v", err)
+		}
+
+		generated := strings.TrimSpace(string(gitOutput(t, fixture.root, "rev-parse", "HEAD")))
+		if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != generated {
+			t.Fatalf("generated sync/widget = %s, local sync commit = %s", short(got), short(generated))
+		}
+
+		const (
+			authorDate    = "2000-01-01T00:00:00+00:00"
+			committerDate = "2000-01-01T00:00:01+00:00"
+		)
+		t.Setenv("GIT_AUTHOR_NAME", "mintaka")
+		t.Setenv("GIT_AUTHOR_EMAIL", "mintaka@rigel.build")
+		t.Setenv("GIT_COMMITTER_NAME", "mintaka")
+		t.Setenv("GIT_COMMITTER_EMAIL", "mintaka@rigel.build")
+		t.Setenv("GIT_AUTHOR_DATE", authorDate)
+		t.Setenv("GIT_COMMITTER_DATE", committerDate)
+		gitTest(t, fixture.root, "commit", "--amend", "--no-edit")
+		metadata := strings.Split(strings.TrimSpace(string(gitOutput(t, fixture.root, "show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI", "HEAD"))), "\x00")
+		if len(metadata) != 6 || metadata[0] != "mintaka" || metadata[1] != "mintaka@rigel.build" || metadata[2] != "mintaka" || metadata[3] != "mintaka@rigel.build" || metadata[4] != authorDate || metadata[5] != committerDate {
+			t.Fatalf("amended sync commit metadata = %q, want automation identity and dates %q / %q", metadata, authorDate, committerDate)
+		}
+		foreign := strings.TrimSpace(string(gitOutput(t, fixture.root, "rev-parse", "HEAD")))
+		gitTest(t, fixture.root, "push", "--force", "origin", "HEAD:refs/heads/sync/widget")
+		gitTest(t, fixture.root, "switch", "main")
+		fixture.advanceUpstream(t)
+		fixture.existingPR = true
+		fixture.config.Refresh = true
+		var output strings.Builder
+		fixture.config.Output = &output
+
+		if err := syncFork(t.Context(), fixture.config, false); err != nil {
+			t.Fatalf("sync with a foreign commit: %v", err)
+		}
+		if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != foreign {
+			t.Fatalf("sync/widget moved from %s to %s", short(foreign), short(got))
+		}
+		if !strings.Contains(output.String(), errForeignCommits.Error()) {
+			t.Fatalf("output = %q, want it to report %q", output.String(), errForeignCommits)
+		}
+		if !strings.Contains(output.String(), "\n::warning::widget: sync/widget ") {
+			t.Fatalf("output = %q, want a warning annotation", output.String())
+		}
+	})
 }
 
 // TestSyncRefreshRebuildsMovedTip: an explicit refresh rebuilds the open sync branch from main even when the

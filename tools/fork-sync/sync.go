@@ -276,24 +276,37 @@ var syncCommitRange = regexp.MustCompile(`^[0-9a-f]{8}\.\.[0-9a-f]{8}$`)
 var errForeignCommits = errors.New("sync branch has non-automation commits")
 
 // checkAutomationCommits returns errForeignCommits when a commit on revision, and not on main, is not one that sync made:
-// it has another author or committer, its subject is not a sync subject for this fork, or it does not have exactly
-// one parent.
+// it has another author or committer, different author and committer timestamps, a subject that is not a sync subject
+// for this fork, or does not have exactly one parent.
 func checkAutomationCommits(ctx context.Context, config forkConfig, revision string) error {
-	log, err := git(ctx, config.Root, nil, "log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%P%x00%s", syncMainRef+".."+revision, "--")
+	log, err := git(
+		ctx,
+		config.Root,
+		nil,
+		"log",
+		"--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%at%x00%ct%x00%P%x00%s",
+		syncMainRef+".."+revision,
+		"--",
+	)
 	if err != nil {
 		return fmt.Errorf("inspect sync branch commits: %w", err)
 	}
 	subjectPrefix := "sync(" + config.Name + "): "
 	for line := range strings.Lines(string(log)) {
-		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 5)
-		if len(fields) != 5 {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 7)
+		if len(fields) != 7 {
 			return fmt.Errorf("parse sync branch commit %q", line)
 		}
-		commit, author, committer, parents, subject := fields[0], fields[1], fields[2], fields[3], fields[4]
+		commit, author, committer := fields[0], fields[1], fields[2]
+		authorTimestamp, committerTimestamp := fields[3], fields[4]
+		parents, subject := fields[5], fields[6]
 		commitRange, hasPrefix := strings.CutPrefix(subject, subjectPrefix)
 		generatedSubject := hasPrefix && syncCommitRange.MatchString(commitRange)
 		oneParent := parents != "" && !strings.Contains(parents, " ")
-		if author != automationIdentity || committer != automationIdentity || !generatedSubject || !oneParent {
+		automatedIdentity := author == automationIdentity && committer == automationIdentity
+		matchingTimestamps := authorTimestamp == committerTimestamp
+		acceptedCommit := automatedIdentity && matchingTimestamps && generatedSubject && oneParent
+		if !acceptedCommit {
 			return fmt.Errorf("%w: %s %q by author %s, committer %s, parents %q", errForeignCommits, short(commit), subject, author, committer, parents)
 		}
 	}

@@ -140,7 +140,22 @@ func TestTraceStep(t *testing.T) {
 		calls := getTracerStates(tracer)
 		require.Len(t, calls, 1)
 		assert.True(t, calls[0].CurrStepState.Exited)
+		assert.Equal(t, 1, calls[0].CurrStepState.ExitCode)
 		assert.Equal(t, startErr, calls[0].CurrStepState.Error)
+	})
+
+	t.Run("StepCanceledBeforeStart", func(t *testing.T) {
+		t.Parallel()
+		tracer := newTestTracer(t)
+
+		r := newDummyRuntime(t, tracer)
+
+		err := r.traceStep(nil, pipeline_errors.ErrCancel, dummyStep("s1"))
+
+		assert.ErrorIs(t, err, pipeline_errors.ErrCancel)
+		calls := getTracerStates(tracer)
+		require.Len(t, calls, 1)
+		assert.Zero(t, calls[0].CurrStepState.ExitCode)
 	})
 
 	t.Run("StepFinished", func(t *testing.T) {

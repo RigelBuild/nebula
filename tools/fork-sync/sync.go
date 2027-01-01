@@ -24,6 +24,8 @@ type forkConfig struct {
 	UpstreamTip string
 	Client      *github.Client
 	Output      io.Writer
+	// Refresh rebuilds an open sync branch from main even when it needs no update.
+	Refresh bool
 }
 
 type syncResult struct {
@@ -58,14 +60,16 @@ func syncFork(ctx context.Context, config forkConfig, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	if tip == record.Commit {
-		fmt.Fprintf(syncOutput(config), "%s: up to date at %s\n", config.Name, short(tip))
-		return nil
-	}
-	if err := deepenUpstream(ctx, temporary, record, tip); err != nil {
-		return err
+	if tip != record.Commit {
+		if err := deepenUpstream(ctx, temporary, record, tip); err != nil {
+			return err
+		}
 	}
 	if dryRun {
+		if tip == record.Commit {
+			reportUpToDate(config, tip)
+			return nil
+		}
 		return reportDryRun(ctx, config, temporary, record, tip)
 	}
 	return executeSync(ctx, config, temporary, recordPath, record, tip)
@@ -85,10 +89,13 @@ func executeSync(ctx context.Context, config forkConfig, temporary, recordPath s
 		return err
 	}
 	if mainRecord.Commit == tip {
-		fmt.Fprintf(syncOutput(config), "%s: main already contains upstream tip %s\n", config.Name, short(tip))
-		return nil
+		return resetSupersededBranch(ctx, config, remote, branch, tip)
 	}
 	leaseSHA, err := selectSyncBranch(ctx, config, remote, branch)
+	if errors.Is(err, errForeignCommits) {
+		reportForeignCommits(config, branch, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -97,8 +104,21 @@ func executeSync(ctx context.Context, config forkConfig, temporary, recordPath s
 		return err
 	}
 	if branchRecord.Commit == tip {
-		fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
-		return nil
+		refresh := config.Refresh
+		if !refresh {
+			if refresh, err = conflictsWithMain(ctx, config, "HEAD"); err != nil {
+				return err
+			}
+		}
+		if !refresh {
+			fmt.Fprintf(syncOutput(config), "%s: sync branch already at %s\n", config.Name, short(tip))
+			return nil
+		}
+		// Rebuild from main, so the branch holds only main plus the upstream tip.
+		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
+			return fmt.Errorf("reset sync branch for refresh: %w", err)
+		}
+		branchRecord = mainRecord
 	}
 	merged, err := mergeSelectedBranch(ctx, config, temporary, mainRecord, branchRecord, tip)
 	if err != nil {
@@ -114,6 +134,59 @@ func executeSync(ctx context.Context, config forkConfig, temporary, recordPath s
 		return fmt.Errorf("push sync branch: %w", err)
 	}
 	return updatePullRequest(ctx, config, branch, &result)
+}
+
+// resetSupersededBranch handles an upstream tip that main already records. An open sync pull request has nothing
+// left to sync, so its branch is rebuilt from main only when it conflicts with main or a refresh is requested.
+// It changes no local branch or file, and writes no pull request.
+func resetSupersededBranch(ctx context.Context, config forkConfig, remote, branch, tip string) error {
+	leaseSHA, err := fetchSyncBranch(ctx, config, remote, branch)
+	if err != nil {
+		return err
+	}
+	if leaseSHA == "" {
+		reportUpToDate(config, tip)
+		return nil
+	}
+	if err := checkAutomationCommits(ctx, config, leaseSHA); err != nil {
+		if errors.Is(err, errForeignCommits) {
+			reportForeignCommits(config, branch, err)
+			return nil
+		}
+		return err
+	}
+	pulls, err := listOpenPullRequests(ctx, config, branch)
+	if err != nil {
+		return err
+	}
+	if len(pulls) == 0 {
+		reportUpToDate(config, tip)
+		return nil
+	}
+	refresh := config.Refresh
+	if !refresh {
+		if refresh, err = conflictsWithMain(ctx, config, leaseSHA); err != nil {
+			return err
+		}
+	}
+	if !refresh {
+		reportUpToDate(config, tip)
+		return nil
+	}
+	lease := "--force-with-lease=refs/heads/" + branch + ":" + leaseSHA
+	if _, err := git(ctx, config.Root, nil, "push", lease, "--", remote, syncMainRef+":refs/heads/"+branch); err != nil {
+		return fmt.Errorf("reset superseded sync branch: %w", err)
+	}
+	fmt.Fprintf(syncOutput(config), "%s: main already contains upstream tip %s; reset %s to main\n", config.Name, short(tip), branch)
+	return nil
+}
+
+func reportUpToDate(config forkConfig, tip string) {
+	fmt.Fprintf(syncOutput(config), "%s: up to date at %s\n", config.Name, short(tip))
+}
+
+func reportForeignCommits(config forkConfig, branch string, reason error) {
+	fmt.Fprintf(syncOutput(config), "%s: leaving %s and its pull request unchanged: %v\n", config.Name, branch, reason)
 }
 
 func fetchUpstreamTip(ctx context.Context, temporary string, record upstreamRecord, override string) (string, error) {
@@ -186,15 +259,51 @@ func fetchSyncMain(ctx context.Context, config forkConfig, remote string) error 
 	return nil
 }
 
-// selectSyncBranch checks out the sync branch and returns the remote commit that the push must replace.
-func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch string) (string, error) {
+// automationIdentity is the author and committer of every commit sync makes, as set by commitIdentityEnv.
+// Agents commit under it too, so checkAutomationCommits also checks the subject.
+const automationIdentity = "mintaka <mintaka@rigel.build>"
+
+// errForeignCommits reports a sync branch that carries commits sync did not make, so it must not be rewritten.
+var errForeignCommits = errors.New("sync branch has non-automation commits")
+
+// checkAutomationCommits returns errForeignCommits when a commit on revision, and not on main, is not one that sync made:
+// it has another author or committer, or its subject is not a sync subject for this fork.
+func checkAutomationCommits(ctx context.Context, config forkConfig, revision string) error {
+	log, err := git(ctx, config.Root, nil, "log", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%s", syncMainRef+".."+revision, "--")
+	if err != nil {
+		return fmt.Errorf("inspect sync branch commits: %w", err)
+	}
+	for line := range strings.Lines(string(log)) {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\x00", 4)
+		if len(fields) != 4 {
+			return fmt.Errorf("parse sync branch commit %q", line)
+		}
+		commit, author, committer, subject := fields[0], fields[1], fields[2], fields[3]
+		if author != automationIdentity || committer != automationIdentity || !strings.HasPrefix(subject, "sync("+config.Name+"): ") {
+			return fmt.Errorf("%w: %s %q by author %s, committer %s", errForeignCommits, short(commit), subject, author, committer)
+		}
+	}
+	return nil
+}
+
+// conflictsWithMain reports whether merging the sync branch commit at revision into main would conflict.
+func conflictsWithMain(ctx context.Context, config forkConfig, revision string) (bool, error) {
+	_, err := git(ctx, config.Root, nil, "merge-tree", "--write-tree", syncMainRef, revision)
+	if err == nil {
+		return false, nil
+	}
+	if gitExitCode(err) == 1 {
+		return true, nil
+	}
+	return false, fmt.Errorf("check sync branch against main: %w", err)
+}
+
+// fetchSyncBranch returns the remote commit of the sync branch, or "" when the remote has no such branch.
+func fetchSyncBranch(ctx context.Context, config forkConfig, remote, branch string) (string, error) {
 	// The tracking ref must accept a non-fast-forward update when no PR is open.
 	if _, err := git(ctx, config.Root, nil, "fetch", "--quiet", "--", remote, "+refs/heads/"+branch+":refs/remotes/fork-sync/"+branch); err != nil {
 		if gitExitCode(err) != 128 {
 			return "", fmt.Errorf("fetch existing sync branch: %w", err)
-		}
-		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
-			return "", fmt.Errorf("create sync branch: %w", err)
 		}
 		return "", nil
 	}
@@ -202,7 +311,24 @@ func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch str
 	if err != nil {
 		return "", fmt.Errorf("resolve existing sync branch: %w", err)
 	}
-	leaseSHA := strings.TrimSpace(string(fetched))
+	return strings.TrimSpace(string(fetched)), nil
+}
+
+// selectSyncBranch checks out the sync branch and returns the remote commit that the push must replace.
+func selectSyncBranch(ctx context.Context, config forkConfig, remote, branch string) (string, error) {
+	leaseSHA, err := fetchSyncBranch(ctx, config, remote, branch)
+	if err != nil {
+		return "", err
+	}
+	if leaseSHA == "" {
+		if _, err := git(ctx, config.Root, nil, "switch", "-C", branch, syncMainRef); err != nil {
+			return "", fmt.Errorf("create sync branch: %w", err)
+		}
+		return "", nil
+	}
+	if err := checkAutomationCommits(ctx, config, leaseSHA); err != nil {
+		return "", err
+	}
 	pulls, err := listOpenPullRequests(ctx, config, branch)
 	if err != nil {
 		return "", err

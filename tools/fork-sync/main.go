@@ -62,6 +62,8 @@ func newRootCommand(_ context.Context, getenv environment, stdout io.Writer) *co
 	syncCommand.Flags().StringVar(&syncName, "name", "", "Fork name")
 	syncCommand.Flags().BoolVar(&syncAll, "all", false, "Sync every imported fork")
 	syncCommand.Flags().BoolVar(&dryRun, "dry-run", false, "Print each fork's sync plan without pushing or opening a pull request")
+	var refresh bool
+	syncCommand.Flags().BoolVar(&refresh, "refresh", false, "Rebuild an open sync branch from main even when the upstream tip is unchanged and it has no conflict")
 	syncCommand.RunE = func(command *cobra.Command, _ []string) error {
 		if (syncName == "") == !syncAll {
 			return errors.New("choose exactly one of --name or --all")
@@ -78,7 +80,7 @@ func newRootCommand(_ context.Context, getenv environment, stdout io.Writer) *co
 			}
 		}
 		for _, name := range names {
-			if err := syncFork(command.Context(), forkConfig{Name: name, Root: config.root, Repository: config.repository, Client: config.gitHub, Output: command.OutOrStdout()}, dryRun); err != nil {
+			if err := syncFork(command.Context(), forkConfig{Name: name, Root: config.root, Repository: config.repository, Client: config.gitHub, Output: command.OutOrStdout(), Refresh: refresh}, dryRun); err != nil {
 				return fmt.Errorf("sync %s: %w", name, err)
 			}
 		}

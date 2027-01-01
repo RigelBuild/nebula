@@ -379,7 +379,12 @@ func TestSyncExistingBranchBase(t *testing.T) {
 			server := fixture.github(t)
 			defer server.Close()
 			fixture.config.Client = newGitHubClient(t, server.URL)
-			stale := strings.TrimSpace(string(gitOutput(t, fixture.root, "commit-tree", "main^{tree}", "-m", "stale sync")))
+			// Only an automation commit may be reset or built on.
+			t.Setenv("GIT_AUTHOR_NAME", "mintaka")
+			t.Setenv("GIT_AUTHOR_EMAIL", "mintaka@rigel.build")
+			t.Setenv("GIT_COMMITTER_NAME", "mintaka")
+			t.Setenv("GIT_COMMITTER_EMAIL", "mintaka@rigel.build")
+			stale := strings.TrimSpace(string(gitOutput(t, fixture.root, "commit-tree", "main^{tree}", "-m", "sync(widget): stale")))
 			gitTest(t, fixture.root, "push", "origin", stale+":refs/heads/sync/widget")
 			wantParent := outboxBranch(t, fixture.outbox, "main")
 			if test.existingPR {
@@ -437,6 +442,141 @@ func TestSyncRepeatAtSameTipIsNoop(t *testing.T) {
 	}
 	if fixture.createdPRs != 1 || fixture.updatedPRs != 0 {
 		t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", fixture.createdPRs, fixture.updatedPRs)
+	}
+}
+
+// TestSyncRefreshesConflictingBranch: at an unchanged upstream tip, a sync branch that conflicts with main is
+// rebuilt from main.
+func TestSyncRefreshesConflictingBranch(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	first := outboxBranch(t, fixture.outbox, "sync/widget")
+	gitTest(t, fixture.root, "switch", "main")
+	writeTestFile(t, fixture.root, "forks/widget/value.txt", "local change\n")
+	gitTest(t, fixture.root, "commit", "-am", "conflicting main change")
+	gitTest(t, fixture.root, "push", "origin", "main")
+	fixture.existingPR = true
+
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	second := outboxBranch(t, fixture.outbox, "sync/widget")
+	if second == first {
+		t.Fatalf("conflicting sync/widget stayed at %s", short(first))
+	}
+	wantParent := outboxBranch(t, fixture.outbox, "main")
+	if got := strings.TrimSpace(string(gitOutput(t, fixture.outbox, "rev-parse", second+"^"))); got != wantParent {
+		t.Fatalf("refreshed commit parent = %s, want main %s", got, wantParent)
+	}
+	if fixture.createdPRs != 1 || fixture.updatedPRs != 1 || fixture.label != "conflict" {
+		t.Fatalf("PR operations = create %d, update %d, label %q; want create 1, update 1, label conflict", fixture.createdPRs, fixture.updatedPRs, fixture.label)
+	}
+}
+
+// TestSyncLeavesForeignCommits: a sync branch with a commit that sync did not make is not rewritten and its PR is
+// not written, even on an explicit refresh with a newer upstream tip. Agents share sync's commit identity.
+func TestSyncLeavesForeignCommits(t *testing.T) {
+	for _, test := range []struct{ name, author, email string }{
+		{name: "another identity", author: "Reviewer", email: "reviewer@example.invalid"},
+		{name: "agent with the automation identity", author: "mintaka", email: "mintaka@rigel.build"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newSyncFixture(t, false)
+			server := fixture.github(t)
+			defer server.Close()
+			fixture.config.Client = newGitHubClient(t, server.URL)
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			writeTestFile(t, fixture.root, "forks/widget/value.txt", "reviewer fix\n")
+			gitTest(t, fixture.root, "-c", "user.name="+test.author, "-c", "user.email="+test.email, "commit", "-am", "fix(widget): reviewer fix")
+			gitTest(t, fixture.root, "push", "origin", "sync/widget")
+			gitTest(t, fixture.root, "switch", "main")
+			foreign := outboxBranch(t, fixture.outbox, "sync/widget")
+			fixture.advanceUpstream(t)
+			fixture.existingPR = true
+			fixture.config.Refresh = true
+			var output strings.Builder
+			fixture.config.Output = &output
+
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("sync with a foreign commit: %v", err)
+			}
+			if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != foreign {
+				t.Fatalf("sync/widget moved from %s to %s", short(foreign), short(got))
+			}
+			if fixture.createdPRs != 1 || fixture.updatedPRs != 0 {
+				t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", fixture.createdPRs, fixture.updatedPRs)
+			}
+			if !strings.Contains(output.String(), errForeignCommits.Error()) {
+				t.Fatalf("output = %q, want it to report %q", output.String(), errForeignCommits)
+			}
+		})
+	}
+}
+
+// TestSyncTipAlreadyRecorded: the record equals the fetched upstream tip while sync/widget still exists. The
+// branch is reset to main only for an open PR that conflicts or is explicitly refreshed, and never over a
+// foreign commit. No case writes a pull request.
+func TestSyncTipAlreadyRecorded(t *testing.T) {
+	for _, test := range []struct {
+		name                                   string
+		existingPR, conflict, refresh, foreign bool
+		wantReset                              bool
+	}{
+		{name: "open PR without conflict", existingPR: true},
+		{name: "open PR with conflict", existingPR: true, conflict: true, wantReset: true},
+		{name: "open PR explicit refresh", existingPR: true, refresh: true, wantReset: true},
+		{name: "absent PR with conflict and refresh", conflict: true, refresh: true},
+		{name: "foreign commit with conflict and refresh", existingPR: true, conflict: true, refresh: true, foreign: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newSyncFixture(t, false)
+			server := fixture.github(t)
+			defer server.Close()
+			fixture.config.Client = newGitHubClient(t, server.URL)
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			if test.foreign {
+				writeTestFile(t, fixture.root, "forks/widget/value.txt", "reviewer fix\n")
+				gitTest(t, fixture.root, "commit", "-am", "reviewer fix")
+				gitTest(t, fixture.root, "push", "origin", "sync/widget")
+			}
+			before := outboxBranch(t, fixture.outbox, "sync/widget")
+			gitTest(t, fixture.root, "switch", "main")
+			if test.conflict {
+				writeTestFile(t, fixture.root, "forks/widget/value.txt", "local change\n")
+				fixture.writeRecord(t, fixture.newCommit)
+			} else {
+				gitTest(t, fixture.root, "merge", "--ff-only", "sync/widget")
+				writeTestFile(t, fixture.root, "other.txt", "later main change\n")
+			}
+			gitTest(t, fixture.root, "add", ".")
+			gitTest(t, fixture.root, "commit", "-m", "main records the tip")
+			gitTest(t, fixture.root, "push", "origin", "main")
+			fixture.existingPR = test.existingPR
+			fixture.config.Refresh = test.refresh
+
+			if err := syncFork(t.Context(), fixture.config, false); err != nil {
+				t.Fatalf("sync at the recorded tip: %v", err)
+			}
+			want := before
+			if test.wantReset {
+				want = outboxBranch(t, fixture.outbox, "main")
+			}
+			if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != want {
+				t.Fatalf("sync/widget = %s, want %s", short(got), short(want))
+			}
+			if fixture.createdPRs != 1 || fixture.updatedPRs != 0 {
+				t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", fixture.createdPRs, fixture.updatedPRs)
+			}
+		})
 	}
 }
 

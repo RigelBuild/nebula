@@ -118,7 +118,7 @@ func TestRerunLabelsMarkersFromGitApply(t *testing.T) {
 	}
 }
 
-// TestRerunLeavesResolvedConflictLabel: once a person resolves the markers, that person also decides on the label.
+// TestRerunLeavesResolvedConflictLabel: when the branch has no markers but main's whole range still conflicts, a person decides on the label.
 func TestRerunLeavesResolvedConflictLabel(t *testing.T) {
 	for _, label := range []string{"conflict", ""} {
 		t.Run("label "+strconv.Quote(label), func(t *testing.T) {
@@ -237,11 +237,13 @@ func (fixture *syncFixture) rerun(t *testing.T, edit func(t *testing.T, dir stri
 	return fixture.syncMerge(t)
 }
 
-// editSyncBranch pushes one more commit to the sync branch, which the first sync left checked out.
+// editSyncBranch pushes one more commit to the sync branch, which the first sync left checked out. The commit
+// looks like one an earlier sync made, because sync leaves a branch with any other commit alone.
 func (fixture *syncFixture) editSyncBranch(t *testing.T, edit func(t *testing.T)) {
 	t.Helper()
 	edit(t)
-	commitAll(t, fixture.root, "edit sync branch")
+	gitTest(t, fixture.root, "add", "-A")
+	gitTest(t, fixture.root, "-c", "user.name=mintaka", "-c", "user.email=mintaka@rigel.build", "commit", "-m", "sync(widget): earlier run")
 	gitTest(t, fixture.root, "push", "origin", "sync/widget")
 }
 

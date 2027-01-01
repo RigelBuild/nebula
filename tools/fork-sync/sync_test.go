@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -558,8 +559,21 @@ func TestSyncLeavesForeignCommits(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", committerDate)
 		gitTest(t, fixture.root, "commit", "--amend", "--no-edit")
 		metadata := strings.Split(strings.TrimSpace(string(gitOutput(t, fixture.root, "show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI", "HEAD"))), "\x00")
-		if len(metadata) != 6 || metadata[0] != "mintaka" || metadata[1] != "mintaka@rigel.build" || metadata[2] != "mintaka" || metadata[3] != "mintaka@rigel.build" || metadata[4] != authorDate || metadata[5] != committerDate {
-			t.Fatalf("amended sync commit metadata = %q, want automation identity and dates %q / %q", metadata, authorDate, committerDate)
+		if len(metadata) != 6 || metadata[0] != "mintaka" || metadata[1] != "mintaka@rigel.build" || metadata[2] != "mintaka" || metadata[3] != "mintaka@rigel.build" {
+			t.Fatalf("amended sync commit metadata = %q, want automation identity", metadata)
+		}
+		for i, want := range []string{authorDate, committerDate} {
+			got, err := time.Parse(time.RFC3339, metadata[i+4])
+			if err != nil {
+				t.Fatalf("parse amended sync commit date %q: %v", metadata[i+4], err)
+			}
+			wantTime, err := time.Parse(time.RFC3339, want)
+			if err != nil {
+				t.Fatalf("parse expected sync commit date %q: %v", want, err)
+			}
+			if !got.Equal(wantTime) {
+				t.Errorf("amended sync commit date %q = %s, want %s", metadata[i+4], got, wantTime)
+			}
 		}
 		foreign := strings.TrimSpace(string(gitOutput(t, fixture.root, "rev-parse", "HEAD")))
 		gitTest(t, fixture.root, "push", "--force", "origin", "HEAD:refs/heads/sync/widget")

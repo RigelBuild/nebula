@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -284,7 +285,7 @@ func checkAutomationCommits(ctx context.Context, config forkConfig, revision str
 		config.Root,
 		nil,
 		"log",
-		"--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%at%x00%ct%x00%P%x00%s",
+		"--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%aI%x00%cI%x00%P%x00%s",
 		syncMainRef+".."+revision,
 		"--",
 	)
@@ -298,13 +299,20 @@ func checkAutomationCommits(ctx context.Context, config forkConfig, revision str
 			return fmt.Errorf("parse sync branch commit %q", line)
 		}
 		commit, author, committer := fields[0], fields[1], fields[2]
-		authorTimestamp, committerTimestamp := fields[3], fields[4]
+		authorTime, err := time.Parse(time.RFC3339, fields[3])
+		if err != nil {
+			return fmt.Errorf("parse sync branch commit author time %q: %w", fields[3], err)
+		}
+		committerTime, err := time.Parse(time.RFC3339, fields[4])
+		if err != nil {
+			return fmt.Errorf("parse sync branch commit committer time %q: %w", fields[4], err)
+		}
 		parents, subject := fields[5], fields[6]
 		commitRange, hasPrefix := strings.CutPrefix(subject, subjectPrefix)
 		generatedSubject := hasPrefix && syncCommitRange.MatchString(commitRange)
 		oneParent := parents != "" && !strings.Contains(parents, " ")
 		automatedIdentity := author == automationIdentity && committer == automationIdentity
-		matchingTimestamps := authorTimestamp == committerTimestamp
+		matchingTimestamps := authorTime.Equal(committerTime)
 		acceptedCommit := automatedIdentity && matchingTimestamps && generatedSubject && oneParent
 		if !acceptedCommit {
 			return fmt.Errorf("%w: %s %q by author %s, committer %s, parents %q", errForeignCommits, short(commit), subject, author, committer, parents)

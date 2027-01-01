@@ -26,11 +26,16 @@ if ((mode !== "build" && mode !== "recheck") || positionals.length !== 1 || !roo
   console.error(USAGE);
   process.exit(2);
 }
-const run = mode === "build" ? buildOfflineSeatRecords : recheckOfflineSeatRecords;
-const result = run({ root, space, psFile: ps, exportFailureFile, out: out ?? root, live, preview, holderDir: `/run/user/${uid}/cotal-seats` });
-for (const [seat, fields] of Object.entries(result.findings)) console.log(`refused ${seat}: ${fields.join(", ")}`);
-for (const seat of result.seats) console.log(`${mode === "recheck" ? "matched" : preview ? "would write" : "wrote"} ${seat}`);
-if (!result.ok) {
-  console.log(mode === "build" ? "no records written" : "recheck failed");
+try {
+  const run = mode === "build" ? buildOfflineSeatRecords : recheckOfflineSeatRecords;
+  const result = run({ root, space, psFile: ps, exportFailureFile, out: out ?? root, live, preview, holderDir: `/run/user/${uid}/cotal-seats` });
+  for (const [seat, fields] of Object.entries(result.findings)) console.log(`refused ${seat}: ${fields.join(", ")}`);
+  for (const seat of result.seats) console.log(`${mode === "recheck" ? "matched" : preview ? "would write" : "wrote"} ${seat}`);
+  if (!result.ok) {
+    console.log(mode === "build" ? "no records written" : "recheck failed");
+    process.exit(1);
+  }
+} catch {
+  console.error("seat-record-offline: failed to read or write source files");
   process.exit(1);
 }

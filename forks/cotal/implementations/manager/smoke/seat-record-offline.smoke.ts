@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connectorServers, createSpaceAuth, loadCotalConfig, mintCreds, mintGeneration, mintAcceptedToken, mintLifecycleUid, newIdentity, STATIC_GENERATION_HORIZON_SEC, type AgentHandle, type IssuanceSeam } from "@cotal-ai/core";
 import { ompConnector } from "../../../extensions/omp/src/connector.js";
-import { agentLifecycleSecretFilePaths, createManagerInstanceIdentity } from "@cotal-ai/workspace";
+import { agentLifecycleSecretFilePaths, createManagerInstanceIdentity, spaceSegment } from "@cotal-ai/workspace";
 import { Manager } from "../src/manager.js";
 import { readSeatRecord, seatRecordPath } from "../src/resume.js";
 import { buildOfflineSeatRecords, recheckOfflineSeatRecords, type OfflineSeatRecordOptions, type OfflineSeatRecordResult } from "../src/seat-record-offline.js";
@@ -32,6 +34,8 @@ interface Fixture {
   savePs(at: number, rows?: Record<string, unknown>[]): void;
   writeProcess(name: string, startTicks?: number): void;
   saveFailure(loggedAt: number, prepareError?: string): void;
+  sourcePath(name: string): string;
+  setResume(name: string, value: unknown): void;
 }
 
 async function fixture(): Promise<Fixture> {
@@ -104,7 +108,14 @@ async function fixture(): Promise<Fixture> {
     root, space, psFile, exportFailureFile, out: join(root, "out"), procRoot, holderDir,
     now: () => (started + 20) * 1000,
   };
-  return { options, root, procRoot, started, rows, seats, savePs, writeProcess, saveFailure };
+  const sourcePath = (name: string): string => join(root, ".cotal", "agents", `${name}.md`);
+  const setResume = (name: string, value: unknown): void => {
+    const row = rows.find((item) => item.name === name);
+    if (!row) throw new Error("fixture row missing");
+    row.resume = value;
+    savePs(started + 10);
+  };
+  return { options, root, procRoot, started, rows, seats, savePs, writeProcess, saveFailure, sourcePath, setResume };
 }
 
 const wrote = (f: Fixture): boolean => names.some((name) => existsSync(seatRecordPath(f.options.out, space, name)));
@@ -183,6 +194,45 @@ try {
   await refuses("argv without the omp extension", "alpha", "connector", (x) => {
     writeFileSync(join(x.procRoot, String(x.seats.get("alpha")!.pid), "cmdline"), "claude\0--session-id\0x\0");
   });
+  await refuses("fork provenance in ps row", "alpha", "forkSource", (x) => x.setResume("alpha", { source: "source-session" }));
+  await refuses("manifest-materialized source", "alpha", "source", (x) => {
+    const materialized = join(x.root, ".cotal", "run", "attempt", "agents", "alpha.md");
+    mkdirSync(dirname(materialized), { recursive: true });
+    writeFileSync(materialized, readFileSync(x.sourcePath("alpha"), "utf8"));
+    x.seats.get("alpha")!.env.COTAL_AGENT_FILE = materialized;
+    x.writeProcess("alpha");
+  });
+  const badIdentity = await fixture();
+  const identityPath = join(badIdentity.root, ".cotal", spaceSegment(space), "manager-instance.json");
+  writeFileSync(identityPath, "{\"serveIdentity\":\"secret-fragment\"\n", { mode: 0o600 });
+  const cliPath = fileURLToPath(new URL("../src/seat-record-offline-cli.ts", import.meta.url));
+  const cli = spawnSync(process.execPath, ["--import", "tsx", cliPath, "build", "--root", badIdentity.root, "--space", space,
+    "--ps", badIdentity.options.psFile, "--export-failure", badIdentity.options.exportFailureFile, "--out", badIdentity.options.out],
+  { encoding: "utf8", timeout: 15_000 });
+  check("CLI reports a damaged identity without printing file contents",
+    cli.status === 1 && cli.stderr.includes("failed to read or write source files")
+      && !`${cli.stdout}${cli.stderr}`.includes("secret-fragment"), `${cli.status}:${cli.stderr}`);
+  const failedWrite = await fixture();
+  const recordsDir = join(failedWrite.options.out, ".cotal", "seat-records", space);
+  const foreign = join(recordsDir, "foreign-entry");
+  const originalError = new Error("manifest timestamp failed");
+  let thrown: unknown;
+  try {
+    buildOfflineSeatRecords({ ...failedWrite.options, now: () => {
+      writeFileSync(foreign, "preserve foreign entry\n");
+      throw originalError;
+    } });
+  } catch (error) { thrown = error; }
+  check("failed write removes records and note, preserves foreign files, and rethrows the original error",
+    thrown === originalError && !existsSync(seatRecordPath(failedWrite.options.out, space, "alpha"))
+      && !existsSync(join(recordsDir, "offline-records.note")) && existsSync(foreign), thrown);
+  const newOutput = await fixture();
+  const newRecordsDir = join(newOutput.options.out, ".cotal", "seat-records", space);
+  let newThrown: unknown;
+  try { buildOfflineSeatRecords({ ...newOutput.options, now: () => { throw originalError; } }); } catch (error) { newThrown = error; }
+  check("failed write removes the empty records directory created by this run",
+    newThrown === originalError && !existsSync(newRecordsDir)
+      && !existsSync(join(newOutput.options.out, ".cotal", `offline-seat-records.${space}.json`)), newThrown);
 
   const livePath = await fixture();
   let guarded = false;

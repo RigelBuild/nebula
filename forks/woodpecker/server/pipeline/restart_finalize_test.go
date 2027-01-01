@@ -127,7 +127,7 @@ func newFinalizeFixture(t *testing.T) *finalizeFixture {
 	server.Config.Services.Manager = manager
 	t.Cleanup(func() { server.Config.Services.Manager = originalManager })
 
-	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context()), s)
+	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context(), 0), s)
 	originalScheduler := server.Config.Services.Scheduler
 	server.Config.Services.Scheduler = scheduler.NewScheduler(t.Context(), s, q, memory.New())
 	t.Cleanup(func() { server.Config.Services.Scheduler = originalScheduler })
@@ -162,7 +162,7 @@ func TestRestartFilteredToNoWorkflowsIsNotLeftPending(t *testing.T) {
 	f := newFinalizeFixture(t)
 	f.configs = []*forge_types.FileMeta{{Name: ".woodpecker.yaml", Data: restartFilteredYAML}}
 
-	restarted, err := Restart(t.Context(), f.store, f.last, f.user, f.repo, nil)
+	restarted, err := Restart(t.Context(), f.store, f.last, f.user, f.repo)
 	require.NoError(t, err)
 	require.NotNil(t, restarted)
 	assert.Equal(t, model.StatusError, restarted.Status)
@@ -184,7 +184,7 @@ func TestRestartFilteredToNoWorkflowsReportsErrorToForge(t *testing.T) {
 	f := newFinalizeFixture(t)
 	f.configs = []*forge_types.FileMeta{{Name: ".woodpecker.yaml", Data: restartFilteredYAML}}
 
-	_, err := Restart(t.Context(), f.store, f.last, f.user, f.repo, nil)
+	_, err := Restart(t.Context(), f.store, f.last, f.user, f.repo)
 	require.NoError(t, err)
 
 	assert.Equal(t, []model.StatusValue{model.StatusError}, f.fake.aggregateStatuses,
@@ -204,7 +204,7 @@ func TestRestartFilteredToNoWorkflowsKeepsLintWarnings(t *testing.T) {
 	f := newFinalizeFixture(t)
 	f.configs = []*forge_types.FileMeta{{Name: ".woodpecker.yaml", Data: restartFilteredWithWarningYAML}}
 
-	restarted, err := Restart(t.Context(), f.store, f.last, f.user, f.repo, nil)
+	restarted, err := Restart(t.Context(), f.store, f.last, f.user, f.repo)
 	require.NoError(t, err)
 	require.NotNil(t, restarted)
 	assert.Equal(t, model.StatusError, restarted.Status)
@@ -314,7 +314,7 @@ func TestRestartPersistenceFailuresMarkPipelineError(t *testing.T) {
 			server.Config.Services.Scheduler = scheduler.NewScheduler(t.Context(), st, nil, memory.New())
 			t.Cleanup(func() { server.Config.Services.Scheduler = originalScheduler })
 
-			_, err := Restart(t.Context(), st, last, user, repo, nil)
+			_, err := Restart(t.Context(), st, last, user, repo)
 			require.Error(t, err)
 			st.AssertExpectations(t)
 		})

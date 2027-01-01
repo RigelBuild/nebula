@@ -28,4 +28,7 @@ var (
 
 	// ErrUpdateConflict a conditional update found the row changed since it was read.
 	ErrUpdateConflict = errors.New("record changed since it was read")
+
+	// ErrDatabaseLocked is returned when an operation failed because the database is locked (usually a transitory state).
+	ErrDatabaseLocked = errors.New("database is locked")
 )

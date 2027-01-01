@@ -33,21 +33,19 @@ variables:
     - Makefile
     - 'codecov.yaml'
 
-when:
-  - event: pull_request
-  - event: push
-    branch: ['${CI_REPO_DEFAULT_BRANCH}', rigel-release]
-    path: *when_path
+  - &when
+    - event: pull_request
+    - event: push
+      branch: ['${CI_REPO_DEFAULT_BRANCH}', rigel-release]
+      path: *when_path
+
+when: *when
 
 steps:
   vendor:
     image: *golang_image
     commands:
       - go mod vendor
-    when:
-      path:
-        - <<: *when_path
-        - '.woodpecker/**'
 
   dummy-web:
     depends_on:
@@ -59,7 +57,7 @@ steps:
     when:
       - path: *when_path
 
-  test:
+  test-components:
     depends_on:
       - dummy-web
     image: *golang_image
@@ -67,13 +65,21 @@ steps:
       - make test-agent
       - make test-server
       - make test-cli
+    when:
+      - path: *when_path
+
+  test-engine:
+    depends_on:
+      - vendor
+    image: *golang_image
+    commands:
       - make test-lib
     when:
       - path: *when_path
 
   test-e2e:
     depends_on:
-      - test
+      - test-components
     image: *golang_image
     commands:
       - make test-e2e
@@ -101,3 +107,24 @@ steps:
       - make test-server-datastore-coverage
     when:
       - path: *when_path
+
+  codecov:
+    depends_on:
+      - test-components
+      - test-engine
+      - sqlite
+    pull: true
+    image: docker.io/woodpeckerci/plugin-codecov:2.3.3
+    settings:
+      files:
+        - agent-coverage.out
+        - cli-coverage.out
+        - coverage.out
+        - server-coverage.out
+        - datastore-coverage.out
+        - e2e-coverage.out
+      token:
+        from_secret: codecov_token
+    when:
+      - path: *when_path
+    failure: ignore

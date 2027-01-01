@@ -1,5 +1,5 @@
 <template>
-  <div class="text-wp-text-100 flex w-full flex-col gap-2 pb-2 md:w-3/12 md:max-w-md md:min-w-xs">
+  <div class="text-wp-text-100 flex w-full flex-col gap-2 pb-2 md:w-3/12 md:max-w-md md:min-w-xs md:pb-0">
     <div
       class="border-wp-background-400 dark:border-wp-background-100 bg-wp-background-200 flex shrink-0 flex-wrap justify-between gap-1 rounded-md border p-4"
     >
@@ -19,7 +19,7 @@
           // eslint-enable vue/html-indent
         "
         class="text-wp-link-100 hover:text-wp-link-200 flex min-w-0 items-center space-x-1"
-        :href="pipeline.forge_url"
+        :href="httpUrl(pipeline.forge_url)"
       >
         <Icon name="pull-request" />
         <span class="truncate">{{ prettyRef }}</span>
@@ -47,7 +47,7 @@
         <a
           v-else
           class="text-wp-link-100 hover:text-wp-link-200 flex items-center"
-          :href="pipeline.forge_url"
+          :href="httpUrl(pipeline.forge_url)"
           target="_blank"
         >
           <Icon name="commit" />
@@ -68,7 +68,7 @@
     </div>
 
     <div class="relative min-h-0 w-full grow">
-      <div class="absolute top-0 right-0 left-0 flex h-full flex-col gap-y-2 md:overflow-y-auto">
+      <div class="absolute top-0 right-0 left-0 flex h-full flex-col gap-y-2 overflow-y-auto">
         <div
           v-for="workflow in visibleWorkflows"
           :key="workflow.id"
@@ -81,7 +81,7 @@
               </div>
             </div>
             <button
-              v-if="!singleConfig"
+              v-if="!singleWorkflow"
               type="button"
               :title="workflow.name"
               class="hover:bg-wp-control-neutral-200 flex cursor-pointer items-center gap-2 rounded-md px-1 py-2"
@@ -117,10 +117,10 @@
           </div>
           <div
             class="transition-height overflow-hidden duration-150"
-            :class="{ 'max-h-0': workflowsCollapsed[workflow.id], 'ml-[1.6rem]': !singleConfig }"
+            :class="{ 'max-h-0': workflowsCollapsed[workflow.id], 'ml-[1.6rem]': !singleWorkflow }"
           >
             <button
-              v-for="step in workflow.children"
+              v-for="(step, index) in sortedChildren(workflow)"
               ref="steps"
               :key="step.pid"
               :data-step-id="step.pid"
@@ -129,7 +129,7 @@
               class="hover:bg-wp-control-neutral-200 flex w-full cursor-pointer items-center gap-2 rounded-md border-2 border-transparent p-2"
               :class="{
                 'bg-wp-control-neutral-200': selectedStepId && selectedStepId === step.pid,
-                'mt-1': !singleConfig || step.pid !== workflow.children?.[0]?.pid,
+                'mt-1': !singleWorkflow || index !== 0,
               }"
               @click="$emit('update:selectedStepId', step.pid)"
             >
@@ -153,12 +153,11 @@ import Checkbox from '~/components/form/Checkbox.vue';
 import Panel from '~/components/layout/Panel.vue';
 import PipelineStatusIcon from '~/components/repo/pipeline/PipelineStatusIcon.vue';
 import PipelineStepDuration from '~/components/repo/pipeline/PipelineStepDuration.vue';
-import { orderWorkflows } from '~/components/repo/pipeline/orderWorkflows';
-import { requiredInject } from '~/compositions/useInjectProvide';
 import usePipeline from '~/compositions/usePipeline';
 import useUserConfig from '~/compositions/useUserConfig';
 import { StepType } from '~/lib/api/types';
-import type { Pipeline, PipelineStep } from '~/lib/api/types';
+import type { Pipeline, PipelineStep, PipelineWorkflow } from '~/lib/api/types';
+import { httpUrl } from '~/lib/utils';
 
 const props = defineProps<{
   pipeline: Pipeline;
@@ -171,8 +170,8 @@ defineEmits<{
 
 const pipeline = toRef(props, 'pipeline');
 const selectedStepId = toRef(props, 'selectedStepId');
-const { prettyRef } = usePipeline(pipeline);
 const pipelineConfigs = requiredInject('pipeline-configs');
+const { prettyRef } = usePipeline(pipeline);
 
 const workflowsCollapsed = ref<Record<PipelineStep['id'], boolean>>(
   pipeline.value.workflows && pipeline.value.workflows.length > 1
@@ -188,8 +187,8 @@ const workflowsCollapsed = ref<Record<PipelineStep['id'], boolean>>(
     : {},
 );
 
-const singleConfig = computed(
-  () => pipelineConfigs?.value?.length === 1 && pipeline.value.workflows && pipeline.value.workflows.length === 1,
+const singleWorkflow = computed(
+  () => pipeline.value.workflows?.length === 1 && (pipelineConfigs.value?.length ?? 0) <= 1,
 );
 
 const { userConfig, setUserConfig } = useUserConfig();
@@ -198,15 +197,54 @@ const showSkippedWorkflows = computed({
   set: (value) => setUserConfig('showSkippedWorkflows', value),
 });
 
-// The workflows actually rendered: skipped ones are hidden unless the toggle is
-// on (or a skipped workflow owns the selected step), and the rest are ordered
-// attention-first so a fan-out's grey skipped workflows never bury the failures.
-const visibleWorkflows = computed(() =>
-  orderWorkflows(pipeline.value.workflows ?? [], {
-    showSkipped: showSkippedWorkflows.value,
-    selectedStepId: selectedStepId.value,
-  }),
-);
+// Hidden skipped workflows are filtered from the upstream dependency/start order.
+const visibleWorkflows = computed(() => {
+  const workflows = sortedWorkflows.value;
+  return workflows.filter(
+    (workflow) =>
+      workflow.state !== 'skipped' ||
+      showSkippedWorkflows.value ||
+      (selectedStepId.value != null && (workflow.children ?? []).some((step) => step.pid === selectedStepId.value)),
+  );
+});
+const sortedWorkflows = computed(() => {
+  const workflows = pipeline.value.workflows ?? [];
+  const workflowByName = new Map(workflows.map((workflow) => [workflow.name, workflow]));
+
+  const sorted: PipelineWorkflow[] = [];
+  const visited = new Set<string>();
+
+  const visit = (workflow: PipelineWorkflow) => {
+    if (visited.has(workflow.name)) {
+      return;
+    }
+    visited.add(workflow.name);
+    for (const dependency of workflow.depends_on ?? []) {
+      const dependencyWorkflow = workflowByName.get(dependency);
+      if (dependencyWorkflow) {
+        visit(dependencyWorkflow);
+      }
+    }
+    sorted.push(workflow);
+  };
+
+  [...workflows].toSorted(compareWorkflows).forEach(visit);
+
+  return sorted;
+});
+
+function compareWorkflows(a: PipelineWorkflow, b: PipelineWorkflow): number {
+  const aStarted = a.started ?? 0;
+  const bStarted = b.started ?? 0;
+  if (aStarted && bStarted) return aStarted - bStarted;
+  if (aStarted) return -1;
+  if (bStarted) return 1;
+  return a.pid - b.pid;
+}
+
+function sortedChildren(workflow: PipelineWorkflow): PipelineStep[] {
+  return [...(workflow.children ?? [])].toSorted((a, b) => a.pid - b.pid);
+}
 
 // Total skipped workflows in the pipeline. Gates the toggle: no toggle is shown
 // when there is nothing to reveal.

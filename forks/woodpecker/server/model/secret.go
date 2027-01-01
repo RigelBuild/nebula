@@ -29,20 +29,6 @@ var (
 	ErrSecretEventInvalid = errors.New("invalid secret event")
 )
 
-// SecretStore persists secret information to storage.
-type SecretStore interface {
-	SecretFind(*Repo, string) (*Secret, error)
-	SecretList(*Repo, bool, *ListOptions) ([]*Secret, error)
-	SecretCreate(*Secret) error
-	SecretUpdate(*Secret) error
-	SecretDelete(*Secret) error
-	OrgSecretFind(int64, string) (*Secret, error)
-	OrgSecretList(int64, *ListOptions) ([]*Secret, error)
-	GlobalSecretFind(string) (*Secret, error)
-	GlobalSecretList(*ListOptions) ([]*Secret, error)
-	SecretListAll() ([]*Secret, error)
-}
-
 // Secret represents a secret variable, such as a password or token.
 type Secret struct {
 	ID     int64          `json:"id"              xorm:"pk autoincr 'id'"`
@@ -61,6 +47,20 @@ type Secret struct {
 	// concurrent change, such as an approver adding a gate.
 	Version int64 `json:"-" xorm:"version 'version'"`
 } //	@name	Secret
+
+// SecretStore provides datastore operations for secrets.
+type SecretStore interface {
+	SecretFind(*Repo, string) (*Secret, error)
+	SecretList(*Repo, bool, *ListOptionsWithAll) ([]*Secret, error)
+	SecretListAll() ([]*Secret, error)
+	SecretCreate(*Secret) error
+	SecretUpdate(*Secret) error
+	SecretDelete(*Secret) error
+	OrgSecretFind(int64, string) (*Secret, error)
+	OrgSecretList(int64, *ListOptionsWithAll) ([]*Secret, error)
+	GlobalSecretFind(string) (*Secret, error)
+	GlobalSecretList(*ListOptionsWithAll) ([]*Secret, error)
+}
 
 // TableName return database table name for xorm.
 func (Secret) TableName() string {
@@ -150,11 +150,11 @@ func sortEvents(wel WebhookEventList) WebhookEventList {
 }
 
 type SecretPatch struct {
-	Name            *string        `json:"name"            `
-	Value           *string        `json:"value,omitempty" `
-	Images          []string       `json:"images"          `
-	Events          []WebhookEvent `json:"events"          `
+	Name            *string        `json:"name"`
+	Value           *string        `json:"value,omitempty"`
+	Images          []string       `json:"images"`
+	Events          []WebhookEvent `json:"events"`
 	RequireApproval *bool          `json:"require_approval"`
-	Branches        []string       `json:"branches"        `
-	Note            *string        `json:"note" `
+	Branches        []string       `json:"branches"`
+	Note            *string        `json:"note"`
 } //	@name	SecretPatch

@@ -131,7 +131,7 @@ func (s *RPC) requeueReserved(c context.Context, workflow *model.Workflow, curre
 	}
 
 	for _, step := range workflow.Children {
-		if err := server.Config.Services.LogStore.LogDelete(step); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, types.ErrRecordNotExist) {
+		if err := server.Config.Services.LogStore.LogDelete(c, step); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, types.ErrRecordNotExist) {
 			log.Error().Err(err).Int64("step_id", step.ID).Msg("requeue: cannot delete step logs")
 		}
 		if err := s.logger.Close(c, step.ID); err != nil && !errors.Is(err, logging.ErrNotFound) {

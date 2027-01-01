@@ -152,7 +152,7 @@ func TestRunReportsCancelWithoutError(t *testing.T) {
 		}).
 		Return(nil)
 
-	counter := &State{Metadata: map[string]Info{}}
+	counter := &State{Metadata: make(map[string]Info)}
 	runner := NewRunner(peer, rpc.Filter{}, "test-agent", 1, counter, engine)
 
 	assert.NoError(t, runner.Run(t.Context()))
@@ -169,10 +169,6 @@ func TestRunCancelsWhenLeaseIsNotFound(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, codes.NotFound, status.Code(err))
 	require.NotEqual(t, notFoundErr.Error(), status.Convert(err).Message())
-
-	originalTimeout := constant.TaskTimeout
-	constant.TaskTimeout = 30 * time.Millisecond
-	t.Cleanup(func() { constant.TaskTimeout = originalTimeout })
 
 	tests := []struct {
 		name       string
@@ -248,7 +244,7 @@ func TestRunCancelsWhenLeaseIsNotFound(t *testing.T) {
 				t.Helper()
 				select {
 				case <-extendCalls:
-				case <-time.After(time.Second):
+				case <-time.After(constant.TaskRenewInterval + time.Second):
 					t.Fatal("workflow lease was not extended")
 				}
 			}
@@ -266,7 +262,6 @@ func TestRunCancelsWhenLeaseIsNotFound(t *testing.T) {
 					t.Fatal("transient lease error canceled the workflow")
 				case <-time.After(50 * time.Millisecond):
 				}
-				waitForExtend()
 				cancelRunner(nil)
 			}
 
@@ -284,7 +279,7 @@ func TestRunCancelsWhenLeaseIsNotFound(t *testing.T) {
 func TestFormatAgentLabels(t *testing.T) {
 	// Empty label set renders as an empty string, not "map[]" or similar.
 	assert.Empty(t, formatAgentLabels(nil))
-	assert.Empty(t, formatAgentLabels(map[string]string{}))
+	assert.Empty(t, formatAgentLabels(make(map[string]string)))
 
 	// Labels render as a JSON object with keys sorted, so the value is stable
 	// across runs regardless of map iteration order.

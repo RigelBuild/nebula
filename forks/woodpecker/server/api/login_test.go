@@ -89,7 +89,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -123,7 +123,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -159,7 +159,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -197,7 +197,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -232,7 +232,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = false
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -265,7 +265,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs([]string{"org1"})
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -295,7 +295,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs([]string{"org1"})
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -334,7 +334,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs([]string{"org1"})
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -367,7 +367,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -404,7 +404,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -441,7 +441,7 @@ func TestHandleAuth(t *testing.T) {
 		server.Config.Services.Manager = _manager
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
-		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+		server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
@@ -472,30 +472,14 @@ func TestHandleAuth(t *testing.T) {
 	})
 }
 
-// The synchronous permission sync in HandleAuth gained a 499-vs-internal_error
-// split: a browser that gives up mid-sync is logged as a client disconnect and
-// aborted with 499, while a genuine forge error still redirects to the login
-// page with error=internal_error. The slowHandlerProgress hook checks the
-// context before each forge page, so a request whose context is already
-// canceled makes the sync return context.Canceled — the same error the abort
-// branch keys on — without depending on real disconnect timing.
+// The synchronous permission sync distinguishes client cancellation from forge failures.
 func TestHandleAuthClassifiesClientCancelVsForgeError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	user := &model.User{
-		ID:            1,
-		OrgID:         1,
-		ForgeID:       1,
-		ForgeRemoteID: "remote-id-1",
-		Login:         "test",
-		Email:         "test@example.com",
-	}
+	user := &model.User{ID: 1, OrgID: 1, ForgeID: 1, ForgeRemoteID: "remote-id-1", Login: "test", Email: "test@example.com"}
 	org := &model.Org{ID: 1, Name: user.Login}
 	server.Config.Server.SessionExpires = time.Hour
 
-	// wireAuthedLogin sets up the mock chain for a login that reaches the
-	// synchronous permission sync: RepoList returns no stored repos, so the
-	// sync runs inline rather than in the background.
 	wireAuthedLogin := func(t *testing.T) (*forge_mocks.MockForge, *store_mocks.MockStore) {
 		t.Helper()
 		_manager := manager_mocks.NewMockManager(t)
@@ -505,14 +489,12 @@ func TestHandleAuthClassifiesClientCancelVsForgeError(t *testing.T) {
 		server.Config.Permissions.Open = true
 		server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
 		server.Config.Permissions.Admins = permissions.NewAdmins(nil)
-
 		_manager.On("ForgeByID", int64(1)).Return(_forge, nil)
 		_store.On("ForgeGet", int64(1)).Return(&model.Forge{ID: 1}, nil)
 		_forge.On("Login", mock.Anything, mock.Anything).Return(user, "", nil)
 		_store.On("GetUserByRemoteID", user.ForgeID, user.ForgeRemoteID).Return(user, nil)
 		_store.On("OrgGet", org.ID).Return(org, nil)
 		_store.On("UpdateUser", mock.Anything).Return(nil)
-		// empty repo list => noStoredRepositories, so the sync runs synchronously
 		_store.On("RepoList", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 		return _forge, _store
 	}
@@ -525,13 +507,7 @@ func TestHandleAuthClassifiesClientCancelVsForgeError(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(context.Background())
 		cancel(nil)
 		c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "https://example.com/authorize", nil)
-
 		api.HandleAuth(c)
-
-		// A canceled request trips slowHandlerProgress before the first forge
-		// page, so the sync returns context.Canceled and the handler aborts with
-		// nginx's 499 (client closed request) rather than redirecting the
-		// browser that already left.
 		assert.Equal(t, 499, c.Writer.Status())
 	})
 
@@ -542,12 +518,75 @@ func TestHandleAuthClassifiesClientCancelVsForgeError(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Set("store", _store)
 		c.Request = httptest.NewRequest(http.MethodGet, "https://example.com/authorize", nil)
-
 		api.HandleAuth(c)
-
 		assert.Equal(t, http.StatusSeeOther, c.Writer.Status())
 		assert.Equal(t, "/login?error=internal_error", c.Writer.Header().Get("Location"))
 	})
+}
+
+func TestHandleAuthUpdatesTokenExpiry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now()
+	server.Config.Server.SessionExpires = time.Hour
+
+	tests := []struct {
+		name         string
+		storedExpiry int64
+		newExpiry    int64
+		refreshToken string
+	}{
+		{name: "replaces later stored expiry", storedExpiry: now.Add(7 * 24 * time.Hour).Unix(), newExpiry: now.Add(8 * time.Hour).Unix(), refreshToken: "new-refresh-token"},
+		{name: "replaces expired token", storedExpiry: now.Add(-time.Hour).Unix(), newExpiry: now.Add(8 * time.Hour).Unix(), refreshToken: "new-refresh-token"},
+		{name: "enables expiring tokens", newExpiry: now.Add(8 * time.Hour).Unix(), refreshToken: "new-refresh-token"},
+		{name: "clears expiry for non-expiring tokens", storedExpiry: now.Add(time.Hour).Unix(), newExpiry: time.Time{}.Unix()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_manager := manager_mocks.NewMockManager(t)
+			_forge := forge_mocks.NewMockForge(t)
+			_store := store_mocks.NewMockStore(t)
+			server.Config.Services.Manager = _manager
+			server.Config.Permissions.Open = true
+			server.Config.Permissions.Orgs = permissions.NewOrgs(nil)
+			server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
+
+			stored := &model.User{
+				ID: 1, OrgID: 1, ForgeID: 1, ForgeRemoteID: "remote-id-1",
+				Login: "test", Email: "test@example.com",
+				AccessToken: "old-access-token", RefreshToken: "old-refresh-token", Expiry: tt.storedExpiry,
+			}
+			fromForge := *stored
+			fromForge.AccessToken = "new-access-token"
+			fromForge.RefreshToken = tt.refreshToken
+			fromForge.Expiry = tt.newExpiry
+
+			_manager.On("ForgeByID", int64(1)).Return(_forge, nil)
+			_store.On("ForgeGet", int64(1)).Return(&model.Forge{ID: 1}, nil)
+			_forge.On("Login", mock.Anything, mock.Anything).Return(&fromForge, "", nil)
+			_store.On("GetUserByRemoteID", stored.ForgeID, stored.ForgeRemoteID).Return(stored, nil)
+			_store.On("OrgGet", stored.OrgID).Return(&model.Org{ID: stored.OrgID, Name: stored.Login}, nil)
+			_store.On("UpdateUser", mock.Anything).Run(func(args mock.Arguments) {
+				updated, ok := args.Get(0).(*model.User)
+				assert.True(t, ok)
+				assert.Equal(t, fromForge.AccessToken, updated.AccessToken)
+				assert.Equal(t, fromForge.RefreshToken, updated.RefreshToken)
+				assert.Equal(t, fromForge.Expiry, updated.Expiry, "persist the expiry belonging to the new tokens")
+			}).Return(nil).Once()
+			_store.On("PermPrune", stored.ID, []int64(nil)).Return(nil)
+			_store.On("RepoList", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+			_forge.On("Repos", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Set("store", _store)
+			c.Request = &http.Request{Header: make(http.Header), URL: &url.URL{Scheme: "https"}}
+			api.HandleAuth(c)
+			assert.Equal(t, http.StatusSeeOther, c.Writer.Status())
+			assert.Equal(t, "/", w.Header().Get("Location"))
+			assert.NotEmpty(t, w.Header().Get("Set-Cookie"))
+		})
+	}
 }
 
 // TestHandleAuthAllowedOrgs walks through the combinations of WOODPECKER_ORGS
@@ -665,7 +704,7 @@ func TestHandleAuthAllowedOrgs(t *testing.T) {
 			server.Config.Services.Manager = _manager
 			server.Config.Permissions.Open = true
 			server.Config.Permissions.Orgs = permissions.NewOrgs(tt.globalOrgs)
-			server.Config.Permissions.Admins = permissions.NewAdmins(nil)
+			server.Config.Permissions.Admins = permissions.NewAdmins(nil, false)
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Set("store", _store)

@@ -102,11 +102,11 @@ type Compiler struct {
 // New creates a new Compiler with options.
 func New(opts ...Option) *Compiler {
 	compiler := &Compiler{
-		env:                map[string]string{},
-		nonPluginEnv:       map[string]string{},
-		cloneEnv:           map[string]string{},
-		secrets:            map[string]Secret{},
-		withheldSecrets:    map[string]string{},
+		env:                make(map[string]string),
+		nonPluginEnv:       make(map[string]string),
+		cloneEnv:           make(map[string]string),
+		secrets:            make(map[string]Secret),
+		withheldSecrets:    make(map[string]string),
 		defaultClonePlugin: constant.DefaultClonePlugin,
 	}
 	for _, opt := range opts {
@@ -120,7 +120,7 @@ func New(opts ...Option) *Compiler {
 func (c *Compiler) Compile(conf *yaml_types.Workflow) (*backend_types.Config, error) {
 	config := new(backend_types.Config)
 
-	whenEnv := map[string]string{}
+	whenEnv := make(map[string]string)
 	maps.Copy(whenEnv, c.env)
 	maps.Copy(whenEnv, c.nonPluginEnv)
 
@@ -222,7 +222,11 @@ func (c *Compiler) Compile(conf *yaml_types.Workflow) (*backend_types.Config, er
 			maps.Copy(step.Environment, c.cloneEnv)
 			stage.Steps = append(stage.Steps, step)
 		}
-		config.Stages = append(config.Stages, stage)
+
+		// do not add an empty stage if all services got filtered out
+		if len(stage.Steps) != 0 {
+			config.Stages = append(config.Stages, stage)
+		}
 	}
 
 	// add pipeline steps

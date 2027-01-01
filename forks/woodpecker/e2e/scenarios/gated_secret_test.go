@@ -184,7 +184,7 @@ func TestGatedSecretRestartReblocks(t *testing.T) {
 	require.Equal(t, model.StatusSuccess, finished.Status)
 	require.NotEmpty(t, finished.Reviewer)
 
-	restarted, err := pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo, nil)
+	restarted, err := pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo)
 	require.NoError(t, err)
 	assert.Equal(t, model.StatusBlocked, restarted.Status)
 
@@ -298,12 +298,10 @@ func TestBranchSecretWithheldFromCallerVariables(t *testing.T) {
 	finished := setup.WaitForPipeline(t, env.Store, plain.ID)
 	require.Equal(t, model.StatusSuccess, finished.Status, "a manual run without variables gets the secret")
 
-	_, err = pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo,
-		map[string]string{"BASH_ENV": "/tmp/payload"})
-	require.Error(t, err, "a restart with variables must not get the secret")
-	restarted, err := env.Store.GetPipelineNumber(env.Fixtures.Repo, finished.Number+1)
-	require.NoError(t, err)
-	assert.Equal(t, model.StatusError, restarted.Status)
+	_, err = pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo)
+	require.NoError(t, err, "a restart without caller variables must complete")
+	restarted := setup.WaitForPipeline(t, env.Store, finished.ID+1)
+	assert.Equal(t, model.StatusSuccess, restarted.Status, "a restart cannot receive caller variables")
 }
 
 // TestBranchSecretWithheldFromCronVariables: a cron whose variables include
@@ -440,7 +438,7 @@ func TestBranchSecretPullRestartedAsDeploymentWithheld(t *testing.T) {
 
 	// What the restart API does for ?event=deployment: it edits the copy in place.
 	finished.Event = model.EventDeploy
-	_, err = pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo, nil)
+	_, err = pipeline.Restart(t.Context(), env.Store, finished, env.Fixtures.Owner, env.Fixtures.Repo)
 	require.Error(t, err, "a PR run restarted as a deployment must not get a main-only secret")
 	restarted, err := env.Store.GetPipelineNumber(env.Fixtures.Repo, finished.Number+1)
 	require.NoError(t, err)

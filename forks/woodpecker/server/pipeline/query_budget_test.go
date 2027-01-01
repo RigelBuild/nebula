@@ -88,7 +88,7 @@ func newBudgetFixture(t *testing.T) *budgetFixture {
 	server.Config.Services.Manager = manager
 	t.Cleanup(func() { server.Config.Services.Manager = originalManager })
 
-	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context()), s)
+	q := queue.WithTaskStore(t.Context(), queue.NewMemoryQueue(t.Context(), 0), s)
 	originalScheduler := server.Config.Services.Scheduler
 	server.Config.Services.Scheduler = scheduler.NewScheduler(t.Context(), s, q, memory.New())
 	t.Cleanup(func() { server.Config.Services.Scheduler = originalScheduler })
@@ -143,7 +143,7 @@ func TestQueryBudgetRestart(t *testing.T) {
 		last, err := f.store.GetPipeline(f.create(t).ID)
 		require.NoError(t, err)
 		return f.counter.Count(func() {
-			restarted, err := Restart(t.Context(), f.store, last, f.user, f.repo, nil)
+			restarted, err := Restart(t.Context(), f.store, last, f.user, f.repo)
 			require.NoError(t, err)
 			require.Len(t, restarted.Workflows, n)
 		})

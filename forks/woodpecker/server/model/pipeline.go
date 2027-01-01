@@ -31,7 +31,7 @@ type Pipeline struct {
 	Event                WebhookEvent            `json:"event"                   xorm:"event"`
 	EventReason          []string                `json:"event_reason"            xorm:"json 'event_reason'"`
 	Status               StatusValue             `json:"status"                  xorm:"INDEX 'status'"`
-	Errors               []*errors.PipelineError `json:"errors"                  xorm:"json 'errors'"`
+	Errors               []*errors.PipelineError `json:"errors"                  xorm:"LONGTEXT json 'errors'"`
 	Created              int64                   `json:"created"                 xorm:"'created' NOT NULL DEFAULT 0 created"`
 	Updated              int64                   `json:"updated"                 xorm:"'updated' NOT NULL DEFAULT 0 updated"`
 	Started              int64                   `json:"started"                 xorm:"started"`
@@ -58,6 +58,7 @@ type Pipeline struct {
 	PullRequestBody      string                  `json:"pr_body,omitempty"       xorm:"LONGTEXT 'pr_body'"`
 	Cron                 string                  `json:"cron,omitempty"          xorm:"cron"` // name of the cron job
 	FromFork             bool                    `json:"from_fork,omitempty"     xorm:"from_fork"`
+	SelectedWorkflow     string                  `json:"selected_workflow,omitempty" xorm:"selected_workflow"` // only run this workflow and its hard dependencies
 	Version              string                  `json:"version"                 xorm:"'version'"`
 	// EventOverridden marks a restart whose event differs from the run it copies;
 	// its Branch then no longer proves where the commit came from.
@@ -65,14 +66,14 @@ type Pipeline struct {
 
 	// Ongoing Work: https://github.com/woodpecker-ci/woodpecker/pull/4626
 	// // New
-	Release  *Release `json:"release,omitempty"       xorm:"json 'release'"`
-	TagTitle string   `json:"tag_title,omitempty"     xorm:"tag_title"`
+	Release  *Release `json:"release,omitempty"   xorm:"json 'release'"`
+	TagTitle string   `json:"tag_title,omitempty" xorm:"tag_title"`
 	// // Deprecated
-	Title     string `json:"title"                   xorm:"title"`
-	Message   string `json:"message"                 xorm:"TEXT 'message'"`
-	Timestamp int64  `json:"timestamp"               xorm:"'timestamp'"`
-	Sender    string `json:"sender"                  xorm:"sender"` // uses reported user for webhooks and name of cron for cron pipelines
-	Email     string `json:"author_email"            xorm:"varchar(500) email"`
+	Title     string `json:"title"        xorm:"title"`
+	Message   string `json:"message"      xorm:"TEXT 'message'"`
+	Timestamp int64  `json:"timestamp"    xorm:"'timestamp'"`
+	Sender    string `json:"sender"       xorm:"sender"` // uses reported user for webhooks and name of cron for cron pipelines
+	Email     string `json:"author_email" xorm:"varchar(500) email"`
 }
 
 // APIPipeline TODO remove deprecated properties in next major.
@@ -133,7 +134,14 @@ type PipelineOptions struct {
 	Message   string            `json:"message"`
 	Branch    string            `json:"branch"`
 	Variables map[string]string `json:"variables"`
+	Workflow  string            `json:"workflow,omitempty"` // only run this workflow and its hard dependencies
 } //	@name	PipelineOptions
+
+// WorkflowInfo describes a workflow a pipeline config would run, without its compiled config.
+type WorkflowInfo struct {
+	Name      string   `json:"name"`
+	DependsOn []string `json:"depends_on,omitempty"`
+} //	@name	WorkflowInfo
 
 type Release struct {
 	Title        string `json:"title,omitempty"`

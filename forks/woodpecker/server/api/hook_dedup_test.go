@@ -149,7 +149,7 @@ func (h *hookReplay) deliver(pipeline *model.Pipeline) {
 	c.Request = &http.Request{Header: header, URL: &url.URL{Scheme: "https"}}
 
 	_manager.On("ForgeFromRepo", h.repo).Return(_forge, nil).Maybe()
-	_forge.On("Hook", mock.Anything, mock.Anything).Return(h.repo, pipeline, nil).Maybe()
+	_forge.On("Hook", mock.Anything, mock.Anything, mock.Anything).Return(h.repo, pipeline, nil).Maybe()
 	_store.On("GetRepo", h.repo.ID).Return(h.repo, nil).Maybe()
 	_store.On("GetUser", h.user.ID).Return(h.user, nil).Maybe()
 	_store.On("UpdateRepo", h.repo).Return(nil).Maybe()

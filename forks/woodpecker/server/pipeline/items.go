@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"runtime/debug"
 
 	"github.com/rs/zerolog/log"
 
@@ -181,8 +182,9 @@ func parsePipeline(
 			Volumes:  repo.Trusted.Volumes,
 			Security: repo.Trusted.Security,
 		},
-		DefaultLabels: server.Config.Pipeline.DefaultWorkflowLabels,
-		ReportSkipped: server.Config.Server.ReportSkippedWorkflows,
+		DefaultLabels:    server.Config.Pipeline.DefaultWorkflowLabels,
+		ReportSkipped:    server.Config.Server.ReportSkippedWorkflows,
+		SelectedWorkflow: currentPipeline.SelectedWorkflow,
 		CompilerOptions: []compiler.Option{
 			compiler.WithLocal(false),
 			compiler.WithRegistry(registries...),
@@ -208,6 +210,19 @@ func parsePipeline(
 	if server.Config.Pipeline.ForceIgnoreServiceFailure {
 		b.CompilerOptions = append(b.CompilerOptions, compiler.WithForceIgnoreServiceFailure())
 	}
+
+	// config is user controlled, so a panic in parser would crash the whole server
+	defer func() {
+		if r := recover(); r != nil {
+			const report = "This is a bug in Woodpecker, please report it at https://github.com/woodpecker-ci/woodpecker/issues"
+			log.Error().Str("repo", repo.FullName).Interface("recovered", r).Str("stack", string(debug.Stack())).
+				Msg("recovered panic while parsing pipeline config. " + report)
+			items, err = nil, &pipeline_errors.PipelineError{
+				Type:    pipeline_errors.PipelineErrorTypeGeneric,
+				Message: fmt.Sprintf("unexpected internal error while parsing config: %v. %s", r, report),
+			}
+		}
+	}()
 
 	return b.Build()
 }
@@ -270,12 +285,13 @@ func createPipelineItems(ctx context.Context, forgeClient forge.Forge, store sto
 	}
 
 	enrichPipelineItemSteps(pipelineItems, repo)
-	currentPipeline, err = saveWorkflowsFromPipelineBuilder(store, currentPipeline, pipelineItems, replaceExisting)
+	savedPipeline, err := saveWorkflowsFromPipelineBuilder(store, currentPipeline, pipelineItems, replaceExisting)
 	if err != nil {
+		// callers use the returned pipeline before they check err, so never return nil
 		return currentPipeline, nil, parseErr, err
 	}
 
-	return currentPipeline, pipelineItems, parseErr, nil
+	return savedPipeline, pipelineItems, parseErr, nil
 }
 
 // enrichPipelineItemSteps stamps server-side fields onto the backend step

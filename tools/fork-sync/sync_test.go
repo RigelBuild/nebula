@@ -557,7 +557,7 @@ func TestSyncLeavesForeignCommits(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_EMAIL", "mintaka@rigel.build")
 		t.Setenv("GIT_AUTHOR_DATE", authorDate)
 		t.Setenv("GIT_COMMITTER_DATE", committerDate)
-		gitTest(t, fixture.root, "commit", "--amend", "--no-edit")
+		gitTest(t, fixture.root, "commit", "--amend", "--no-edit", "--date", authorDate)
 		metadata := strings.Split(strings.TrimSpace(string(gitOutput(t, fixture.root, "show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI", "HEAD"))), "\x00")
 		if len(metadata) != 6 || metadata[0] != "mintaka" || metadata[1] != "mintaka@rigel.build" || metadata[2] != "mintaka" || metadata[3] != "mintaka@rigel.build" {
 			t.Fatalf("amended sync commit metadata = %q, want automation identity", metadata)

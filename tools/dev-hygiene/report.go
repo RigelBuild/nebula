@@ -171,7 +171,7 @@ func uncheckable(ctx context.Context, dir string) string {
 func (r *reporter) landed(ctx context.Context, dir string) (finding, []string) {
 	ctx, cancel := context.WithTimeout(ctx, landedCheckLimit)
 	defer cancel()
-	unlanded, err := findUnlandedChanges(ctx, dir, r.patches)
+	unlanded, err := findUnlandedChanges(ctx, dir, "@", r.patches)
 	if err != nil {
 		return unknown("list unlanded changes: " + err.Error()), []string{}
 	}

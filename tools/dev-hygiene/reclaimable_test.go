@@ -62,11 +62,12 @@ func TestRecentOrphanStillSkipped(t *testing.T) {
 	}
 }
 
-// TestReclaimableNeverDeleted checks no delete path is reachable for a reclaimable workspace, even with apply on.
-// An idle orphan and an idle forgotten workspace both stay in place with no marker, and no delete line is printed.
+// TestReclaimableNeverDeleted checks an unproven reclaimable workspace is never deleted, even with apply on. An idle
+// orphan and an idle forgotten workspace with an untracked file both stay in place with no marker or delete line.
 func TestReclaimableNeverDeleted(t *testing.T) {
 	f := newJJFixture(t)
 	forgot := f.secondary("forgot")
+	mustWrite(t, filepath.Join(forgot, "unsaved.txt"), "local only\n")
 	f.jj(f.primary, "workspace", "forget", "forgot")
 	orphan := filepath.Join(f.root, "orphan")
 	mustWrite(t, filepath.Join(orphan, jjDir, "repo"), filepath.Join(f.root, "gone-primary", jjDir, "repo")+"\n")

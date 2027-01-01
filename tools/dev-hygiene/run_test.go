@@ -307,7 +307,7 @@ func TestReadOnlyQueriesIgnoreWorkingCopy(t *testing.T) {
 			if readOnly {
 				t.Errorf("update-stale must not ignore the working copy, got %q", line)
 			}
-		case strings.Contains(line, "workspace list"), strings.Contains(line, "file list"), strings.Contains(line, unlandedRevsetFor("trunk-id")), strings.Contains(line, "trunk() ~ root()"):
+		case strings.Contains(line, "workspace list"), strings.Contains(line, "file list"), strings.Contains(line, unlandedRevsetFor("trunk-id", "@")), strings.Contains(line, "trunk() ~ root()"):
 			queries++
 			if !readOnly {
 				t.Errorf("read-only query lacks --ignore-working-copy: %q", line)
@@ -400,7 +400,7 @@ esac
 `
 			bin := fakeBin(t, "jj", script)
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			got, err := findUnlandedChanges(t.Context(), t.TempDir(), make(patchCache))
+			got, err := findUnlandedChanges(t.Context(), t.TempDir(), "@", make(patchCache))
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("findUnlandedChanges error = %v, want error %t", err, tc.wantErr)
 			}

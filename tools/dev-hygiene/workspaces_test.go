@@ -136,7 +136,7 @@ func TestFindUnlandedChangesRealJJ(t *testing.T) {
 
 	check := func(name string, want int) {
 		t.Helper()
-		got, err := findUnlandedChanges(t.Context(), dir, make(patchCache))
+		got, err := findUnlandedChanges(t.Context(), dir, "@", make(patchCache))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

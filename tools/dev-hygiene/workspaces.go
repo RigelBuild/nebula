@@ -15,11 +15,11 @@ import (
 	"time"
 )
 
-// unlandedRevset selects workspace commits outside trunk, excluding the empty undescribed working copy.
+// unlandedRevset selects commits up to the head @ outside trunk, excluding an empty undescribed head.
 const unlandedRevset = `((::@) ~ (::trunk()) ~ root()) ~ (@ & empty() & description(exact:""))`
 
-func unlandedRevsetFor(trunk string) string {
-	return strings.Replace(unlandedRevset, "trunk()", trunk, 1)
+func unlandedRevsetFor(trunk, head string) string {
+	return strings.NewReplacer("trunk()", trunk, "@", head).Replace(unlandedRevset)
 }
 
 func workspaceTrunk(ctx context.Context, dir string) (string, error) {
@@ -49,13 +49,13 @@ type patchCache map[string]patchResult
 // landedCheckLimit caps per-workspace checking so slow diffs cannot stall the sweep.
 var landedCheckLimit = 5 * time.Minute
 
-// findUnlandedChanges compares each non-trunk commit with recent trunk patches after the merge base.
-func findUnlandedChanges(ctx context.Context, dir string, cache patchCache) ([]string, error) {
+// findUnlandedChanges compares each non-trunk commit up to head with recent trunk patches after the merge base.
+func findUnlandedChanges(ctx context.Context, dir, head string, cache patchCache) ([]string, error) {
 	trunk, err := workspaceTrunk(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
-	candidates, err := jjQuery(ctx, dir, "log", "--no-graph", "-r", unlandedRevsetFor(trunk),
+	candidates, err := jjQuery(ctx, dir, "log", "--no-graph", "-r", unlandedRevsetFor(trunk, head),
 		"-T", `commit_id ++ "\t" ++ change_id.short() ++ " " ++ description.first_line() ++ "\n"`)
 	if err != nil {
 		return nil, fmt.Errorf("list candidate commits: %w", err)
@@ -64,7 +64,7 @@ func findUnlandedChanges(ctx context.Context, dir string, cache patchCache) ([]s
 	if len(lines) == 0 {
 		return nil, nil
 	}
-	revset := fmt.Sprintf("ancestors(%s, 500) ~ ::fork_point(@ | %s) ~ root()", trunk, trunk)
+	revset := fmt.Sprintf("ancestors(%s, 500) ~ ::fork_point(%s | %s) ~ root()", trunk, head, trunk)
 	commits, err := jjQuery(ctx, dir, "log", "--no-graph", "-r", revset, "-T", `commit_id ++ "\n"`)
 	if err != nil {
 		return nil, fmt.Errorf("list trunk commits: %w", err)
@@ -411,7 +411,7 @@ func sweepWorkspace(ctx context.Context, cfg config, dir string, live []string, 
 		}
 		return k, true, nil
 	case verdictForgotten, verdictReclaimable:
-		// Forgotten and age-based reclaimable workspaces have no landed check and remain report-only.
+		// Neither is proven to be landed, so both remain report-only.
 		out.printf("workspace %s: %s\n", resolved, final)
 		bytes, sizeErr := dirSize(resolved)
 		reports.add(string(final), bytes)
@@ -619,10 +619,15 @@ func hasTrackedUnder(tracked map[string]bool, dir string) bool {
 // copy, so callers run it only on idle, non-live candidates. A failed jj call is never guessed: it returns a
 // non-empty skipped reason and the workspace stays. err is a local failure, such as the clock restore.
 func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches patchCache) (skipped string, err error) {
-	name, err := workspaceName(ctx, ws.Root)
+	// Pinned: until the workspace is known to be registered, listing must not merge divergent operations.
+	name, err := workspaceName(context.WithValue(ctx, pinOpKey{}, true), ws.Root)
 	if errors.Is(err, errForgotten) {
-		ws.Forgotten = true
-		ws.Clean = false
+		ws.Forgotten, ws.Clean, ws.Stamp = true, false, scan.newest
+		if err := proveForgotten(ctx, ws, scan, patches); err != nil {
+			ws.Notes = append(ws.Notes, "not proven landed: "+err.Error())
+		} else {
+			ws.Proven = true
+		}
 		return "", nil
 	}
 	if err != nil {
@@ -686,7 +691,7 @@ func inspectWorkspace(ctx context.Context, ws *workspace, scan treeScan, patches
 	}
 	landedCtx, cancel := context.WithTimeout(ctx, landedCheckLimit)
 	defer cancel()
-	unlanded, err := findUnlandedChanges(landedCtx, ws.Root, patches)
+	unlanded, err := findUnlandedChanges(landedCtx, ws.Root, "@", patches)
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(landedCtx.Err(), context.DeadlineExceeded) {
 			return fmt.Sprintf("landed check took longer than %s", landedCheckLimit), nil
@@ -818,6 +823,12 @@ func deleteWorkspace(ctx context.Context, cfg config, ws workspace, live []strin
 	if err != nil {
 		return 0, false, err
 	}
+	if ws.Forgotten {
+		if err := removeForgotten(ws.Root, storeRoot, out); err != nil {
+			return 0, false, err
+		}
+		return bytes, true, nil
+	}
 	marker := filepath.Join(ws.Root, workspaceMarker)
 	if err := os.WriteFile(marker, []byte(storeRoot+"\t"+ws.Name+"\n"), 0o600); err != nil {
 		return 0, false, fmt.Errorf("write marker in %s: %w", ws.Root, err)
@@ -825,7 +836,7 @@ func deleteWorkspace(ctx context.Context, cfg config, ws workspace, live []strin
 	if err := forgetName(ctx, storeRoot, ws.Name); err != nil {
 		return 0, false, errors.Join(err, dropMarker(ws.Root))
 	}
-	trash := filepath.Join(filepath.Dir(ws.Root), trashPrefix+filepath.Base(ws.Root))
+	trash := trashPath(ws.Root)
 	if err := os.Rename(ws.Root, trash); err != nil {
 		return 0, false, fmt.Errorf("move %s aside: %w", ws.Root, err)
 	}
@@ -833,6 +844,11 @@ func deleteWorkspace(ctx context.Context, cfg config, ws workspace, live []strin
 		return 0, false, err
 	}
 	return bytes, true, nil
+}
+
+// trashPath is where a workspace is moved aside before it is removed.
+func trashPath(dir string) string {
+	return filepath.Join(filepath.Dir(dir), trashPrefix+filepath.Base(dir))
 }
 
 func newestMtime(root string) (time.Time, error) {
@@ -896,7 +912,8 @@ func readMarker(dir string) (storeRoot, name string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("read marker in %s: %w", dir, err)
 	}
-	storeRoot, name, ok := strings.Cut(strings.TrimSpace(string(raw)), "\t")
+	// Only the newline is trimmed: the name is empty for a forgotten workspace.
+	storeRoot, name, ok := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\t")
 	if !ok {
 		return "", "", fmt.Errorf("malformed marker in %s", dir)
 	}
@@ -941,6 +958,10 @@ func finishMarked(ctx context.Context, dir string, out *printer) (bool, error) {
 		}
 		return false, removeTrash(dir, out)
 	}
+	if name == "" {
+		out.printf("workspace %s: forgotten workspace not yet moved aside, marker removed; reclassifying\n", dir)
+		return true, dropMarker(dir)
+	}
 	owner, err := primaryRoot(dir)
 	if err != nil {
 		return false, err
@@ -965,7 +986,7 @@ func finishMarked(ctx context.Context, dir string, out *printer) (bool, error) {
 		out.printf("workspace %s: interrupted deletion skipped, a process has its cwd inside\n", dir)
 		return false, nil
 	}
-	trash := filepath.Join(filepath.Dir(dir), trashPrefix+filepath.Base(dir))
+	trash := trashPath(dir)
 	if err := os.Rename(dir, trash); err != nil {
 		return false, fmt.Errorf("move %s aside: %w", dir, err)
 	}

@@ -3,8 +3,8 @@
 // It never calls the manager, stops a seat or renews a credential. Findings name fields only,
 // because the sources hold credentials and accepted tokens.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DEV_OWNER, identityFromCreds, loadAgentFile, permissionsFor, writeSecretFileAtomic } from "@cotal-ai/core";
 import { agentLifecycleSecretFilePaths, loadManagerInstanceIdentity } from "@cotal-ai/workspace";
@@ -25,6 +25,8 @@ export interface OfflineSeatRecordOptions {
   preview?: boolean;
   procRoot?: string;
   holderDir: string;
+  /** Optional explicit operator-home persona catalog directory. */
+  homeCatalog?: string;
   now?: () => number;
 }
 
@@ -41,6 +43,7 @@ const psReply = z.object({
     items: z.array(z.object({
       name: z.string(), id: z.string(), role: z.string().optional(), agent: z.string(), space: z.string(),
       status: z.string(), lifecycleUid: z.string(), cwd: z.string(), pid: z.number().int().positive(),
+      resume: z.object({ source: z.string().min(1) }).passthrough().optional(),
       spawner: z.string().min(1).optional(), instanceId: z.string(),
     })),
   }),
@@ -69,6 +72,15 @@ const SEAT_ENV = [
 ] as const;
 type SeatEnv = Partial<Record<(typeof SEAT_ENV)[number], string>>;
 
+function pathWithin(directory: string, path: string): boolean {
+  const relativePath = relative(directory, path);
+  return relativePath === "" || (relativePath !== ".." && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath));
+}
+
+function isRuntimePersonaPath(root: string, resolvedPath: string): boolean {
+  const runDir = join(root, ".cotal", "run");
+  return existsSync(runDir) && pathWithin(realpathSync(runDir), resolvedPath);
+}
 const manifestPath = (out: string, space: string): string => join(out, ".cotal", `offline-seat-records.${space}.json`);
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 const argvOf = (procRoot: string, pid: string | number): string[] =>
@@ -151,13 +163,19 @@ function buildSeat(options: OfflineSeatRecordOptions, row: PsRow, psSavedAt: num
     reading = "source";
     const configPath = env.COTAL_AGENT_FILE ?? "";
     const persona = statSync(configPath);
-    prove("source", basename(configPath) === `${row.name}.md` && basename(dirname(configPath)) === "agents"
+    const acceptedPaths = [
+      join(options.root, ".cotal", "agents", `${row.name}.md`),
+      ...(options.homeCatalog ? [join(options.homeCatalog, `${row.name}.md`)] : []),
+    ];
+    const resolvedConfigPath = realpathSync(configPath);
+    prove("source", isAbsolute(configPath) && acceptedPaths.some((path) => resolve(path) === resolve(configPath))
+      && !isRuntimePersonaPath(options.root, resolvedConfigPath)
       && persona.mtimeMs < startedAt && persona.ctimeMs < startedAt);
     const definition = loadAgentFile(configPath);
     prove("source", definition.name === row.name);
     prove("model", env.COTAL_MODEL === undefined && definition.model === undefined && !argv.includes("--model"));
     prove("variant", definition.variant === undefined);
-    prove("forkSource", !argv.includes("--fork"));
+    prove("forkSource", row.resume === undefined && !argv.includes("--fork"));
 
     reading = "sessionStatePath";
     const sessionStatePath = join(options.root, ".cotal", "pi-sessions", `${row.name}-${row.lifecycleUid}.json`);
@@ -302,17 +320,37 @@ export function buildOfflineSeatRecords(options: OfflineSeatRecordOptions): Offl
   if (Object.keys(findings).length) return { ok: false, seats: [], findings };
   const seats = built.map(({ record }) => record.agent.name);
   if (options.preview) return { ok: true, seats, findings };
+  const recordsDir = dirname(seatRecordPath(options.out, options.space, seats[0]!));
+  const directoryExisted = existsSync(recordsDir);
+  const notePath = join(recordsDir, NOTE_FILE);
+  const manifestFile = manifestPath(options.out, options.space);
+  const noteExisted = existsSync(notePath);
+  const writtenRecords: string[] = [];
+  let noteWritten = false;
   try {
-    for (const { record } of built) writeSeatRecord(options.out, record);
-    writeSecretFileAtomic(join(dirname(seatRecordPath(options.out, options.space, seats[0]!)), NOTE_FILE), NOTE);
-    writeSecretFileAtomic(manifestPath(options.out, options.space), `${JSON.stringify(manifestSchema.parse({
+    for (const { record } of built) {
+      writeSeatRecord(options.out, record);
+      writtenRecords.push(seatRecordPath(options.out, options.space, record.agent.name));
+    }
+    writeSecretFileAtomic(notePath, NOTE);
+    noteWritten = true;
+    writeSecretFileAtomic(manifestFile, `${JSON.stringify(manifestSchema.parse({
       version: "cotal-offline-seat-records/v1",
       builtAt: (options.now ?? Date.now)(),
       seats: built.map(({ identity }) => identity),
     }))}\n`);
   } catch (error) {
-    // None of these records existed before this call, so a partial set is removed whole.
-    for (const name of seats) rmSync(seatRecordPath(options.out, options.space, name), { force: true });
+    // Remove only outputs this call completed. A failed cleanup must not mask the write error or
+    // prevent the remaining outputs from being removed.
+    for (const path of writtenRecords) {
+      try { rmSync(path, { force: true }); } catch { /* Preserve the original write error. */ }
+    }
+    if (noteWritten && !noteExisted) {
+      try { rmSync(notePath, { force: true }); } catch { /* Preserve the original write error. */ }
+    }
+    if (!directoryExisted) {
+      try { rmdirSync(recordsDir); } catch { /* Keep foreign entries and the original write error. */ }
+    }
     throw error;
   }
   return { ok: true, seats, findings };

@@ -243,11 +243,13 @@ try {
   const config = loadCotalConfig(trip.root);
   const shared = connectorServers(config, "omp", renewed.agent.launch.shareTools);
   check("a resume from [] shares no declared server", Object.keys(shared).length === 0, shared);
-  let launched = true;
-  try { ompConnector.buildLaunch({ space, name: "alpha", mcpServers: shared }); } catch { launched = false; }
-  check("the omp connector launches with that selection", launched);
+  // Events default on, so the launch needs the workspace root the manager always passes.
+  const launch = { space, name: "alpha", workspaceRoot: trip.root };
+  let launchError = "";
+  try { temporary.push(...(ompConnector.buildLaunch({ ...launch, mcpServers: shared }).artifacts ?? [])); } catch (error) { launchError = String(error); }
+  check("the omp connector launches with that selection", launchError === "", launchError);
   let mcpError = "";
-  try { ompConnector.buildLaunch({ space, name: "alpha", mcpServers: connectorServers(config, "omp", undefined) }); } catch (error) { mcpError = String(error); }
+  try { ompConnector.buildLaunch({ space, name: "alpha", workspaceRoot: trip.root, mcpServers: connectorServers(config, "omp", undefined) }); } catch (error) { mcpError = String(error); }
   check("without [] the declared server would be refused", mcpError.includes("MCP tool-sharing is not implemented"), mcpError);
 } finally {
   for (const root of temporary) rmSync(root, { recursive: true, force: true });

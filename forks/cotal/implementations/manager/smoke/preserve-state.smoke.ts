@@ -501,6 +501,129 @@ registry.register(preserveAuth as unknown as AuthProvider);
   check("runtime without waitForExit fails the cut closed", !result.ok && /cannot prove child exit/.test(result.failures[0]?.error ?? ""), result.failures);
 }
 
+// Stale stop records are reconciled only against identity captured for the exact handle. A
+// handle's exited status is not proof, because its PID may already name a different process.
+type StaleStopIdentity = { pid?: number; startToken?: string };
+type StaleStopRecord = { name: string; id: string; handle: AgentHandle; processIdentity?: StaleStopIdentity; error?: string };
+function staleStopManager(opts: {
+  identity?: StaleStopIdentity;
+  identities?: Array<StaleStopIdentity | undefined>;
+  currentToken: (pid: number) => string | undefined;
+  liveness: (pid: number) => "alive" | "dead" | "unknown";
+  reportedStatus?: "running" | "exited";
+  includeHandlePid?: boolean;
+}): { manager: Manager; records: () => StaleStopRecord[]; stopCalls: () => number } {
+  const manager = managerWith((name) => fakeHandle(name));
+  let stopCalls = 0;
+  const records = (opts.identities ?? [opts.identity]).map((processIdentity, index): StaleStopRecord => ({
+    name: `stale-${index}`,
+    id: `stale-id-${index}`,
+    handle: { ...fakeHandle(`stale-${index}`), ...(opts.includeHandlePid === false ? {} : { pid: 4242 }), status: () => opts.reportedStatus ?? "exited", stop: () => { stopCalls++; } },
+    ...(processIdentity === undefined ? {} : { processIdentity }),
+  }));
+  const seams = manager as unknown as {
+    unverifiedStops: StaleStopRecord[];
+    processStartTokenAt: (pid: number) => string | undefined;
+    processLiveness: (pid: number) => "alive" | "dead" | "unknown";
+  };
+  seams.unverifiedStops = records;
+  seams.processStartTokenAt = opts.currentToken;
+  seams.processLiveness = opts.liveness;
+  return { manager, records: () => seams.unverifiedStops, stopCalls: () => stopCalls };
+}
+{
+  const reused = staleStopManager({
+    identity: { pid: 4242, startToken: "old-start" },
+    currentToken: () => "old-start",
+    liveness: () => "alive",
+  });
+  const reusedPlan = await reused.manager.preparePreservation("stale-reused-pid");
+  check("stale stop with the captured start token still live remains blocked despite exited handle status",
+    !reusedPlan.ok && reused.records().length === 1 && reused.stopCalls() === 0, reusedPlan.failures);
+
+  const replaced = staleStopManager({
+    identity: { pid: 4242, startToken: "old-start" },
+    currentToken: () => "replacement-start",
+    liveness: () => "alive",
+    reportedStatus: "running",
+  });
+  const replacedPlan = await replaced.manager.preparePreservation("stale-replacement-token");
+  check("a PID reused by a different process start token clears the old stale stop without signaling it",
+    replacedPlan.ok && replaced.records().length === 0 && replaced.stopCalls() === 0, replacedPlan.failures);
+
+  const exited = staleStopManager({
+    identity: { pid: 4242, startToken: "old-start" },
+    currentToken: () => "old-start",
+    liveness: () => "dead",
+    reportedStatus: "running",
+  });
+  const exitedPlan = await exited.manager.preparePreservation("stale-old-process-exit");
+  check("stale stop clears when the exact old PID is proved dead without signaling it",
+    exitedPlan.ok && exited.records().length === 0 && exited.stopCalls() === 0, exitedPlan.failures);
+
+  const unknown = staleStopManager({
+    identities: [undefined, { pid: 4242 }, { pid: 4242, startToken: "old-start" }],
+    currentToken: () => undefined,
+    liveness: () => "unknown",
+  });
+  const unknownPlan = await unknown.manager.preparePreservation("stale-unknown-identity");
+  check("stale stop with missing, unreadable, or unknown identity remains blocked without signaling",
+    !unknownPlan.ok && unknown.records().length === 3 && unknown.stopCalls() === 0 && unknownPlan.failures.filter((failure) => failure.name.startsWith("stale-")).length === 3,
+    unknownPlan.failures);
+
+  const legacyDead = staleStopManager({
+    identity: { pid: 4242 },
+    currentToken: () => undefined,
+    liveness: () => "dead",
+  });
+  const legacyDeadPlan = await legacyDead.manager.preparePreservation("stale-legacy-unpinned-dead");
+  check("legacy PID-only stale stop clears after liveness proves its PID dead",
+    legacyDeadPlan.ok && legacyDead.records().length === 0 && legacyDead.stopCalls() === 0, legacyDeadPlan.failures);
+
+  const legacyHandleDead = staleStopManager({
+    currentToken: () => undefined,
+    liveness: () => "dead",
+  });
+  const legacyHandleDeadPlan = await legacyHandleDead.manager.preparePreservation("stale-legacy-handle-dead");
+  check("stale stop without process identity clears when its handle PID is proved dead",
+    legacyHandleDeadPlan.ok && legacyHandleDead.records().length === 0 && legacyHandleDead.stopCalls() === 0, legacyHandleDeadPlan.failures);
+
+  const noPid = staleStopManager({
+    identity: { startToken: "old-start" },
+    currentToken: () => undefined,
+    liveness: () => "dead",
+    includeHandlePid: false,
+  });
+  const noPidPlan = await noPid.manager.preparePreservation("stale-no-pid");
+  check("stale stop without a usable PID remains blocked despite exited handle status",
+    !noPidPlan.ok && noPid.records().length === 1 && noPid.stopCalls() === 0, noPidPlan.failures);
+  const alivePidOnly = staleStopManager({
+    identity: { pid: 4242 },
+    currentToken: () => "replacement-start",
+    liveness: () => "alive",
+  });
+  const alivePidOnlyPlan = await alivePidOnly.manager.preparePreservation("stale-alive-pid-only");
+  check("an alive PID-only stale stop remains blocked without a captured token",
+    !alivePidOnlyPlan.ok && alivePidOnly.records().length === 1 && alivePidOnly.stopCalls() === 0, alivePidOnlyPlan.failures);
+
+  const unreadableToken = staleStopManager({
+    identity: { pid: 4242, startToken: "old-start" },
+    currentToken: () => undefined,
+    liveness: () => "alive",
+  });
+  const unreadableTokenPlan = await unreadableToken.manager.preparePreservation("stale-unreadable-current-token");
+  check("an alive stale stop with an unreadable current token remains blocked",
+    !unreadableTokenPlan.ok && unreadableToken.records().length === 1 && unreadableToken.stopCalls() === 0, unreadableTokenPlan.failures);
+
+  const aliveLegacy = staleStopManager({
+    currentToken: () => "replacement-start",
+    liveness: () => "alive",
+  });
+  const aliveLegacyPlan = await aliveLegacy.manager.preparePreservation("stale-alive-no-process-identity");
+  check("a legacy handle PID that is alive remains blocked without process identity",
+    !aliveLegacyPlan.ok && aliveLegacy.records().length === 1 && aliveLegacy.stopCalls() === 0, aliveLegacyPlan.failures);
+ }
+
 // Recursive reap never frees a descendant until stop+wait proves it exited. If descendants remain
 // running, preservation drains the reap, reports the failed proof, and inventories every live slot.
 {

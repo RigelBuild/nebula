@@ -3044,6 +3044,7 @@ export async function runRootCommand(
 			await runRpcMode(session, {
 				setToolUIContext: mode === "rpc-ui" ? setToolUIContext : undefined,
 				headless: parsedArgs.noUi === true,
+				eventBus,
 				subagentEventBus,
 				mcpManager,
 				input: rpcInput,

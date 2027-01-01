@@ -560,7 +560,7 @@ Blank provider language settings in this example inherit the global `"en"`; they
 
 **Local (TinyASR, default)** — Runs on your machine on Windows, macOS, Linux and Android (Termux), on the CPU, usually in well under a second for a voice message. It covers 75 languages and detects which one you spoke, so you can switch languages between messages. Very short clips (a word or two) are judged among English, your interface or system language, and the languages you have recently spoken. To always use one language, set `stt.local.language`. Downloads: about 1 MB for the engine, then about 35 MB for each language group you use, kept in `~/.hermes/models/speech` and shared by all profiles.
 
-**Local (Whisper, optional)** — Set `stt.local.model` to a Whisper size, for example `hermes config set stt.local.model small`, to run it through [faster-whisper](https://github.com/SYSTRAN/faster-whisper), installed on first use. Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
+**Local (Whisper, optional)** — Set `stt.local.model` to a Whisper size, for example `hermes config set stt.local.model small`, to run it through [faster-whisper](https://github.com/SYSTRAN/faster-whisper), installed on first use. Uses the GPU when the NVIDIA CUDA runtime (cuBLAS/cuDNN) loads, otherwise the CPU: if loading or the first transcription fails on a missing CUDA library (for example `cublas64_12.dll` on Windows), Hermes switches to CPU (`int8`) for the rest of the process and logs it once. It does the same when a graphics driver error (`CUDA failed with error unknown error`) breaks the model mid-use, unless `stt.local.device` is set to `cuda`: then the error is reported until you restart Hermes. Pin a device with `stt.local.device` / `stt.local.compute_type`. Model sizes:
 
 | Model | Size | Speed | Quality |
 |-------|------|-------|---------|
@@ -581,7 +581,7 @@ HF_HUB_DISABLE_XET=1
 
 **Groq API** — Requires `GROQ_API_KEY`. Good cloud fallback when you want a free hosted STT option. Use `stt.groq.language` for a provider-specific language hint or `stt.language` for a global hint. `HERMES_LOCAL_STT_LANGUAGE` is used only when neither setting supplies a non-empty hint. Groq Whisper auto-detects when no hint remains after resolution.
 
-**OpenAI API** — Accepts `VOICE_TOOLS_OPENAI_KEY` first and falls back to `OPENAI_API_KEY`. Supports `whisper-1`, `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, and `gpt-transcribe`.
+**OpenAI API** — Accepts `VOICE_TOOLS_OPENAI_KEY` first and falls back to `OPENAI_API_KEY`. Supports `whisper-1`, `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, and `gpt-transcribe`. OpenAI [shuts down the first three](https://developers.openai.com/api/docs/deprecations) on February 26, 2027. Once it refuses one, Hermes transcribes with `gpt-transcribe` instead, so no settings change is needed.
 
 **Mistral API (Voxtral Transcribe)** — Requires `MISTRAL_API_KEY`. Uses Mistral's [Voxtral Transcribe](https://docs.mistral.ai/capabilities/audio/speech_to_text/) models. Supports 13 languages, speaker diarization, and word-level timestamps. Install with `cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['mistral'], explicit=True)"`.
 

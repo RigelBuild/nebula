@@ -3,12 +3,18 @@
     "implementations/cli/smoke/persona-templates.smoke.ts",
     "implementations/cli/smoke/mint-provision.smoke.ts"
   ],
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   "guard": "new defaults can create channels, byte-exact legacy defaults upgrade, user-edited personas remain untouched, minted credential lifetimes honor their flags, and an identity re-mint preserves its principal",
+=======
+  "assembles": ["packages/workspace"],
+  "guard": "new defaults can create channels, byte-exact legacy defaults upgrade, user-edited personas remain untouched, and a minted credential's lifetime and identity are the operator's flags, not the command's defaults",
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   "command": "pnpm --filter @cotal-ai/core build && pnpm --filter @cotal-ai/workspace build && pnpm --filter @cotal-ai/cli typecheck && pnpm smoke:persona-templates && pnpm smoke:mint-provision:auth",
   "completionMarker": "persona templates:",
   "proveWith": "node scripts/mutation-proof.mjs --config implementations/cli/smoke/mutations/default-agent-publish.json",
   "why": [
     "Setup, space create and a local up write the default persona from a literal template rather than through the guarded agent-file writer.",
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     "The cells check the new-install grant and both sides of the byte-exact migration decision without touching real setup state.",
     "The auth-mint smoke also covers mint lifecycle preservation, provisioning, and rejected lifetime inputs."
   ],
@@ -42,28 +48,68 @@
       "completionMarker": "persona templates:",
       "find": "  return current === LEGACY_DEFAULT_AGENT ? DEFAULT_AGENT : undefined;",
       "replace": "  return DEFAULT_AGENT;",
+=======
+    "The cells check the new-install grant and both sides of the byte-exact migration decision without touching real setup state."
+  ],
+  "mutations": [
+    {
+      "name": "M1 remove starter channel access from the shipped file",
+      "file": "packages/workspace/src/default-persona.ts",
+      "find": "subscribe: []\nchannelAccess: starter\ncapabilities: [spawn, run]",
+      "replace": "subscribe: []\ncapabilities: [spawn, run]",
+      "expectRed": "default starts unsubscribed and requests starter channel access",
+      "cell": "default starts unsubscribed and requests starter channel access",
+      "note": "A default without the explicit key has no channel access."
+    },
+    {
+      "name": "M2 stop recognizing the byte-exact legacy default",
+      "file": "packages/workspace/src/default-persona.ts",
+      "find": "const LEGACY_DEFAULTS = [Buffer.from(LEGACY_DEFAULT_AGENT), Buffer.from(LEGACY_WILDCARD_DEFAULT_AGENT)];",
+      "replace": "const LEGACY_DEFAULTS = [Buffer.from(LEGACY_WILDCARD_DEFAULT_AGENT)];",
+      "expectRed": "legacy-default-upgrade: the byte-exact legacy template gains starter channel access",
+      "cell": "legacy-default-upgrade: the byte-exact legacy template gains starter channel access",
+      "note": "This restores the upgrade-path defect while compiling cleanly: an untouched legacy default remains post-denied after setup reruns."
+    },
+    {
+      "name": "M3 migrate every existing default regardless of user edits",
+      "file": "packages/workspace/src/default-persona.ts",
+      "find": "    if (!LEGACY_DEFAULTS.some(bytes => bytes.equals(current.subarray(0, size)))) return false;",
+      "replace": "    void size;",
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       "expectRed": "edited-default-preservation: a user-edited legacy persona stays byte-identical",
       "cell": "edited-default-preservation: a user-edited legacy persona stays byte-identical",
       "note": "The preservation cell detects that an edited persona would be overwritten."
     },
     {
       "name": "M4 drift the frozen legacy fixture to the current wildcard post grant",
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
       "file": "implementations/cli/src/lib/default-persona.ts",
       "command": "corepack pnpm --filter @cotal-ai/core build && corepack pnpm --filter @cotal-ai/workspace build && corepack pnpm --filter @cotal-ai/cli typecheck && pnpm smoke:persona-templates",
       "completionMarker": "persona templates:",
       "find": "  \"allowPublish: []\",",
       "replace": "  'allowPublish: [\u0022>\u0022]',",
+=======
+      "file": "packages/workspace/src/default-persona.ts",
+      "find": "export const LEGACY_DEFAULT_AGENT = legacyDefault(\"[]\", \"[spawn]\");",
+      "replace": "export const LEGACY_DEFAULT_AGENT = legacyDefault('[\">\"]', \"[spawn]\");",
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       "expectRed": "legacy-migration-fixture: the frozen legacy template carries the empty post ACL",
       "cell": "legacy-migration-fixture: the frozen legacy template carries the empty post ACL",
       "note": "This compile-clean mutation makes the frozen fixture cease representing the shipped empty-post default."
     },
     {
       "name": "M5 remove workflow capability from the setup default",
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
       "file": "implementations/cli/src/lib/default-persona.ts",
       "command": "corepack pnpm --filter @cotal-ai/core build && corepack pnpm --filter @cotal-ai/workspace build && corepack pnpm --filter @cotal-ai/cli typecheck && pnpm smoke:persona-templates",
       "completionMarker": "persona templates:",
       "find": "allowPublish: [\u0022>\u0022]\ncapabilities: [spawn, run]\n---",
       "replace": "allowPublish: [\u0022>\u0022]\ncapabilities: [spawn]\n---",
+=======
+      "file": "packages/workspace/src/default-persona.ts",
+      "find": "channelAccess: starter\ncapabilities: [spawn, run]\n---",
+      "replace": "channelAccess: starter\ncapabilities: [spawn]\n---",
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       "expectRed": "default-workflow-capability: the default declares spawn and run",
       "cell": "default-workflow-capability: the default declares spawn and run",
       "note": "Restores the spawn-only default; the smoke checks the parsed on-disk capabilities."

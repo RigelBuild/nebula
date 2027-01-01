@@ -33,9 +33,14 @@
  * Run: `pnpm smoke:seat-orphan`
  */
 import { spawn, spawnSync } from "node:child_process";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { createServer } from "node:net";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+=======
+import { createConnection, createServer } from "node:net";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as seat from "../src/index.js";
@@ -203,6 +208,7 @@ setInterval(() => {}, 1000);
       await until(() => gone(rec.childPid), 10_000),
       { child: state(rec.childPid) },
     );
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     // The record outlives the custodian; without containment, reaping cannot prove it gone.
     check("O1 unattended settle keeps the custody record and drops the socket", existsSync(join(root, rec.id, "record.json")) && !existsSync(rec.socket));
     const reapEvidence = await reapSeat(root, rec.id).catch((e: Error) => e);
@@ -213,6 +219,17 @@ setInterval(() => {}, 1000);
     );
     kill(rec.childPid, rec.childStart);
     kill(rec.custodianPid, rec.custodianStart);
+=======
+    const ending = seat.readRecordedSeatExit(root, rec.id);
+    check("O1 the child's recorded end is not one that somebody asked for", ending !== undefined && ending.requested === undefined, ending);
+    const orphanRecord = join(root, rec.id, "record.json");
+    const orphanSettled = !existsSync(rec.socket) && existsSync(orphanRecord);
+    const orphanReaped = orphanSettled ? await reapSeat(root, rec.id) : undefined;
+    check("O1 the custody record is gone, so nothing points at processes that no longer exist", Boolean(orphanSettled && orphanReaped?.outcome === "reaped" && !existsSync(orphanRecord)));
+    kill(manager.pid as number);
+    kill(rec.childPid);
+    kill(rec.custodianPid);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   }
 
   {
@@ -414,8 +431,15 @@ setInterval(() => {}, 1000);
         return { ok: false, why: `listen ${bound}` };
       }
       const exact = existsSync(full);
+      // A client must reach the socket by the same full path: that is what every reader of a seat
+      // record does with its `socket` field.
+      const connected = exact && await new Promise<boolean>((resolve) => {
+        const client = createConnection(full);
+        client.once("connect", () => { client.destroy(); resolve(true); });
+        client.once("error", () => resolve(false));
+      });
       srv.close();
-      return { ok: exact, why: exact ? "exact path created" : "bound, but the exact path is absent: truncated" };
+      return { ok: connected, why: !exact ? "bound, but the exact path is absent: truncated" : connected ? "exact path created and a client connected" : "exact path created, but a client could not connect" };
     };
     const atLimit = typeof MAX === "number" ? await bindsExactly(MAX) : { ok: false, why: "no MAX" };
     const pastLimit = typeof MAX === "number" ? await bindsExactly(MAX + 1) : { ok: false, why: "no MAX" };

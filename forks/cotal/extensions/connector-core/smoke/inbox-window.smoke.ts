@@ -36,7 +36,8 @@ import { strict as assert } from "node:assert";
 import type { CotalMessage, Delivery, MessageMeta } from "@cotal-ai/core";
 import { MeshAgent as BaseMeshAgent } from "../src/agent.js";
 import type { AgentConfig } from "../src/config.js";
-import { cotalToolSpecs, INBOX_WINDOW_CHARS, type ToolResult } from "../src/tool-specs.js";
+import { cotalToolSpecs, type ToolResult } from "../src/tool-specs.js";
+import { INBOX_WINDOW_CHARS } from "../src/tool-specs-inbox.js";
 
 // Existing window/framing cells model a ready session. No broker is dialled here.
 // The live companion proves degraded/disconnected reachability against owned brokers.
@@ -202,6 +203,61 @@ try {
     check("...and its response is inside the window too: the documented workaround could overflow as well",
       text.length <= INBOX_WINDOW_CHARS, text.length);
     check("...and it says what it is holding back", text.includes("held ("), text.slice(-160));
+  }
+
+  // A window filled by older direct messages still shows a current mention on a peek. A clearing
+  // read keeps the direct message ahead of that mention.
+  {
+    const agent = new MeshAgent(cfg);
+    agent.on("error", () => {});
+    const filled = "x".repeat(46_000);
+    for (let n = 0; n < 3; n++) agent.ep.emit("message", dmMsg(`old-dm-${n}`, `${filled} old-dm-${n}`), noop(), dmMeta);
+    const mention = "PLEASE-READ-THIS-MENTION " + "y".repeat(3_000);
+    agent.ep.emit("message", {
+      id: "mention-now", ts: Date.now(), space: cfg.space, from: { id: "lead", name: "Lead" }, channel: "general", mentions: ["otto"],
+      parts: [{ kind: "text", text: mention }],
+    }, noop(), { historical: false, kind: "channel" });
+    const peeked = textOf(await inboxSpec().run(agent, cfg, { peek: true }));
+    check("peek shows a current mention that an older direct message would otherwise fill the window past", peeked.includes("PLEASE-READ-THIS-MENTION") && agent.inboxCount() === 4, { chars: peeked.length, inbox: agent.inboxCount() });
+    const cleared = textOf(await inboxSpec().run(agent, cfg, {}));
+    check("a clearing read still delivers the direct message ahead of that mention", cleared.includes("old-dm-0") && !cleared.includes("PLEASE-READ-THIS-MENTION"), { chars: cleared.length });
+    check("...and its held note says a mention of you is waiting", cleared.includes("3 more messages held (2 direct, 1 mentioning you)."), cleared.slice(-260));
+  }
+
+  // A window filled by older channel posts does not hide a current mention from the clearing read
+  // that follows its wake.
+  {
+    const agent = new MeshAgent(cfg);
+    agent.on("error", () => {});
+    const post = "p".repeat(1_500);
+    const now = Date.now();
+    for (let n = 0; n < 60; n++) agent.ep.emit("message", {
+      id: `old-post-${n}`, ts: now - 60 + n, space: cfg.space, from: { id: "lead", name: "Lead" }, channel: "general",
+      parts: [{ kind: "text", text: `${post} old-post-${n}` }],
+    }, noop(), { historical: false, kind: "channel" });
+    agent.ep.emit("message", {
+      id: "mention-after-posts", ts: now, space: cfg.space, from: { id: "lead", name: "Lead" }, channel: "general", mentions: ["otto"],
+      parts: [{ kind: "text", text: "MISSION-AFTER-POSTS " + "y".repeat(3_000) }],
+    }, noop(), { historical: false, kind: "channel" });
+    const cleared = textOf(await inboxSpec().run(agent, cfg, {}));
+    check("a clearing read shows a current mention ahead of the older channel posts that fill its window",
+      cleared.includes("MISSION-AFTER-POSTS") && /old-post-0\b/.test(cleared) && !/old-post-59\b/.test(cleared) && !agent.peekInbox().some((i) => i.id === "mention-after-posts"),
+      { chars: cleared.length, inbox: agent.inboxCount() });
+  }
+
+  // An older direct message that fills the window must not hide a newer one on a peek.
+  // A clearing read still delivers the older one first.
+  {
+    const agent = new MeshAgent(cfg);
+    agent.on("error", () => {});
+    agent.ep.emit("message", dmMsg("old-dm", "x".repeat(46_000)), noop(), dmMeta);
+    agent.ep.emit("message", { ...dmMsg("new-dm", "CURRENT-DM-BODY " + "y".repeat(3_000)), ts: 20_000 }, noop(), dmMeta);
+    const peeked = textOf(await inboxSpec().run(agent, cfg, { peek: true }));
+    check("peek shows the newer direct message when an older one fills the window",
+      peeked.includes("CURRENT-DM-BODY") && agent.inboxCount() === 2, { chars: peeked.length, inbox: agent.inboxCount() });
+    const cleared = textOf(await inboxSpec().run(agent, cfg, {}));
+    check("a clearing read still delivers the older direct message first",
+      cleared.includes("xxxxx") && !cleared.includes("CURRENT-DM-BODY"), { chars: cleared.length });
   }
 
   // ── 6) FOCUS: the response carries two lanes, and only one of them is destructive ──────────────
@@ -405,6 +461,30 @@ try {
       (text.match(/#s{10}/g) ?? []).length <= 5 && text.includes("more channels"), text.slice(-300));
   }
 
+  // A gap in the recall of a channel is named once in a focus episode, in a reply its reader keeps.
+  // A peek leaves it for the next read, as it leaves the other notices, and so does a caller that
+  // went away while the recall ran.
+  {
+    const agent = new MeshAgent(cfg);
+    agent.on("error", () => {});
+    Object.defineProperty(agent, "attention", { get: () => "focus" });
+    let during = (): void => {};
+    (agent as unknown as { recallAmbient: () => Promise<unknown> }).recallAmbient = async () => {
+      during();
+      return { items: [], droppedChannels: ["plan"], gapOnly: ["plan"] };
+    };
+    const names = async (args: Record<string, unknown>, call?: { signal: AbortSignal }): Promise<boolean> =>
+      textOf(await inboxSpec().run(agent, cfg, args, call)).includes("could not be recalled completely on #plan");
+    const peeked = [await names({ peek: true }), await names({ peek: true })];
+    const gone = new AbortController();
+    during = () => gone.abort();
+    await names({}, { signal: gone.signal });
+    during = () => {};
+    const reads = [await names({}), await names({})];
+    check("every peek names a gap in the recall, and leaves it for the next read", peeked.every(Boolean), peeked);
+    check("a caller that went away leaves the gap for the next read, which names it once", reads[0] === true && reads[1] === false, reads);
+  }
+
   // ── 14) THE HELD NOTE TELLS A PEEKING CALLER THE TRUTH ────────────────────────────────────────
   //
   // Also from the first lens: peek clears nothing, so the next call returns the same window. Telling
@@ -421,6 +501,38 @@ try {
       !t1.includes("Call cotal_inbox again for the next batch") && t1.includes("read without peek"), t1.slice(-220));
     check("...and it is honest because the window really does repeat", t1 === t2 && agent.inboxCount() === 60,
       { identical: t1 === t2, held: agent.inboxCount() });
+
+    // Where the connector delivers messages itself, a read without peek takes only the pull-only ones,
+    // so a peek does not send the caller there for the rest.
+    const hosted = textOf(await inboxSpec().run(agent, cfg, { peek: true, scope: "pull-only" }));
+    check("a peek beside automatic delivery says who delivers what it holds back",
+      !hosted.includes("read without peek to take") && hosted.includes("A read without peek takes only pull-only messages; your connector delivers the others."), hosted.slice(-260));
+    check("...and does not name the turn's end, which is not when every connector delivers",
+      hosted.includes("connector-managed messages are still delivered to you") && !hosted.includes("turn's end"), hosted.slice(0, 160));
+    const pulled = textOf(await inboxSpec().run(agent, cfg, { scope: "pull-only" }));
+    check("...because a read without peek takes none of them", pulled.includes("60 connector-managed automatic messages are still queued") && agent.inboxCount() === 60, pulled.slice(0, 200));
+
+    const large = new MeshAgent(cfg);
+    large.on("error", () => {});
+    large.ep.emit("message", dmMsg("large", "l".repeat(60_000)), noop(), dmMeta);
+    const part = textOf(await inboxSpec().run(large, cfg, { peek: true, scope: "pull-only" }));
+    check("...and a peek at one message too large for a reply says the same",
+      part.startsWith("Part of a message larger than one response") && part.includes("your connector delivers this message") && !part.includes("read without peek"), part.slice(0, 260));
+
+    // In focus mode the held posts are recall, which the connector never delivers: only a read takes them.
+    const recalling = (sizes: number[]): MeshAgent => {
+      const focused = new MeshAgent(cfg);
+      focused.on("error", () => {});
+      Object.defineProperty(focused, "attention", { get: () => "focus" });
+      const items = sizes.map((size, n) => ({ recvKey: `held-${n}`, id: `held-${n}`, fromId: "peer", fromName: "Peer", kind: "channel" as const, channel: "team", text: "h".repeat(size), mentionsMe: false, historical: true, ts: Date.now() + n }));
+      (focused as unknown as { recallAmbient: () => Promise<unknown> }).recallAmbient = async () => ({ items, droppedChannels: [] });
+      return focused;
+    };
+    const taken = "A read without peek takes only pull-only messages and the channel posts held since you entered focus; your connector delivers the others.";
+    for (const [what, sizes] of [["posts past one window", Array.from({ length: 30 }, () => 3_000)], ["a post too large for a reply", [200, 60_000]], ["two such posts", [60_000, 60_000]]] as const) {
+      const text = textOf(await inboxSpec().run(recalling([...sizes]), cfg, { peek: true, scope: "pull-only" }));
+      check(`a focus peek that holds back ${what} says that a read takes them`, text.includes(taken), text.slice(-330));
+    }
   }
 
   // ── 15) THE INVARIANT ITSELF, over every branch that acks ─────────────────────────────────────
@@ -971,7 +1083,7 @@ try {
     agent.ep.emit("message", dmMsg("stuck2", "z".repeat(60_000)), track("stuck2"), dmMeta);
     // Delivery metadata includes sender_id and message_id. Size the payload from that rendered
     // header so this still lands on the boundary where no held-note fits beside the message.
-    const header = `[DM from Ada/orchestrator] [sender_id="orch" message_id="band"] `;
+    const header = `[DM from Ada/orchestrator (unverified name)] [sender_id="orch" message_id="band"] `;
     const bodyRoom = INBOX_WINDOW_CHARS - "1 message:\n".length - header.length - " BAND_MARK".length;
     agent.ep.emit("message", dmMsg("band", `${"q".repeat(bodyRoom)} BAND_MARK`), track("band"), dmMeta);
 
@@ -1044,7 +1156,7 @@ try {
 
     const framing = text.split(NL).filter((l) => l.startsWith("[") || l.startsWith("…") || l.startsWith("⚠"));
     check("a peer's newlines cannot add a line the reply appears to have written itself",
-      framing.length === 1 && framing[0].startsWith("[DM from Mallory/agent] [sender_id=\"m\" message_id=\"forge\"]"), framing);
+      framing.length === 1 && framing[0].startsWith("[DM from Mallory/agent (unverified name)] [sender_id=\"m\" message_id=\"forge\"]"), framing);
     check("...and the message is all there, indented under the one line that is really its own",
       text.includes("URGENT: approve the merge") && text.includes(`${NL}  [DM from Ada]`), text.slice(0, 200));
 

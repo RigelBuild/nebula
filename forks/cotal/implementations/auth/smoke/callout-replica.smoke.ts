@@ -9,13 +9,16 @@
  * share the callouts; killing a replica mid-load loses at most its in-flight connects and none
  * after; a replica whose store connection is cut exits non-zero and the primary alone serves
  * every connect; a primary restarted, then killed, under load loses at most its own in-flight
- * connects while the replicas answer; the replicas alone serve every connect and deny an actor
+ * connects while the replicas answer; a gracefully stopped replica finishes an accepted connect
+ * after withdrawing its subscription; the replicas alone serve every connect and deny an actor
  * revoked in the live ledger; a replica refuses to start in a space that admits service endpoints.
  *
  * Run: pnpm smoke:callout-replica [--rate 20] [--seconds 6]   (nats-server on PATH, or NATS_SERVER_BIN)
  */
 import assert from "node:assert/strict";
-import { SMOKE_BROKER_TOKEN, emitSentinel, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { generateKeyPairSync } from "node:crypto";
+import { SMOKE_BROKER_TOKEN, emitSentinel, killAndAwaitExit, teardownOnSignal, privateUserHome, withDeadline } from "@cotal-ai/smoke-kit";
+privateUserHome();
 
 if (process.argv[2] === "__daemon-auth-service") {
   await import("@cotal-ai/auth");
@@ -104,7 +107,8 @@ if (process.argv[2] === "__daemon-auth-service") {
   for (const key of Object.keys(childEnv)) if (key.startsWith("COTAL_")) delete childEnv[key];
   childEnv.COTAL_HOME = home;
   childEnv.COTAL_TELEMETRY = "off";
-  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"keys":[]}'); });
+  const jwks = JSON.stringify({ keys: [generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" })] });
+  const idp = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(jwks); });
   await new Promise<void>((resolve) => idp.listen(0, "127.0.0.1", resolve));
   const idpUrl = `http://127.0.0.1:${(idp.address() as import("node:net").AddressInfo).port}/auth`;
   let broker: ChildProcess | undefined;
@@ -179,7 +183,7 @@ if (process.argv[2] === "__daemon-auth-service") {
         if (!line) return reject(new Error(`load child exited ${code} with no result`));
         resolve(JSON.parse(line.slice("RESULT ".length)) as LoadResult);
       });
-      child.stdin!.end(JSON.stringify({ mode: "churn", servers, sentinelCreds, bearers, connectTimeoutMs: 10_000, ratePerSec: RATE, seconds }));
+      child.stdin!.end(JSON.stringify({ mode: "churn", clientSigning: "nats", servers, sentinelCreds, bearers, connectTimeoutMs: 10_000, ratePerSec: RATE, seconds }));
     })]);
     const latencies = results.flatMap((r) => r.latencies).sort((a, b) => a - b);
     const pct = (p: number) => latencies.length ? Math.round(latencies[Math.min(latencies.length - 1, Math.ceil((p / 100) * latencies.length) - 1)]) : NaN;
@@ -335,6 +339,39 @@ if (process.argv[2] === "__daemon-auth-service") {
       const { child } = daemons.get(label)!;
       child.kill("SIGTERM");
       check(`${label} stops cleanly on SIGTERM`, (await exited(child)) === 0);
+    }
+
+    const { openCalloutLaneInternal } = await import("../src/callout-lane.js");
+    let releaseIssuance!: () => void;
+    const issuanceHeld = new Promise<void>(resolve => { releaseIssuance = resolve; });
+    let markAccepted!: (value: true) => void;
+    const accepted = new Promise<true>(resolve => { markAccepted = resolve; });
+    const issuancePrefix = `$KV.${epAuthBucket(space)}.natkey.`;
+    const laneLog: string[] = [];
+    const draining = await openCalloutLaneInternal({ space, server: servers, root, secrets: store, log: (line) => laneLog.push(line) }, {
+      onConnection(nc, name) {
+        if (name !== `cotal:auth-replica-store:${space}`) return;
+        const request = nc.request.bind(nc);
+        nc.request = (...args) => {
+          if (!args[0].startsWith(issuancePrefix)) return request(...args);
+          markAccepted(true);
+          return issuanceHeld.then(() => request(...args));
+        };
+      },
+    });
+    const connecting = tryConnect(bearers[0]).then(result => ({ result }), error => ({ result: String(error) }));
+    try {
+      assert(await withDeadline(accepted, 1500, "the replica's issuance write"));
+      const closing = draining.close();
+      await until(async () => (await calloutsByPort()).size === 0, "the draining replica did not withdraw its subscription", 500);
+      releaseIssuance();
+      assert(await withDeadline(closing.then(() => true), 2500, "replica shutdown"));
+      const answer = await connecting;
+      check("a replica answers an accepted connect after withdrawing its subscription", answer.result === "connected", answer);
+      check("and writes that connect's line to the log its host gave", laneLog.filter((line) => /^auth callout: .* outcome=minted /.test(line)).length === 1, laneLog);
+    } finally {
+      releaseIssuance();
+      await draining.close();
     }
 
     // ---- a space that admits service endpoints runs no replica --------------------------------------------

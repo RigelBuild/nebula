@@ -23,23 +23,18 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import ts from "typescript";
 import { parseCiSuites, readCiSuites, readShardCosts, CI_SUITES_PATH } from "./ci-suites.mjs";
 import { duplicateObjectKeys } from "./json-duplicate-keys.js";
 import { QUARANTINED } from "./ci-quarantine.mjs";
 import { DELEGATED_SUITE, delegationFallback, isDelegatedShard, preserveSeatCgroupDelegation, reaperInvocation, suiteInvocation } from "./shard-delegation.mjs";
+=======
+import { parseCiSuites, readCiSuites, CI_SUITES_PATH } from "./ci-suites.mjs";
+import { createSuite } from "@cotal-ai/smoke-kit";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
-let pass = 0;
-let fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-};
+const { check, finish, passed, failed } = createSuite();
 const parse = (raw: string): string[] | string => {
   try {
     return parseCiSuites(raw, "<fixture>") as string[];
@@ -134,6 +129,13 @@ check(
   realError || real?.length,
 );
 
+// The hosted job runs a short list, and the whole gate runs elsewhere. A name only on the short list would run nowhere else.
+const gate = new Set(real);
+const hosted = readCiSuites(join(process.cwd(), "bin/smoke/hosted-suites.txt")) as string[];
+check("every suite of the hosted list is in the gate", hosted.length > 0 && hosted.every((suite) => gate.has(suite)), hosted.filter((suite) => !gate.has(suite)));
+check("the hosted list names no suite the runner skips by policy", hosted.every((suite) => !/^smoke:mutation(?:-|$)/.test(suite)), hosted.filter((suite) => /^smoke:mutation(?:-|$)/.test(suite)));
+check("the hosted list names each suite once", new Set(hosted).size === hosted.length, hosted.filter((suite, i) => hosted.indexOf(suite) !== i));
+
 // ---- Simultaneous tail appends must stop for ordering ------------------------------------------------
 // `merge=union` kept both additions but placed the incoming branch block before main's newer block.
 // Because the chain is assigned by index, that clean merge silently moved main's suites to different
@@ -178,6 +180,7 @@ check(
   simultaneousAppendsConflict,
 );
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 const mintCapabilitySuites = ["smoke:mint-capabilities:unit", "smoke:mint-capabilities:manager"];
 for (const suite of mintCapabilitySuites) {
   const fragment = real?.includes(suite) === true;
@@ -242,11 +245,15 @@ check("suite scrub does not create delegation outside the delegated run", Object
 check("the real manager-stop-reap suite is no longer quarantined", !QUARANTINED[DELEGATED_SUITE]);
 
 const EXPECTED = 48;
+=======
+const EXPECTED = 27;
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 check(
   `every cell ran - ${EXPECTED} expected, so a cell that stops existing is not mistaken for one that passed`,
-  pass + fail === EXPECTED,
-  `${pass + fail} cells reported`,
+  passed() + failed() === EXPECTED,
+  `${passed() + failed()} cells reported`,
 );
 
-console.log(`SUITE COMPLETE: ${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(`SUITE COMPLETE: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

@@ -29,6 +29,16 @@ const enc = (s: string) => new TextEncoder().encode(s);
 const space = "issuedcensus";
 let fixtures!: ProfileFixture[];
 await check("profile and view producers cover their declared sets", async () => { fixtures = await profileFixtures(space); });
+await check("transcript name checks grant CHAT metadata only to supervisor duties", async () => {
+  const grant = `$JS.API.STREAM.INFO.CHAT_${space}`;
+  for (const fixture of fixtures.filter((row) => row.profile === "supervisor" || row.profile === "remote-manager")) {
+    const permissions = fixture.permissions as { pub?: { allow?: string[] }; sub?: { allow?: string[] } };
+    const allowed = permissions.pub?.allow ?? [];
+    const supervisor = fixture.profile === "supervisor" || fixture.variant === "server";
+    assert.equal(allowed.includes(grant), supervisor, `${fixture.profile}:${fixture.variant}`);
+    assert(!allowed.some((row) => row.startsWith(`$JS.API.STREAM.MSG.GET.CHAT_${space}`) || row.startsWith(`$JS.API.CONSUMER.CREATE.CHAT_${space}`)), "the count grant must not add CHAT body reads");
+  }
+});
 const auth = await createSpaceAuth(space);
 const port = await pickFreePort(), server = `nats://127.0.0.1:${port}`;
 const dir = mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN));
@@ -226,14 +236,14 @@ try {
     assert.deepEqual(importers.map((f) => f.slice(root.length)), []);
   });
 
-  await check("only provisioner and teardown hold the server-view grant", async () => {
+  await check("only provisioner, quiescence reader and teardown hold the server-view grant", async () => {
     // These trusted profiles query their connection's account before native impact reads.
     // Keep the holder set closed without granting discovery to peer-held profiles.
     assert.equal(holdsServerView({ pub: { allow: ["$SYS.REQ.USER.INFO"] } }), true);
     assert.equal(holdsServerView({ pub: { allow: [">"] } }), true);
     assert.equal(holdsServerView({ pub: { allow: ["cotal.x.>"] } }), false);
     const holders = fixtures.filter((f) => holdsServerView(f.permissions));
-    assert.deepEqual(holders.map((f) => `${f.profile}/${f.variant}`).sort(), ["provisioner/default", "teardown/default"]);
+    assert.deepEqual(holders.map((f) => `${f.profile}/${f.variant}`).sort(), ["provisioner/default", "space-quiescence-reader/default", "teardown/default"]);
     for (const holder of holders) {
       assert.ok(TRUSTED_PROFILES.includes(holder.profile));
       assert.equal(PEER_HELD_PROFILES.includes(holder.profile), false);
@@ -262,7 +272,7 @@ try {
     const overlaps = fixtures.map((f) => ({ profile: f.profile, variant: f.variant, streams: writeAndRawReadStreams(f.permissions, space) }))
       .filter((row) => row.streams.length > 0);
     const named = (profile: string) => overlaps.some((row) => row.profile === profile);
-    assert.ok(named("run-mediator") && named("provisioner"), `expected trusted overlaps, got ${JSON.stringify(overlaps)}`);
+    assert.ok(named("run-mediator") && named("provisioner") && named("artifact-data"), `expected trusted overlaps, got ${JSON.stringify(overlaps)}`);
     observations.trustedOverlaps = overlaps;
   });
 

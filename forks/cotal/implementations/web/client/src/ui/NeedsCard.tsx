@@ -78,7 +78,7 @@ export function needsDetail(row: RosterRow): string {
 /** The reported condition under the detail, with how long it has held (`approval for 8m`). The
  *  card already dates the status and names the activity, so this is the one presence fact it adds;
  *  empty without a condition. */
-export function needsCondition(row: RosterRow, now = Date.now()): string {
+function needsCondition(row: RosterRow, now = Date.now()): string {
   return row.condition ? presenceFacts({ condition: row.condition }, now) : "";
 }
 
@@ -87,7 +87,7 @@ export function needsCondition(row: RosterRow, now = Date.now()): string {
  *  report. View agent opens the Agent tab when the shell has one (`onViewAgent`) and is disabled
  *  until then. Message opens the operator's conversation with the agent (`messageRoute`, by the
  *  operator's id `selfId` once known) with its composer focused. When posting is off (`post`) it is
- *  Copy command instead, which copies `cotal send dm <id> "<text>"`. Dismiss hides the card until the
+ *  Copy command instead, which copies `cotal send -t <id> "<text>"`. Dismiss hides the card until the
  *  status changes. */
 export function NeedsCard({ row, onViewAgent, onDismiss, post = null, selfId = null }: {
   row: RosterRow;

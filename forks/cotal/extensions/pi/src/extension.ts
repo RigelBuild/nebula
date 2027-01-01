@@ -1,7 +1,5 @@
 import { basename, dirname, join } from "node:path";
-import { rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { mkSecretDir, writeSecretFileAtomic } from "@cotal-ai/core";
+import { mkSecretDir, processRuntime, writeSecretFileAtomic } from "@cotal-ai/core";
 import {
   MeshAgent,
   configFromEnv,
@@ -19,8 +17,26 @@ import {
 import type { ExtensionAPI, ExtensionContext, ProjectTrustEventResult } from "@earendil-works/pi-coding-agent";
 import { PiDriver, type CotalBatchDetails, type PiContextLike } from "./driver.js";
 import { registerCotalTools } from "./tools.js";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { renderCotalInbox } from "./inbox-render.js";
 import { PiEvents } from "./events.js";
+=======
+import { piBackgroundWork } from "./background-work.js";
+import { readyToWrap, wrapped } from "./wrap.js";
+import { PiEvents, type PiOpenRun } from "./events.js";
+import { askBeforeTools } from "./approvals.js";
+import { piOptionDispatcher, type AskGate } from "./options.js";
+import { piCommandDispatcher, piRunsCommands, piSwitchesModels, type PiCommandHost } from "./commands.js";
+import { listPiModelChoices, piModelCatalogVersion, type PiModelCustody } from "./model-choices.js";
+import { piNativeControls } from "./native-controls.js";
+import { createPiSteer, PI_STEER_CUSTOM_TYPE, type PiSteer, type PiSteerDetails } from "./steer.js";
+import { savedProjectTrust } from "./trust.js";
+import { piForkSource } from "./fork-source.js";
+import { runsQualifiedPi } from "./saved-sessions.js";
+import { registerPiPersonal } from "./personal.js";
+import { piSeatSkills } from "./seat-skills.js";
+import { piPackages } from "./pi-packages.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
 const CUSTOM_TYPE = "cotal-inbox";
 const RUNTIMES = Symbol.for("cotal.pi.runtimes");
@@ -29,11 +45,20 @@ interface PiRuntime {
   config: AgentConfig;
   mesh: MeshAgent;
   driver: PiDriver;
+  steer: PiSteer;
+  /** Whether tool calls wait for the owner (options.ts). */
+  askGate: AskGate;
   controlServer?: ReturnType<typeof startControlServer>;
-  personaCleaned: boolean;
   sessionId?: string;
   expectedSessionId?: string;
   events?: PiEvents;
+  /** The API of the latest load, which a reload replaces. */
+  commandHost?: ExtensionAPI;
+  /** The context of the open session's start. It reads the live session until pi replaces it. */
+  session?: ExtensionContext;
+  native?: ReturnType<typeof piNativeControls>;
+  skills?: ReturnType<typeof piSeatSkills>;
+  supervisedCwd?: string;
 }
 
 type GlobalWithPi = typeof globalThis & { [RUNTIMES]?: Map<string, PiRuntime> };
@@ -43,9 +68,8 @@ function runtimeMap(): Map<string, PiRuntime> {
   return (root[RUNTIMES] ??= new Map());
 }
 
-function runtimeKey(config: AgentConfig): string {
-  return `${config.space}\0${config.id ?? config.name}`;
-}
+/** A signed-in seat has no id of its own, so its name stands in, for a config and for the launch env. */
+const runtimeKey = (space: string, id: string | undefined, name: string): string => `${space}\0${id || name}`;
 
 function asContext(context: ExtensionContext): PiContextLike {
   return context;
@@ -121,14 +145,11 @@ export function persistProjectTrustPrompt(cwd: string): void {
 }
 
 /** Preserve Pi's own saved decision. With none, a supervised seat chooses untrusted for this run
- * only, because nobody is present to approve project code at its terminal. Pi's trust store is loaded
- * here, from the Pi host running this handler: the cotal CLI imports this package to register the
- * connector without Pi installed, so a top-level value import would fail that load. */
+ * only, because nobody is present to approve project code at its terminal. */
 export async function supervisedProjectTrust(cwd: string): Promise<ProjectTrustEventResult> {
-  const { getAgentDir, ProjectTrustStore } = await import("@earendil-works/pi-coding-agent");
-  const saved = new ProjectTrustStore(getAgentDir()).getEntry(cwd);
-  if (saved?.decision === true) return { trusted: "undecided" };
-  if (saved?.decision === false) {
+  const decision = await savedProjectTrust(cwd);
+  if (decision === true) return { trusted: "undecided" };
+  if (decision === false) {
     console.error(
       `[cotal-pi/trust] Project resources in ${cwd} were skipped because Pi's saved trust decision denies this directory. ` +
       `Run pi once there in a foreground terminal to review or change trust.`,
@@ -143,35 +164,67 @@ export async function supervisedProjectTrust(cwd: string): Promise<ProjectTrustE
   return { trusted: "no" };
 }
 
-function cleanPersonaFile(runtime: PiRuntime): void {
-  if (runtime.personaCleaned) return;
-  runtime.personaCleaned = true;
-  const file = process.env.COTAL_PI_PERSONA_FILE;
-  if (!file) return;
-  const dir = dirname(file);
-  if (basename(file) !== "persona.md" || !basename(dir).startsWith("cotal-persona-") || dirname(dir) !== tmpdir())
-    return;
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch {
-    // A pre-start crash can leave the OS-temp file behind; normal cleanup remains best-effort.
-  }
-}
-
-function createRuntime(config: AgentConfig, control: { path: string; token: string } | undefined): PiRuntime {
-  const mesh = new MeshAgent(config);
-  const driver = new PiDriver(mesh);
-  const runtime: PiRuntime = {
+function createRuntime(
+  config: AgentConfig, control: ReturnType<typeof controlFromEnv>, piVersion: string,
+  custody?: PiModelCustody,
+  /** The directory a supervised launch started this seat in, when launched by a Manager. */
+  supervisedCwd?: string,
+  eventsArmed = false,
+): PiRuntime {
+  let runtime: PiRuntime | undefined;
+  // The seat's one session setting, asking before tools (options.ts), held across reloads.
+  const askGate: AskGate = { asking: config.askPermissions === true };
+  const options = piOptionDispatcher({
+    gate: askGate, launchedAsking: config.askPermissions === true, fixed: config.fixedOptions, policed: config.modelPolicy,
+    deskServed: () => runtime?.mesh.prompts !== undefined,
+  });
+  const steer: PiSteer = createPiSteer({
+    armed: eventsArmed,
+    openRun: (): PiOpenRun | undefined => runtime?.events?.openRun(),
+    activeTurn: (): object | undefined => driver.activeTurn,
+    send: (msg): void => {
+      const host = runtime?.commandHost;
+      if (!host) throw new Error("pi host is not bound");
+      host.sendMessage(msg, { triggerTurn: true, deliverAs: "steer" });
+    },
+  });
+  const native: ReturnType<typeof piNativeControls> | undefined = piSwitchesModels(piVersion) ? piNativeControls({
+    host: () => runtime?.commandHost,
+    context: () => runtime?.session,
+    idle: (): boolean => driver.forkIdle && !steer.pending,
+    custody,
+  }) : undefined;
+  const commands = piCommandDispatcher({
+    host: () => runtime?.commandHost as unknown as PiCommandHost | undefined,
+    turns: (): PiDriver => driver,
+    session: () => runtime?.session,
+    commands: piRunsCommands(piVersion),
+    models: piSwitchesModels(piVersion),
+    onNativeChanged: (): void => { native?.changed(); },
+  });
+  const listModelChoices = piModelCatalogVersion(piVersion)
+    ? (signal: AbortSignal) => listPiModelChoices(() => runtime?.session, custody, signal) : undefined;
+  const mesh: MeshAgent = new MeshAgent(config, undefined, {
+    commands: { ...commands, steer: steer.dispatcher, options, native, ...(listModelChoices ? { listModelChoices } : {}) },
+  });
+  const driver: PiDriver = new PiDriver(mesh, undefined, (): boolean => steer.pending, () => runtime?.skills);
+  runtime = {
     config,
     mesh,
     driver,
-    personaCleaned: false,
+    steer,
+    askGate,
+    native,
+    supervisedCwd,
+    skills: piSeatSkills(piVersion, () => runtime?.commandHost, () => runtime?.session, () => driver.skillIdle),
   };
 
   mesh.on("incoming", (item: InboxItem) => driver.onIncoming(item));
   mesh.on("wake", () => driver.onWake());
+  mesh.on("command", () => driver.onCommand());
   mesh.on("mention-wake", (item: InboxItem) => driver.onMentionWake(item));
   mesh.start();
+  runtime.skills?.start();
   // A once seat that must end itself, because its task's handoff could not be reported, quits Pi the
   // way the manager's own stop does.
   registerOnceExit(() => driver.requestShutdown());
@@ -184,21 +237,56 @@ function createRuntime(config: AgentConfig, control: { path: string; token: stri
       {
         fatalBind: true,
         onShutdown: () => driver.requestShutdown(),
-        onSession: () => runtime.sessionId,
+        onSession: () => runtime?.sessionId,
+        sessionConfirmed: () => openSessionId(runtime) === runtime?.sessionId,
+        onSleepCheck: (asked) => {
+          if (!asked) return undefined;
+          const sessionId = runtime?.session?.sessionManager.getSessionId().trim() || runtime?.sessionId?.trim();
+          const reason = sessionId ? driver.sleepRefusal : "Pi session is not ready";
+          if (!sessionId || reason) return { ok: false, reason: reason ?? "Pi session is not ready" };
+          const sessionFile = runtime?.session?.sessionManager.getSessionFile()?.trim() || undefined;
+          return { ok: true, sessionId, ...(sessionFile ? { sessionFile } : {}), background: piBackgroundWork(runtime?.commandHost, "cotal_inbox") };
+        },
+        onQuiesce: () => {
+          const sessionId = runtime?.session?.sessionManager.getSessionId().trim() || runtime?.sessionId?.trim();
+          if (!sessionId) return { ok: false, reason: "Pi session is not ready" };
+          const sessionFile = runtime?.session?.sessionManager.getSessionFile()?.trim() || undefined;
+          const gated = driver.quiesce(() => persistSessionId(sessionId));
+          if (!gated.ok) return gated;
+          runtime.sessionId = sessionId;
+          return { ok: true, sessionId, ...(sessionFile ? { sessionFile } : {}) };
+        },
+        onUnquiesce: () => driver.unquiesce(),
+        // A live seat can be forked into a new one through the Manager (fork-source.ts).
+        ...(process.platform === "linux" && runsQualifiedPi() && { onForkSource: piForkSource({
+          directory: () => supervisedCwd ?? runtime?.session?.sessionManager.getCwd() ?? runtime?.session?.cwd,
+          sessionFile: () => runtime?.session?.sessionManager.getSessionFile()?.trim() || undefined,
+          idle: () => driver.forkIdle,
+          runtimeId: () => processRuntime(config.lifecycleUid).id,
+        }) }),
       },
     );
   }
   return runtime;
 }
 
-/** Load Cotal into the operator's Pi. With no mesh identity this extension is completely inert. */
-export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
-  if (!hasIdentity()) return;
+/** The id Pi itself gives for the session it has open, or undefined between two sessions. */
+function openSessionId(runtime: PiRuntime | undefined): string | undefined {
+  try { return runtime?.session?.sessionManager.getSessionId(); } catch { return undefined; }
+}
+
+/** Load Cotal into the operator's Pi. `entry` is the file that Pi loaded, where that isn't this one. */
+export default async function cotalMesh(pi: ExtensionAPI, opts?: { piVersion?: string; entry?: string }): Promise<void> {
+  if (!hasIdentity()) return registerPiPersonal(pi, opts?.entry ?? import.meta.url);
   if (typeof pi.sendMessage !== "function" || typeof pi.registerMessageRenderer !== "function" || typeof pi.on !== "function") {
     throw new Error("pi connector: this Pi version lacks the required custom-message lifecycle API (requires Pi 0.79.10)");
   }
 
-  const config = configFromEnv();
+  const runtimes = runtimeMap();
+  // Managed launches retain these non-secret identity fields after their one-shot material is
+  // scrubbed. Reload must reuse that authenticated runtime before reading launch-only inputs.
+  let runtime = runtimes.get(runtimeKey(process.env.COTAL_SPACE?.trim() ?? "", process.env.COTAL_ID?.trim(), process.env.COTAL_NAME?.trim() ?? ""));
+  const config = runtime?.config ?? configFromEnv();
   const eventsEnabled = eventPlaneArmed(config);
   if (eventsEnabled) resolveEventsStateRoot(process.env);
   // CLI startup opens/creates/forks the session BEFORE extension factories run, so the first
@@ -208,30 +296,31 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
   const startupSessionId = process.env.PI_SESSION_ID?.trim() || undefined;
   const expectedSessionId = process.env.COTAL_PI_EXPECTED_SESSION?.trim() || undefined;
   const freshManagedSession = process.env.COTAL_PI_FRESH_SESSION === "1";
-  const supervisedCwd = process.env.COTAL_PI_SUPERVISED_CWD?.trim() || undefined;
+  const supervisedCwd = runtime?.supervisedCwd ?? (process.env.COTAL_PI_SUPERVISED_CWD?.trim() || undefined);
   delete process.env.COTAL_PI_FRESH_SESSION;
   delete process.env.COTAL_PI_EXPECTED_SESSION;
   delete process.env.COTAL_PI_SUPERVISED_CWD;
-  // The socket path rides the env; the first-frame token rides the launch material, so a shell this
-  // seat runs cannot pick a control-plane bearer out of its own environment. Read BEFORE the scrub
-  // below, and read on every load rather than inside createRuntime: a second load reuses the cached
-  // runtime, but the first one must not find the pointer already gone. That ordering is not a
-  // detail - reversed, it refused every pi launch with the half-pair error `controlFromEnv` throws,
-  // which is the failure that contract is supposed to produce and did.
-  const control = controlFromEnv();
+  // Only a new runtime needs the one-shot control key and version. A reload retains its existing listener.
+  const control = runtime ? undefined : controlFromEnv();
   // Both readers are done, so the pointer to the launch material has none left. Dropping it here is
   // what keeps it out of the environment of every shell command, build and tool this seat runs.
   scrubLaunchMaterial();
   config.connector = "pi";
-  const key = runtimeKey(config);
-  const runtimes = runtimeMap();
-  let runtime = runtimes.get(key);
+  const key = runtimeKey(config.space, config.id, config.name);
+  runtime ??= runtimes.get(key);
   if (!runtime) {
-    runtime = createRuntime(config, control);
+    // Pi has no API that reports its version, so it is read from Pi's own module, which Pi's loader
+    // resolves to itself. A copy installed beside this extension, as in this repo's checkout, wins
+    // over that, so there the version is the copy's.
+    const { VERSION } = await piPackages().codingAgent();
+    const pinnedId = expectedSessionId ?? (supervisedCwd ? startupSessionId : undefined);
+    const custody: PiModelCustody | undefined = config.lifecycleUid && control && supervisedCwd
+      ? { ...(pinnedId ? { id: pinnedId } : {}), cwd: supervisedCwd } : undefined;
+    runtime = createRuntime(config, control, opts?.piVersion ?? VERSION, custody, supervisedCwd, eventsEnabled);
     runtimes.set(key, runtime);
   }
   if (eventsEnabled) {
-    runtime.events ??= new PiEvents(runtime.mesh, config.space, eventPlaneStopped({ log: (line) => console.error(`Pi ${line}`) }));
+    runtime.events ??= new PiEvents(runtime.mesh, config.space, eventPlaneStopped({ log: (line) => console.error(`Pi ${line}`) }), config.eventPayloadsWithheld, config.reasoningEvents);
   }
   runtime.expectedSessionId = expectedSessionId;
   if (startupSessionId) {
@@ -242,6 +331,7 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     persistSessionId(startupSessionId);
   }
   runtime.driver.bind(pi);
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   registerCotalTools(pi, runtime.mesh, runtime.config, runtime.driver);
   pi.registerMessageRenderer<CotalBatchDetails>(CUSTOM_TYPE, renderCotalInbox);
   // The session carries the agent's mesh name, so /resume pickers and titles match `cotal ps`.
@@ -249,13 +339,40 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     if (typeof pi.setSessionName !== "function" || pi.getSessionName?.() === config.name) return;
     await pi.setSessionName(config.name);
   };
+=======
+  runtime.commandHost = pi;
+  if (runtime.native) watchPiNativeChanges(pi, runtime.native);
+  await readyToWrap();
+  registerCotalTools(pi, runtime.mesh, runtime.config);
+  // Every load hooks the gate; it asks while the launch or the owner's set-option turned it on.
+  askBeforeTools(pi, () => runtime.mesh.prompts, runtime.askGate);
+  pi.registerMessageRenderer<CotalBatchDetails>(CUSTOM_TYPE, (message) => wrapped(messageText(message.content)));
+  pi.registerMessageRenderer<PiSteerDetails>(PI_STEER_CUSTOM_TYPE, (message) => wrapped(messageText(message.content)));
+  bindSessionHooks(pi, runtime, { freshManagedSession, startupSessionId, expectedSessionId, supervisedCwd, key, runtimes });
+}
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
+function bindSessionHooks(
+  pi: ExtensionAPI,
+  runtime: PiRuntime,
+  startup: {
+    freshManagedSession: boolean;
+    startupSessionId?: string;
+    expectedSessionId?: string;
+    supervisedCwd?: string;
+    key: string;
+    runtimes: Map<string, PiRuntime>;
+  },
+): void {
+  const { freshManagedSession, startupSessionId, expectedSessionId, supervisedCwd, key, runtimes } = startup;
   if (supervisedCwd) {
     pi.on("project_trust", (event) => supervisedProjectTrust(event.cwd));
   }
 
   pi.on("session_start", async (_event, context) => {
-    cleanPersonaFile(runtime);
+    runtime.session = context;
+    runtime.native?.bind(context);
+    const previous = runtime.sessionId;
     runtime.sessionId = context.sessionManager.getSessionId();
     if (runtime.expectedSessionId && runtime.sessionId !== runtime.expectedSessionId)
       throw new Error(`pi connector: expected session ${runtime.expectedSessionId}, host opened ${runtime.sessionId}`);
@@ -264,13 +381,22 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     await runtime.events?.start(runtime.sessionId, context.sessionManager.getSessionFile(),
       _event.reason === "new" || _event.reason === "fork" ||
       (_event.reason === "startup" && (freshManagedSession || !startupSessionId && !expectedSessionId)));
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     runtime.driver.onSessionStart(asContext(context));
     reportBackgroundWork(runtime, context);
     await nameSession();
+=======
+    runtime.skills?.started();
+    // A person can resume the session that is open, and that one still holds what it was sent.
+    runtime.driver.onSessionStart(asContext(context), _event.reason !== "startup" && _event.reason !== "reload" && runtime.sessionId !== previous);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   });
   pi.on("agent_start", async (_event, context) => {
+    runtime.mesh.noteActivity();
+    runtime.driver.onAgentStart(asContext(context));
     await runtime.events?.start(context.sessionManager.getSessionId(), context.sessionManager.getSessionFile(),
       freshManagedSession || !startupSessionId && !expectedSessionId);
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     runtime.driver.onAgentStart(asContext(context));
     reportBackgroundWork(runtime, context);
     await nameSession();
@@ -295,10 +421,63 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     reportBackgroundWork(runtime, context);
   });
   pi.on("turn_end", (_event, context) => {
+=======
+  });
+  pi.on("message_start", (event) => {
+    runtime.steer.onMessageStart(event.message, runtime.driver.activeTurn);
+    runtime.driver.onMessageStart(event.message);
+  });
+  pi.on("message_update", (event) => {
+    const update = event.assistantMessageEvent;
+    if ((update.type === "text_delta" || update.type === "thinking_delta" || update.type === "toolcall_delta") && update.delta.length > 0)
+      runtime.mesh.noteActivity();
+    runtime.events?.delta(update, runtime.driver.activeTurn);
+  });
+  // Pi saves the message after its extensions see message_end, so that hook cannot read it yet.
+  pi.on("message_end", () => runtime.events?.settle());
+  /** Read what Pi has saved so far onto the event plane. */
+  const readSaved = (context: ExtensionContext, turn?: object): void => {
+    runtime.events?.noteRunTurn(context.sessionManager.getLeafId() ?? undefined, turn);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     runtime.events?.start(context.sessionManager.getSessionId(), context.sessionManager.getSessionFile());
     runtime.events?.flush(context.sessionManager.getSessionId(), context.sessionManager.getSessionFile());
+  };
+  pi.on("context", (event) => runtime.driver.onContext(event.messages));
+  pi.on("after_provider_response", (event) => runtime.driver.onProviderResponse(event.status));
+  // Pi saves a reply before it runs the reply's tools, so its tool calls show while they run.
+  pi.on("tool_execution_start", (event, context) => {
+    runtime.mesh.noteActivity();
+    runtime.driver.onToolStart(event.toolName);
+    readSaved(context, runtime.driver.activeTurn);
+  });
+  pi.on("tool_execution_update", () => runtime.mesh.noteActivity());
+  pi.on("tool_execution_end", () => {
+    runtime.mesh.noteActivity();
+    runtime.driver.onToolEnd();
+  });
+  pi.on("session_before_compact", (event) => runtime.driver.onBeforeCompact(event.reason, event.willRetry));
+  pi.on("agent_end", (event, context) => {
+    runtime.steer.onAgentEnd();
+    runtime.driver.onAgentEnd(event.messages, asContext(context));
+    runtime.events?.finishTurn(context.sessionManager.getSessionId(), context.sessionManager.getSessionFile());
+  });
+  pi.on("turn_end", (event, context) => {
+    const turn = runtime.driver.activeTurn;
+    const stopReason = (event.message as { stopReason?: string } | undefined)?.stopReason;
+    const aborted = context.signal?.aborted === true;
+    runtime.steer.onTurnBoundary(turn, stopReason, aborted);
+    const continuing = !aborted && stopReason !== "error" && stopReason !== "aborted" &&
+      (stopReason === "toolUse" || runtime.steer.pending || runtime.driver.hasUnstartedBatch || context.hasPendingMessages?.() === true);
+    const leafId = continuing ? context.sessionManager.getLeafId() : undefined;
+    if (leafId) runtime.events?.noteContinuedEntry(leafId);
+    readSaved(context, turn);
+    runtime.native?.changed();
   });
   pi.on("session_shutdown", async (event, context) => {
+    if (event.reason === "quit") runtime.skills?.stop();
+    runtime.steer.onAgentEnd();
+    runtime.session = undefined;
+    runtime.native?.changed();
     runtime.driver.onSessionShutdown();
     runtime.events?.flush(context.sessionManager.getSessionId(), context.sessionManager.getSessionFile());
     await runtime.events?.shutdown();
@@ -313,4 +492,13 @@ export default async function cotalMesh(pi: ExtensionAPI): Promise<void> {
     await runtime.mesh.stop().catch(() => {});
     runtimes.delete(key);
   });
+}
+
+function watchPiNativeChanges(pi: ExtensionAPI, native: ReturnType<typeof piNativeControls>): void {
+  // The pinned extension type predates this event. Native controls require pi 0.84.3 or later.
+  const nativeEvents = pi as unknown as { on(event: "session_info_changed", listener: () => void): void };
+  nativeEvents.on("session_info_changed", () => native.changed());
+  pi.on("session_tree", () => native.changed());
+  pi.on("session_compact", () => native.changed());
+  pi.on("resources_discover", () => native.changed());
 }

@@ -39,8 +39,9 @@ import {
   serverConfig, newIdentity, setupSpaceStreams, seedChannelRegistry, principalKey, DEV_OWNER,
   type CotalMessage,
 } from "../src/index.js";
+import { PLUGIN_CHANNEL_ROOT } from "../src/plugin-channel-route.js";
 import { pickFreePort } from "./_free-port.js";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, teardownOnSignal, createSuite } from "@cotal-ai/smoke-kit";
 
 /** A message's text lives in `parts`, not a `text` field. Asserting on `m.text` compares
  *  `undefined === undefined` for the empty case and silently passes a page that carries nothing. */
@@ -49,11 +50,7 @@ const textOf = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.te
 const PORT = await pickFreePort();
 const SERVERS = `nats://127.0.0.1:${PORT}`;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-let pass = 0, fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 
 const space = `read-history-${randomUUID().slice(0, 8)}`;
 const auth = await createSpaceAuth(space);
@@ -86,9 +83,19 @@ try {
   // Backlog worth reading back.
   const pId = newIdentity();
   const uidP = mintLifecycleUid();
-  const pCreds = await provisionAgent(mgr, auth, pId, { allowSubscribe: ["ops", "bulk", "many"], allowPublish: ["ops", "bulk", "many"], subscribe: ["ops", "bulk", "many"], lifecycleUid: uidP });
+  const legacyPluginName = `${PLUGIN_CHANNEL_ROOT}.sample.thread`;
+  const pCreds = await provisionAgent(mgr, auth, pId, { allowSubscribe: ["ops", "bulk", "many", legacyPluginName], allowPublish: ["ops", "bulk", "many", legacyPluginName], subscribe: ["ops", "bulk", "many"], lifecycleUid: uidP });
   poster = new CotalEndpoint({ space, servers: SERVERS, creds: pCreds, channels: ["ops", "bulk", "many"], consume: false, lifecycleUid: uidP, watchPresence: false, registerPresence: false, card: { id: pId.id, name: "poster", kind: "agent" } });
   poster.on("error", () => {}); await poster.start();
+  const legacy = await poster.multicast("legacy channel on chat", { channel: legacyPluginName });
+  const legacyPage = await poster.channelHistoryPage(legacyPluginName);
+  check("a dark space stores and reads the plugin-shaped name on chat", legacyPage.items[0]?.id === legacy.id, legacyPage);
+  check("the dark-space frontier uses the chat sequence domain", await poster.channelFrontier(legacyPluginName) === await poster.chatFrontier());
+  let pointerRefusal: unknown;
+  try { await poster.readPluginMentionHistory({ channel: legacyPluginName, message: legacy.id, seq: await poster.chatFrontier() }); }
+  catch (error) { pointerRefusal = error; }
+  check("exact mention lookup does not fall back to matching CHAT history in an off space",
+    pointerRefusal instanceof Error && pointerRefusal.message.includes("not on the isolated plugin rail"), pointerRefusal);
   for (let i = 1; i <= 6; i++) await poster.multicast(`scrollback line ${i}`, { channel: "ops" });
   // A backlog whose full page CANNOT fit one NATS message: 20 x ~60 KB is over the 1 MB default
   // max_payload, so a count-only bound would build a reply the broker refuses to carry.
@@ -120,6 +127,42 @@ try {
   const whole = await reader.readHistory("ops", { limit: 50 });
   check("a read that reaches the start of retained history says complete", whole.complete === true, whole);
   check("...and carries the whole backlog, oldest-first", whole.items?.length === 6 && textOf(whole.items[0]) === "scrollback line 1", whole.items?.map(textOf));
+
+  const historyPart = (daemon as unknown as { history: Pick<CotalEndpoint, "channelHistory"> }).history;
+  const originalHistory = historyPart.channelHistory;
+  let releaseHistory!: () => void;
+  let historyRead!: () => void;
+  const held = new Promise<void>((resolve) => { releaseHistory = resolve; });
+  const started = new Promise<void>((resolve) => { historyRead = resolve; });
+  historyPart.channelHistory = async (...args) => {
+    const items = await originalHistory.call(historyPart, ...args);
+    historyRead();
+    await held;
+    return items;
+  };
+  const principal = principalKey(DEV_OWNER, rId.id).key;
+  const readerBinding = reader.nativeConnections()[0];
+  const inFlight = reader.readHistory("ops", { limit: 1 }).then(
+    () => "served", (error: Error) => error.message,
+  );
+  let heldTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([started, new Promise<never>((_, reject) => {
+      heldTimer = setTimeout(() => reject(new Error("the read did not reach delivery storage")), 4000);
+    })]);
+    await mgr.commitAcl(principal, uidR, ["bulk", "bulk2", "many"]);
+  } finally {
+    clearTimeout(heldTimer);
+    historyPart.channelHistory = originalHistory;
+    releaseHistory();
+  }
+  const released = await inFlight;
+  check("a history page held in delivery cannot leave after the ACL is narrowed", /no longer within your read ACL/.test(released), released);
+  await mgr.commitAcl(principal, uidR, ["ops", "bulk", "bulk2", "many"]);
+  const restored = await reader.readHistory("ops", { limit: 1 });
+  const bindingAfter = reader.nativeConnections()[0];
+  check("restoration within the issued ceiling works on the same connection", readerBinding !== undefined &&
+    readerBinding.serverId === bindingAfter?.serverId && readerBinding.cid === bindingAfter?.cid && restored.items.length === 1);
 
   // 3. A PAGE THAT CANNOT BE SENT IS NOT A PAGE. The reply rides one NATS message, so `limit` alone is
   // the wrong bound: a full page of large messages serializes past `max_payload`, the respond throws
@@ -361,5 +404,6 @@ try {
   rmSync(dir, { recursive: true, force: true });
   releaseBroker(); // last: ownership is held until this teardown has actually finished
 }
-console.log(fail === 0 ? `\nREAD-HISTORY SMOKE OK ✅  (${pass} passed, 0 failed)` : `\nREAD-HISTORY SMOKE FAILED ❌  (${pass} passed, ${fail} failed)`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(failed() === 0 ? `\nREAD-HISTORY SMOKE OK ✅  (${passed()} passed, 0 failed)` : `\nREAD-HISTORY SMOKE FAILED ❌  (${passed()} passed, ${failed()} failed)`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

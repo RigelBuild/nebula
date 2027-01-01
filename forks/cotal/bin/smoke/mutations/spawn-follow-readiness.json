@@ -16,17 +16,17 @@
     {
       "name": "the follower ignores the accepted readiness budget and uses only the shorter caller wait",
       "file": "packages/core/src/endpoint-goal-follow.ts",
-      "find": "      ? Math.max(deadlineMs, readinessDeadlineMs + GOAL_FOLLOW_MARGIN_MS) : deadlineMs;",
-      "replace": "      ? deadlineMs : deadlineMs;",
+      "find": "    this.ms = this.windowed ? Math.max(deadlineMs, readinessDeadlineMs as number + GOAL_FOLLOW_MARGIN_MS) : deadlineMs;",
+      "replace": "    this.ms = deadlineMs;",
       "expectRed": "a terminal inside the accepted readiness budget outlives the shorter generic caller wait",
       "cell": "a terminal inside the accepted readiness budget outlives the shorter generic caller wait",
       "afterRestore": "pnpm --filter @cotal-ai/core build"
     },
     {
       "name": "the manager acceptance reports its generic default instead of the connector-selected readiness budget",
-      "file": "implementations/manager/src/manager.ts",
+      "file": "implementations/manager/src/spawn-goal.ts",
       "find": "readinessDeadlineMs: readinessTimeoutMs, executor",
-      "replace": "readinessDeadlineMs: this.readinessTimeoutMs, executor",
+      "replace": "readinessDeadlineMs: this.config.readinessTimeoutMs, executor",
       "command": "pnpm --filter @cotal-ai/core build && pnpm --filter @cotal-ai/workspace build && pnpm --filter @cotal-ai/manager build && pnpm smoke:manager-service-invoke",
       "completionMarker": "3. invoke spawn (the recompiled input contract gates args)",
       "expectRed": "invoke spawn accepts the goal with the exact connector readiness budget a follower must outlive",

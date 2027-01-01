@@ -25,6 +25,7 @@ import {
   ChannelRegistryConflict,
   isReachable, chatSubject, DEV_OWNER, type CotalMessage, type Delivery, type MessageMeta,
 } from "../src/index.js";
+import { storedLongAgo } from "../src/endpoint-channel-route.js";
 import { pickFreePort } from "./_free-port.js";
 import { SMOKE_BROKER_TOKEN, awaitBrokerReady, teardownOnSignal } from "@cotal-ai/smoke-kit";
 
@@ -47,13 +48,13 @@ const until = async (cond: () => boolean, timeoutMs = 8000, stepMs = 50): Promis
 };
 const textOf = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
 
-interface Rec { channel?: string; text: string; historical: boolean; kind?: MessageMeta["kind"] }
+interface Rec { channel?: string; text: string; historical: boolean; backlog?: true; kind?: MessageMeta["kind"] }
 function recorder(name: string, id: string, channels: string[], opts: { backfillFloor?: number } = {}) {
   const got: Rec[] = [];
   const ep = new CotalEndpoint({ space, servers, card: { name, kind: "agent", id }, channels, lifecycleUid: mintLifecycleUid(), ...opts });
   ep.on("error", () => {});
   ep.on("message", (m: CotalMessage, d: Delivery, meta?: MessageMeta) => {
-    got.push({ channel: m.channel, text: textOf(m), historical: meta?.historical ?? false, kind: meta?.kind });
+    got.push({ channel: m.channel, text: textOf(m), historical: meta?.historical ?? false, backlog: meta?.backlog, kind: meta?.kind });
     d.ack();
   });
   return { ep, got };
@@ -170,6 +171,9 @@ try {
   await B.ep.start();
   check("replay channel backfills history (historical)", await until(() => B.got.filter((g) => g.channel === "log" && g.historical).length === 2));
   check("no-replay channel does not backfill", has(B.got, "chat-hist-1").length === 0);
+  check("a post replayed for a join is marked as backlog", B.got.filter((g) => g.channel === "log" && g.backlog).length === 2, B.got);
+  const storedAt = (ms: number) => storedLongAgo({ time: new Date(Date.now() - ms) } as never).backlog;
+  check("a stored post is backlog once the broker has held it for over five minutes", storedAt(6 * 60_000) === true && storedAt(4 * 60_000) === undefined);
 
   B.got.length = 0;
   await A.multicast("log-live-1", { channel: "log" });
@@ -177,6 +181,7 @@ try {
   await until(() => has(B.got, "log-live-1").length === 1 && has(B.got, "chat-live-1").length === 1);
   check("live delivery, no dup, not historical", has(B.got, "log-live-1").length === 1 && has(B.got, "log-live-1")[0].historical === false && has(B.got, "chat-live-1").length === 1);
   check("multicast is authenticated kind=channel", has(B.got, "log-live-1")[0].kind === "channel");
+  check("a live post is no backlog", has(B.got, "log-live-1")[0].backlog === undefined && has(B.got, "chat-live-1")[0].backlog === undefined);
 
   // ---- kind authentication: a forged payload `to` can't masquerade as a DM (§5 regression) ----
   // Raw-publish a chat message carrying a forged `to: <B's id>` straight to A's chat subject.
@@ -321,15 +326,22 @@ try {
     B3.got.filter((g) => g.channel === "incident" && g.historical).length >= 1 && B3.got.filter((g) => g.channel === "log" && g.historical).length >= 2);
 
   // ---- native time-window backfill (Direct-Get start_time) ----
-  await seedChannelRegistry({ servers, space, file: { channels: { recent: { replay: true, replayWindow: "1s" }, archive: { replay: true, replayWindow: "1h" } } } });
+  // #7323: `ancient`'s window is too long to be a start time at all, and `epoch`'s reaches before 1970.
+  const tooLong = "999999999999999999999999999999999999999999999d";
+  await seedChannelRegistry({ servers, space, file: { channels: { recent: { replay: true, replayWindow: "1s" }, archive: { replay: true, replayWindow: "1h" }, ancient: { replay: true, replayWindow: tooLong }, epoch: { replay: true, replayWindow: "30000d" } } } });
   await A.multicast("recent-old", { channel: "recent" });
   await A.multicast("archive-old", { channel: "archive" });
+  await A.multicast("ancient-old", { channel: "ancient" });
+  await A.multicast("epoch-old", { channel: "epoch" });
   await sleep(1500); // age both past the 1s window
-  const W = recorder("W", "W_join", ["recent", "archive"]);
+  const W = recorder("W", "W_join", ["recent", "archive", "ancient", "epoch"]);
   await W.ep.start();
-  await until(() => W.got.filter((g) => g.channel === "archive" && g.historical).length === 1);
+  const replayed = (channel: string) => W.got.filter((g) => g.channel === channel && g.historical).length;
+  await until(() => replayed("archive") === 1 && replayed("ancient") === 1 && replayed("epoch") === 1);
   check("time window EXCLUDES messages older than it", has(W.got, "recent-old").length === 0);
-  check("wider window INCLUDES them", W.got.filter((g) => g.channel === "archive" && g.historical).length === 1);
+  check("wider window INCLUDES them", replayed("archive") === 1);
+  check("a window too long to be a start time replays the retained post rather than nothing (#7323)", replayed("ancient") === 1, W.got.filter((g) => g.channel === "ancient"));
+  check("a window reaching before 1970 replays the retained post", replayed("epoch") === 1, W.got.filter((g) => g.channel === "epoch"));
 
   // ---- wildcard subscription: [c, c.>] delivers the parent AND its subtree ----
   // Regression: `c.>` must not swallow bare `c` in the filter collapse (else the parent channel

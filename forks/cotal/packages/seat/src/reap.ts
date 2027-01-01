@@ -3,7 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { discardSeatArtifacts } from "./artifacts.js";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { assertSeatId, bootToken, exitPath, fencePath, isSeatId, processStartToken, readRecord, readSeatFileNoFollow, recordPath, socketPath, type SeatRecord } from "./record.js";
+=======
+import { bootToken, exitPath, isSeatId, processStartToken, processStatFields, readRecord, recordPath, type SeatRecord } from "./record.js";
+import { readHoldDisplay } from "./hold.js";
+import { elsewhereReason } from "./listens.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { RUN_MARKER_FLAG } from "./launcher.js";
 import { CONFIRM_TIMEOUT_MS, GRACE_MS, unsupportedTransport, type SeatExit } from "./protocol.js";
 import { SeatClient } from "./client.js";
@@ -30,19 +36,34 @@ function recordedExit(file: string): { exit?: SeatExit; unreadable?: string } {
     return (e as NodeJS.ErrnoException).code === "ENOENT" ? {} : { unreadable: (e as Error).message };
   }
   if (typeof raw !== "object" || raw === null) return { unreadable: "not a JSON object" };
-  const { code, signal, diagnostic } = raw as Record<string, unknown>;
+  const { code, signal, diagnostic, requested } = raw as Record<string, unknown>;
   return {
     exit: {
       ...(Number.isInteger(code) ? { code: code as number } : {}),
       ...(Number.isInteger(signal) ? { signal: signal as number } : {}),
       ...(typeof diagnostic === "string" ? { diagnostic } : {}),
+      ...(requested === true ? { requested } : {}),
     },
   };
 }
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 /** A pid's standing against a recorded start identity: a read of `/proc`, never a send. `live`
  *  only when the process exists AND carries the recorded start token. Advisory: a record's pids and
  *  tokens are agent-writable, so this can never prove an exit or aim a signal. */
+=======
+export function readRecordedSeatExit(root: string, id: string): SeatExit | undefined {
+  const path = recordPath(root, id);
+  const exit = recordedExit(exitPath(path)).exit;
+  // The hold says that a person ended this seat, also when its exit could not be recorded.
+  if (readHoldDisplay(path)?.ended === true) return { ...exit, requested: true };
+  return exit;
+}
+
+/** A pid's standing against a recorded start identity. `live` only when the process exists AND
+ *  carries the recorded start token; a different token means the pid was reused by an unrelated
+ *  process, which is never signalled. */
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 export function identityVerdict(pid: number, start: string): "live" | "gone" {
   const now = processStartToken(pid);
   return now !== undefined && now === start ? "live" : "gone";
@@ -53,8 +74,30 @@ export interface SeatReapOpts {
   /** The derived seat cgroup is the only evidence that can authorize a reap. */
   cgroup?: SeatCgroup;
 }
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 // An absent cgroup during a concurrent reap cannot establish this seat's membership.
 async function reapCgroup(id: string, cg: SeatCgroup, graceMs: number): Promise<SeatReapEvidence | undefined> {
+=======
+
+/** Every live pid whose process group is `pgid`. Bounded by the process table; read once per poll. */
+function groupMembers(pgid: number): number[] {
+  const out: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (processGroupOf(pid) === pgid) out.push(pid);
+  }
+  return out;
+}
+
+/** Wait until no process is left in the group `pgid`, at most `limitMs`. It blocks the caller's thread. */
+export function awaitGroupEnd(pgid: number, limitMs: number): void {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const end = Date.now() + limitMs; Date.now() < end && groupMembers(pgid).length > 0; ) Atomics.wait(pause, 0, 0, 20);
+}
+
+function signal(pid: number, sig: NodeJS.Signals): "signalled" | "gone" {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   try {
     killSeatCgroup(cg);
     const deadline = Date.now() + graceMs;
@@ -142,9 +185,52 @@ export function censusCustodians(run?: string): CustodianSighting[] {
   return out;
 }
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 /** Reap one seat. Only a contained seat cgroup can give `reaped`: a record's pids and start tokens
  *  are agent-writable, so they can neither aim a send nor prove an exit. */
 export async function reapSeat(root: string, id: string, opts: SeatReapOpts = {}): Promise<SeatReapEvidence> {
+=======
+/** Why `rec`'s pids cannot be tied to the processes it recorded, or undefined when they can. A
+ *  start token counts ticks since ITS OWN boot, so it only tells two processes apart within one boot,
+ *  and a record may have outlived a reboot on disk. A record with no start identity or no boot
+ *  identity proves nothing about whatever holds those pid numbers now, and neither does any record
+ *  while this host's own `boot` is unknown, so such a record is neither signalled nor reported as
+ *  running or gone. */
+export function unprovedIdentity(id: string, rec: SeatRecord, boot: string | undefined): string | undefined {
+  if (rec.custodianStart === undefined)
+    return `seat ${id} record carries no process start identity; refusing to signal pid ${rec.custodianPid}/${rec.childPid} (a bare pid may belong to an unrelated process)`;
+  if (rec.bootId === undefined)
+    return `seat ${id} record carries no boot identity; refusing to signal pid ${rec.custodianPid}/${rec.childPid} (its start tokens cannot be compared across a reboot)`;
+  if (boot === undefined)
+    return `seat ${id}: this host publishes no boot identity; refusing to compare start tokens for pid ${rec.custodianPid}/${rec.childPid} (record boot ${rec.bootId} cannot be tied to this boot)`;
+  return undefined;
+}
+
+/** Whether `rec` was written on an earlier boot than `boot`, this host's. No process outlives a
+ *  reboot, so every process it names is gone, and whatever holds those pid numbers now is one of this
+ *  boot's and is never signalled. */
+export function fromEarlierBoot(rec: SeatRecord, boot: string): boolean {
+  return rec.bootId !== boot;
+}
+
+/**
+ * Reap one custodied seat: a crashed manager's orphan, a lingering custodian, or a cleanly exited seat
+ * whose custodian unlinked its on-disk record.
+ *
+ * When the record exists on disk, it is verified against the live kernel state. When the on-disk record
+ * is absent, `opts.pinnedRecord` allows the launching/adopting runtime to supply its authoritative pinned
+ * start identities to execute the same kernel identity and group checks. An unknown reference with neither
+ * on-disk file nor pinned record returns `absent` (failing closed as RuntimeReapUnproven).
+ *
+ * Signals the custodian and the child only while their current start identity matches the record. The
+ * child's descendants are not in the record, so its process group is signalled by pgid and then swept by
+ * membership alone, and the record's contents are trusted as written; docs/security-boundaries.mdx lists both as
+ * accepted residuals. A seat whose custodian still answers but is no process of this container is refused
+ * before anything is signalled. Verifies the custodian, the child and the child's whole process group gone, then
+ * removes the custody record directory.
+ */
+export async function reapSeat(root: string, id: string, opts: { graceMs?: number; pinnedRecord?: SeatRecord } = {}): Promise<SeatReapEvidence> {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   if (process.platform !== "linux") throw unsupportedTransport();
   const cg = opts.cgroup;
   if (cg !== undefined && existsSync(assertSeatCgroup(cg, id).path) && seatCgroupContained(cg)) {
@@ -184,10 +270,56 @@ export async function reapSeat(root: string, id: string, opts: SeatReapOpts = {}
 function afterProvedGone(root: string, id: string): { exit?: SeatExit; notes: string[] } {
   const path = recordPath(root, id);
   const recorded = recordedExit(exitPath(path));
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const notes: string[] = [];
   if (recorded.exit)
     notes.push(`its custodian recorded exit code ${recorded.exit.code ?? "unknown"}${recorded.exit.signal === undefined ? "" : `, signal ${recorded.exit.signal}`}${recorded.exit.diagnostic ? `, diagnostic: ${recorded.exit.diagnostic}` : ""}`);
   else if (recorded.unreadable !== undefined) notes.push(`its custodian's exit record is unreadable: ${recorded.unreadable}`);
+=======
+  const exit = recorded.exit;
+  // A pinned record without a child identity means the child was gone before custody began.
+  const childLive = (): boolean => !earlierBoot && rec.childStart !== undefined && identityVerdict(rec.childPid, rec.childStart) === "live";
+  const custodianLive = (): boolean => !earlierBoot && identityVerdict(rec.custodianPid, custodianStart) === "live";
+  const elsewhere = earlierBoot ? undefined : await elsewhereReason(root, rec);
+  if (elsewhere) throw new Error(`seat ${id}: ${elsewhere}; nothing was signalled and its custody record is kept`);
+
+  // The child first: node-pty made it a session and process-group leader, so signalling the group
+  // takes its descendants (a connector host's TUI and bridges) with it. A child that is no longer a
+  // group leader is signalled alone and its group is not claimed.
+  let child: "signalled" | "gone" = "gone";
+  let groupKilled = false;
+  if (childLive()) {
+    const leader = processGroupOf(rec.childPid) === rec.childPid;
+    child = leader ? signal(-rec.childPid, "SIGKILL") : signal(rec.childPid, "SIGKILL");
+    groupKilled = leader && child === "signalled";
+  }
+  let custodian: "signalled" | "gone" = "gone";
+  if (custodianLive()) custodian = signal(rec.custodianPid, "SIGKILL");
+
+  const gone = (): boolean => !childLive() && !custodianLive();
+  if (!(await until(gone, graceMs)))
+    throw new Error(`seat ${id}: custodian ${rec.custodianPid} or child ${rec.childPid} still holds its recorded start identity ${graceMs}ms after SIGKILL; exit not proved`);
+  // The group after the leader: a member that re-parented to init keeps the pgid, and the pgid
+  // cannot be reused while any member lives, so an empty group is proof for the descendants.
+  // A retained record may outlive its original group and numeric PGID. Without a live leader
+  // identity, remaining members might belong to a later generation, so retain unproved custody.
+  let group = 0;
+  if (!earlierBoot && !groupKilled && processStartToken(rec.childPid) === undefined && groupMembers(rec.childPid).length > 0)
+    throw new Error(`seat ${id}: group ownership is unproved for absent leader ${rec.childPid}; custody retained`);
+  if (groupKilled) {
+    const empty = await until(() => {
+      const members = groupMembers(rec.childPid);
+      group = members.length;
+      if (members.length) for (const pid of members) signal(pid, "SIGKILL");
+      return members.length === 0;
+    }, graceMs);
+    if (!empty) throw new Error(`seat ${id}: ${group} process(es) still in group ${rec.childPid} ${graceMs}ms after SIGKILL; exit not proved`);
+  }
+  // The launch artifacts the record still lists, read again now that the custodian is proved gone and
+  // can no longer change it: ones it had not removed when it died, or could not remove. Never the
+  // pinned copy, which still lists what the custodian has since removed, so its names may have been
+  // reused. A failed removal keeps the record, so a later reap of this reference tries again.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   let latest: SeatRecord | undefined;
   try {
     latest = readRecord(path);
@@ -340,13 +472,26 @@ function unprovedIdentity(id: string, rec: SeatRecord, boot: string | undefined)
 }
 
 /** One custody record as {@link drainSeats} found it. `live-child`: the child still holds its
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
  *  recorded start identity, so the seat is a running agent and is never stopped. `childless`: the
  *  child is gone, so a drain would retire the seat. `drained`: a drain proved the seat gone.
  *  `refused`: the record could not be read, carries no start or boot identity, this host publishes
  *  no boot identity, or the reap did not prove the seat gone; the record stays on disk. */
+=======
+ *  recorded start identity, or its custodian runs or may run in another container, so the seat counts as a
+ *  running agent and is never signalled. `childless`: the child is gone, so a drain would retire the seat. `drained`: a drain proved the seat gone and
+ *  removed its record. `refused`: the record could not be read, carries no start or boot identity,
+ *  this host publishes no boot identity, or the reap did not prove exit; the record stays on disk. */
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 export interface SeatInventoryEntry {
   id: string;
-  state: "live-child" | "childless" | "drained" | "refused";
+  /** `held`: a live child its custodian keeps for the next claim, shown from hold.json; never drained.
+   *  `ended`: a held seat a person ended, whose authority awaits retirement by its Manager's next start. */
+  state: "live-child" | "held" | "ended" | "childless" | "drained" | "refused";
+  /** On a held or ended row only: the Manager instance, lifecycle and release time the hold names. */
+  instanceId?: string;
+  lifecycleUid?: string;
+  releasedAt?: string;
   name?: string;
   custodianPid?: number;
   childPid?: number;
@@ -357,10 +502,20 @@ export interface SeatInventoryEntry {
  * List the custody records under `root`, and with `drain` retire every seat whose child is gone
  * (#1391).
  *
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
  * The listing only reads `/proc`; it never sends a signal. A seat whose child still holds its
  * recorded start identity is reported and left alone. Only a seat whose child reads gone reaches
  * {@link reapSeat}, which proves nothing without a contained seat cgroup, so such a drain asks the
  * custodian to stop through its socket and reports the retained seat as `refused` for the operator.
+=======
+ * A seat whose child still holds its recorded start identity is reported and left alone: it is a
+ * running agent, and a manager may still adopt it. So is one whose custodian runs or may run in another container. Only a seat whose child is proved gone reaches
+ * {@link reapSeat}. A record is written once, and a start identity that is gone never comes back, so
+ * the reap that follows finds the child gone too and signals at most a custodian whose identity
+ * matches the record. A record from an earlier boot names processes that ended with that boot, so it
+ * is childless and its reap signals nothing. A record that cannot be read or whose identity proves
+ * nothing, or a reap that does not prove exit, is refused and left on disk for the operator.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
  */
 export async function drainSeats(root: string, opts: { drain?: boolean; graceMs?: number } = {}): Promise<SeatInventoryEntry[]> {
   if (process.platform !== "linux") throw unsupportedTransport();
@@ -387,10 +542,29 @@ export async function drainSeats(root: string, opts: { drain?: boolean; graceMs?
       out.push({ ...seen, state: "refused", detail: unproved });
       continue;
     }
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     // No process outlives a reboot, so a record from an earlier boot names only gone processes.
     const earlierBoot = rec.bootId !== boot;
     if (!earlierBoot && rec.childStart !== undefined && identityVerdict(rec.childPid, rec.childStart) === "live") {
       out.push({ ...seen, state: "live-child", detail: `child ${rec.childPid} is running; kept` });
+=======
+    const earlierBoot = fromEarlierBoot(rec, boot!);
+    const visible = rec.childStart !== undefined && identityVerdict(rec.childPid, rec.childStart) === "live";
+    const elsewhere = earlierBoot || visible ? undefined : await elsewhereReason(root, rec);
+    if (!earlierBoot && (visible || elsewhere)) {
+      const hold = readHoldDisplay(recordPath(root, id));
+      out.push(hold && !hold.ended
+        ? { ...seen, state: "held", instanceId: hold.instanceId, lifecycleUid: hold.lifecycleUid, releasedAt: hold.releasedAt, detail: `held for the next start of Manager ${hold.instanceId} since ${hold.releasedAt}; lifecycle ${hold.lifecycleUid}` }
+        : { ...seen, state: "live-child", detail: `${visible ? `child ${rec.childPid} is running` : elsewhere}; kept` });
+      continue;
+    }
+    // A held seat a person ended keeps its record for its Manager's next start, which retires its
+    // authority and reaps it. A drain leaves it to that start.
+    const ended = earlierBoot ? undefined : readHoldDisplay(recordPath(root, id));
+    if (ended?.ended) {
+      out.push({ ...seen, state: "ended", instanceId: ended.instanceId, lifecycleUid: ended.lifecycleUid, releasedAt: ended.releasedAt,
+        detail: `ended; its authority awaits retirement by the next start of Manager ${ended.instanceId}` });
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       continue;
     }
     if (!opts.drain) {

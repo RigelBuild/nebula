@@ -25,7 +25,8 @@ on:
       - 'install/**'
       - '.github/workflows/installer.yml'
 
-# Same rule as ci.yml. The short form used here before selected `cancel-in-progress: false` for
+# A new push to a PR supersedes the run already going, and a merge to main queues behind the
+# previous main run (`queue: max`). The short form used here before selected `cancel-in-progress: false` for
 # BOTH events, so a PR revision did not supersede its predecessor and the container matrix ran
 # twice, and it selected `queue: single`, which evicted queued main runs. Both halves are now
 # event-specific, which is a deliberate behaviour change on the PR side and not only a queue fix.
@@ -45,7 +46,7 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       # Pinned rather than the runner's preinstalled shellcheck: that version moves with the
       # runner image, so the same commit can lint clean one week and fail the next on a newly
       # added check. Bump this deliberately.
@@ -55,6 +56,12 @@ jobs:
       - name: shellcheck (test harness, pinned)
         run: |
           docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.11.0 install/test-matrix.sh
+      - name: Existing-install reconciliation gate
+        run: node install/reconcile.test.mjs
+      - name: Installer argument validation
+        run: node --test install/arguments.test.mjs
+      - name: Minimal-image prerequisites gate
+        run: node install/prerequisites.test.mjs
       - name: Parses under dash, not just bash
         run: sudo apt-get install -y -qq dash && dash -n install.sh
       - name: Truncation-safe at byte granularity
@@ -93,7 +100,7 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Onboarding matrix
         run: ./install/test-matrix.sh
 
@@ -101,7 +108,7 @@ jobs:
     timeout-minutes: 15
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Dry run reports without changing anything
         run: |
           sh install.sh --dry-run

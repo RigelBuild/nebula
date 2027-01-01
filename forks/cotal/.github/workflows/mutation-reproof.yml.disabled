@@ -8,8 +8,13 @@ on:
     - cron: '17 5 * * *'
   workflow_dispatch:
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8:forks/cotal/.github/workflows/mutation-reproof.yml.disabled
 # Same policy as ci.yml: a new push to a PR supersedes the reproof already running for that PR; a
 # merge to rigel-release queues behind the previous release-branch run instead of evicting it. Without this block every
+=======
+# A new push to a PR supersedes the reproof already running for that PR; a
+# merge to main queues behind the previous main run instead of evicting it. Without this block every
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff:forks/cotal/.github/workflows/mutation-reproof.yml
 # PR head kept its own 12-shard matrix queued, so a PR pushed three times held 36 shard jobs of the
 # org's 20-job concurrency cap, and on 2026-09-10 the queue reached 151 jobs with 24 of them for heads
 # their PRs no longer had.
@@ -39,10 +44,10 @@ jobs:
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
       - name: Plan the fan-out
@@ -88,11 +93,11 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     name: changed shard ${{ matrix.shard }}/12
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v6.0.8
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
@@ -108,7 +113,7 @@ jobs:
           d="$GITHUB_WORKSPACE"; while [ "$d" != / ]; do sudo chmod o+x "$d"; d="$(dirname "$d")"; done
       - name: Cache nats-server
         id: nats
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/nats-bin
           key: nats-server-v2.12.12-${{ runner.os }}
@@ -186,11 +191,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v6.0.8
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
@@ -206,7 +211,7 @@ jobs:
           d="$GITHUB_WORKSPACE"; while [ "$d" != / ]; do sudo chmod o+x "$d"; d="$(dirname "$d")"; done
       - name: Cache nats-server
         id: nats
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/nats-bin
           key: nats-server-v2.12.12-${{ runner.os }}

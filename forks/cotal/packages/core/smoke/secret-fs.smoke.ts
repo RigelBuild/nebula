@@ -6,6 +6,8 @@
  * (the local regression guard — mode bits after write/harden). The win32 `icacls` readback is
  * win32-only and is not exercised by Linux CI.
  */
+import "./secret-fs-long-path.smoke.js";
+import "./secret-fs-held.smoke.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";

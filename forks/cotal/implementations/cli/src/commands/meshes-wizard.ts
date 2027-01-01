@@ -3,18 +3,18 @@ import { findMesh, findPreparedSpace, inputDisabledByFlag, type MeshEntry } from
 import { bold, brand, brandBold, dim, ok } from "../lib/theme.js";
 import { abortIfCancel } from "../lib/cancel.js";
 import { readFileSync } from "node:fs";
-import { listSpaces } from "@cotal-ai/core";
 import {
   candidateTarget,
   checkDialPolicy,
   checkEnforcement,
   checkMode,
+  checkOpenSpace,
   checkRoot,
   checkServer,
   checkSpaceName,
   checkTrust,
   checkUserBundle,
-  isDir,
+  openSpaceNames,
   persistRemoteUserEntry,
   probeEnforcement,
   spacesAtRoot,
@@ -322,7 +322,7 @@ export async function addWizard(seed: WizardSeed, cwd: string, io: WizardIO = cl
       const userTls = b.tlsRequired || tlsFor(server as string);
       const userDial = checkDialPolicy(server as string, { tlsRequired: userTls, allowUnencryptedOverlay: ackedFor === server });
       if (!userDial.ok) { io.log.error(userDial.message); return cancelled(io, "Nothing was registered."); }
-      const exch = await verifyUserExchange(b.userAuth.endpoints.url, userExchangeIssuer(b.space));
+      const exch = await verifyUserExchange(b.userAuth.endpoints.url, userExchangeIssuer(b.space), "registration");
       if (!exch.ok) { io.log.error(exch.message); return cancelled(io, "Nothing was registered."); }
       const enforce = checkEnforcement("user", enforces, server as string, b.space, root);
       if (!enforce.ok) { io.log.error(enforce.message); return cancelled(io, "Nothing was registered."); }
@@ -355,7 +355,7 @@ export async function addWizard(seed: WizardSeed, cwd: string, io: WizardIO = cl
   let served: string[] = [];
   if (!space && enforces === "open") {
     try {
-      served = (await listSpaces({ servers: server as string })).map((info) => info.space).filter((name) => !accounts.includes(name));
+      served = (await openSpaceNames(server as string, tlsFor(server as string))).filter((name) => !accounts.includes(name));
     } catch {
       io.log.warn(`${server} answered, but the spaces it serves could not be read`);
     }
@@ -427,7 +427,7 @@ export async function addWizard(seed: WizardSeed, cwd: string, io: WizardIO = cl
   if (!unverified) {
     const match = checkEnforcement(mode, enforces, server as string, space, root);
     if (!match.ok) {
-      io.log.error(match.message);
+      io.log.error(withRemedy(match));
       return cancelled(io, "Nothing was registered.");
     }
   }
@@ -437,8 +437,9 @@ export async function addWizard(seed: WizardSeed, cwd: string, io: WizardIO = cl
     const target = candidateTarget(space, server as string, root, mode, trust.value, tlsFor(server as string));
     const spin = io.spinner();
     spin.start(mode === "auth" ? `Checking this folder's credentials for "${space}"` : `Checking the connection to "${space}"`);
-    const verified = await verifyTarget(target);
-    spin.stop(verified.ok ? `${ok("✓")} ${mode === "auth" ? "Credentials accepted" : "Connected"}` : "Could not connect");
+    const connected = await verifyTarget(target);
+    const verified = connected.ok && mode === "open" ? await checkOpenSpace(target.server, space, Boolean(target.tlsRequired)) : connected;
+    spin.stop(verified.ok ? `${ok("✓")} ${mode === "auth" ? "Credentials accepted" : "Space found"}` : "Could not verify the space");
     if (!verified.ok) {
       io.log.error(verified.message);
       const next = await io.select({
@@ -512,12 +513,13 @@ async function askRoot(io: WizardIO, cwd: string, defaultTo: string | undefined)
         validate: (v) => {
           const candidate = v || defaultTo;
           if (!candidate) return "Required - the folder that holds this mesh's .cotal/auth and .cotal/agents.";
-          return isDir(candidate) ? undefined : "Not a directory - it must already exist.";
+          const root = checkRoot(candidate, cwd);
+          return root.ok ? undefined : withRemedy(root);
         },
       });
     const r = checkRoot(typed || (defaultTo as string), cwd);
     if (r.ok) return r.value;
-    io.log.error(r.message);
+    io.log.error(withRemedy(r));
   }
 }
 

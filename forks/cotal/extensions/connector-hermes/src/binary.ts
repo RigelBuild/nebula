@@ -1,4 +1,17 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { statSync } from "node:fs";
+import { delimiter, resolve } from "node:path";
+
+/** Native launch accepts only a real uv.exe on PATH, never a PATHEXT script shim. */
+export function findWindowsUv(): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const path = resolve(dir, "uv.exe");
+    try { if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path; }
+    catch { /* Skip inaccessible PATH entries. */ }
+  }
+  return undefined;
+}
 
 /** Operator setting: the `hermes` executable the gateway runs, instead of the connector's
  *  project-pinned `uv run --project <connector> hermes`. Machine-wide, like `COTAL_CODEX_BIN`. */
@@ -26,7 +39,12 @@ export function spawnHermesGateway(opts: {
   spawnImpl?: typeof spawn;
 }): ChildProcess {
   const spawnImpl = opts.spawnImpl ?? spawn;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const spawnOptions: SpawnOptions = { env: opts.env, stdio: "inherit" };
   const gateway = hermesCommand(opts.env, opts.pkgDir, ["gateway", "run"]);
   return spawnImpl(gateway.command, gateway.args, spawnOptions);
+=======
+  const spawnOptions: SpawnOptions = { env: opts.env, stdio: "inherit", windowsHide: true };
+  return spawnImpl(hermesUvCommand(opts.env), ["run", "--project", opts.pkgDir, "hermes", "gateway", "run"], spawnOptions);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 }

@@ -5,8 +5,18 @@ import { argsAsStringForTest, dropPidfdForTest, NoChildStarted, spawnPinned, typ
 import Headless from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { discardSeatArtifacts } from "./artifacts.js";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { peerCredentials, tryLockFd } from "./peercred.js";
+=======
+import { ControllerFence, assignmentOf } from "./controller-fence.js";
+import { correctEndedNote, EndingNote, readRunEnding, type RunEnding, type RunEndingTarget } from "./ending-file.js";
+import { hostShutdownObserved } from "./host-shutdown.js";
+import { SeatHold, holdLifecycleOf, holdPath } from "./hold.js";
+import { peerCredentials } from "./peercred.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { preferSeatForOomKill } from "./oom.js";
+import { keepPtyRest } from "./pty-rest.js";
+import { awaitGroupEnd } from "./reap.js";
 import {
   CONFIRM_TIMEOUT_MS,
   DEFAULT_COLS,
@@ -23,8 +33,13 @@ import {
   type ServerMessage,
 } from "./protocol.js";
 import { ConnectorDiagnosticReader } from "./diagnostic.js";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { RECORD_VERSION, appendPrivate, bootToken, exitPath, processStartToken, writePrivate, writeRecord, type SeatRecord } from "./record.js";
+=======
+import { RECORD_VERSION, appendPrivate, bootToken, exitPath, processStartToken, processStatFields, statRuns, writePrivate, writeRecord, type SeatRecord } from "./record.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { StartupConfirmGate } from "./startup-confirm.js";
+import { prepareWorkScope, type WorkScopeRunner } from "./work-scope.js";
 
 export interface CustodianLaunch {
   id: string;
@@ -55,11 +70,31 @@ export interface CustodianLaunch {
   artifacts?: string[];
   /** The launcher's temp dir, which every entry of `artifacts` must sit directly under. */
   artifactRoot?: string;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   /** The layer 3 seat cgroup the launcher moves this process into. No child is spawned outside it. */
   cgroup?: string;
   /** The only uid whose connections this custodian serves: the launcher's. With a distinct agent uid
    *  it is not this process's uid, so the agent cannot drive its own seat. */
   adopterUid: number;
+=======
+  /** The space and Manager instance this seat serves, both or neither (see `SeatAssignment`). */
+  space?: string;
+  managerInstanceId?: string;
+  /** The seat's lifecycle, given only to a seat its holder's release holds for the next claim with
+   *  no time bound (see `SeatHold`). Needs the assignment. */
+  holdLifecycleUid?: string;
+  workScope?: { runner: WorkScopeRunner; root: string };
+  ending?: RunEndingTarget;
+}
+
+/** Remove `path`, which may already be gone. */
+function removeIfPresent(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 }
 
 /** The stdin payload `launchSeat` writes: a launch plus the seam `setCustodianTestSeam` set. */
@@ -88,6 +123,7 @@ function send(sock: Socket, msg: ServerMessage): void {
   sock.write(encodeFrame(msg));
 }
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 export function runCustodian(launch: CustodianLaunch): Promise<void> {
   return custody(launch, undefined);
 }
@@ -117,6 +153,53 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
       /* the seat directory may already be gone */
     }
   };
+=======
+function startTerminal(launch: CustodianLaunch): pty.IPty {
+  const { workScope, args, command, env, cwd } = launch;
+  let work: ReturnType<typeof prepareWorkScope> | undefined;
+  if (workScope) {
+    if (!Array.isArray(args)) throw new Error("an agent work scope requires an argument array");
+    work = prepareWorkScope(workScope.runner, workScope.root, `work-${launch.id}`, { command, args, env }, true);
+  }
+  const proc = pty.spawn(work?.command ?? command, work?.args ?? args, {
+    name: "xterm-256color",
+    cols: DEFAULT_COLS,
+    rows: DEFAULT_ROWS,
+    cwd,
+    env: work?.env ?? env,
+  });
+  try {
+    work?.record(proc.pid);
+  } catch (error) {
+    EndingNote.requested(launch.ending, "failed-placement");
+    try { proc.kill("SIGKILL"); } catch { /* launcher already exited */ }
+    throw error;
+  }
+  return proc;
+}
+
+/** Only a readable note of this run that asks for a stop refuses a takeover, and then the program ends. A note that is
+ *  missing, damaged or of another run says nothing about this one, and the next Manager has to be able to stop it. */
+function authorizeRunningClaim(target: RunEndingTarget | undefined, stop: (ending: EndingNote) => void): void {
+  if (!target) return;
+  let ending: RunEnding;
+  try { ending = readRunEnding(target.path); } catch { return; }
+  if (ending.runId !== target.runId || ending.state === "running") return;
+  if (ending.state === "requested") {
+    stop(EndingNote.requested(target, "takeover-stop"));
+    throw new Error("the seat has a recorded stop request");
+  }
+  correctEndedNote(target);
+}
+
+function recordObservedExit(target: RunEndingTarget | undefined): void {
+  if (!target) return;
+  const at = Date.now();
+  EndingNote.unasked(target, hostShutdownObserved() ? "shutdown" : "unexplained", "custodian-observed-exit", at);
+}
+
+function custodianDiagnostics(launch: CustodianLaunch) {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   // Removes the launch's files, logging rather than throwing: a refused path must not take down the
   // custodian of a live seat.
   const discardArtifacts = (artifacts: readonly string[] | undefined): void => {
@@ -126,9 +209,34 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
       note(`${(e as Error).message}\n`);
     }
   };
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 
   // Every throw from here to the spawn starts no child, so none will read the files. The launcher
   // handed them over once it spawned this process, and no record exists for a reap to remove them.
+=======
+  const note = (line: string): void => {
+    try {
+      if (launch.logPath) appendPrivate(launch.logPath, line);
+      else process.stderr.write(line);
+    } catch {
+      /* the seat directory may already be gone */
+    }
+  };
+  return { note, discardArtifacts };
+}
+
+export async function runCustodian(launch: CustodianLaunch): Promise<void> {
+  if (process.platform !== "linux") {
+    throw new Error(`custody transport unsupported on ${process.platform}`);
+  }
+  const assignment = assignmentOf(launch);
+  const holdLifecycle = holdLifecycleOf(launch.holdLifecycleUid, assignment !== undefined);
+
+  mkdirSync(dirname(launch.socket), { recursive: true, mode: 0o700 });
+  removeIfPresent(launch.socket);
+
+  const { note, discardArtifacts } = custodianDiagnostics(launch);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   let confirmGate: StartupConfirmGate | undefined;
   let fenceFd: number;
   let custodianStart: string;
@@ -165,6 +273,7 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
     // Build confirmation before the child exists, then pin this custodian's identity.
     if ((launch.confirmBefore?.length || launch.confirmReady?.length || launch.confirmBlockers?.length) && launch.confirm === undefined) throw new Error("startup choices require a final confirmation prompt");
     confirmGate = launch.confirm === undefined ? undefined : new StartupConfirmGate(launch.confirm, launch.confirmBefore, launch.confirmReady, launch.confirmBlockers);
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     const start = processStartToken(process.pid);
     if (start === undefined) throw new Error(`cannot read the process start identity of custodian ${process.pid} from /proc`);
     custodianStart = start;
@@ -188,6 +297,12 @@ async function custody(launch: CustodianLaunch, seam: CustodianTestSeam | undefi
   } catch (e) {
     if (e instanceof NoChildStarted) discardArtifacts(launch.artifacts);
     await holdAt("unpinned");
+=======
+    proc = startTerminal(launch);
+  } catch (e) {
+    // The agent did not start, so it will not read the files.
+    discardArtifacts(launch.artifacts);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     throw e;
   }
   // From here until ready every failure stops the child through its pidfd, before any log write.
@@ -250,6 +365,9 @@ async function serveSeat(
   let cols = DEFAULT_COLS;
   let rows = DEFAULT_ROWS;
   let exit: SeatExit | undefined;
+  let stopRequested = false;
+  let stoppingChild = false;
+  let groupStopped = false;
   const diagnostic = new ConnectorDiagnosticReader();
   const dataSubs = new Map<number, Set<Socket>>();
   const waiters = new Map<Socket, Set<number>>();
@@ -278,8 +396,15 @@ async function serveSeat(
     waiters.clear();
   };
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const childGone = (): boolean => child.exited();
 
+=======
+  const childGone = (): boolean => {
+    const fields = processStatFields(proc.pid);
+    return fields === undefined || !statRuns(fields);
+  };
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
   /**
    * Mark a child that its pidfd shows gone as exited WITHOUT a status, but only once node-pty has had
@@ -339,11 +464,18 @@ async function serveSeat(
     controllers.clear();
     waiters.clear();
     dataSubs.clear();
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     try {
       unlinkSync(launch.socket);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
+=======
+    removeIfPresent(launch.socket);
+    hold?.settle();
+    // The custody record is retained on disk until verified reaping can consume it;
+    // reapSeat proves kernel process identities and removes the record directory.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     process.exit(0);
   };
 
@@ -358,7 +490,7 @@ async function serveSeat(
    * reader of its PTY; the settle that follows its exit is the ordinary one.
    */
   const armUnattended = (): void => {
-    if (settling || !ready || unattendedTimer || controllers.size > 0) return;
+    if (settling || !ready || unattendedTimer || controllers.size > 0 || fence.held) return;
     unattendedTimer = setTimeout(() => {
       unattendedTimer = undefined;
       if (settling || controllers.size > 0) return;
@@ -370,7 +502,11 @@ async function serveSeat(
         // exit: without this the stop below kills the child and the settle refuses, which is the
         // orphan again with a dead child instead of a live one.
         seenClient = true;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
         stopFromTimer("unattended");
+=======
+        stopChild("graceful", EndingNote.requested(launch.ending, "keeper-unattended"));
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
         // The settle runs off the child's exit. If the child ignores SIGTERM, `stopChild`'s own
         // SIGKILL escalation takes it within GRACE_MS and `markExited` follows from that.
         return;
@@ -404,9 +540,16 @@ async function serveSeat(
       armUnobservedHandoff();
       return;
     }
+    // A reap refuses a dead leader whose group has members, so the exit of a stopped group is told once its helpers are
+    // gone too. A custodian has one seat, and its program has ended, so nothing else waits meanwhile.
+    if (groupStopped) awaitGroupEnd(proc.pid, GRACE_MS);
     alive = false;
+    // A competing writer may have held the run lock when we sent the signal.
+    // Never turn our own stop into evidence of an unrequested exit.
+    if (stoppingChild) EndingNote.requested(launch.ending, "custodian-stop");
+    else recordObservedExit(launch.ending);
     const last = diagnostic.read();
-    exit = { ...(info ?? exit ?? {}), ...(last ? { diagnostic: last } : {}) };
+    exit = { ...(info ?? exit ?? {}), ...(last ? { diagnostic: last } : {}), ...(stopRequested ? { requested: true } : {}) };
     // Kept beside the custody record so a reap that runs after every controller is gone, even in a
     // successor manager, can still say how the child ended. Renamed into place, so a reader never
     // sees half a record.
@@ -468,6 +611,7 @@ async function serveSeat(
     }
     if (confirmGate?.push(d)) proc.write("\r");
   });
+  keepPtyRest(proc, note);
   proc.onExit(({ exitCode, signal }) => {
     markExited({ code: exitCode, ...(signal === undefined ? {} : { signal }) });
   });
@@ -481,12 +625,23 @@ async function serveSeat(
   }, 50);
   reap.unref();
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   // Every send goes through the pidfd. A first send that fails throws, so `stop` replies with the
   // error; a failed delayed SIGKILL has no requester and is logged instead.
   const stopChild = (mode: "graceful" | "hard"): void => {
+=======
+  const stopChild = (mode: "graceful" | "hard", ending: EndingNote): void => {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     if (!alive) return;
+    if (launch.ending && !ending.confirmed) note("the stop was not recorded before its signal\n");
+    stoppingChild = true;
     if (mode === "hard") {
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
       child.signal("SIGKILL");
+=======
+      // The child leads its process group, so its helpers end with it, as in a reap by reference.
+      try { process.kill(-proc.pid, "SIGKILL"); groupStopped = true; } catch { proc.kill("SIGKILL"); }
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       return;
     }
     child.signal("SIGTERM");
@@ -523,8 +678,12 @@ async function serveSeat(
       }
       note(`${message}\n`);
     },
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     // A gate timer has no requester: stopFromTimer logs a failed pidfd send instead of throwing.
     stop: () => stopFromTimer("startup-confirm timeout"),
+=======
+    stop: () => stopChild("graceful", EndingNote.requested(launch.ending, "startup-confirmation")),
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   }, {
     read: () => alive ? Array.from({ length: term.rows }, (_, row) => term.buffer.active.getLine(term.buffer.active.baseY + row)?.translateToString(true) ?? "").join("\n") : undefined,
     key: (key) => proc.write(key === "Down" ? "\x1b[B" : "\r"),
@@ -544,7 +703,13 @@ async function serveSeat(
     // reboot on disk, so without this a survivor could match an innocent process on the next boot.
     ...(bootId === undefined ? {} : { bootId }),
     ...(launch.artifacts?.length ? { artifacts: launch.artifacts, artifactRoot: launch.artifactRoot } : {}),
+    ...assignment,
+    ...(holdLifecycle === undefined ? {} : { lifecycleUid: holdLifecycle }),
   };
+  const hold = holdLifecycle && assignment ? new SeatHold(holdPath(launch.recordPath), holdLifecycle, assignment.managerInstanceId, note) : undefined;
+  const fence = new ControllerFence(launch.id, launch.token, assignment, {
+    clients, controllers, dataSubs, waiters, attended: disarmUnattended, unattended: armUnattended,
+  }, hold);
 
   server = createServer((sock) => {
     const reader = new FrameReader();
@@ -591,6 +756,15 @@ async function serveSeat(
     sock.on("error", drop);
   });
 
+  function claimSeat(sock: Socket, req: Extract<ClientRequest, { op: "claim" }>): void {
+    if (stoppingChild && alive) throw new Error("the seat is already stopping");
+    if (alive) authorizeRunningClaim(launch.ending, (ending) => {
+      stopRequested = true;
+      stopChild("graceful", ending);
+    });
+    fence.claim(sock, req.gen);
+  }
+
   async function handle(
     sock: Socket,
     raw: unknown,
@@ -613,18 +787,14 @@ async function serveSeat(
       sock.destroy();
       return;
     }
-    if (req.op !== "hello" && !session.authed()) {
-      send(sock, { id: req.id, ok: false, error: "not authenticated" });
+    const refusal = fence.admit(sock, req, session.authed());
+    if (refusal) {
+      send(sock, { id: req.id, ok: false, error: refusal });
       sock.destroy();
       return;
     }
     switch (req.op) {
       case "hello": {
-        if (req.token !== launch.token) {
-          send(sock, { id: req.id, ok: false, error: "capability token mismatch" });
-          sock.destroy();
-          return;
-        }
         session.setAuthed(true);
         seenClient = true;
         // Join the controller set BEFORE anything below can settle. `markExited` runs the settle,
@@ -647,8 +817,16 @@ async function serveSeat(
           rows,
           status: alive ? "running" : "exited",
           ...(exit ? { exit } : {}),
+          ...fence.greeted(sock, req),
         });
         if (!alive) send(sock, { event: "exit", ...(exit ? { exit } : {}) });
+        return;
+      }
+      case "claim":
+      case "release": {
+        if (req.op === "claim") claimSeat(sock, req);
+        else fence.release(sock);
+        send(sock, req.op === "claim" ? { id: req.id, ok: true, op: "claim", gen: req.gen } : { id: req.id, ok: true, op: "release", gen: req.gen, held: fence.held });
         return;
       }
       case "snapshot": {
@@ -699,10 +877,13 @@ async function serveSeat(
         return;
       }
       case "stop": {
-        stopChild(req.mode);
+        stopRequested ||= alive;
+        stopChild(req.mode, EndingNote.requested(launch.ending, "custodian-stop"));
         send(sock, { id: req.id, ok: true, op: "stop" });
         return;
       }
+      // The person's socket is ended with the answer, so the settle that follows the child's exit is not held open by it.
+      case "stop-held": hold?.markStopped(); stopRequested ||= alive; stopChild("graceful", EndingNote.requested(launch.ending, "held-seat-stop")); send(sock, { id: req.id, ok: true, op: "stop-held" }); sock.end(); return;
       case "wait-exit": {
         markGone();
         if (!alive) {
@@ -779,6 +960,16 @@ async function serveSeat(
         settleTerminal();
         resolve();
       } catch (e) {
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
+=======
+        // The child outlives this process otherwise: nothing else holds its PTY.
+        EndingNote.requested(launch.ending, "custody-record-failed");
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
         reject(e as Error);
       }
     });

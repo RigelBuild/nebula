@@ -217,7 +217,6 @@ async function suite(): Promise<void> {
 
   const look = await inspector();
   const ask = await prober();
-  const sink = await traffic();
   const times: Record<string, number> = {};
 
   // ---- the first host serves, the second does not ---------------------------------------------------
@@ -227,6 +226,7 @@ async function suite(): Promise<void> {
   const first = await lease(look);
   check("the lease row is ready and held by the first host's identity", first?.ready === true && first.holder === holderOf(h1), first);
   check("the control rail answers", await ask());
+  const sink = await traffic();
   const delivered1 = await sink.post("before the standby starts");
   check("a post is delivered exactly once while the first host serves", await until(() => sink.copiesOf(delivered1) >= 1, 30_000) && (await wait(1500), sink.copiesOf(delivered1) === 1), sink.copiesOf(delivered1));
 
@@ -268,7 +268,7 @@ async function suite(): Promise<void> {
   const malformedRun = startHost(malformed);
   const malformedCode = await Promise.race([malformedRun.exited, wait(15_000).then(() => "timeout" as const)]);
   check("a malformed manifest refuses before any lane is opened", typeof malformedCode === "number" && malformedCode !== 0
-    && malformedRun.text().includes("version must be 1") && lanesUp(malformedRun) === 0, { code: malformedCode });
+    && malformedRun.text().includes('a list of space names is version 1, so set "version": 1') && lanesUp(malformedRun) === 0, { code: malformedCode, tail: malformedRun.text().slice(-400) });
   const afterMalformed = await lease(look);
   check("malformed manifest startup leaves the live holder and its delivery intact", afterMalformed?.holder === holderOf(h1)
     && afterMalformed.incarnation === first?.incarnation && await ask());

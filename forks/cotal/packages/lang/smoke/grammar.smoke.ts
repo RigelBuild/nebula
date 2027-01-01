@@ -485,6 +485,17 @@ try {
   ok("a NUL byte is refused as source that does not parse, with no claim about semicolons",
     err?.code === "L1008" && err.cause.includes("not valid JavaScript") && err.cause.includes("Unexpected character") && err.fix === "Fix the syntax at the marked position.", err ?? e);
 }
+try {
+  validate("const answer = 42\nconst broken =\n  )\n", "syntax.cotal.js");
+  throw new Error("expected invalid syntax to be refused");
+} catch (e) {
+  if (!(e instanceof LangErrors)) throw e;
+  const [err] = e.errors;
+  ok("a syntax error gives its one-based position in the span and keeps the parser reason",
+    e.errors.length === 1 && err?.code === "L1008"
+    && err.span.file === "syntax.cotal.js" && err.span.line === 3 && err.span.column === 3
+    && err.cause === "This program is not valid JavaScript, so none of the language rules could be checked: Unexpected token.", err);
+}
 rejects(
   "a return whose value is on the next line is a hazard",
   "L1008",
@@ -629,6 +640,17 @@ rejects("but the name does not leak into the enclosing scope", "L2001",
   "const f = function walk(n) { return n; }; log(walk);");
 rejects("and a builtin's name cannot be taken as the inner name", "L2002",
   "const f = function sort(n) { return n; }; log(f(1));");
+
+// ---- a program with no statements is refused (L1031) --------------------------------------------
+//
+// Comments and whitespace parse as an empty body. An empty file is refused before validation
+// because its bytes are empty; these files have bytes and used to validate, then a hosted start
+// recorded a completed run with no steps.
+
+rejects("whitespace alone is not a program", "L1031", "  \n\n\t\n");
+rejects("a line comment alone is not a program", "L1031", "// comment only\n");
+rejects("a block comment alone is not a program", "L1031", "/* block comment */\n");
+accepts("a lone empty statement is still a statement", ";");
 
 // ---- bigint literals are refused (L1030) -------------------------------------------------------
 //

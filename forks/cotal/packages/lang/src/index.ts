@@ -71,6 +71,8 @@ export { NotCrossable, Prng, assertCrossable, deepFreeze } from "./values.js";
 
 export {
   ENGINE_LANGUAGE_VERSION,
+  MANAGED_PARTICIPATION_VERSION,
+  isCompiledLanguageVersion,
   LANGUAGE_VERSION,
   PIN_DEFAULTS,
   PinMismatch,
@@ -78,6 +80,8 @@ export {
   bindPins,
   resolvePins,
   type PinnableOptions,
+  type CompiledLanguageVersion,
+  type EffectCeilings,
   type RunPins,
 } from "./pins.js";
 
@@ -110,6 +114,7 @@ export {
   type ParticipantRequest,
   type SleepRequest,
   type InlineSpawnDefinition,
+  type InlineSpawnEndpoint,
   type SpawnRequest,
   type TurnRequest,
   type TurnResultValue,
@@ -136,6 +141,8 @@ export {
   type PlannedEffect,
   type PlannedWait,
 } from "./dryrun.js";
+
+export { outline, type OutlineBranch, type OutlineStep } from "./outline.js";
 
 export {
   SimHandler,

@@ -1,4 +1,4 @@
-import { assertValidChannel } from "@cotal-ai/core";
+import { assertValidChannel, peerLabel } from "@cotal-ai/core";
 
 /** A message's time as a person reads it: the local time of day, with the local date when it is not
  *  today. `history` and `chat` both show times this way; a JSON document or `--stdio` record keeps
@@ -23,10 +23,18 @@ export function concreteChannelProblem(channel: string): string | undefined {
   return undefined;
 }
 
-/** What a sender is told when a direct message goes to an agent the roster shows offline. The DM
- *  durable belongs to the recipient's lifecycle (SPEC §8): the same session receives the stored
- *  message when it reconnects, and a new spawn under that name starts after it and never does. */
-export function offlineRecipientNotice(name: string): string {
-  return `${name} is offline. The message is stored and delivered when ${name} reconnects; a new agent spawned as ${name} does not receive it.`;
+/** The NATS client refuses a frame over the broker's `max_payload` before writing any of it. */
+export function payloadRefused(error: unknown): boolean {
+  for (let e: unknown = error; e instanceof Error; e = e.cause) if (e.name === "InvalidArgumentError" && e.message.includes("max_payload")) return true;
+  return false;
 }
 
+/** An offline presence card proves neither a surviving inbox nor a reconnectable lifecycle.
+ *  The storage receipt cannot promise delivery after retirement (SPEC §8). A blank name is not
+ *  used: the warning names no participant and does not break onto another line. */
+export function offlineRecipientNotice(name: string): string {
+  const stored = "The message is stored, but delivery is not confirmed. Only the same lifecycle can receive it, while its inbox still exists. If the session ended or its inbox was removed, it cannot receive this message.";
+  if (!name.trim()) return `This participant is offline. ${stored}`;
+  const shown = peerLabel({ name });
+  return `${shown} is offline. ${stored} A new session or agent named ${shown} does not receive it.`;
+}

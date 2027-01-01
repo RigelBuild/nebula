@@ -51,6 +51,8 @@ export function renderTopology(p: PreparedManifest): string {
     out.push(`      ${c.dim(LABEL.allowPublish + ":")}      ${list(a.policy.allowPublish)}`);
     if (a.capabilities.length)
       out.push(`      ${c.dim("capabilities:")}      ${a.capabilities.join(", ")}${a.capabilitySource === "persona" ? c.dim(" (persona-inherited)") : ""}`);
+    // An open mesh has no file permission. On any other the person's own grant is read at the start, not here.
+    if (a.starterFiles && m.broker?.auth !== false) out.push(`      ${c.dim("files:")}      your own file permission, if you hold one ${c.dim("(capabilities: [] turns it off)")}`);
   }
 
   const inherited = renderInherited(p);
@@ -65,12 +67,16 @@ export function renderTopology(p: PreparedManifest): string {
 export function renderUpPlan(p: PreparedManifest, server: string): string {
   const m = p.manifest;
   const auth = m.broker?.auth === false ? "open" : m.broker?.auth === "user" ? `user auth${m.broker?.idp ? ` (idp ${m.broker.idp})` : ""}` : "static auth";
+  const broker = m.broker;
   const head = [
     c.bold("Plan - `cotal up -f` (fresh mesh)"),
     c.bold("Will create:"),
     `  ${c.green("+")} broker + space ${c.cyan(`"${m.space}"`)} at ${server} ${c.dim(`(${auth})`)}`,
     `  ${c.green("+")} ${m.channels.length} channel(s): ${m.channels.map((ch) => c.cyan("#" + ch.name)).join(", ")}`,
     `  ${c.green("+")} ${p.agents.length} agent(s): ${p.agents.map((a) => a.name).join(", ")}`,
+    ...(broker?.logFile === undefined ? [] : [`  Broker log file: ${JSON.stringify(broker.logFile)}`]),
+    ...(broker?.logfileSizeLimit === undefined ? [] : [`  Broker log rotation size limit: ${broker.logfileSizeLimit} bytes`]),
+    ...(broker?.logfileMaxNum === undefined ? [] : [`  Maximum broker log files: ${broker.logfileMaxNum}`]),
     "",
   ].join("\n");
   return `${head}${renderTopology(p)}\n\n${c.dim("Dry run - nothing was changed. Re-run without --dry-run to apply.")}`;

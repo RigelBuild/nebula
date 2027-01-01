@@ -10,9 +10,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSpaceAuth, isReachable, mintConnectionEvictorCreds, mintCreds, mintMembershipObserverCreds, newIdentity, serverConfig, setupSpaceStreams } from "@cotal-ai/core";
 import { readRecord, recordPath } from "@cotal-ai/seat";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { agentLifecycleSecretFilePaths, authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
 import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot } from "@cotal-ai/smoke-kit";
 import { killChild, killOwned, owned, type Owned } from "./_owned-kill.js";
+=======
+import { authDir, saveSpaceAuth, workspaceSecretStore } from "@cotal-ai/workspace";
+import { SMOKE_BROKER_TOKEN, freePort, teardownOnSignal, makeSeatRoot, createSuite } from "@cotal-ai/smoke-kit";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { bootDeliveryDaemon } from "./_boot-delivery.js";
 
 if (process.platform !== "linux") {
@@ -20,11 +25,7 @@ if (process.platform !== "linux") {
   process.exit(0);
 }
 
-let pass = 0, fail = 0;
-const check = (name: string, condition: boolean, extra?: unknown) => {
-  if (condition) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (read: () => boolean, timeoutMs: number): Promise<boolean> => {
   const deadline = Date.now() + timeoutMs;
@@ -38,7 +39,18 @@ const state = (pid: number): string => {
   } catch { return "gone"; }
 };
 const live = (pid: number): boolean => state(pid) !== "gone" && state(pid) !== "Z";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 const here = dirname(fileURLToPath(import.meta.url)); const repo = resolve(here, "../../.."); const host = join(here, "_orphan-reap-host.ts");
+=======
+const members = (group: number): number[] => readdirSync("/proc").filter((entry) => /^\d+$/.test(entry)).map(Number).filter((pid) => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return Number(stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[2]) === group;
+  } catch { return false; }
+});
+const stopGroup = (pid?: number) => { if (!pid) return; try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} } };
+const here = dirname(fileURLToPath(import.meta.url)); const repo = resolve(here, "../../.."); const host = join(here, "_orphan-reap-host.ts"); const tsx = join(repo, "node_modules", ".bin", "tsx");
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 const ambientEnv: NodeJS.ProcessEnv = { ...process.env };
 for (const key of Object.keys(ambientEnv)) if (key.startsWith("COTAL_")) delete ambientEnv[key];
 
@@ -49,10 +61,17 @@ const broker = spawn("nats-server", ["-c", join(dir, "server.conf")], { stdio: "
 try {
   for (let i = 0; i < 100 && !(await isReachable(servers)); i++) await wait(50); await setupSpaceStreams({ servers, space, creds: await mintCreds(auth, newIdentity(), "provisioner") });
   daemon = await bootDeliveryDaemon({ space, servers, auth, reloadStoreIdentity: workspaceSecretStore(root).identity });
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const marker = join(dir, "launched.json");
   let out = "", err = "";
   // `node --import tsx` keeps the manager in THIS ChildProcess, so teardown can kill it by handle.
   manager = spawn(process.execPath, ["--import", "tsx", host], { cwd: repo, env: { ...ambientEnv, REPRO_ROOT: root, REPRO_SPACE: space, REPRO_SERVERS: servers, REPRO_OBSERVER_CREDS: observerCreds, REPRO_EVICTOR_CREDS: evictorCreds, REPRO_ACCOUNT_ID: auth.account.pub, REPRO_SPAWN: "1", REPRO_ALIAS: alias, REPRO_THROW_AFTER_LAUNCH: "1", REPRO_MARKER: marker, COTAL_SEAT_ROOT: seatRoot, COTAL_SERVER: "", COTAL_SERVERS: "", COTAL_CREDS: "", NATS_URL: "" }, stdio: ["ignore", "pipe", "pipe"] });
+=======
+
+  const marker = join(dir, "launched.json"), helperReady = join(dir, "helper.ready");
+  let out = "", err = "";
+  manager = spawn(tsx, [host], { cwd: repo, env: { ...ambientEnv, REPRO_ROOT: root, REPRO_SPACE: space, REPRO_SERVERS: servers, REPRO_OBSERVER_CREDS: observerCreds, REPRO_EVICTOR_CREDS: evictorCreds, REPRO_ACCOUNT_ID: auth.account.pub, REPRO_SPAWN: "1", REPRO_ALIAS: alias, REPRO_THROW_AFTER_LAUNCH: "1", REPRO_HELPER: helperReady, REPRO_MARKER: marker, COTAL_SEAT_ROOT: seatRoot, COTAL_SERVER: "", COTAL_SERVERS: "", COTAL_CREDS: "", NATS_URL: "" }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   manager.stdout?.on("data", (b) => out += String(b)); manager.stderr?.on("data", (b) => err += String(b));
   if (!(await until(() => existsSync(marker) || manager!.exitCode !== null, 120_000))) throw new Error(`manager never reached the launch hook: ${err}`);
   if (!existsSync(marker)) throw new Error(`manager exited ${manager.exitCode} before launching a seat: ${err}`);
@@ -65,12 +84,15 @@ const seats = readdirSync(seatRoot).filter((id) => /^[0-9a-f]{32}$/.test(id) && 
   const record = readRecord(recordPath(seatRoot, seats[0]!));
   seatProcs.push(owned(record.custodianPid, record.custodianStart), owned(record.childPid, record.childStart));
   check("instrument: the spawn launched a real seat before it threw", live(record.custodianPid) && live(record.childPid), { custodian: state(record.custodianPid), child: state(record.childPid) });
+  const helped = await until(() => existsSync(helperReady), 30_000) && members(record.childPid).length === 2, group = members(record.childPid);
+  pids.push(...group);
 
   writeFileSync(`${marker}.go`, "release\n");
   const refused = await until(() => out.includes("REPRO_SPAWN "), 120_000);
   const reply = refused ? JSON.parse(out.split("\n").find((l) => l.startsWith("REPRO_SPAWN "))!.slice("REPRO_SPAWN ".length)) as { reply: { ok: boolean; error?: string } } : undefined;
   check("the spawn fails on the throw that followed its launch", reply?.reply.ok === false && /the spawn threw after the seat launched/.test(reply.reply.error ?? ""), reply ?? err);
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   // Without contained (cgroup) custody nothing on this host proves a seat's processes gone, so the
   // rollback's terminal RETAINS: it reaps the reserved reference, gets `unprovable`, and holds the
   // alias with the release remedy instead of retiring over a seat it cannot prove gone.
@@ -80,16 +102,24 @@ const seats = readdirSync(seatRoot).filter((id) => /^[0-9a-f]{32}$/.test(id) && 
   // The terminal barrier revokes and evicts the seat's broker principal before its cleanup step, and
   // the reap is the first thing in that step. A retained reap must leave the footprint: the creds
   // file stays for the seat that may still hold it, and the retirement never reports it gone.
+=======
+  const reaped = await until(() => new RegExp(`static retirement ${alias}: orphan seat process custodian \\d+ (signalled|gone), child \\d+ (signalled|gone)`).test(err), 60_000);
+  check("the rollback reaps the launched seat by the reference the spawn reserved", reaped && await until(() => !live(record.custodianPid) && !live(record.childPid), 30_000), { stderr: err.split("\n").filter((l) => l.includes(`static retirement ${alias}`)).join("\n"), custodian: state(record.custodianPid), child: state(record.childPid) });
+  check("a helper of the seat that ignores the hangup ends with it", helped && group.every((pid) => !live(pid)), group.map((pid) => [pid, state(pid)]));
+  // The terminal barrier revokes and evicts the seat's broker principal, then runs its cleanup
+  // step, and the process reap is the first thing in that step. A reap that refused would leave
+  // the cleanup marker unset and the whole terminal failing, which is the `(<id>):` error form.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   const evictedAt = err.indexOf(`static retirement ${alias}: verified orphan seat principal gone:`);
   const retainedAt = err.search(retainedLine);
   const uid = /! static retirement retained alias=\S+ uid=(\S+)/.exec(err)?.[1] ?? "";
   const creds = agentLifecycleSecretFilePaths(root, space, alias, uid).creds;
   check("the terminal evicts the seat's broker principal BEFORE the retained reap, never reports the seat gone, and keeps its creds file", evictedAt >= 0 && retainedAt > evictedAt && !new RegExp(`static retirement ${alias}: orphan seat process`).test(err) && creds !== undefined && existsSync(creds), { evictedAt, retainedAt, creds, lines: err.split("\n").filter((l) => l.includes("static retirement")).join("\n") });
 
-  const EXPECTED = 4;
-  if (pass + fail !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${pass + fail}; a cell was added or silently skipped`);
-  console.log(`\nORPHAN-SEAT ROLLBACK SMOKE ${fail === 0 ? "OK ✅" : "FAILED ❌"} (${pass} passed, ${fail} failed)`);
-  if (fail) process.exitCode = 1;
+  const EXPECTED = 5;
+  if (passed() + failed() !== EXPECTED) throw new Error(`expected ${EXPECTED} cells, ran ${passed() + failed()}; a cell was added or silently skipped`);
+  console.log(`\nORPHAN-SEAT ROLLBACK SMOKE ${failed() === 0 ? "OK ✅" : "FAILED ❌"} (${passed()} passed, ${failed()} failed)`);
+  finish();
 } finally {
   await killChild(manager);
   for (const p of seatProcs) killOwned(p);

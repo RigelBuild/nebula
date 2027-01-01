@@ -26,8 +26,10 @@ const {
   workspaceErrorParts,
   wrapWords,
   writeResult,
+  runOperation,
+  stderrLines,
 } = await import("@cotal-ai/workspace");
-import type { Report } from "@cotal-ai/workspace";
+import type { OperationScope, Report } from "@cotal-ai/workspace";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -62,7 +64,21 @@ check("a C1 control is escaped", oneLine("\u009b31m") === "\\u009b31m");
 check("DEL is escaped", oneLine("\u007f") === "\\u007f");
 check("a line separator is escaped", oneLine("a b") === "a\\u2028b");
 check("a bidi override is escaped", oneLine("abc‮def") === "abc\\u202edef");
-check("printable text is kept as it is", oneLine("古 👩‍💻 é seat-1") === "古 👩‍💻 é seat-1");
+check("printable text and ordinary combining marks are kept as they are", oneLine("古 👩💻 é e\u0301 seat-1") === "古 👩💻 é e\u0301 seat-1");
+for (const [name, input, escaped] of [
+  ["zero-width space", "\u200b", "\\u200b"],
+  ["soft hyphen", "\u00ad", "\\u00ad"],
+  ["combining grapheme joiner", "\u034f", "\\u034f"],
+  ["variation selector", "\ufe0f", "\\ufe0f"],
+  ["interlinear annotation anchor", "\ufff9", "\\ufff9"],
+  ["astral tag", "\u{e0001}", "\\udb40\\udc01"],
+  ["astral musical format control", "\u{1d173}", "\\ud834\\udd73"],
+  ["unassigned default-ignorable", "\u{e0000}", "\\udb40\\udc00"],
+]) {
+  const actual = oneLine(`a${input}b`);
+  check(`${name} is shown in full as UTF-16 escapes`, actual === `a${escaped}b`, actual);
+}
+check("an emoji joiner is visible in operator output", oneLine("👩‍💻") === "👩\\u200d💻");
 
 const report: Report = {
   sections: [
@@ -175,6 +191,13 @@ check("a command names itself between backticks, or between a longer run when it
 const tickedPath = wrapWords(`add them to the running stack with ${codeSpan(`cotal team deploy '/srv/tick\`q "dq" $(x)/team.yaml'`)}, or stop it`, 56);
 check("a command between double backticks wraps whole past a backtick in its quoted path",
   JSON.stringify(tickedPath) === JSON.stringify(["add them to the running stack with", "``cotal team deploy '/srv/tick`q \"dq\" $(x)/team.yaml'``,", "or stop it"]), tickedPath);
+const outWord = codeSpan("'/srv/physical`` folder with  spaces/linked.creds'");
+const outReport = renderReport(commandFailureReport(new CommandFailure("refused", "PERMISSION_DENIED", "no credential was written", {
+  remedy: `name the \`--out\` file by a path with no symbolic link in it, such as ${outWord} if that folder is yours`,
+})), "plain", 32);
+check("a narrow Next keeps a quoted path whole when its first word contains backticks", outReport.split("\n").some(line => line.trim() === outWord), outReport);
+const adjacent = wrapWords("try `--out` with a different file, then use `--plain` to inspect the result", 32);
+check("a span closed in its opening word does not absorb prose before the next span", adjacent.every(line => displayWidth(line) <= 32), adjacent);
 const bare = wrapWords("run cotal down --yes then cotal up", 24);
 check("a command outside backticks wraps at its spaces", JSON.stringify(bare) === JSON.stringify(["run cotal down --yes", "then cotal up"]), bare);
 const ticked = wrapWords("the restore left it stopped; start it with `cotal up --space restored-space` in its folder", 30);
@@ -193,14 +216,14 @@ const fits = (text: string, width: number) => text.split("\n").every((line) => d
 // A Next and the stopped-space note name their command in backticks after other words, so at 80
 // columns it keeps one line. Named bare, these split after `cotal`, as the control shows.
 const nextLines = (remedy: string) => renderReport(commandFailureReport(new CommandFailure("refused", "TARGET_UNAVAILABLE", "nothing answered", { remedy })), "plain", 80).split("\n");
-for (const [remedy, command] of [
-  ["rerun it with a longer --timeout and the same other flags, such as `cotal invoke manager ps --timeout 10000`", "`cotal invoke manager ps --timeout 10000`"],
-  ["start the service that serves nosuch, then run the command again; `cotal service --space stoppedspace-1028` lists this space's services", "`cotal service --space stoppedspace-1028`"],
-] as const) {
-  const lines = nextLines(remedy), bareLines = nextLines(remedy.replaceAll("`", ""));
-  check(`a Next keeps ${command} on one line at 80 columns, which it splits named bare`,
-    lines.some((line) => line.includes(command)) && fits(lines.join("\n"), 80) && !bareLines.some((line) => line.includes(command.replaceAll("`", ""))), { lines, bareLines });
-}
+const serviceCommand = "`cotal service --space stoppedspace-1028`";
+const serviceRemedy = `start the service that serves nosuch, then run the command again; ${serviceCommand} lists this space's services`;
+const serviceLines = nextLines(serviceRemedy), bareServiceLines = nextLines(serviceRemedy.replaceAll("`", ""));
+check("a Next keeps the service command on one line at 80 columns, which it splits named bare",
+  serviceLines.some((line) => line.includes(serviceCommand)) && fits(serviceLines.join("\n"), 80) && !bareServiceLines.some((line) => line.includes(serviceCommand.replaceAll("`", ""))), { serviceLines, bareServiceLines });
+const timeoutLines = nextLines(`start the service that serves nosuch, then run the command again, or rerun the original command with \`--timeout 10000\`, keeping all other arguments and flags unchanged. ${serviceCommand} lists this space's services`);
+check("timeout advice keeps the option and its value together and the service command on one line",
+  timeoutLines.some((line) => line.includes("`--timeout 10000`")) && timeoutLines.some((line) => line.includes(serviceCommand)) && fits(timeoutLines.join("\n"), 80), timeoutLines);
 const heldNote = renderReport({ sections: [{ blocks: [{ kind: "lines", lines: [{ text: heldSpaceNote({ space: "stoppedspace-1028", root: "/nonexistent-cotal-root", state: "stopped" }), tone: "hint" }] }] }] }, "plain", 80).split("\n");
 check("the stopped-space note keeps `cotal up` on one line at 80 columns", heldNote.length === 2 && heldNote[1] === "`cotal up`", heldNote);
 // A command wider than the line runs past it on one line. The exec-endpoint `next:` command and the
@@ -210,6 +233,24 @@ const wide = "cotal service add <name> --preset exec-endpoint --contract <file> 
 const wideNext = renderReport({ sections: [{ title: "Services", blocks: [{ kind: "table", columns: [{ key: "name", label: "Service" }, { key: "state", label: "State" }, { key: "next", label: "Next" }], rows: [{ name: { text: "exec-endpoint", tone: "command" }, state: "not started", next: { text: wide, tone: "command" } }] }] }] }, "plain", 80).split("\n");
 check(`an ${wide.length}-column next: command keeps one line at 80 columns`, wideNext.some((line) => line.trim() === wide) && wideNext.filter((line) => line.includes("--handler")).length === 1, wideNext);
 const wideRemedy = nextLines(wide);
+const literalPath = "/srv/managed\u2014unicode\u00b7\u2026\u2192\u21b3\u2013\u00a7/tick`home";
+const literalCommand = `cotal daemon status --daemon-home '${literalPath}'`;
+const literalSpan = codeSpan(literalCommand);
+const literalProse = `inspect\u2014then run ${literalSpan}; wait\u2026`;
+for (const style of ["plain", "rich"] as const) {
+  const rendered = renderReport({ sections: [{ blocks: [{ kind: "lines", lines: [literalProse] }] }] }, style);
+  check(`${style} preserves punctuation in a matching double-backtick command span`, rendered.includes(literalSpan), rendered);
+}
+const literalPlain = nextLines(literalProse).join("\n");
+check("plain converts prose punctuation without changing literal command bytes", literalPlain.includes("inspect-then run") && literalPlain.includes(literalSpan) && literalPlain.includes("wait..."), literalPlain);
+const literalWhole = renderReport(commandFailureReport(new CommandFailure("refused", "TARGET_UNAVAILABLE", "not running", { remedy: literalCommand, remedyIsCommand: true })), "plain");
+check("a whole-command remedy keeps Unicode punctuation without a code span", literalWhole.includes(literalCommand), literalWhole);
+const safeSpan = renderReport({ sections: [{ blocks: [{ kind: "lines", lines: [codeSpan("cotal '\u001b[2J\n\u202e'")] }] }] }, "plain");
+check("literal spans still escape terminal controls and bidi formatting", safeSpan.includes("\\u001b[2J\\u000a\\u202e") && !safeSpan.includes("\u001b"), safeSpan);
+process.env.LC_ALL = "C";
+const literalLocale = stderrLines("  ↳ ", literalProse, text => text).join("\n");
+check("non-UTF8 stderr normalizes prose but preserves literal command punctuation", literalLocale.includes(literalSpan) && literalLocale.includes("inspect-then"), literalLocale);
+process.env.LC_ALL = "C.UTF-8";
 const commandRemedy = renderReport(commandFailureReport(new CommandFailure("refused", "USAGE_INVALID", "the exec-endpoint preset needs --contract, --handler", { remedy: wide, remedyIsCommand: true })), "plain", 80).split("\n");
 check(`a refusal whose remedy is one ${wide.length}-column command keeps it on one line under Next at 80 columns; the same text without remedyIsCommand wraps`,
   commandRemedy.at(-1) === `  ${wide}` && commandRemedy.at(-2) === "Next" && !wideRemedy.some((line) => line.includes(wide)), { commandRemedy, wideRemedy });
@@ -306,6 +347,13 @@ function capture(fn: () => void): { out: string; err: string } {
 const result = { seats: ["a"] };
 const view = (r: typeof result): Report => ({ sections: [{ blocks: [{ kind: "lines", lines: r.seats }] }] });
 const warnings = [{ code: "SCOPE_DENIED", target: { space: "beta" }, message: "beta could not be read" }];
+for (const format of ["json", "plain", "rich"] as const) {
+  const scope: OperationScope = {};
+  const failure = new CommandFailure("failed", "OPERATION_FAILED", "private fixture finding", { target: { space: "alpha" } });
+  const local = capture(() => runOperation(scope, () => writeResult(format, { command: "ps", target: failure.target, result, failure }, view)));
+  check(`${format} keeps the finding local and records only its failure classification`, (local.out + local.err).includes(failure.message) &&
+    scope.reportedFailure?.outcome === failure.outcome && scope.reportedFailure.code === failure.code && Object.keys(scope.reportedFailure).length === 2);
+}
 const asJson = capture(() => writeResult("json", { command: "ps", target: { space: "alpha" }, result, completeness: "partial", warnings }, view));
 const env = JSON.parse(asJson.out);
 check("json writes one envelope with the result", asJson.out.split("\n").filter(Boolean).length === 1 && JSON.stringify(env.result) === JSON.stringify(result) && env.completeness === "partial" && env.warnings[0].code === "SCOPE_DENIED", asJson.out);

@@ -54,10 +54,11 @@ export function skipSuite(reason) {
  * A skip carries zero cells, so a grader that does not read `kind` still refuses it.
  *
  * @param {string} text
+ * @param {{ rows?: boolean }} [options]
  * @returns {{ cells: number, passed: number, failed: number, kind: "canonical" | "legacy" }
  *   | { cells: 0, passed: 0, failed: 0, kind: "skipped", reason: string } | null}
  */
-export function parseSentinel(text) {
+export function parseSentinel(text, { rows = true } = {}) {
   let last = null;
   let structured = null;
   for (const raw of String(text).split(/\r?\n/)) {
@@ -87,11 +88,21 @@ export function parseSentinel(text) {
       last = { cells: passed + failed, passed, failed, kind: "legacy" };
       continue;
     }
-    const suiteComplete = line.match(/^(?:SUITE COMPLETE:\s*)?(?:.*?:\s*)?(\d+) passed, (\d+) failed(?:(?:;|\s{2}).*)?$/);
+    // `, N not reached` is a THIRD COUNT, not prose, and it is admitted by name rather than by
+    // widening the trailing group. A suite that ends `7 passed, 0 failed, 0 not reached` used to
+    // match nothing here, mint no tally, and be recorded by the runner as having no sentinel at
+    // all, which reads as a failure and names no cause. Measured on `smoke:seat-hold`, green on
+    // every assertion. The count is carried rather than folded into `failed`, because an unreached
+    // cell is not a failed one and the runner says which it saw.
+    const suiteComplete = line.match(/^(?:SUITE COMPLETE:\s*)?(?:.*?:\s*)?(\d+) passed, (\d+) failed(?:, (\d+) not reached)?(?:(?:;|\s{2}).*)?$/);
     if (suiteComplete) {
       const passed = Number(suiteComplete[1]);
       const failed = Number(suiteComplete[2]);
-      last = { cells: passed + failed, passed, failed, kind: "legacy" };
+      // Absent when the banner states no such count, which is not the same as a banner stating
+      // zero: only the second one promises the suite reached every cell it has.
+      const notReached = suiteComplete[3] === undefined ? undefined : Number(suiteComplete[3]);
+      last = { cells: passed + failed + (notReached ?? 0), passed, failed, kind: "legacy",
+        ...(notReached === undefined ? {} : { notReached }) };
       continue;
     }
     const cellsGreen = line.match(/^(\d+) cells green$/);
@@ -189,6 +200,7 @@ export function parseSentinel(text) {
   }
   if (structured) return structured;
   if (last) return last;
+  if (!rows) return null;
   // Suites that already print one row per cell but never a tally still named their work. A no-op
   // prints neither, so this cannot turn exit-0-with-nothing into a pass.
   const passed =
@@ -200,6 +212,31 @@ export function parseSentinel(text) {
     (String(text).match(/^\s*FAIL {2}/gm) ?? []).length;
   if (passed + failed > 0) return { cells: passed + failed, passed, failed, kind: "legacy" };
   return null;
+}
+
+/** Assertion-result rows after the selected tally need a later final tally.
+ * This observes output ordering, not assertions that produce no result row.
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function hasPostTallyAssertions(text) {
+  let tally = false, structured = false, trailing = false;
+  const result = /^(?:\s+(?:✓|✗)|\s*(?:ok(?: -)? |not ok - |FAIL {2}))/;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (result.test(line)) {
+      if (tally) trailing = true;
+      continue;
+    }
+    // A diagnostic or assertion's prose is not an independently printed tally.
+    const parsed = parseSentinel(line, { rows: false });
+    if (parsed) {
+      if (structured && parsed.kind === "legacy") continue;
+      structured = parsed.kind !== "legacy";
+      tally = true;
+      trailing = false;
+    }
+  }
+  return trailing;
 }
 
 /**

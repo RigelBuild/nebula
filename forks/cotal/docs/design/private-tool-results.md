@@ -12,14 +12,14 @@ journal, `extensions/connector-core/src/tool-result-journal.ts` (#4838), and `qu
 `eligibleAt` in the emitter (#4839). These supply storage and consent-frontier placement,
 but no capture consumer connects them and no component serves private tool results. Acceptance does not enable it: every owner in section 9 must land
 and qualify their part, and section 11's activation gates remain binding.
-[Embedding](../embedding.mdx#private-tool-results) lists the shipped exports.
+[Embedding](../embedding-reference.mdx#private-tool-results) lists the shipped exports.
 
 Source references are to `c28c9ab16532d72f5b53521b808e8a0a93dddb2e`. Line numbers have moved since.
 
 ## 1. Purpose
 
 A person who owns a managed agent wants to read the result of one of that agent's tool calls
-without broadening who can see it. Today the event plane withholds `TOOL_CALL_ARGS` and
+without broadening who can see it. The ordinary event channel withholds `TOOL_CALL_ARGS` and
 `TOOL_CALL_RESULT` from `events.<owner>.<actor>` (`extensions/connector-core/src/agui.ts`, the
 `TOOL_CALL_RESULT` handling near line 377 and the egress check in `agui-emitter.ts`). That
 withholding stays unchanged. This proposal adds one narrow read path: a verified human consents, a

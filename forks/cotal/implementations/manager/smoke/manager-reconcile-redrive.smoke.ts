@@ -9,9 +9,9 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { connect } from "@nats-io/transport-node";
 import { Kvm } from "@nats-io/kv";
 import {
@@ -45,6 +45,7 @@ import { authDir, createManagerInstanceIdentity, saveSpaceAuth, workspaceSecretS
 import { Manager } from "../src/manager.js";
 import { LegacyPtyRuntime } from "../src/runtime/pty.js";
 import { MANAGER_CONTRACTS, MANAGER_ENDPOINT, type ManagerStatus } from "../src/manager-service-contract.js";
+import { seatRecordPath } from "../src/resume.js";
 import {
   activateStaticLifecycle,
   appendStaticCredentialRow,
@@ -220,14 +221,13 @@ try {
   // runs the non-custodial pty runtime, whose reap has nothing to prove.
   (manager as unknown as { runtime: LegacyPtyRuntime }).runtime = new LegacyPtyRuntime();
   const internals = manager as unknown as {
+    config: { staticReconcileRetryDelaysMs: readonly number[] };
     staticLifecycleEvict?: (principal: string) => Promise<EvictionResult>;
-    staticReconcileRetryDelaysMs: readonly number[];
-    staticReconcileItems: Map<string, { timer?: ReturnType<typeof setTimeout>; nextRetryAt?: string; attempts: number; disposition: string }>;
+    staticLifecycle: { retryStaticReconcile(key: string): Promise<void>; staticReconcileItems: Map<string, { timer?: ReturnType<typeof setTimeout>; nextRetryAt?: string; attempts: number; disposition: string }> };
     managerStatusData(): ManagerStatus;
     reconcileStaticLifecycles(): Promise<void>;
-    retryStaticReconcile(key: string): Promise<void>;
   };
-  internals.staticReconcileRetryDelaysMs = [1_000, 80, 80];
+  internals.config.staticReconcileRetryDelaysMs = [1_000, 80, 80];
   internals.staticLifecycleEvict = async (principal): Promise<EvictionResult> => {
     const alias = [...identities].find(([, row]) => row.principal === principal)?.[0] ?? principal;
     const count = (attempts.get(alias) ?? 0) + 1;
@@ -237,7 +237,7 @@ try {
       await firstEvictionRelease;
     }
     const failMiddleOnce = alias === "orphan-middle" && count === 1;
-    const failPersistent = alias === "orphan-persistent";
+    const failPersistent = alias === "orphan-persistent" || (alias === "orphan-held" && count === 1);
     const verifiedGone = !(failMiddleOnce || failPersistent);
     return { principal, kicked: verifiedGone ? 1 : 0, remaining: verifiedGone ? 0 : 1, scanComplete: true, verifiedGone };
   };
@@ -287,21 +287,21 @@ try {
   await writeOrphan("orphan-persistent");
   // The transient acceptance above already used the real timer. Keep this independent bounded and
   // duplicate-trigger control manual so a loaded host cannot fire a compressed timer mid-assertion.
-  internals.staticReconcileRetryDelaysMs = [60_000, 60_000, 60_000];
+  internals.config.staticReconcileRetryDelaysMs = [60_000, 60_000, 60_000];
   await internals.reconcileStaticLifecycles();
   const persistentIdentity = identities.get("orphan-persistent")!;
   const persistentKey = JSON.stringify([DEV_OWNER, "orphan-persistent", persistentIdentity.uid]);
-  const persistentItem = internals.staticReconcileItems.get(persistentKey)!;
+  const persistentItem = internals.staticLifecycle.staticReconcileItems.get(persistentKey)!;
   if (persistentItem.timer) clearTimeout(persistentItem.timer);
   persistentItem.timer = undefined;
   persistentItem.nextRetryAt = undefined;
-  await Promise.all([internals.retryStaticReconcile(persistentKey), internals.retryStaticReconcile(persistentKey)]);
+  await Promise.all([internals.staticLifecycle.retryStaticReconcile(persistentKey), internals.staticLifecycle.retryStaticReconcile(persistentKey)]);
   check("two retry triggers join one durable re-read and exact-terminal flight", attempts.get("orphan-persistent") === 2 && persistentItem.attempts === 2, { attempts: attempts.get("orphan-persistent"), item: persistentItem });
   for (let expected = 3; expected <= 4; expected++) {
     if (persistentItem.timer) clearTimeout(persistentItem.timer);
     persistentItem.timer = undefined;
     persistentItem.nextRetryAt = undefined;
-    await internals.retryStaticReconcile(persistentKey);
+    await internals.staticLifecycle.retryStaticReconcile(persistentKey);
     check(`persistent failure completed bounded attempt ${expected}/4`, attempts.get("orphan-persistent") === expected && persistentItem.attempts === expected, { attempts: attempts.get("orphan-persistent"), item: persistentItem });
   }
   const exhausted = internals.managerStatusData().staticReconciliation.failures.some((row) => row.alias === "orphan-persistent" && row.disposition === "retry-exhausted");
@@ -322,6 +322,25 @@ try {
   const foreignRow = internals.managerStatusData().staticReconciliation.failures.find((row) => row.alias === "orphan-foreign");
   check("a foreign frozen retirement is refused literally and never reaches eviction", foreignRow?.disposition === "refused-foreign" && attempts.get("orphan-foreign") === undefined, { foreignRow, attempts: Object.fromEntries(attempts) });
 
+  await writeOrphan("orphan-held");
+  await internals.reconcileStaticLifecycles();
+  const heldKey = JSON.stringify([DEV_OWNER, "orphan-held", identities.get("orphan-held")!.uid]);
+  const heldItem = internals.staticLifecycle.staticReconcileItems.get(heldKey)!;
+  const heldPath = seatRecordPath(root, space, "orphan-held");
+  const heldBytes = '{"version":"cotal-seat-record/v3"}\n';
+  mkdirSync(dirname(heldPath), { recursive: true });
+  writeFileSync(heldPath, heldBytes);
+  if (heldItem.timer) clearTimeout(heldItem.timer);
+  heldItem.timer = undefined;
+  await internals.staticLifecycle.retryStaticReconcile(heldKey);
+  await internals.reconcileStaticLifecycles();
+  const heldStatus = internals.managerStatusData().staticReconciliation.failures.find((row) => row.alias === "orphan-held");
+  check("retry re-reads the newly held record, keeps the slot and bytes, and retains status across sweeps",
+    attempts.get("orphan-held") === 1 && (await slot("orphan-held"))?.phase === "terminalizing" &&
+    readFileSync(heldPath, "utf8") === heldBytes && heldStatus?.disposition === "refused" && heldStatus.lastError === "the seat record holds the durable slot" &&
+    heldStatus.remedy === "Upgrade this Manager to a release that can continue that agent, or start a new agent under another name." &&
+    logs.filter((line) => line.includes(heldPath) && line.includes("unsupported version")).length === 1, heldStatus);
+
   // Shutdown control. A second logical manager can coexist in this space, which isolates its owned
   // rows from the main redrive scenario above. Gate its first exact terminal, request stop, then
   // release it. The registration gate holds startup after it has passed the shutdown fence, so
@@ -341,9 +360,9 @@ try {
   (shutdownManager as unknown as { runtime: LegacyPtyRuntime }).runtime = new LegacyPtyRuntime();
   const shutdownInternals = shutdownManager as unknown as {
     staticLifecycleEvict?: (principal: string) => Promise<EvictionResult>;
-    serviceServe?: unknown;
     registerManagerService(): Promise<void>;
     reconcileStaticLifecycles(): Promise<void>;
+    servePlane: { serviceServe?: unknown; };
   };
   let shutdownRegistrationEntered = false;
   let releaseShutdownRegistration!: () => void;
@@ -375,7 +394,7 @@ try {
   releaseShutdownRegistration();
   await Promise.allSettled([shutdownStarting, shutdownStopping]);
   check("the shutdown fence prevents the serial sweep from starting a later terminal", attempts.get("shutdown-first") === 1 && attempts.get("shutdown-last") === undefined, Object.fromEntries(attempts));
-  check("startup cannot publish the manager service after stop completes", shutdownInternals.serviceServe === undefined, { registered: shutdownInternals.serviceServe !== undefined });
+  check("startup cannot publish the manager service after stop completes", shutdownInternals.servePlane.serviceServe === undefined, { registered: shutdownInternals.servePlane.serviceServe !== undefined });
   await shutdownInternals.reconcileStaticLifecycles();
   check("shutdown refuses a new static reconciliation sweep", attempts.get("shutdown-last") === undefined, Object.fromEntries(attempts));
   shutdownManager = undefined;

@@ -42,6 +42,13 @@ import {
 import { closeSession, runSlash } from "./controller.js";
 import { listChoices, refusedDm, type Choice } from "./picker.js";
 
+/** The line `--plain` prints when a display name becomes shared. A blank name is not one, so the line names the principals. */
+export function sharedNameNotice(name: string, ids: readonly string[]): string {
+  const who = ids.map((id) => oneLine(id)).join(", ");
+  if (!name.trim()) return `more than one principal has no display name: ${who}`;
+  return `more than one principal uses the name ${oneLine(name)}: ${who}`;
+}
+
 type Mode =
   | { readonly kind: "compose" }
   | { readonly kind: "confirm"; readonly to: Recipient; readonly text: string }
@@ -86,7 +93,7 @@ export async function runPlain(opts: {
     }
     // Lines already printed show a name alone, so a name that more than one principal now carries is
     // named once with its principals.
-    for (const [name, ids] of now) if (!shared.has(name)) print(`more than one principal uses the name ${oneLine(name)}: ${ids.map(oneLine).join(", ")}`);
+    for (const [name, ids] of now) if (!shared.has(name)) print(sharedNameNotice(name, ids));
     shared = now;
     printedEntries = total;
     if (unacked.length) session.surfaced(unacked.splice(0));
@@ -146,9 +153,13 @@ export async function runPlain(opts: {
   };
 
   const stage = (text: string): void => {
+    if (text.length > MAX_DRAFT) {
+      state = addNotice(state, "failed", `draft exceeds the ${MAX_DRAFT} UTF-16 code unit limit. Shorten it and try again.`);
+      return;
+    }
     const recipient = state.recipient;
-    const kept = state.draft && state.draft !== text.slice(0, MAX_DRAFT) ? [...state.draft].length : 0;
-    state = { ...state, draft: text.slice(0, MAX_DRAFT) };
+    const kept = state.draft && state.draft !== text ? [...state.draft].length : 0;
+    state = { ...state, draft: text };
     if (kept) state = addNotice(state, "hint", `this replaces the kept draft (${kept} characters)`);
     if (!recipient) {
       state = addNotice(state, "hint", "choose a recipient first (:to); your text is kept as the draft");
@@ -204,8 +215,8 @@ export async function runPlain(opts: {
           if (text.trim()) stage(text);
           return;
         }
-        if (mode.lines.join("\n").length + line.length + 1 > MAX_DRAFT) {
-          state = addNotice(state, "waiting", `draft is at its ${MAX_DRAFT}-character limit; end with .`);
+        if (mode.lines.join("\n").length + line.length + (mode.lines.length ? 1 : 0) > MAX_DRAFT) {
+          state = addNotice(state, "waiting", `line not added: it would exceed the ${MAX_DRAFT} UTF-16 code unit draft limit. Shorten the line or end with .`);
           return;
         }
         mode = { kind: "multi", lines: [...mode.lines, line] };
@@ -248,7 +259,7 @@ export async function runPlain(opts: {
             state = addNotice(state, "waiting", "not connected: only /reconnect, /connection, /whoami, /reply and /help run now");
             return;
           }
-          const { state: next, ack } = await runSlash(session, state, parsed.command);
+          const { state: next, ack } = await runSlash(session, () => state, parsed.command, "plain");
           state = next;
           unacked.push(...ack);
           return;

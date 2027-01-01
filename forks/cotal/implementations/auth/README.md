@@ -11,8 +11,15 @@ The public HTTP listener is described in [`openapi.json`](openapi.json), rendere
 **Tier:** `implementations/` (a self-contained surface over core). Depends on core, lang, and
 workspace. Implementations never import each other; they meet at runtime over NATS.
 
-See [docs/identity-and-auth.mdx](../../docs/identity-and-auth.mdx) and the
+See [docs/identity-authority.mdx](../../docs/identity-authority.mdx) and the
 [root AGENTS.md](../../AGENTS.md) for the tier rules.
+
+## Shutdown diagnostics
+
+`pnpm smoke:down-inventory:live` starts private per-user auth stacks against a local Better Auth
+provider. It checks denied and authorized agent inventories through the real CLI, then shuts down
+each stack without changing its actor grants. It requires `nats-server` and built packages.
+Private fixture directories are retained for diagnosis.
 
 ## Connection load
 

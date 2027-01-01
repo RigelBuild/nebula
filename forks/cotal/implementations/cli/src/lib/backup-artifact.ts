@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { localDiagnostic } from "../telemetry.js";
 import {
   closeSync,
   constants,
@@ -20,16 +21,24 @@ import {
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
   hardenPrivate,
+  displayLabelStream,
+  isCanonicalBackupCut,
+  eventPayloadStream,
   type BackupStreamState,
   type PersistentConsumerCheckpoint,
   type SpaceBackupSelection,
   realDirNoSymlink,
   spaceBackupInventory,
+  spacePluginStreams,
 } from "@cotal-ai/core";
-import { CommandFailure, protectedLocalEntries, readLocalRecordSource, readMaintenanceJournal, type MaintenanceAuthMode, type StoreIdentity } from "@cotal-ai/workspace";
+import { codeSpan, CommandFailure, oneLine, protectedLocalEntries, readLocalRecordSource, readMaintenanceJournal, type MaintenanceAuthMode, type StoreIdentity } from "@cotal-ai/workspace";
+import { shellWord } from "./endpoint-errors.js";
 import type { AuthorityFingerprint } from "./maintenance-files.js";
 
-export const BACKUP_MANIFEST_FORMAT = "cotal-space-backup/v2" as const;
+export const BACKUP_MANIFEST_FORMAT = "cotal-space-backup/v4" as const;
+export const BACKUP_MANIFEST_FORMAT_V3 = "cotal-space-backup/v3" as const;
+/** The format before full backups held the event payload stream. */
+export const BACKUP_MANIFEST_FORMAT_V2 = "cotal-space-backup/v2" as const;
 /** The format before full backups held workflow runs. Such an artifact still restores; its full
  *  selection is the message, registry and authorization streams, and the run stores come back empty. */
 export const BACKUP_MANIFEST_FORMAT_V1 = "cotal-space-backup/v1" as const;
@@ -53,8 +62,12 @@ export interface BackupStreamRecord {
 }
 
 export interface BackupManifest {
-  format: typeof BACKUP_MANIFEST_FORMAT | typeof BACKUP_MANIFEST_FORMAT_V1;
+  format: typeof BACKUP_MANIFEST_FORMAT | typeof BACKUP_MANIFEST_FORMAT_V3 | typeof BACKUP_MANIFEST_FORMAT_V2 | typeof BACKUP_MANIFEST_FORMAT_V1;
   createdAt: string;
+  sourceCutAt?: string;
+  displayLabels?: "absent" | "snapshot" | "omitted";
+  /** Omitted for an ordinary source; null for an explicitly undated sealed snapshot. */
+  displayLabelCutAt?: string | null;
   space: string;
   selection: SpaceBackupSelection;
   mode: MaintenanceAuthMode;
@@ -69,7 +82,7 @@ export interface ArtifactWriter {
   directory: string;
   identity: { dev: bigint; ino: bigint };
   writeFile(name: string, kind: BackupFileRecord["kind"], source: AsyncIterable<Uint8Array> | Uint8Array | string, stream?: string): Promise<BackupFileRecord>;
-  publish(manifest: Omit<BackupManifest, "format" | "createdAt" | "files">, files: BackupFileRecord[]): BackupManifest;
+  publish(manifest: Omit<BackupManifest, "format" | "createdAt" | "files" | "displayLabels"> & Required<Pick<BackupManifest, "displayLabels">>, files: BackupFileRecord[]): BackupManifest;
   cleanup(): void;
 }
 
@@ -93,17 +106,16 @@ function safeFileName(name: string): void {
   if (!isSafeFileName(name)) throw new ArtifactFileFault(null, "invalid-name");
 }
 
-export type ArtifactFault = "missing" | "undeclared" | "mismatch" | "not-regular" | "invalid-name" | "manifest-not-regular" | "manifest-too-large" | "manifest-invalid";
+export type ArtifactFault = "missing" | "undeclared" | "mismatch" | "not-regular" | "unreadable" | "invalid-name" | "manifest-not-regular" | "manifest-too-large" | "manifest-invalid";
 
-/** One artifact file at fault: missing, undeclared, not a regular file, not the declared size and
- *  SHA-256, a declared name that is not a plain name in the folder, or a manifest that is not a
- *  regular file, too large or not valid. `file` is null for a name that is not a valid artifact file
- *  name, so it is never printed, and `reason` never carries a manifest value. */
+/** A fault in an artifact file or its declaration. `file` is null for an invalid name so the
+ *  name is never printed, and `reason` never carries an unvalidated manifest value. */
 export class ArtifactFileFault extends Error {
   constructor(readonly file: string | null, readonly fault: ArtifactFault, reason?: string) {
     super(fault === "missing" ? `backup artifact is missing its declared file ${file}`
       : fault === "undeclared" ? `backup artifact contains an undeclared file ${file ?? "with an invalid name"}`
       : fault === "not-regular" ? `backup artifact file ${file} is not a regular file, such as a symbolic link, FIFO or device; it was not read`
+      : fault === "unreadable" ? `this account cannot read backup artifact file ${file}`
       : fault === "invalid-name" ? "backup manifest declares a file name that is not a plain name in the artifact folder, such as a path with ../ or an absolute path; the name was not printed"
       : fault === "manifest-not-regular" ? "backup artifact manifest.json is not a regular file, such as a symbolic link; it was not read"
       : fault === "manifest-too-large" ? `backup artifact manifest.json is larger than its ${MAX_MANIFEST_BYTES / 1024 / 1024} MiB limit; it was not read`
@@ -111,6 +123,32 @@ export class ArtifactFileFault extends Error {
       : `backup artifact file ${file} does not match its declared size and SHA-256`);
     this.name = "ArtifactFileFault";
   }
+}
+
+class ArtifactReadDenied extends ArtifactFileFault {
+  constructor(file: string, readonly code: "EACCES" | "EPERM") {
+    super(file, "unreadable");
+  }
+}
+
+/** Classify reads denied at the canonical artifact, not writes denied at a staging destination. */
+export function artifactReadRefusal(error: unknown, directory: string, restoreRoot?: string): CommandFailure | undefined {
+  if (!(error instanceof ArtifactReadDenied)) {
+    if (!(error instanceof Error)) return undefined;
+    const { code, syscall, path } = error as NodeJS.ErrnoException;
+    if (code !== "EACCES" && code !== "EPERM") return undefined;
+    if (!(syscall === "scandir" && path === directory) && !(syscall === "lstat" && path !== undefined && dirname(path) === directory)) return undefined;
+    const message = "this account cannot read or search the backup artifact folder";
+    return new CommandFailure("refused", "PERMISSION_DENIED", restoreRoot === undefined ? message : `${message}; nothing was restored`, {
+      target: { directory, ...(restoreRoot === undefined ? {} : { root: restoreRoot }) }, native: { code },
+      remedy: "restore read and search access to this folder for your account, or use an accessible copy of the backup",
+    });
+  }
+  return localDiagnostic(new CommandFailure("refused", "PERMISSION_DENIED", restoreRoot === undefined ? error.message : `${error.message}; nothing was restored`, {
+    target: { directory, file: error.file, fault: error.fault, ...(restoreRoot === undefined ? {} : { root: restoreRoot }) },
+    native: { code: error.code },
+    remedy: `restore read access to that file and retry ${restoreRoot === undefined ? "verification" : "the restore"}, or use a readable copy of the backup`,
+  }));
 }
 
 /** A manifest whose content is not a valid inventory. `reason` names no manifest value beyond a
@@ -205,6 +243,7 @@ export function createArtifactWriter(destination: string): ArtifactWriter {
         ...input,
         files: [...files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
       };
+      assertDisplayLabelMembers(manifest);
       // The manifest is the completion marker, so it must appear ATOMICALLY: durable bytes first
       // at a temp name, then one rename. A crash can never leave a truncated manifest.json.
       const path = join(directory, "manifest.json");
@@ -232,11 +271,18 @@ export function createArtifactWriter(destination: string): ArtifactWriter {
   };
 }
 
-function parseManifest(path: string, pinnedBytes?: Buffer): BackupManifest {
+function readManifestBytes(path: string): Buffer {
+  if (lstatSync(path, { throwIfNoEntry: false })) assertManifestFile(path);
+  const bytes = readLocalRecordSource(path, MAX_MANIFEST_BYTES, false);
+  if (!bytes) throw new Error("backup manifest is absent");
   assertManifestFile(path);
+  return bytes;
+}
+
+function parseManifest(bytes: Buffer): BackupManifest {
   let value: BackupManifest;
   // The parser's own message quotes the input, so only the fact is reported.
-  try { value = JSON.parse(pinnedBytes === undefined ? readFileSync(path, "utf8") : new TextDecoder("utf-8", { fatal: true }).decode(pinnedBytes)) as BackupManifest; }
+  try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as BackupManifest; }
   catch { throw new ArtifactFileFault("manifest.json", "manifest-invalid", "it is not UTF-8 JSON"); }
   try { return validManifest(value); }
   catch (error) {
@@ -248,16 +294,56 @@ function parseManifest(path: string, pinnedBytes?: Buffer): BackupManifest {
 /** The streams an artifact holds for its selection. A user-mode artifact holds no workflow store:
  *  the records store's lifecycle heads name credential ledger rows in the auth store, which a backup
  *  does not carry, so a restored head would name a row that is gone. */
-export function artifactStreams(manifest: Pick<BackupManifest, "format" | "space" | "selection" | "mode">): readonly string[] {
-  const inventory = spaceBackupInventory(manifest.space);
+export function artifactStreams(
+  manifest: Pick<BackupManifest, "format" | "space" | "selection" | "mode" | "displayLabels">,
+  inventory = spaceBackupInventory(manifest.space, false, manifest.displayLabels === "snapshot"),
+): readonly string[] {
   if (manifest.selection !== "full") return inventory.registry;
-  return manifest.format === BACKUP_MANIFEST_FORMAT_V1 || manifest.mode === "user" ? inventory.backedUp.filter((stream) => stream.class !== "workflow").map((stream) => stream.name) : inventory.full;
+  return inventory.backedUp.filter((stream) =>
+    (hasPayloadStream(manifest.format) || stream.name !== eventPayloadStream(manifest.space)) &&
+    (stream.class !== "display-labels" || manifest.format === BACKUP_MANIFEST_FORMAT && manifest.displayLabels === "snapshot") &&
+    (!(manifest.format === BACKUP_MANIFEST_FORMAT_V1 || manifest.mode === "user") || stream.class !== "workflow"),
+  ).map((stream) => stream.name);
+}
+
+function hasPayloadStream(format: BackupManifest["format"]): boolean {
+  return format === BACKUP_MANIFEST_FORMAT || format === BACKUP_MANIFEST_FORMAT_V3;
+}
+
+/** A full artifact declares either the old inventory or the complete plugin inventory. The restore
+ *  coordinator checks this against the destination's independent space state. */
+export function declaredArtifactStreams(manifest: BackupManifest): readonly string[] {
+  const actual = new Set(manifest.streams.map((entry) => entry.stream));
+  const pluginChannels = hasPayloadStream(manifest.format) && manifest.mode !== "open" &&
+    spacePluginStreams(manifest.space).some((stream) => actual.has(stream));
+  return artifactStreams(manifest, spaceBackupInventory(manifest.space, pluginChannels, manifest.displayLabels === "snapshot"));
+}
+
+/** Treat a label snapshot as one exact declaration, from its stream to its native file. */
+function assertDisplayLabelMembers(manifest: BackupManifest): void {
+  const name = displayLabelStream(manifest.space);
+  const snapshot = snapshotFileName(name);
+  const isLabelStream = (stream: unknown) => typeof stream === "string" && stream.startsWith("KV_cotal_display_labels_");
+  const streams = manifest.streams.filter((entry) => isLabelStream(entry.stream) || entry.snapshot === snapshot);
+  const files = manifest.files.filter((entry) => isLabelStream(entry?.stream) || entry?.path === snapshot);
+  const problem = (detail: string) => invalidManifest(`${name} (${snapshot}): ${detail}`);
+  if (manifest.format === BACKUP_MANIFEST_FORMAT) {
+    if (manifest.selection === "registry" ? manifest.displayLabels !== "omitted" : manifest.displayLabels !== "absent" && manifest.displayLabels !== "snapshot")
+      throw problem("invalid or missing displayLabels for this selection");
+    if (manifest.displayLabels === "snapshot") {
+      if (streams.length !== 1 || streams[0].stream !== name || streams[0].snapshot !== snapshot ||
+          files.length !== 1 || files[0].kind !== "snapshot" || files[0].stream !== name || files[0].path !== snapshot)
+        throw problem("requires one matching stream and snapshot file declaration");
+      return;
+    }
+  }
+  if (streams.length || files.length) throw problem("is not declared for this format and selection");
 }
 
 /** The manifest's shape, format, inventory and source identity. Messages name no manifest value. */
 function validManifest(value: BackupManifest): BackupManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("backup manifest is not a JSON object");
-  if (value.format !== BACKUP_MANIFEST_FORMAT && value.format !== BACKUP_MANIFEST_FORMAT_V1) throw new Error("backup manifest names an unsupported format");
+  if (!hasPayloadStream(value.format) && value.format !== BACKUP_MANIFEST_FORMAT_V2 && value.format !== BACKUP_MANIFEST_FORMAT_V1) throw new Error("backup manifest names an unsupported format");
   if (!value.space || !["full", "registry"].includes(value.selection) || !["auth", "open", "user"].includes(value.mode))
     throw new Error("backup manifest has invalid space, selection, or mode");
   if (typeof value.space !== "string" || value.space.length > 200) throw new Error("backup manifest names an invalid space");
@@ -269,10 +355,23 @@ function validManifest(value: BackupManifest): BackupManifest {
       throw new Error("backup manifest has an invalid stream record");
     safeFileName(stream.snapshot);
   }
+  assertDisplayLabelMembers(value);
   const keys = Object.keys(value).sort().join(",");
   const expectedKeys = ["authority", "checkpoints", "createdAt", "files", "format", "mode", "selection", "source", "space", "streams"]
-    .filter((key) => key !== "authority" || value.authority !== undefined).sort().join(",");
-  if (keys !== expectedKeys || !Number.isFinite(Date.parse(value.createdAt)))
+    .filter((key) => key !== "authority" || value.authority !== undefined);
+  if (value.format === BACKUP_MANIFEST_FORMAT) {
+    expectedKeys.push("displayLabels");
+    for (const key of ["sourceCutAt", "displayLabelCutAt"] as const) {
+      const timestamp = value[key];
+      if (timestamp === undefined) continue;
+      const labelCut = key === "displayLabelCutAt";
+      const valid = isCanonicalBackupCut(timestamp);
+      if (labelCut ? value.displayLabels !== "snapshot" || (!valid && timestamp !== null) : !valid)
+        throw new Error(`backup manifest has an invalid ${key}`);
+      expectedKeys.push(key);
+    }
+  }
+  if (keys !== expectedKeys.sort().join(",") || !Number.isFinite(Date.parse(value.createdAt)))
     throw new Error("backup manifest has unknown fields or an invalid timestamp");
   if (!value.source || typeof value.source.path !== "string" || !isAbsolute(value.source.path) ||
       !/^\d+$/.test(value.source.dev) || !/^\d+$/.test(value.source.ino) ||
@@ -281,8 +380,9 @@ function validManifest(value: BackupManifest): BackupManifest {
   return value;
 }
 
-function copyPinnedFile(source: string, destination: string | undefined, expected: BackupFileRecord): void {
-  const pathStat = lstatSync(source);
+/** Copy or verify a regular file against pinned size and bytes; an incomplete copy stays untrusted. */
+export function copyPinnedFile(source: string, destination: string | undefined, expected: Pick<BackupFileRecord, "path" | "size" | "sha256">): void {
+  const pathStat = lstatSync(source, { bigint: true });
   if (!pathStat.isFile() || pathStat.isSymbolicLink()) throw new ArtifactFileFault(expected.path, "not-regular");
   const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
   const sourceFd = openSync(source, constants.O_RDONLY | noFollow | (destination === undefined ? constants.O_NONBLOCK : 0));
@@ -292,7 +392,7 @@ function copyPinnedFile(source: string, destination: string | undefined, expecte
   try {
     const before = fstatSync(sourceFd, { bigint: true });
     if (!before.isFile()) throw new ArtifactFileFault(expected.path, "not-regular");
-    if (destination === undefined && (before.dev !== BigInt(pathStat.dev) || before.ino !== BigInt(pathStat.ino))) throw new Error("backup input changed before verification");
+    if (destination === undefined && (before.dev !== pathStat.dev || before.ino !== pathStat.ino)) throw new Error("backup input changed before verification");
     if (destination !== undefined) destinationFd = openSync(destination, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
     const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
     for (;;) {
@@ -371,22 +471,30 @@ export function isTrustBound(selection: string, mode: string): boolean {
 /** The receipt line for a trust-bound artifact. */
 export const TRUST_BOUND_TEXT = "only a root that still holds the trust state it was taken under, not another machine or a fresh root";
 
-/** Inspect manifest bytes, or hash every named file, without staging, starting a broker or restoring. */
-export function inspectBackupArtifact(artifactPath: string, verify: boolean) {
-  // A path through a linked folder names the artifact create published and restore stages, so it is
-  // read at its real path, as restore reads it.
-  const artifact = realpathSync.native(resolve(artifactPath));
+function copyArtifactFile(directory: string, file: BackupFileRecord, destination?: string): void {
+  const source = join(directory, file.path);
+  try {
+    copyPinnedFile(source, destination, file);
+  } catch (error) {
+    const { code, syscall, path } = error as NodeJS.ErrnoException;
+    // A denied staging write is not a fault in the artifact.
+    if (syscall === "open" && path === source && (code === "EACCES" || code === "EPERM"))
+      throw new ArtifactReadDenied(file.path, code);
+    throw error;
+  }
+}
+
+/** Read the artifact at its canonical path without staging, starting a broker or restoring. */
+export function inspectBackupArtifact(artifact: string, verify: boolean) {
   const volume = parse(artifact).root;
   if (!realDirNoSymlink(volume, ...artifact.slice(volume.length).split(sep).filter(Boolean))) throw new Error("backup artifact is not a physical directory");
   const before = lstatSync(artifact, { bigint: true });
   if (!before.isDirectory() || before.isSymbolicLink()) throw new Error("backup artifact directory changed before inspection");
   const path = join(artifact, "manifest.json");
-  if (lstatSync(path, { throwIfNoEntry: false })) assertManifestFile(path);
-  const bytes = readLocalRecordSource(path, MAX_MANIFEST_BYTES, false);
-  if (!bytes) throw new Error("backup manifest is absent");
-  const manifest = parseManifest(path, bytes);
+  const bytes = readManifestBytes(path);
+  const manifest = parseManifest(bytes);
   validateArtifactInventory(artifact, manifest);
-  if (verify) for (const file of manifest.files) copyPinnedFile(join(artifact, file.path), undefined, file);
+  if (verify) for (const file of manifest.files) copyArtifactFile(artifact, file);
   const after = lstatSync(artifact, { bigint: true });
   const current = readLocalRecordSource(path, MAX_MANIFEST_BYTES, false);
   if (before.dev !== after.dev || before.ino !== after.ino || !current?.equals(bytes)) throw new Error("backup artifact changed during inspection");
@@ -395,6 +503,8 @@ export function inspectBackupArtifact(artifactPath: string, verify: boolean) {
   return {
     kind: verify ? "backup-integrity" as const : "backup-inspection" as const,
     directory: artifact, format: manifest.format, createdAt: manifest.createdAt,
+    ...(manifest.displayLabels ? { displayLabels: manifest.displayLabels, sourceCutAt: manifest.sourceCutAt } : {}),
+    ...(manifest.displayLabels === "snapshot" ? { displayLabelCutAt: artifactDisplayLabelCut(manifest, false) } : {}),
     space: manifest.space, selection: manifest.selection, mode: manifest.mode,
     sourcePath: manifest.source.path, sourceGeneration: manifest.source.generation,
     authorityRecorded: manifest.authority !== undefined, authorityValidated: false,
@@ -414,14 +524,14 @@ export interface StagedArtifact {
   cleanup(): void;
 }
 
-/** Validate exact names and pin verified bytes into a private attempt directory before any mutation. */
-export function stageArtifact(artifactPath: string, parent: string): StagedArtifact {
+/** Validate exact names and pin verified bytes. A staging parent callback runs after parsing the manifest and before creating any scratch. */
+export function stageArtifact(artifactPath: string, parent: string | ((manifest: BackupManifest) => string)): StagedArtifact {
   const artifact = resolve(artifactPath);
   const artifactStat = lstatSync(artifact);
   if (!artifactStat.isDirectory() || artifactStat.isSymbolicLink()) throw new Error(`backup artifact is not a real directory: ${artifact}`);
-  const manifest = parseManifest(join(artifact, "manifest.json"));
+  const manifest = parseManifest(readManifestBytes(join(artifact, "manifest.json")));
   validateArtifactInventory(artifact, manifest);
-  const parentPath = realpathSync.native(resolve(parent));
+  const parentPath = realpathSync.native(resolve(typeof parent === "string" ? parent : parent(manifest)));
   const parentStat = lstatSync(parentPath, { bigint: true });
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error(`restore staging parent is not a real directory: ${parentPath}`);
   const parentIdentity = { dev: parentStat.dev, ino: parentStat.ino };
@@ -431,7 +541,7 @@ export function stageArtifact(artifactPath: string, parent: string): StagedArtif
   const identityStat = lstatSync(directory, { bigint: true });
   const identity = { dev: identityStat.dev, ino: identityStat.ino };
   try {
-    for (const file of manifest.files) copyPinnedFile(join(artifact, file.path), join(directory, file.path), file);
+    for (const file of manifest.files) copyArtifactFile(artifact, file, join(directory, file.path));
     assertArtifactProtected(artifact, manifest);
     writeFileSync(join(directory, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
     fsyncDirectory(directory);
@@ -451,8 +561,29 @@ export function stageArtifact(artifactPath: string, parent: string): StagedArtif
 /** Why a backup path names nothing: the folder that would hold it is not there (`folder`), or only
  *  its last name is missing (`artifact`). `undefined` when the path exists. */
 export function missingBackupPath(path: string): "folder" | "artifact" | undefined {
-  if (statSync(path, { throwIfNoEntry: false })) return undefined;
-  return statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() ? "artifact" : "folder";
+  const folder = dirname(path);
+  try {
+    if (statSync(path, { throwIfNoEntry: false })) return undefined;
+    return statSync(folder, { throwIfNoEntry: false })?.isDirectory() ? "artifact" : "folder";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES") {
+      let withChmod = "";
+      if (process.getuid && oneLine(folder) === folder) {
+        try {
+          const parent = statSync(folder);
+          if (parent.isDirectory() && parent.uid === process.getuid() && !(parent.mode & constants.S_IXUSR))
+            withChmod = ` with ${codeSpan(`chmod u+x ${shellWord(folder)}`)}`;
+        } catch { /* The blocked folder may be farther up the path. */ }
+      }
+      throw new CommandFailure("refused", "PERMISSION_DENIED", `this account cannot search the path to ${path}`, {
+        target: { directory: path, folder }, native: { code },
+        remedy: `make the path to ${folder} searchable${withChmod}, or name an accessible copy of the backup`,
+      });
+    }
+    if (code !== "ELOOP") throw error;
+    throw new CommandFailure("refused", "USAGE_INVALID", `the backup path ${path} contains a symbolic-link loop (ELOOP)`, { target: { directory: path, folder }, native: { code: "ELOOP" }, remedy: "fix the symbolic link or use a path to the backup folder that does not pass through the loop", selfContained: true });
+  }
 }
 
 /** What a {@link missingBackupPath} answer means, naming the missing folder or artifact. */
@@ -466,12 +597,19 @@ export function missingBackupPathText(path: string, missing: "folder" | "artifac
  *  is. The folder of a create interrupted before it wrote a file, which the claim on `root` names, is
  *  an incomplete artifact, as is a real folder with no manifest: create writes the manifest last. */
 export function notAnArtifactRefusal(root: string, path: string, outcome: string, target: Readonly<Record<string, unknown>> = {}): CommandFailure | undefined {
-  if (notAnArtifact(path) && !claimedDestination(root, path)) {
+  const missing = manifestMissing(path);
+  const claim = missing ? claimedDestination(root, path) : undefined;
+  if (notAnArtifact(path) && !claim) {
     const stat = statSync(path);
     const what = !stat.isDirectory() ? (stat.isFile() ? "is a file" : "is not a folder") : readdirSync(path).length === 0 ? "is an empty folder" : "holds no manifest.json and no file a backup create writes";
     return new CommandFailure("refused", "TARGET_NOT_FOUND", `${path} is not a backup artifact: it ${what}; ${outcome}`, { target: { ...target, directory: path }, remedy: "name the folder backup create wrote" });
   }
-  if (manifestMissing(path)) return new CommandFailure("refused", "SCHEMA_INVALID", `${path} has no manifest.json, so it is an incomplete artifact, as an interrupted backup create leaves one; ${outcome}`, { target: { ...target, directory: path, fault: "manifest-missing" }, remedy: "it cannot be verified or restored. In the folder it was created from, `cotal status` names the interrupted backup attempt, and `cotal backup recover <attempt> --yes` removes this directory; then create a new backup" });
+  if (missing) {
+    const remedy = claim?.owned
+      ? `run \`cotal backup recover ${claim.attemptId} --yes\` from the original project once the attempt has stopped, then create a new backup`
+      : "verify another intact copy, or create a new backup from a stopped preserved cut";
+    return new CommandFailure("refused", "SCHEMA_INVALID", `${path} has no manifest.json, so it is an incomplete artifact; ${outcome}`, { target: { ...target, directory: path, fault: "manifest-missing" }, remedy });
+  }
   return undefined;
 }
 
@@ -485,16 +623,28 @@ function notAnArtifact(path: string): boolean {
   } catch { return false; }
 }
 
-/** Whether the claim on `root` names `path` as its backup destination. */
-function claimedDestination(root: string, path: string): boolean {
+/** Whether the claim on `root` names this canonical backup directory. */
+function claimedDestination(root: string, path: string): { attemptId: string; owned: boolean } | undefined {
   try {
     const journal = readMaintenanceJournal(root);
-    return journal?.state === "claimed" && !!journal.claim.ownedPaths?.some((owned) => owned.label === "destination" && owned.path === path);
-  } catch { return false; }
+    if (journal?.state !== "claimed") return undefined;
+    let pending = false;
+    for (const entry of journal.claim.ownedPaths ?? []) {
+      if (entry.label !== "destination") continue;
+      // Recovery uses the recorded path without following a link in its final component.
+      try {
+        const recorded = lstatSync(entry.path, { bigint: true });
+        if (!recorded.isDirectory() || realpathSync.native(entry.path) !== path) continue;
+        if (entry.dev === undefined || entry.ino === undefined) pending = true;
+        else if (entry.dev === recorded.dev.toString() && entry.ino === recorded.ino.toString() && sameDirectoryIdentity(path, recorded))
+          return { attemptId: journal.claim.attemptId, owned: true };
+      } catch { /* An inaccessible slot cannot establish ownership. */ }
+    }
+    return pending ? { attemptId: journal.claim.attemptId, owned: false } : undefined;
+  } catch { return undefined; }
 }
 
-/** A real directory with no `manifest.json`: create writes the manifest last, so this is a backup that
- *  never published. */
+/** A real directory with no `manifest.json`. */
 function manifestMissing(directory: string): boolean {
   try { return lstatSync(directory).isDirectory() && !lstatSync(join(directory, "manifest.json"), { throwIfNoEntry: false }); }
   catch { return false; }
@@ -508,4 +658,11 @@ export function readStagedCheckpoints(staged: StagedArtifact): PersistentConsume
 
 export function snapshotFileName(stream: string): string {
   return `stream-${createHash("sha256").update(stream).digest("hex").slice(0, 24)}.snap`;
+}
+
+/** A rebackup can capture a newer registry cut while its sealed label values are still older. */
+export function artifactDisplayLabelCut(manifest: BackupManifest, onlyRegistry: boolean): string | null {
+  if (onlyRegistry || manifest.displayLabels !== "snapshot") return null;
+  const cut = manifest.displayLabelCutAt === undefined ? manifest.sourceCutAt : manifest.displayLabelCutAt;
+  return cut ?? null;
 }

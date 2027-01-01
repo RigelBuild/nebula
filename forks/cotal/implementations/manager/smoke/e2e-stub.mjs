@@ -35,7 +35,7 @@ if (e.COTAL_E2E_SURVIVE_DISCONNECT === "1") {
 const ep = new CotalEndpoint({
   space: e.COTAL_SPACE,
   servers: e.COTAL_SERVERS,
-  creds: readFileSync(e.COTAL_CREDS, "utf8"),
+  ...(e.COTAL_CREDS ? { creds: readFileSync(e.COTAL_CREDS, "utf8") } : {}),
   // COTAL_E2E_KIND lets the authority-bypass probe claim kind:"endpoint" (client-authored
   // metadata) to skip the library register-only proof — the manager readiness lifecycle fence
   // must still reject it. Defaults to a real agent.
@@ -44,7 +44,11 @@ const ep = new CotalEndpoint({
     name: e.COTAL_NAME,
     role: "worker",
     kind: e.COTAL_E2E_KIND || "agent",
-    ...(e.COTAL_E2E_META_PROVIDER ? { meta: { provider: e.COTAL_E2E_META_PROVIDER } } : {}),
+    meta: {
+      ...(e.COTAL_MANAGER_INSTANCE ? { "ai.cotal.manager.instance": e.COTAL_MANAGER_INSTANCE } : {}),
+      ...(e.COTAL_E2E_META_PROVIDER ? { provider: e.COTAL_E2E_META_PROVIDER } : {}),
+      ...(e.COTAL_E2E_META_MODEL ? { model: e.COTAL_E2E_META_MODEL, variant: "high" } : {}),
+    },
   },
   lifecycleUid: e.COTAL_LIFECYCLE_UID,
   channels: [],
@@ -54,6 +58,8 @@ const ep = new CotalEndpoint({
 ep.on("error", (err) => console.error("STUB_ERR", err?.message ?? err));
 await ep.start();
 if (e.COTAL_E2E_STATUS) await ep.setStatus(e.COTAL_E2E_STATUS);
+// The change `set-name` makes: the card shows another name, and the principal stays.
+if (e.COTAL_E2E_RENAME_TO) await ep.setCardName(e.COTAL_E2E_RENAME_TO);
 console.log("STUB_JOINED", e.COTAL_NAME, e.COTAL_ID);
 const keep = setInterval(() => {}, 1 << 30);
 const bye = () => { clearInterval(keep); ep.stop().finally(() => process.exit(0)); };

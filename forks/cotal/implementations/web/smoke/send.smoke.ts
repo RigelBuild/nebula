@@ -19,7 +19,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +81,7 @@ async function startWeb(args: string[], env: Record<string, string> = {}): Promi
     child = spawn(process.execPath, [
       "--import", import.meta.resolve("tsx"), fileURLToPath(new URL("./run-web.mts", import.meta.url)),
       ...args, "--port", String(p), "--no-open",
-    ], { cwd: work, env: { ...process.env, NO_COLOR: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    ], { cwd: work, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))), COTAL_HOME: home, COTAL_SKIP_CONNECTOR_SEED: "1", NO_COLOR: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
     kids.push(child);
     child.stdout?.on("data", (d: Buffer) => { log += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { log += d.toString(); });
@@ -134,10 +134,12 @@ const getJson = async (w: Web, path: string): Promise<unknown> => (await call(w,
 /** The text parts of a message, joined. */
 const textOf = (m: CotalMessage) => m.parts.map((p) => (p.kind === "text" ? p.text : "")).join("");
 
-async function startBroker(args: (store: string) => string[], server: string, creds?: string): Promise<void> {
+async function startBroker(confOf: (store: string) => string, server: string, creds?: string): Promise<void> {
   const store = mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN));
+  const conf = join(store, "server.conf");
+  writeFileSync(conf, confOf(store));
   stores.push(store);
-  const broker = spawn("nats-server", args(store), { stdio: "ignore" });
+  const broker = spawn("nats-server", ["-c", conf], { stdio: "ignore" });
   kids.push(broker);
   releases.push(teardownOnSignal(broker, store));
   for (let i = 0; i < 80; i++) {
@@ -161,7 +163,7 @@ try {
   });
   const msgBody = async () => ({ kind: "msg", channel: "review", text: "hello" });
   const outcome = (p: OperatorPoster, body: () => Promise<unknown> = msgBody) =>
-    sendAsOperator({ mode: "participant" }, p, () => true, body).then((r) => r as { status: number; body: Record<string, unknown> }, (e: unknown) => ({ thrown: e }));
+    sendAsOperator({ mode: "participant" }, p, () => undefined, body).then((r) => r as { status: number; body: Record<string, unknown> }, (e: unknown) => ({ thrown: e }));
 
   const expired = await outcome(poster({ expired: () => true }));
   ok("1.1 an expired operator credential refuses the post with 403 and POST_OFF_EXPIRED, before the poster starts",
@@ -181,12 +183,21 @@ try {
   const early = await outcome(poster({}), async () => ({ kind: "msg", channel: "review.*", text: "hello" }));
   ok("1.4 a refused request never starts the poster, so the operator does not join the roster for a post that did not go out",
     "thrown" in early && early.thrown instanceof BadRequest && ensured === 0, { early: "thrown" in early ? String(early.thrown) : early, ensured });
+  const sleeper = { card: { id: "local.sleeper", name: "sleeper", kind: "agent" }, status: "asleep", ts: Date.now() } as const;
+  const sleeperDm = await sendAsOperator({ mode: "participant" }, poster({ ensure: async () => ({
+    card: { id: "local.operator" },
+    unicastAttributed: async () => ({ msg: { id: "dm-1" }, ack: { seq: 7 } }),
+  }) as unknown as InstanceType<typeof CotalEndpoint> }), (id) => id === sleeper.card.id ? sleeper : undefined,
+  async () => ({ kind: "dm", to: sleeper.card.id, text: "hello" }));
+  ok("1.6 the dashboard's stored DM receipt warns about unconfirmed delivery to a sleeper",
+    sleeperDm.status === 200 && "ok" in sleeperDm.body && sleeperDm.body.seq === 7 &&
+      sleeperDm.body.warning === "The recipient is asleep. Delivery is not confirmed.", sleeperDm);
 
   // ---- 2. an open mesh ---------------------------------------------------------------------------
   console.log("2. an open mesh");
   const openPort = await freePort();
   const OPEN = `nats://127.0.0.1:${openPort}`;
-  await startBroker((s) => ["-p", String(openPort), "-js", "-sd", s, "-a", "127.0.0.1"], OPEN);
+  await startBroker((s) => `port: ${openPort}\nhost: 127.0.0.1\njetstream { store_dir: ${JSON.stringify(s)} }\n`, OPEN);
   await setupSpaceStreams({ servers: OPEN, space: "sendopen" });
   const openGot: CotalMessage[] = [];
   const openBot = new CotalEndpoint({ space: "sendopen", servers: OPEN, card: { name: "bot", kind: "agent" }, channels: ["review"], heartbeatMs: 500, ttlMs: 5000 });
@@ -232,11 +243,11 @@ try {
   const staticPort = await freePort();
   const STATIC = `nats://127.0.0.1:${staticPort}`;
   const provisionerCreds = await mintCreds(auth, newIdentity(), "provisioner");
-  await startBroker((s) => {
-    const conf = join(s, "server.conf");
-    writeFileSync(conf, serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: staticPort, storeDir: s, host: "127.0.0.1" }));
-    return ["-c", conf];
-  }, STATIC, provisionerCreds);
+  await startBroker(
+    (s) => serverConfig(auth, [auth], { transport: { kind: "plaintext" }, port: staticPort, storeDir: s, host: "127.0.0.1" }),
+    STATIC,
+    provisionerCreds,
+  );
   await setupSpaceStreams({ servers: STATIC, space: SPACE, creds: provisionerCreds });
   await seedChannelRegistry({ servers: STATIC, space: SPACE, creds: provisionerCreds, file: { channels: { review: {} } } });
   recordMesh({ space: SPACE, server: STATIC, root, mode: "auth", ts: new Date().toISOString() });
@@ -304,6 +315,45 @@ try {
   ok("3.4 a --creds dashboard refuses a post with 403 and POST_OFF_CREDS",
     credsPost.status === 403 && credsPost.json?.error === POST_OFF_CREDS, { credsPost: credsPost.text, log: credsWeb.log().slice(-300) });
   await stopWeb(credsWeb);
+
+  // The supported native child uses separately pinned posting authority, never the observer.
+  const { readDashboardPostingCredential, serviceStartupPath } = await import("@cotal-ai/workspace");
+  const postingFile = join(base, "posting.creds");
+  writeFileSync(postingFile, await mintCreds(auth, newIdentity(), "agent", { lifecycleUid: mintLifecycleUid(), allowSubscribe: ["review"], allowPublish: ["review"] }), { mode: 0o600 });
+  const posting = await readDashboardPostingCredential({ root, space: SPACE, server: STATIC, mode: "auth", tlsRequired: false }, postingFile, credsFile);
+  ok("3.5 explicit posting file is independently verified", posting.creds.length > 0 && posting.expiresAt > Date.now());
+  let sameIdentityRefused = false;
+  try { await readDashboardPostingCredential({ root, space: SPACE, server: STATIC, mode: "auth", tlsRequired: false }, credsFile, credsFile); } catch { sameIdentityRefused = true; }
+  ok("3.6 observer identity cannot double as posting authority", sameIdentityRefused);
+  const serviceDir = join(base, "service");
+  mkdirSync(serviceDir, { recursive: true });
+  const instanceId = "25292529-2529-4529-8529-252925292529", launchRequestId = "25292529-2529-4529-8529-252925292530";
+  const ready = serviceStartupPath({ space: SPACE, instanceId, launchRequestId, stateDirectory: serviceDir });
+  const nativePort = await freePort();
+  let nativeLog = "";
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(process.execPath, [fileURLToPath(new URL("../../../bin/dist/cotal.js", import.meta.url)), "ext", "add", fileURLToPath(new URL("..", import.meta.url))], { cwd: work, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))), COTAL_HOME: home, COTAL_SKIP_CONNECTOR_SEED: "1" }, stdio: "pipe" });
+  const native = spawn(process.execPath, [fileURLToPath(new URL("../../../bin/dist/cotal.js", import.meta.url)), "__service-web", "--root", root, "--space", SPACE, "--server", STATIC, "--creds", credsFile, "--posting-creds", postingFile, "--host", "127.0.0.1", "--port", String(nativePort), "--service-instance", instanceId, "--launch-request", launchRequestId, "--ready-file", ready], { cwd: work, env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("COTAL_"))), COTAL_HOME: home, COTAL_SKIP_CONNECTOR_SEED: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+  kids.push(native);
+  native.stdout?.on("data", (d) => { nativeLog += d; });
+  native.stderr?.on("data", (d) => { nativeLog += d; });
+  const session = await until(() => {
+    const file = readdirSync(serviceDir).find((name) => name.endsWith(".web-session.json"));
+    return file ? JSON.parse(readFileSync(join(serviceDir, file), "utf8")) as { launchUrl: string } : undefined;
+  }, 200);
+  ok("3.7 native service starts with explicit posting authority", session !== undefined, nativeLog);
+  if (session) {
+    const exchange = await fetch(session.launchUrl, { redirect: "manual" });
+    const w: Web = { child: native, port: nativePort, cookie: exchange.headers.get("set-cookie")!.split(";")[0]!, log: () => nativeLog };
+    const sent = await send(w, { kind: "msg", channel: "review", text: "native service hello" });
+    const got = await until(() => staticGot.find((m) => textOf(m) === "native service hello"));
+    ok("3.8 native service post reaches live subscriber", sent.status === 200 && got?.id === sent.json?.id, sent.text);
+    const blocked = await send(w, { kind: "msg", channel: "other", text: "not authorized" });
+    ok("3.9 posting cannot borrow broader observer grants", blocked.status === 502, blocked.text);
+    const del = await call(w, "POST", "/api/channel/delete", { body: JSON.stringify({ channel: "review" }) });
+    ok("3.10 posting service still refuses deletion", del.status === 403, del.text);
+    await stopWeb(w);
+  }
 
   // ---- 4. the refusals every mesh gives ----------------------------------------------------------
   console.log("4. the refusals every mesh gives");

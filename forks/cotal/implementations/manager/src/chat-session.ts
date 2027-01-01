@@ -29,7 +29,7 @@ export function isChatAlias(name: string): boolean {
 }
 
 /** A `chat-session-open` request, as {@link readChatOpenInput} reads it. */
-export interface ChatSessionOpenInput {
+interface ChatSessionOpenInput {
   subscribe?: string[];
   allowSubscribe?: string[];
   allowPublish?: string[];
@@ -101,14 +101,14 @@ export function chatOpenLists(input: {
   allowPublish?: readonly string[];
   label: string;
   sealTo: string;
-}): { subscribe: string[]; allowSubscribe: string[]; allowPublish: string[] } | { error: string } {
+}, pluginChannelsEnabled: boolean): { subscribe: string[]; allowSubscribe: string[]; allowPublish: string[] } | { error: string } {
   if (!input.label.trim()) return { error: "chat-session-open: label must not be blank" };
   if (!isCurvePublicKey(input.sealTo)) return { error: "chat-session-open: sealTo is not a curve public key" };
   const subscribe = [...(input.subscribe ?? [])];
   const allowPublish = [...(input.allowPublish ?? [])];
   try {
     for (const channel of [...subscribe, ...(input.allowSubscribe ?? []), ...allowPublish]) assertValidChannel(channel);
-    return { subscribe, allowSubscribe: resolveReadAcl(subscribe, [...(input.allowSubscribe ?? [])]), allowPublish };
+    return { subscribe, allowSubscribe: resolveReadAcl(subscribe, [...(input.allowSubscribe ?? [])], pluginChannelsEnabled), allowPublish };
   } catch (e) {
     return { error: `chat-session-open: ${(e as Error).message}` };
   }
@@ -117,7 +117,7 @@ export function chatOpenLists(input: {
 /** What `chat-session-open` seals to the caller's `sealTo`: the credential bound to the space,
  *  the admitting manager instance and every field of the reply. The client refuses any other key
  *  set and any field that differs from the reply or from what it asked. */
-export interface SealedChatAdmission {
+interface SealedChatAdmission {
   readonly v: 1;
   readonly space: string;
   readonly managerInstanceId: string;

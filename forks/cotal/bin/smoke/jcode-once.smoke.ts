@@ -3,12 +3,13 @@
  * real Jcode connector and host, and the fake Jcode harness in its daemon mode, where the bridge
  * starts a server in a session of its own that outlives the host.
  *
- * The task reaches the harness once. A turn that ends yields it and the seat is stopped. A send the
- * harness never acknowledges fails the task `delivery-unconfirmed` and is not sent again. A host
- * killed without its teardown leaves its Jcode tree running, and the task is not cancelled, nor the
- * seat's debt cleared, until the connector proves that tree gone by the identities the host
- * recorded under the seat's uid. A once seat whose home holds an earlier same-name seat's session
- * starts a fresh session and never lists or attaches that one.
+ * The task reaches the harness once. A turn that ends yields it `done` and the seat is stopped.
+ * One that fails yields it `blocked` with the reason. A send the harness never acknowledges fails
+ * the task `delivery-unconfirmed` and is not sent again. A host killed without its teardown leaves
+ * its Jcode tree running, and the task is not cancelled, nor the seat's debt cleared, until the
+ * connector proves that tree gone by the identities the host recorded under the seat's uid. A once
+ * seat whose home holds an earlier same-name seat's session starts a fresh session and never lists
+ * or attaches that one.
  *
  * Run: pnpm smoke:jcode-once   (needs nats-server + node on PATH; Linux)
  */
@@ -24,7 +25,7 @@ const scratch = mkdtempSync(join(tmpdir(), "cotal-jcode-once-"));
 // The operator's own config and Jcode home stay out of this run.
 process.env.HOME = join(scratch, "home");
 process.env.XDG_CONFIG_HOME = join(scratch, "home", ".config");
-mkdirSync(process.env.XDG_CONFIG_HOME, { recursive: true });
+mkdirSync(process.env.XDG_CONFIG_HOME, { recursive: true, mode: 0o700 });
 for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_") || key.startsWith("FAKE_JCODE_")) delete process.env[key];
 // `jcode` on PATH is the fake harness.
 const bin = join(scratch, "bin");
@@ -38,7 +39,7 @@ const {
   createSpaceAuth, mintCreds, newIdentity, standaloneConnectOpts, setupSpaceStreams,
   digestIdToken, epCall, readGoalResult, readGoalIndex, lifecycleBlockedFrom,
 } = await import("@cotal-ai/core");
-const { authDir, saveSpaceAuth, mintControlInstrument, workspaceSecretStore } = await import("@cotal-ai/workspace");
+const { authDir, saveSpaceAuth, mintControlInstrument, trustProject, workspaceSecretStore } = await import("@cotal-ai/workspace");
 await import("@cotal-ai/connector-jcode");
 const { Manager } = await import("@cotal-ai/manager");
 const { MANAGER_ENDPOINT, MANAGER_CONTRACTS } = await import("../../implementations/manager/src/manager-service-contract.js");
@@ -84,8 +85,11 @@ saveSpaceAuth(authDir(workspaceRoot), auth);
 writeFileSync(join(workspaceRoot, ".cotal", "agents", "helper.md"), "---\nname: helper\nrole: worker\n---\n");
 // The fake reads its knobs from its environment, which a launch passes through only by name.
 writeFileSync(join(workspaceRoot, ".cotal", "config.json"), JSON.stringify({
-  spawn: { env: ["FAKE_JCODE_LOG", "FAKE_JCODE_DAEMON", "FAKE_JCODE_SESSION_STATE", "FAKE_JCODE_RUN_WITHOUT_ACCEPT_ON_CONTENT", "FAKE_JCODE_RUN_WITHOUT_ACCEPT_HOLD_FILE", "FAKE_JCODE_HOLD_TURN_ON_CONTENT", "FAKE_JCODE_HOLD_TURN_RELEASE_FILE"] },
+  spawn: { env: ["FAKE_JCODE_LOG", "FAKE_JCODE_DAEMON", "FAKE_JCODE_SESSION_STATE", "FAKE_JCODE_RUN_WITHOUT_ACCEPT_ON_CONTENT", "FAKE_JCODE_RUN_WITHOUT_ACCEPT_HOLD_FILE", "FAKE_JCODE_HOLD_TURN_ON_CONTENT", "FAKE_JCODE_HOLD_TURN_RELEASE_FILE",
+    "FAKE_JCODE_FAIL_ONCE_ON_CONTENT", "FAKE_JCODE_CLOSE_ON_CONTENT", "FAKE_JCODE_CLOSE_ONCE_FILE"] },
 }));
+// A project config that names spawn.env applies only in a folder the operator trusts.
+trustProject(workspaceRoot);
 process.env.FAKE_JCODE_DAEMON = "1";
 
 let manager: InstanceType<typeof Manager> | undefined;
@@ -102,7 +106,7 @@ try {
   manager = new Manager({ space, servers: broker.servers, runtime: "pty", workspaceRoot });
   await manager.start();
   type Seat = { lifecycleUid: string; handle: { pid?: number; status(): string } };
-  const M = manager as unknown as { agents: Map<string, Seat>; goalWriter: { ctx: Parameters<typeof readGoalResult>[0] } };
+  const M = manager as unknown as { agents: Map<string, Seat>; goalWriterComponent: { goalWriter: { ctx: Parameters<typeof readGoalResult>[0] }; } };
 
   // The spawner: the operator's admin instrument, issued as the CLI mints it, so the static spawn
   // bound reads its evidence and it hands on the helper's role (SPEC 13.15).
@@ -115,7 +119,7 @@ try {
   const refOf = (goalId: string) => ({ endpoint: MANAGER_ENDPOINT, caller: runner, goalId });
   const resultOf = async (goalId: string, ms: number) => {
     let fact: Awaited<ReturnType<typeof readGoalResult>>;
-    await until(async () => (fact = await readGoalResult(M.goalWriter.ctx, refOf(goalId))) !== undefined, ms);
+    await until(async () => (fact = await readGoalResult(M.goalWriterComponent.goalWriter.ctx, refOf(goalId))) !== undefined, ms);
     return fact;
   };
   let seq = 0;
@@ -165,7 +169,7 @@ try {
     return { id, name, seat, terminal, readyAt, task, runsOf, identities, entries, accepted, refusals };
   };
   const goneSeat = (name: string, seat: Seat) => until(() => seat.handle.status() === "exited" && M.agents.get(name) !== seat, 30_000);
-  const debtCleared = (task: string) => until(async () => (await readGoalIndex(M.goalWriter.ctx, refOf(task))) === undefined, 60_000);
+  const debtCleared = (task: string) => until(async () => (await readGoalIndex(M.goalWriterComponent.goalWriter.ctx, refOf(task))) === undefined, 60_000);
 
   console.log("1. the task reaches the harness once, its turn ends, and the seat and its tree are gone");
   // The turn is held open until the launch is checked, or a fast harness ends it, and the seat's tree
@@ -182,7 +186,7 @@ try {
   check("the host recorded its launch under the seat's uid before launching", heldA && idsA.length >= 1 && carriers(idsA).length >= 2, { idsA, carriers: carriers(idsA) });
   writeFileSync(happyRelease, "released");
   const ra = await resultOf(a.task, 60_000);
-  check("the turn's end yields the task: it succeeds", ra?.state === "succeeded", ra);
+  check("the turn's end yields the task done", ra?.state === "succeeded" && (ra.data as { status?: string }).status === "done", ra);
   check("the harness runs the task once", a.runsOf() === 1, a.runsOf());
   check("the seat is stopped", await goneSeat(a.name!, a.seat!));
   check("its debt clears, and nothing carrying its launch identities is left", await debtCleared(a.task) && carriers(idsA).length === 0, carriers(idsA));
@@ -233,6 +237,20 @@ try {
   const listed = d.entries().some((e) => e.ev === "request" && e.frame?.req === "list_sessions");
   check("the seat never lists its home's sessions, and creates its own instead of attaching the earlier one", !listed && paths.join() === "create_session", { listed, paths });
   check("...and its task runs once and yields", rd?.state === "succeeded" && d.runsOf() === 1 && !!d.seat && await goneSeat(d.name!, d.seat), { rd, runs: d.runsOf() });
+
+  console.log("\n5. a turn that fails ends its task as blocked, with the reason");
+  for (const [marker, fails, knobs] of [
+    ["ONCE-FAILS", "that Jcode reports as failed", { FAKE_JCODE_FAIL_ONCE_ON_CONTENT: "ONCE-FAILS" }],
+    ["ONCE-CLOSED", "whose connection closes, so that Jcode gives no code,", { FAKE_JCODE_CLOSE_ON_CONTENT: "ONCE-CLOSED", FAKE_JCODE_CLOSE_ONCE_FILE: join(scratch, "closed") }],
+  ] as const) {
+    Object.assign(process.env, knobs);
+    const f = await spawnOnce(marker);
+    for (const knob of Object.keys(knobs)) delete process.env[knob];
+    const rf = await resultOf(f.task, 90_000);
+    const told = rf?.data as { status?: string; note?: string } | undefined;
+    check(`a turn ${fails} yields blocked`, rf?.state === "succeeded" && told?.status === "blocked" && told.note === "The turn failed.", { rf, terminal: f.terminal });
+    check("...after one run, and the seat is stopped", f.runsOf() === 1 && !!f.seat && await goneSeat(f.name!, f.seat), f.runsOf());
+  }
 } finally {
   for (const nc of conns) await nc.drain().catch(() => nc.close());
   await manager?.stop({ withAgents: true }).catch(() => {});
@@ -244,7 +262,7 @@ try {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-const EXPECTED_CELLS = 16;
+const EXPECTED_CELLS = 20;
 console.log(`\n${fail === 0 && pass === EXPECTED_CELLS ? "JCODE ONCE SMOKE OK ✅" : "JCODE ONCE SMOKE FAILED"}  (${pass} passed, ${fail} failed)`);
 console.log(`COTAL_SMOKE_SENTINEL cells=${pass + fail} passed=${pass} failed=${fail}`);
 process.exit(fail === 0 && pass === EXPECTED_CELLS ? 0 : 1);

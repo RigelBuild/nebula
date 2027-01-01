@@ -1,6 +1,6 @@
 /**
- * MeshView connection status across a real broker outage. Run: pnpm smoke:view-transport (needs
- * nats-server on PATH).
+ * MeshView startup cancellation and connection status across a real broker outage. Run:
+ * pnpm smoke:view-transport (needs nats-server on PATH).
  *
  * When the broker stops, nats.js reconnects on its own and the endpoint's `connection` event can
  * stay true for the whole outage; only its `transport` edge goes false. Every surface reads
@@ -12,21 +12,61 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isReachable, setupSpaceStreams } from "@cotal-ai/core";
-import { SMOKE_BROKER_TOKEN, awaitBrokerReady, freePort, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { jetstream } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
+import { isReachable, presenceBucket, setupSpaceStreams, type PresenceStatus } from "@cotal-ai/core";
+import { SMOKE_BROKER_TOKEN, awaitBrokerReady, freePort, killAndAwaitExit, teardownOnSignal, createSuite } from "@cotal-ai/smoke-kit";
 import { MeshView, type MeshSnapshot } from "../src/view/mesh-view.js";
 import { openObserver } from "../src/view/observer.js";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-let pass = 0, fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 async function until(probe: () => boolean, ms: number): Promise<boolean> {
   const t0 = Date.now();
   while (!probe() && Date.now() - t0 < ms) await wait(100);
   return probe();
+}
+
+async function checkStoppedDuringStart(space: string, server: string): Promise<void> {
+  const view = new MeshView(openObserver({ space, server, name: "cancelled-watch" }));
+  let emitted = false;
+  view.on("change", () => { emitted = true; });
+  try {
+    const starting = view.start();
+    await Promise.all([starting, view.stop()]);
+    check("a view stopped during startup never begins emitting snapshots", !(await until(() => emitted, 300)));
+  } finally {
+    await view.stop();
+  }
+}
+
+async function checkStatusCounts(view: MeshView, space: string, servers: string): Promise<void> {
+  const wire = await connect({ servers });
+  try {
+    const ts = Date.now();
+    const put = (status: PresenceStatus, stamp: number) => {
+      const id = `local.${status}`;
+      return jetstream(wire).publish(`$KV.${presenceBucket(space)}.${id}`, JSON.stringify({
+        card: { id, name: status, kind: "agent" }, status, ts: stamp,
+      }));
+    };
+    await put("working", ts);
+    await put("waiting", ts + 1);
+    await put("idle", ts + 2);
+    await put("offline", ts - 2000);
+    check("MeshView counts a roster containing only the four original statuses",
+      await until(() => view.snapshot().agents.length === 4, 2000) &&
+      JSON.stringify(view.snapshot().signals.counts) === JSON.stringify({ working: 1, waiting: 1, idle: 1, asleep: 0, offline: 1 }),
+      view.snapshot().signals.counts);
+    await put("asleep", ts - 1000);
+    const sawSleeper = await until(() => view.snapshot().agents.some((p) => p.status === "asleep"), 2000);
+    const { counts, stalestLiveTs } = view.snapshot().signals;
+    check("MeshView counts the sleeper separately and accounts for every agent",
+      sawSleeper && counts.asleep === 1 && Object.values(counts).reduce((a, b) => a + b, 0) === 5, counts);
+    check("MeshView excludes the older asleep and offline records from live heartbeat age", stalestLiveTs === ts, stalestLiveTs);
+  } finally {
+    await wire.close();
+  }
 }
 
 const dir = mkdtempSync(join(tmpdir(), SMOKE_BROKER_TOKEN));
@@ -42,6 +82,7 @@ try {
   await ready();
   const space = "view-transport";
   await setupSpaceStreams({ servers, space });
+  await checkStoppedDuringStart(space, servers);
   const ep = openObserver({ space, server: servers, name: "watch" });
   view = new MeshView(ep, {});
   let rendered: MeshSnapshot | undefined;
@@ -49,6 +90,7 @@ try {
   await view.start();
 
   check("the view reports connected once started", await until(() => rendered?.status.connected === true, 3000), rendered?.status);
+  await checkStatusCounts(view, space, servers);
 
   await killAndAwaitExit(srv, "SIGTERM");
   release();
@@ -66,5 +108,6 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail === 0 && pass > 0 ? 0 : 1);
+console.log(`\n${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 && passed() > 0 ? 0 : 1);

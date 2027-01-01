@@ -86,7 +86,13 @@ function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = {
     subscribe: [], allowSubscribe: [], allowPublish: [], tls: false, ackWaitMs: ACK_WAIT_MS,
   });
   mesh.on("error", () => {});
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const driver = new PiDriver(mesh, startTimeoutMs);
+=======
+  const driver = new PiDriver(mesh);
+  const ctx: PiContextLike = { isIdle: () => !turnOpen, hasUI: false, ui: { notify: () => {} }, shutdown: () => {}, abort: () => {} };
+  const received: string[] = [];
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   let turnOpen = false;
   const ctx: PiContextLike = { isIdle: () => !turnOpen, hasPendingMessages: () => false, hasUI: false, ui: { notify: () => {} }, shutdown: () => {} };
   const received: string[] = [];
@@ -105,7 +111,15 @@ function seat(name: string, opts: { role?: string; startTimeoutMs?: number } = {
       queueMicrotask(() => {
         turnOpen = true;
         driver.onAgentStart(ctx);
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
         startMessage(message);
+=======
+        driver.onMessageStart(custom);
+        driver.onContext([custom]);
+        check("a role request awaiting provider acceptance still counts as waiting", mesh.automaticQueueStalledForMs() !== undefined);
+        driver.onProviderResponse(200);
+        check("the active turn's accepted request is off the stall clock", driver.activeTurn !== undefined && mesh.automaticQueueStalledForMs() === undefined);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       });
     },
   };

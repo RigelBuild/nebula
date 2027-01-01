@@ -1,6 +1,8 @@
 /**
  * The preflight mechanics in `@cotal-ai/workspace` (`preflight.ts`), shared by the CLI's
- * `connectOrExit` and the manager's control commands. All broker-free:
+ * `connectOrExit` and the manager's control commands. All broker-free (the one cell that needs a
+ * real listener — the TLS-vs-unreachable distinction, #4181 — runs separately as
+ * `smoke:preflight-tls:live`, `preflight-tls-live.smoke.ts`):
  *
  *  • classifyPreflightFailure — the (source × reason × has-auth) decision tree. The load-bearing
  *    invariant: a NON-registry source (flag-server / local-space, or a raw `--creds`) is NEVER
@@ -25,6 +27,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
+import { ConnectionError, TimeoutError } from "@nats-io/transport-node";
 import type { MeshTarget, PreflightFailure } from "@cotal-ai/workspace"; // erased at runtime — safe before the COTAL_HOME sandbox
 
 // Sandbox the registry BEFORE importing core — homeCotalDir() reads COTAL_HOME per call, so the
@@ -49,6 +52,8 @@ const {
   renderWorkspaceError,
   reachableOrThrow,
   ConnectRefusal,
+  isCommandFailure,
+  isWorkspaceTargetError,
   resolveControlTarget,
   resolveTargetOrThrow,
   setCurrent,
@@ -66,6 +71,23 @@ const check = (name: string, cond: boolean, extra?: unknown) => {
   pass++;
   console.log(`  ✓ ${name}`);
 };
+
+const { controlPreparationError } = await import("../src/control/preparation-error.js");
+const controlTarget = { space: "alpha", mode: "auth" } as const;
+const timeout = new TimeoutError();
+const preparation = controlPreparationError(timeout, controlTarget);
+check("a transport timeout preparing manager access identifies the unsent request and selected space",
+  isCommandFailure(preparation) && preparation.outcome === "refused" && preparation.code === "TARGET_UNAVAILABLE" && preparation.cause === timeout &&
+  preparation.message.includes("the request was not sent") && preparation.remedy?.includes("JetStream") === true && (preparation.target as { space?: string })?.space === "alpha");
+const handshake = new ConnectionError("error connecting - node provided an undefined error");
+const interrupted = controlPreparationError(handshake, controlTarget);
+check("a failed preparation dial identifies the selected space and unsent request", isCommandFailure(interrupted) &&
+  interrupted.code === "TARGET_UNAVAILABLE" && interrupted.cause === handshake && interrupted.message.includes("request was not sent") &&
+  (interrupted.target as { space?: string })?.space === "alpha");
+for (const unchanged of [new Error(handshake.message), new ConnectionError("server does not support 'tls'")])
+  check("other preparation errors retain their own classification", controlPreparationError(unchanged, controlTarget) === unchanged);
+const other = new Error("timeout");
+check("an error with timeout wording alone keeps its original classification", controlPreparationError(other, controlTarget) === other);
 
 // Spy on the builtin the built workspace imports, while retaining real filesystem operations.
 async function registryListings<T>(run: () => Promise<T>): Promise<{ value: T; listings: number }> {
@@ -225,11 +247,14 @@ for (const s of NON_REGISTRY)
       );
 
 // ── preflightMessage: one canonical sentence per kind, surface-agnostic (plain text, no colour) ───
+// The recorded root exists, as a stopped space's does; a deleted one has its own sentence (#7318).
+const projRoot = join(home, "proj");
+mkdirSync(projRoot);
 const T: MeshTarget = {
-  root: "/tmp/proj",
+  root: projRoot,
   server: DEAD,
   space: "alpha",
-  personaRoot: "/tmp/proj/.cotal/agents",
+  personaRoot: join(projRoot, ".cotal", "agents"),
   source: "registry",
   mode: "open",
   tlsRequired: false,
@@ -241,17 +266,39 @@ check("message: unreachable keeps `no mesh running at` and names the recorded ro
 check("message: unreachable + pruned still names the recorded root (liveness no longer deletes)",
   preflightMessage("unreachable", T, true).includes(`recorded at ${T.root}`) && preflightMessage("unreachable", T, true).includes(`no mesh running at ${DEAD}`) && !preflightMessage("unreachable", T, true).includes("stale registry entry - removed"));
 check("message: prune flag does not change the unreachable sentence (record is kept)", preflightMessage("unreachable", T, true) === preflightMessage("unreachable", T, false));
+check("message: an unreachable up record whose folder is gone says so and names moving it back or space forget, never a restart there",
+  preflightMessage("unreachable", { ...T, root: join(home, "deleted-proj"), origin: "up" }, false) === `✗ no mesh running at ${DEAD}; mesh "alpha" is recorded at ${join(home, "deleted-proj")}, which no longer exists - if that folder was moved or renamed, move it back and run \`cotal up\` there; otherwise forget the space with \`cotal space forget alpha\``,
+  preflightMessage("unreachable", { ...T, root: join(home, "deleted-proj"), origin: "up" }, false));
 // A broker address `--server` supplied that is not the recorded one says nothing about the recorded
 // mesh: the sentence names that address, and the recorded broker only where one is recorded.
 check("message: an unreachable overriding --server names that address and the space's recorded broker", (() => {
   const m = preflightMessage("unreachable", { ...T, source: "flag-space-override", recordedServer: "nats://127.0.0.1:14993" }, false);
-  return m === `✗ nothing answered at ${DEAD}, the broker address --server named - check that address, or drop --server to reach "alpha" at nats://127.0.0.1:14993, where it is recorded`;
+  return m === `✗ nothing answered at ${DEAD}, the broker address --server named - check that address, or drop --server and retry with \`--space alpha\` to reach its recorded broker at nats://127.0.0.1:14993`;
 })(), preflightMessage("unreachable", { ...T, source: "flag-space-override", recordedServer: "nats://127.0.0.1:14993" }, false));
 check("message: an unreachable --server with no recorded broker names only that address, and no recorded mesh",
   preflightMessage("unreachable", { ...T, source: "flag-server" }, false) === `✗ nothing answered at ${DEAD}, the broker address --server named - check that address and that a broker runs there`,
   preflightMessage("unreachable", { ...T, source: "flag-server" }, false));
 check("message: a --server that is the recorded broker still names the recorded mesh as not running",
   preflightMessage("unreachable", { ...T, source: "flag-server", recordedServer: DEAD }, false) === preflightMessage("unreachable", T, false));
+// Credentials rejected at a `--server` that is not the recorded broker: that space still runs where it
+// is recorded, so the step is that address, never `cotal up` (#7320).
+check("message: credentials rejected at an overriding --server name that address and the space's recorded broker", (() => {
+  const m = preflightMessage("creds-rejected", { ...T, source: "flag-space-override", recordedServer: "nats://127.0.0.1:14993" }, false);
+  return m === `✗ credentials for "alpha" were rejected at ${DEAD}, the broker address --server named; a different mesh may be running there - check that address, or drop --server and retry with \`--space alpha\` to reach its recorded broker at nats://127.0.0.1:14993`;
+})(), preflightMessage("creds-rejected", { ...T, source: "flag-space-override", recordedServer: "nats://127.0.0.1:14993" }, false));
+check("message: credentials rejected at a --server recorded elsewhere for this folder name the recorded broker too",
+  preflightMessage("creds-rejected", { ...T, source: "flag-server", recordedServer: "nats://127.0.0.1:14993" }, false).includes("drop --server and retry with `--space alpha`"));
+check("message: credentials rejected with no other recorded broker keep the meshes-or-up step",
+  preflightMessage("creds-rejected", { ...T, source: "flag-server" }, false).endsWith("run `cotal meshes` to check, or `cotal up` here to start yours")
+    && preflightMessage("creds-rejected", { ...T, source: "flag-server", recordedServer: DEAD }, false) === preflightMessage("creds-rejected", T, false));
+for (const source of ["flag-server", "flag-space-override"] as const) {
+  const target = { ...T, source, recordedServer: "nats://127.0.0.1:14993" };
+  const message = preflightMessage("open-wants-auth", target, false);
+  check(`message: open space at an overriding ${source} names both brokers without prescribing up`,
+    message === `✗ broker at ${DEAD}, the address --server named, requires auth, but "alpha" is recorded as an open mesh at nats://127.0.0.1:14993 - check that address, or drop --server and retry with \`--space alpha\` to reach its recorded broker at nats://127.0.0.1:14993`, message);
+}
+check("message: open space at the recorded broker keeps the original auth guidance",
+  preflightMessage("open-wants-auth", { ...T, source: "flag-server", recordedServer: DEAD }, false) === preflightMessage("open-wants-auth", T, false));
 for (const kind of ["registry-creds-rejected", "registry-open-now-auth", "creds-rejected", "open-wants-auth"] as const)
   check(`message: ${kind} names the server + leads with ✗`, (() => {
     const m = preflightMessage(kind, T, true);
@@ -264,27 +311,27 @@ for (const kind of ["registry-creds-rejected", "registry-open-now-auth", "creds-
 check("message: open-wants-auth does NOT claim a space name", !preflightMessage("open-wants-auth", T, true).includes("alpha"));
 
 // A folder whose `.cotal/` holds records but names no space, as after `space forget` of a prepared
-// space, resolves to the default space with nothing recording it there. An unreachable broker then
-// names the folder and the step that prepares a space in it, not a default mesh recorded there.
+// space, is not resolved to the default space. The refusal names the folder and the step that
+// prepares a space in it.
 {
   const forgotten = mkdtempSync(join(home, "forgotten-"));
   mkdirSync(join(forgotten, ".cotal", "agents"), { recursive: true });
   writeFileSync(join(forgotten, ".cotal", "agents", "default.md"), "---\nname: default\n---\n");
   const empty = mkdtempSync(join(home, "empty-"));
   mkdirSync(join(empty, ".cotal"));
-  const t = resolveMeshTarget(forgotten);
-  check("a folder whose records name no space resolves local-space, flagged as naming no space", t.source === "local-space" && t.namesNoSpace === true, t);
-  check("control: an empty .cotal/ is not flagged", resolveMeshTarget(empty).namesNoSpace === undefined);
-  const m = preflightMessage("unreachable", t, false);
-  check("message: unreachable for that folder names it and space create, not the default mesh or address",
-    m === `✗ no space is registered or prepared here for ${t.root} - prepare one there with \`cotal space create <name> --root ${t.root}\`, or select one with \`cotal use <name>\`` && !m.includes(t.server), m);
-  check("control: the same target without the flag keeps the recorded-mesh sentence", preflightMessage("unreachable", { ...t, namesNoSpace: undefined }, false).includes(`mesh "${t.space}" is recorded at ${t.root}`));
-  // The refusal's target names the folder only, so no report is headed by the assumed space.
-  const refusal = await preflightOrThrow({ ...t, server: DEAD }).then(() => undefined, (e: unknown) => e);
-  check("preflightOrThrow on that folder refuses with a target naming only the folder, not the assumed space",
-    refusal instanceof ConnectRefusal && refusal.code === "TARGET_UNAVAILABLE" && JSON.stringify(refusal.target) === JSON.stringify({ root: t.root }) && !Object.hasOwn(refusal.failure().target as object, "space"), refusal instanceof ConnectRefusal ? refusal.target : String(refusal));
-  const recorded = await preflightOrThrow({ ...t, server: DEAD, namesNoSpace: undefined }).then(() => undefined, (e: unknown) => e);
-  check("control: without the flag the refusal's target keeps the space", recorded instanceof ConnectRefusal && (recorded.target as { space?: string } | undefined)?.space === t.space, recorded instanceof ConnectRefusal ? recorded.target : String(recorded));
+  const refused = (() => { try { return resolveMeshTarget(forgotten); } catch (e) { return e; } })();
+  check("a folder whose records name no space refuses, naming the folder and no assumed space",
+    isWorkspaceTargetError(refused) && refused.code === "no-meshes" && refused.details.root === forgotten && refused.details.manifest === undefined, refused);
+  const emptyRefused = (() => { try { return resolveMeshTarget(empty); } catch (e) { return e; } })();
+  check("an empty .cotal/ refuses without assuming a space",
+    isWorkspaceTargetError(emptyRefused) && emptyRefused.code === "no-meshes" && emptyRefused.details.root === empty && emptyRefused.details.space === undefined, emptyRefused);
+  const declared = mkdtempSync(join(home, "declared-"));
+  mkdirSync(join(declared, ".cotal", "agents"), { recursive: true });
+  writeFileSync(join(declared, ".cotal", "agents", "default.md"), "---\nname: default\n---\n");
+  writeFileSync(join(declared, "cotal.yaml"), "apiVersion: cotal/v1\nkind: Mesh\nspace: declared\nchannels:\n  general: {}\n");
+  const named = (() => { try { return resolveMeshTarget(declared); } catch (e) { return e; } })();
+  check("a cotal.yaml in that folder is named with the space it declares, and nothing is launched",
+    isWorkspaceTargetError(named) && named.details.manifest?.path === join(declared, "cotal.yaml") && named.details.manifest.space === "declared", named);
 }
 
 // ── preflightTarget: probe a dead broker, classify, but DO NOT mutate the registry ────────────────
@@ -373,18 +420,22 @@ check("pruneMesh mismatch refuses a catalog record", pruneMesh("catalog-kept") =
 removeMesh("catalog-kept");
 // …and the copy stops telling the operator to `cotal up` a mesh that runs somewhere else.
 const manualT = { ...T, space: "theirs", origin: "manual" as const };
-check("unreachable copy for a registered mesh names `cotal meshes rm`, not `cotal up`", (() => {
+check("unreachable copy for a registered mesh names `cotal space forget`, not legacy removal or `cotal up`", (() => {
   const m = preflightMessage("unreachable", manualT, false);
-  return m.includes("cotal meshes rm theirs") && !m.includes("cotal up");
+  return m.includes("from this machine") && !m.includes("mesh is not up") && m.includes("cotal space forget theirs") && !m.includes("cotal meshes rm") && !m.includes("cotal up");
 })(), preflightMessage("unreachable", manualT, false));
+check("unreachable catalog copy names provider removal and sync, not locally refused forget", (() => {
+  const m = preflightMessage("unreachable", { ...manualT, origin: "catalog" }, false);
+  return m.includes("remove it from the provider's catalog") && m.includes("cotal sync") && !m.includes("cotal space forget") && !m.includes("cotal meshes rm") && !m.includes("cotal up");
+})());
 // A user-mode target never reaches preflightTarget, so this arm has to throw the same refusal.
 {
-  const userBase = { ...T, mode: "user" as const, space: "hosted", root: "/tmp/hosted-root" };
+  const userBase = { ...T, mode: "user" as const, space: "hosted", root: projRoot };
   const manualUser = await preflightOrThrow({ ...userBase, origin: "manual" }).then(() => undefined, (e: unknown) => e);
   check("user-mode preflight of a hand-registered mesh refuses through the shared unreachable sentence",
     manualUser instanceof ConnectRefusal && manualUser.kind === "transient" && manualUser.code === "TARGET_UNAVAILABLE"
       && manualUser.rendered === preflightMessage("unreachable", { ...userBase, origin: "manual" }, false)
-      && manualUser.rendered.includes("cotal meshes rm hosted") && !manualUser.rendered.includes("cotal up"),
+      && manualUser.rendered.includes("cotal space forget hosted") && !manualUser.rendered.includes("cotal meshes rm") && !manualUser.rendered.includes("cotal up"),
     manualUser instanceof ConnectRefusal ? manualUser.rendered : String(manualUser));
   const upUser = await preflightOrThrow({ ...userBase, origin: "up" }).then(() => undefined, (e: unknown) => e);
   check("user-mode preflight of an up record still names `cotal up` at the recorded root",
@@ -448,41 +499,9 @@ check("stale-auth-root copy claims a removal only when one happened", (() => {
   await refuse.close();
 }
 
-// A real listener without TLS must be distinguished from one that never answered (#4181).
-{
-  const { spawn } = await import("node:child_process");
-  const { probeConnect } = await import("@cotal-ai/core");
-  const { freePort, SMOKE_BROKER_TOKEN, teardownOnSignal, killAndAwaitExit, awaitBrokerReady } = await import("@cotal-ai/smoke-kit");
-  const store = mkdtempSync(join(home, SMOKE_BROKER_TOKEN));
-  const port = await freePort();
-  const server = `nats://127.0.0.1:${port}`;
-  const child = spawn("nats-server", ["-a", "127.0.0.1", "-p", String(port), "-js", "-sd", store], { stdio: "ignore" });
-  const release = teardownOnSignal(child, store);
-  try {
-    await awaitBrokerReady(async () => (await probeConnect(server)).ok, { servers: server, attempts: 20, delayMs: 100 });
-    check("TLS diagnostic control: the real broker answers without a TLS requirement", (await probeConnect(server)).ok);
-    const probe = await probeConnect(server, { tls: true });
-    check("TLS diagnostic: public probe names the unsupported TLS requirement", !probe.ok && probe.reason === "tls-unsupported", probe);
-    for (const source of [...REGISTRY, ...NON_REGISTRY]) {
-      const classified = classifyPreflightFailure(source, "tls-unsupported", false);
-      check(`TLS diagnostic: ${source} keeps its record`, classified.kind === "tls-unsupported" && !classified.prune, classified);
-    }
-    recordMesh({ space: "tls-refusal", server, root: home, mode: "open", origin: "up", tlsRequired: true, ts: new Date(0).toISOString() });
-    const target: MeshTarget = { ...T, space: "tls-refusal", server, root: home, origin: "up", tlsRequired: true };
-    const before = readFileSync(meshFile("tls-refusal"));
-    const refused = await preflightOrThrow(target).then(() => undefined, (e: unknown) => e);
-    check("TLS diagnostic: registered refusal names TLS rather than an outage or credentials", refused instanceof ConnectRefusal && refused.code === "DEPENDENCY_UNAVAILABLE" && refused.rendered.includes("does not offer the required TLS") && !refused.rendered.includes("no broker answered"), String(refused));
-    check("TLS diagnostic: registered refusal preserves the exact record", before.equals(readFileSync(meshFile("tls-refusal"))));
-    const raw = await reachableOrThrow(server, { tls: true }).then(() => undefined, (e: unknown) => e);
-    check("TLS diagnostic: raw refusal names TLS without registry wording", raw instanceof ConnectRefusal && raw.code === "DEPENDENCY_UNAVAILABLE" && raw.rendered.includes("does not offer the required TLS") && !raw.rendered.includes("registry"), String(raw));
-    check("TLS diagnostic control: the same broker still answers", (await probeConnect(server)).ok);
-    removeMesh("tls-refusal");
-  } finally {
-    await killAndAwaitExit(child);
-    release();
-    rmSync(store, { recursive: true, force: true });
-  }
-}
+// A real listener without TLS must be distinguished from one that never answered (#4181): see
+// `preflight-tls-live.smoke.ts` (`pnpm smoke:preflight-tls:live`), the one cell here that needs a
+// real broker.
 
 // ── S10 delayed-INFO confirm: first 1s INFO read misses; second longer read must still save. ─────
 // A TCP peer that greets with INFO {tls_required:true} only after 1.5s and then answers the TLS
@@ -667,8 +686,8 @@ check("stale-auth-root copy claims a removal only when one happened", (() => {
   }
   const s12bElapsed = Date.now() - t12b0;
   check(
-    "S12 held-open plain peer: a peer that took the connection and never greets is not answering, not \"is it running\" (the gate still requires the greeting on a socket it owns, #2156)",
-    s12bMsg !== undefined && s12bMsg.includes("is not answering") && s12bMsg.includes("did not complete within") && !s12bMsg.includes("is it running"),
+    "S12 held-open plain peer: a peer that took the connection and never greets is not answering, not unreachable (the gate still requires the greeting on a socket it owns, #2156)",
+    s12bMsg !== undefined && s12bMsg.includes("is not answering") && s12bMsg.includes("did not complete within") && !s12bMsg.includes("can't reach a broker"),
     s12bMsg,
   );
   check(
@@ -700,8 +719,8 @@ check("stale-auth-root copy claims a removal only when one happened", (() => {
   }
   const s12cElapsed = Date.now() - t12c0;
   check(
-    "S12 dead port: the raw refusal still says is-it-running and spends no confirm budget (#709)",
-    s12cMsg !== undefined && s12cMsg.includes("is it running"),
+    "S12 dead port: the raw refusal still says the broker can't be reached at that address and spends no confirm budget (#709)",
+    s12cMsg !== undefined && s12cMsg.includes(`can't reach a broker at ${DEAD}`) && s12cMsg.includes("check that address and that a broker runs there"),
     s12cMsg,
   );
   check(
@@ -759,7 +778,7 @@ check("stale-auth-root copy claims a removal only when one happened", (() => {
     const srv = createServer((sock) => {
       dials++;
       sock.on("error", () => { /* client tears down after its probe; not a test failure */ });
-      sock.write('INFO {"server_id":"s3872","version":"2.10.0","proto":1,"headers":true,"max_payload":1048576}\r\n');
+      sock.write('INFO {"server_id":"s3872","version":"2.10.0","proto":1,"headers":true,"jetstream":true,"max_payload":1048576}\r\n');
       sock.on("data", (d) => {
         if (d.toString().includes("PING")) sock.write("PONG\r\n");
       });

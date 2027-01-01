@@ -8,8 +8,9 @@ import {
   epcStreamName, epeStreamName, epfStreamName, epjStreamName, eprStreamName,
   eptStreamName, eptReqStreamName, epwStreamName,
   channelBucket, presenceBucket, membershipBucket, deliveryBucket, managerBucket,
-  membersBucket, aclBucket, epAuthBucket, recordsBucket, sessionsBucket, transferBucket, objectStoreStream,
-  type Profile, type MintOpts, type MintPrincipal, type EpCapability,
+  membersBucket, aclBucket, epAuthBucket, recordsBucket, sessionsBucket, anycastBucket, transferBucket, objectStoreStream,
+  artifactBucket, artifactIndexBuckets, displayLabelStream, displayLabelBucket,
+  type Profile, type MintOpts, type MintPrincipal, type EpCapability, sessionTransferActor,
 } from "@cotal-ai/core";
 import { calloutPermissions } from "../../src/permissions.js";
 import { USER_TOKEN_VER, USER_TOKEN_VIEWS, VIEW_REQUIRED_SCOPE } from "../../src/token.js";
@@ -51,19 +52,31 @@ export async function profileFixtures(space: string): Promise<ProfileFixture[]> 
     },
     provisioner: () => one("provisioner"),
     deprovisioner: () => one("deprovisioner", { deprovisionTarget: { principal: "local.worker", lifecycleUid: uid } }),
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     reconciler: () => one("reconciler", { reconciler: { owner: "local", actor: "reconciler", uid } }, "default", { ...principal, actor: "reconciler" }),
+=======
+    "boundary-pauser": () => one("boundary-pauser", { boundaryTarget: { principal: "local.worker", lifecycleUid: uid } }),
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     "retirement-requester": () => one("retirement-requester", { retirementRequester: { owner: "local", actor: "census", uid, target: { owner: "local", actor: "worker", lifecycleUid: uid } } }),
+    "presence-keeper": () => one("presence-keeper", { presenceKeeper: { owner: "local", actor: "worker", lifecycleUid: uid } }),
     "lifecycle-executor": () => one("lifecycle-executor", { lifecycleExecutor: { owner: "local", actor: "worker", lifecycleUid: uid, alias: "worker" } }),
     "endpoint-serve-executor": () => one("endpoint-serve-executor", { endpointServeExecutor: { endpoint: "manager", instanceId: instance } }),
     operator: () => one("operator"), purger: () => one("purger"),
     backup: () => one("backup", { backup: { operation: "inspect", selection: "full" } }),
     restore: () => one("restore", { restore: { operation: "initiate", stream: `CHAT_${space}` } }),
     delivery: () => one("delivery"), "membership-rw": () => one("membership-rw"),
+    "space-quiescence-reader": () => one("space-quiescence-reader"),
     probe: () => one("probe"), "channel-writer": () => one("channel-writer"), "channel-purger": () => one("channel-purger"),
+    "static-label-purger": () => one("static-label-purger"),
+    "display-label-history-reader": () => one("display-label-history-reader"),
     teardown: () => one("teardown"), "issued-store-recreate": () => one("issued-store-recreate"),
+    "membership-store-recreate": () => one("membership-store-recreate"),
     "control-caller-privileged": () => one("control-caller-privileged"),
     "control-caller-admin": () => one("control-caller-admin"),
     deployer() { one("deployer"); one("deployer", { controlTier: "privileged" }, "privileged-tier"); },
+    "agent-caller": () => one("agent-caller"),
+    "file-sharer": () => one("file-sharer"),
+    "session-transfer"() { for (const side of ["in", "out"] as const) one("session-transfer", {}, side, { ...principal, actor: sessionTransferActor("0".repeat(32), side) }); },
     "endpoint-serve"() {
       const grant = epServeGrantRows(space, { endpoint: "manager", instanceId: instance, epoch: 1, ephemeralCommands: ["ps", "run-start", "run-resume"] });
       rows.push({ profile: "endpoint-serve", variant: "raw-serve-rows", permissions: { pub: { allow: grant.pub }, sub: { allow: grant.sub } }, producer: "epServeGrantRows" });
@@ -81,7 +94,7 @@ export async function profileFixtures(space: string): Promise<ProfileFixture[]> 
     "dm-reader": () => one("dm-reader"),
     "webhook-publisher": () => one("webhook-publisher"),
     "session-serving": () => one("session-serving", { sessionServing: { endpoint: "manager", sessionId: session, epoch: 1 } }),
-    "session-ledger": () => one("session-ledger"),
+    "session-ledger": () => one("session-ledger", { sessionLedger: { instanceId: instance } }),
     "run-driver": () => one("run-driver", { runDriver: run }),
     "run-mediator": () => one("run-mediator", { runMediator: run }),
     "run-operator": () => one("run-operator", { runOperator: { endpoint: "manager", takeoverId: "take0001" } }),
@@ -92,6 +105,8 @@ export async function profileFixtures(space: string): Promise<ProfileFixture[]> 
     "run-admitter": () => one("run-admitter", { runAdmitter: { endpoint: "manager", runId: "census-run" } }),
     "transfer-writer": () => one("transfer-writer", { transferWriter: { instanceId: instance, hex: "0".repeat(64) } }),
     "transfer-reader": () => one("transfer-reader", { transferReader: { instanceId: instance } }),
+    "artifact-data": () => one("artifact-data"),
+    "artifact-sweeper": () => one("artifact-sweeper"),
     "remote-manager"() {
       for (const actor of [`manager_${instance}`, `manager_exec_${instance}`]) {
         one("remote-manager", { remoteManager: { owner: "local", instanceId: instance, actor } }, actor.startsWith("manager_exec") ? "executor" : "server", { ...principal, actor });
@@ -191,6 +206,7 @@ export function streamSubjects(space: string): Record<string, string> {
     [`KV_${aclBucket(space)}`]: kv(aclBucket(space)),
     [`KV_${epAuthBucket(space)}`]: kv(epAuthBucket(space)),
     [`KV_${recordsBucket(space)}`]: kv(recordsBucket(space)),
+    [displayLabelStream(space)]: kv(displayLabelBucket(space)),
     // The issued-authority stores (SPEC 13.15) and the run admission store (SPEC 14.8): the
     // `issuer` and `run-admitter` profiles write them, so a ceiling carrying those grants is
     // checked for the write-plus-raw-read overlap like any other.
@@ -198,8 +214,14 @@ export function streamSubjects(space: string): Record<string, string> {
     [`KV_cotal_accepted_${space}`]: kv(`cotal_accepted_${space}`),
     [`KV_cotal_admission_${space}`]: kv(`cotal_admission_${space}`),
     [`KV_${sessionsBucket(space)}`]: kv(sessionsBucket(space)),
+    // Anycast request records. A raw read of this bucket is modelled like the other issued stores.
+    [`KV_${anycastBucket(space)}`]: kv(anycastBucket(space)),
     // The census instance's transfer bucket (SPEC 8): its writer and reader read it raw.
     [objectStoreStream(transferBucket(space, CENSUS_INSTANCE))]: `$O.${transferBucket(space, CENSUS_INSTANCE)}.>`,
+    // The artifact object store and its three index buckets: the daemon's artifact-data credential
+    // writes and reads them, the named trusted overlap the census must see.
+    [objectStoreStream(artifactBucket(space))]: `$O.${artifactBucket(space)}.>`,
+    ...Object.fromEntries(artifactIndexBuckets(space).map((bucket) => [`KV_${bucket}`, kv(bucket)])),
   };
 }
 
@@ -230,7 +252,7 @@ export function writeAndRawReadStreams(permissions: Record<string, unknown>, spa
   return [...rawRead].filter(writable).sort();
 }
 
-/** True when a publish grant row lands anywhere inside a stream's captured subject space. */
+/** True when a publish grant covers the stream's subjects. One key inside the stream does not. */
 function subjectCoveredBy(streamPattern: string, grantRow: string): boolean {
   const prefix = streamPattern.replace(/\.>$/, "").split(".");
   const row = grantRow.split(".");
@@ -239,7 +261,7 @@ function subjectCoveredBy(streamPattern: string, grantRow: string): boolean {
     if (row[i] === ">") return true;
     if (row[i] !== "*" && prefix[i] !== "*" && row[i] !== prefix[i]) return false;
   }
-  return true;
+  return row[prefix.length] === ">" || row[prefix.length] === "*";
 }
 
 /**
@@ -247,7 +269,11 @@ function subjectCoveredBy(streamPattern: string, grantRow: string): boolean {
  * pairing is expected in the trusted infrastructure profiles (they ARE the trusted plane), and is the
  * condition the issued rail's origin assumption cannot survive in a peer-held credential.
  */
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 export const PEER_HELD_PROFILES: readonly Profile[] = Object.freeze(["agent", "observer", "session-caller", "run-driver", "manager-caller", "dm-reader", "webhook-publisher"]);
+=======
+export const PEER_HELD_PROFILES: readonly Profile[] = Object.freeze(["agent", "observer", "session-caller", "run-driver", "manager-caller", "dm-reader", "agent-caller", "file-sharer", "session-transfer"]);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
 /**
  * The rest, classified as trusted infrastructure or operator credentials. Peer-heldness is a
@@ -257,14 +283,33 @@ export const PEER_HELD_PROFILES: readonly Profile[] = Object.freeze(["agent", "o
  */
 export const TRUSTED_PROFILES: readonly Profile[] = Object.freeze([
   "supervisor", "operator", "provisioner", "deprovisioner", "admin", "purger", "probe", "delivery",
-  "teardown", "issued-store-recreate", "channel-writer", "channel-purger", "membership-rw", "deployer", "goal-writer",
+  // The delivery daemon's artifacts store and sweep credentials: a write plus a body-selected read
+  // on the index buckets, so never a peer's.
+  "artifact-data", "artifact-sweeper",
+  "teardown", "issued-store-recreate", "channel-writer", "channel-purger", "static-label-purger", "membership-rw", "deployer", "goal-writer",
+  "display-label-history-reader",
   "session-ledger", "session-serving", "run-mediator", "run-operator", "remote-manager",
   "lifecycle-executor", "endpoint-serve-executor", "endpoint-serve", "control-caller-privileged",
   "control-caller-admin", "backup", "restore", "endpoint-evictor", "retirement-requester",
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   "issuer", "run-admitter", "transfer-writer", "transfer-reader", "reconciler",
   // The registry's reads: the evidence store stream-wide, so never a peer's.
   "registry-reader",
   "auth-roster-reader",
+=======
+  "issuer", "run-admitter", "transfer-writer", "transfer-reader",
+  // The sleeping agent's presence heartbeat: one exact key, minted by the holding manager, so
+  // never a peer's credential.
+  "presence-keeper",
+  // Target-pinned ephemeral pause credential for one lifecycle's dm_ and dlv_ durables, minted by
+  // the holding host/authority, never a peer's credential.
+  "boundary-pauser",
+  // The registry's reads: the evidence store stream-wide, so never a peer's.
+  "registry-reader", "space-quiescence-reader",
+  // The operator/embedding host holds this one-shot credential only for a stopped-space
+  // derived-store conversion. Its exact stream DELETE authority never belongs to a peer.
+  "membership-store-recreate",
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   // Manager-only infrastructure duties, like remote-manager. This classification is not
   // an isolation proof; host admission and the child UID boundary remain separate requirements.
   "environment-bootstrap", "environment-manager-supervisor", "environment-manager-executor",
@@ -317,7 +362,13 @@ export function issuedRailSourceCensus(root: string): { files: string[]; unexpec
     "packages/core/src/endpoint-serve.ts", "packages/core/src/issued-authority.ts",
     // The registry's coverage projection labels the issued rail but builds its requests through
     // epRequestSubject; its output schema names the same rail in an enum. Neither builds a grant.
-    "packages/core/src/endpoint-coverage.ts", "packages/core/src/registry-contract.ts"]);
+    "packages/core/src/endpoint-coverage.ts", "packages/core/src/registry-contract.ts",
+    // Projected-call checks pick the registry form whose rail matches the caller's kind. The
+    // selection only narrows which forms a call may use and refuses locally when none covers it;
+    // it never reaches a grant. endpoint-discovery's one epRequestGrantRows call computes the
+    // registry resolve row to compare with the caller's own presented permissions, and is
+    // independent of that rail selection.
+    "packages/core/src/endpoint-call.ts", "packages/core/src/endpoint-discovery.ts"]);
   const files = shippedSources(root);
   const unexpected = files.filter((file) => relative(root, file).split("\\").join("/") !== "extensions/connector-core/src/docs-bundle.generated.ts"
     && hasIssuedRailLiteral(readFileSync(file, "utf8")))

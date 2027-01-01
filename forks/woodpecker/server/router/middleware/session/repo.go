@@ -30,6 +30,10 @@ import (
 	"go.woodpecker-ci.org/woodpecker/v3/server/store/types"
 )
 
+// PermSyncInterval defines how long stored repo permissions of a user are
+// trusted before they are re-synced with the forge.
+const PermSyncInterval = time.Hour
+
 func Repo(c *gin.Context) *model.Repo {
 	v, ok := c.Get("repo")
 	if !ok {
@@ -115,7 +119,7 @@ func SetPerm() gin.HandlerFunc {
 
 		perm := new(model.Perm)
 
-		if user != nil {
+		if user != nil && !user.Admin {
 			var err error
 			perm, err = _store.PermFind(user, repo)
 			if err != nil {
@@ -124,9 +128,13 @@ func SetPerm() gin.HandlerFunc {
 			}
 			// a user of another forge has no permissions on this repo and
 			// their token must not be sent to the repo's forge
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 			if user.ForgeID == repo.ForgeID && time.Unix(perm.Synced, 0).Add(time.Hour).Before(time.Now()) {
 				syncedAge := time.Since(time.Unix(perm.Synced, 0))
 				start := time.Now()
+=======
+			if user.ForgeID == repo.ForgeID && time.Unix(perm.Synced, 0).Add(PermSyncInterval).Before(time.Now()) {
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 				_repo, err := _forge.Repo(c, user, repo.ForgeRemoteID, repo.Owner, repo.Name)
 				duration := time.Since(start)
 				log.Info().
@@ -152,6 +160,19 @@ func SetPerm() gin.HandlerFunc {
 					perm.RepoID = repo.ID
 					perm.UserID = user.ID
 					perm.Synced = time.Now().Unix()
+					if err := _store.PermUpsert(perm); err != nil {
+						_ = c.AbortWithError(http.StatusInternalServerError, err)
+						return
+					}
+				} else if perm.Push || perm.Admin {
+					// the forge could not confirm the permission, so only keep read access;
+					// Synced stays old, so the next request asks the forge again
+					log.Warn().Err(err).Msgf("could not sync user permission for %s %s, falling back to read only",
+						user.Login, repo.FullName)
+					perm.Push = false
+					perm.Admin = false
+					perm.RepoID = repo.ID
+					perm.UserID = user.ID
 					if err := _store.PermUpsert(perm); err != nil {
 						_ = c.AbortWithError(http.StatusInternalServerError, err)
 						return

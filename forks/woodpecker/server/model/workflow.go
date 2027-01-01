@@ -17,6 +17,7 @@ package model
 
 // Workflow represents a workflow in the pipeline.
 type Workflow struct {
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 	ID             int64             `json:"id"                   xorm:"pk autoincr 'id'"`
 	PipelineID     int64             `json:"pipeline_id"          xorm:"UNIQUE(s) INDEX 'pipeline_id'"`
 	PID            int               `json:"pid"                  xorm:"UNIQUE(s) 'pid'"`
@@ -34,6 +35,23 @@ type Workflow struct {
 	OnMetadataEdit bool              `json:"on_metadata_edit,omitempty" xorm:"on_metadata_edit"`
 	Attempts       int               `json:"attempts"              xorm:"attempts"`
 	Children       []*Step           `json:"children,omitempty"   xorm:"-"`
+=======
+	ID              int64             `json:"id"                   xorm:"pk autoincr 'id'"`
+	PipelineID      int64             `json:"pipeline_id"          xorm:"UNIQUE(s) INDEX 'pipeline_id'"`
+	PID             int               `json:"pid"                  xorm:"UNIQUE(s) 'pid'"`
+	Name            string            `json:"name"                 xorm:"name"`
+	State           StatusValue       `json:"state"                xorm:"state"`
+	Error           string            `json:"error,omitempty"      xorm:"TEXT 'error'"`
+	Started         int64             `json:"started,omitempty"    xorm:"started"`
+	Finished        int64             `json:"finished,omitempty"   xorm:"finished"`
+	AgentID         int64             `json:"agent_id,omitempty"   xorm:"agent_id"`
+	Platform        string            `json:"platform,omitempty"   xorm:"platform"`
+	Environ         map[string]string `json:"environ,omitempty"    xorm:"json 'environ'"`
+	DependsOn       []string          `json:"depends_on,omitempty" xorm:"json 'depends_on'"`
+	AxisID          int               `json:"-"                    xorm:"axis_id"`
+	Children        []*Step           `json:"children,omitempty"   xorm:"-"`
+	AgentSnapshotID int64             `json:"-"                    xorm:"INDEX 'agent_snapshot_id'"`
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 }
 
 // TableName return database table name for xorm.

@@ -36,6 +36,7 @@ var Config = struct {
 		LogStore   log.Service
 	}
 	Server struct {
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 		JWTSecret               string
 		Key                     string
 		Cert                    string
@@ -67,6 +68,28 @@ var Config = struct {
 		PendingTimeout          time.Duration
 		PendingUnmatchedTimeout time.Duration
 		CreationTimeout         time.Duration
+=======
+		// InstanceID identifies this server process among servers that share one database,
+		// for example to know which server holds a lock. It changes with each start.
+		InstanceID            string
+		JWTSecret             string
+		Key                   string
+		Cert                  string
+		OAuthHost             string
+		Host                  string
+		WebhookHost           string
+		Port                  string
+		PortTLS               string
+		AgentToken            string
+		StatusContext         string
+		StatusContextFormat   string
+		SessionExpires        time.Duration
+		RootPath              string
+		CustomCSSFile         string
+		CustomJsFile          string
+		AsyncRepositoryUpdate bool
+		WebhookSyncTimeout    time.Duration
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 	}
 	Agent struct {
 		DisableUserRegisteredAgentRegistration bool

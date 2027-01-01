@@ -44,6 +44,8 @@ func TestExtractHostFromCloneURL(t *testing.T) {
 	}{
 		{name: "host without port", cloneURL: "https://git.example.com/foo/bar.git", want: "git.example.com"},
 		{name: "host with port", cloneURL: "https://git.example.com:8443/foo/bar.git", want: "git.example.com"},
+		{name: "ipv6 host without port", cloneURL: "https://[fd00::1]/foo/bar.git", want: "fd00::1"},
+		{name: "ipv6 host with port", cloneURL: "https://[fd00::1]:3000/foo/bar.git", want: "fd00::1"},
 		{name: "invalid url", cloneURL: "://not a url", wantErr: true},
 	}
 
@@ -217,4 +219,26 @@ func TestRepoUserForgeID(t *testing.T) {
 		_, err := common.RepoUserForgeID(ctx, 1, model.ForgeRemoteID("rid"))
 		assert.Error(t, err)
 	})
+}
+
+func TestHostFromURL(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{name: "root url", url: "https://git.example.com", want: "git.example.com"},
+		{name: "path prefix is not part of the host", url: "https://example.com/gitea", want: "example.com"},
+		{name: "port is kept", url: "http://forgejo.internal:3000", want: "forgejo.internal:3000"},
+		{name: "empty url", url: "", want: ""},
+		{name: "unparsable url", url: "://bad", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, common.HostFromURL(tt.url))
+		})
+	}
 }

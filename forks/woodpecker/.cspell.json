@@ -124,6 +124,7 @@
     "Laszlo",
     "laszlocph",
     "letsencrypt",
+    "lipgloss",
     "loadbalancer",
     "logfile",
     "loglevel",
@@ -273,7 +274,8 @@
     "Yuno",
     "zerolog",
     "zerologger",
-    "zoneinfo"
+    "zoneinfo",
+    "kubelet"
   ],
   "ignorePaths": [
     ".cspell.json",

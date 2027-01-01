@@ -147,6 +147,9 @@ type Store interface {
 	PipelineConfigCreate(*model.PipelineConfig) error
 	PipelineConfigsCreate([]*model.PipelineConfig) error
 
+	// AgentSnapshots
+	AgentSnapshotFind(int64) (*model.AgentSnapshot, error)
+
 	// Secrets
 	SecretFind(*model.Repo, string) (*model.Secret, error)
 	SecretList(*model.Repo, bool, *model.ListOptionsWithAll) ([]*model.Secret, error)
@@ -179,16 +182,20 @@ type Store interface {
 	StepListFromWorkflowFind(*model.Workflow) ([]*model.Step, error)
 
 	// Logs
-	LogFind(*model.Step) ([]*model.LogEntry, error)
-	LogAppend(*model.Step, []*model.LogEntry) error
-	LogDelete(*model.Step) error
-	StepFinished(*model.Step)
+	LogFind(context.Context, *model.Step) ([]*model.LogEntry, error)
+	LogAppend(context.Context, *model.Step, []*model.LogEntry) error
+	LogDelete(context.Context, *model.Step) error
+	StepFinished(context.Context, *model.Step) error
 
 	// Tasks
 	// TaskList TODO: paginate & opt filter
 	TaskList() ([]*model.Task, error)
 	TaskInsert(*model.Task) error
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 	TaskInsertBatch([]*model.Task) error
+=======
+	TaskSetAgent(id string, agentID int64) error
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 	TaskDelete(string) error
 
 	// ServerConfig
@@ -230,11 +237,15 @@ type Store interface {
 	WorkflowSupersedePending(pipelineID int64, ids []int64, by int64) error
 	WorkflowByStep(*model.Step) (*model.Workflow, error)
 	WorkflowUpdate(*model.Workflow) error
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 	// WorkflowUpdateIfState updates the workflow and listed children in one transaction, guarded by the workflow state and ownership snapshot.
 	WorkflowUpdateIfState(*model.Workflow, model.StatusValue, []StepStateUpdate) error
 	// WorkflowResetForRequeue returns a workflow its agent lost to pending if
 	// the row still belongs to agentID; false means the row changed.
 	WorkflowResetForRequeue(workflow *model.Workflow, steps []*model.Step, agentID int64) (bool, error)
+=======
+	WorkflowUpdateWithSnapshot(*model.Workflow, *model.AgentSnapshot) error
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 
 	// Org
 	OrgCreate(*model.Org) error

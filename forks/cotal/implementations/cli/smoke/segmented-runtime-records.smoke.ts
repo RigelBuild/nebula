@@ -26,6 +26,7 @@ import {
 } from "@cotal-ai/workspace";
 import { deliveryLiveness, deliveryUp, stopDelivery } from "../src/lib/delivery-proc.js";
 import { clearManagerArtifacts, managerHasDeliveryMarker, managerLiveness, managerUp, stopManager } from "../src/lib/manager-proc.js";
+import { createSuite } from "@cotal-ai/smoke-kit";
 
 const ALPHA = "segrec-alpha", BETA = "segrec-beta", GAMMA = "segrec-gamma";
 const root = mkdtempSync(join(tmpdir(), "cotal-segrec-"));
@@ -35,15 +36,12 @@ const cwd = process.cwd();
 // cwd. Restored in the finally below.
 process.chdir(root);
 
-let pass = 0, fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) { pass++; console.log(`  ✓ ${name}`); }
-  else { fail++; console.log(`  ✗ FAIL: ${name}`, extra ?? ""); }
-};
+const { check, finish, passed, failed } = createSuite();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const children: ChildProcess[] = [];
-/** A real, signalable process whose argv carries the `supervise` token the manager attributes on. */
+/** A real, signalable process whose argv carries the `supervise` token the manager attributes on.
+ *  Its argv is empty until it has run exec, so a cell waits before it reads who the process is. */
 function daemon(): ChildProcess {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)", "supervise"], { stdio: "ignore" });
   children.push(child);
@@ -72,6 +70,7 @@ async function waitDead(pid: number): Promise<void> {
 try {
   console.log("1) two managers, one root: each space reads its own process");
   const a = daemon(), b = daemon();
+  await sleep(300);
   const aPid = a.pid!, bPid = b.pid!;
   place(MANAGER_PIDFILE, ALPHA, aPid);
   place(MANAGER_PIDFILE, BETA, bPid);
@@ -111,7 +110,7 @@ try {
   console.log("\n4) the same holds for the delivery daemon");
   const d1 = deliveryDaemon(), d2 = deliveryDaemon();
   const d1Pid = d1.pid!, d2Pid = d2.pid!;
-  await sleep(300); // let them exec, so the attribution read sees their final argv
+  await sleep(300);
   place(DELIVERY_PIDFILE, ALPHA, d1Pid);
   place(DELIVERY_PIDFILE, BETA, d2Pid);
   check("both spaces' delivery records coexist", deliveryUp(ALPHA) && deliveryUp(BETA));
@@ -124,6 +123,7 @@ try {
   // Exactly the state an existing single-space mesh is in when the new build first runs: the record
   // is at the ROOT of `.cotal/` under the old name, and nothing has been written per-space yet.
   const legacy = daemon();
+  await sleep(300);
   const legacyPid = legacy.pid!;
   writeFileSync(join(root, ".cotal", "manager.pid"), String(legacyPid));
   check("the CLI still FINDS the pre-upgrade manager", managerUp(ALPHA), managerLiveness(ALPHA));
@@ -160,6 +160,7 @@ try {
   await waitDead(bPid);
   await waitDead(d2Pid);
   const solo = daemon();
+  await sleep(300);
   const soloPid = solo.pid!;
   place(MANAGER_PIDFILE, GAMMA, soloPid);
   check("the folder-default read FINDS it, with no auth material to name the space", managerUp(),
@@ -175,6 +176,7 @@ try {
   // its store and this root are shared by every space on it - so there is no single right answer
   // here and picking one silently would stop or report the wrong tenant's daemon.
   const twoA = daemon(), twoB = daemon();
+  await sleep(300);
   place(MANAGER_PIDFILE, ALPHA, twoA.pid!);
   place(MANAGER_PIDFILE, BETA, twoB.pid!);
   try {
@@ -197,5 +199,6 @@ try {
   rmSync(root, { recursive: true, force: true });
 }
 
-console.log(`\n${fail === 0 ? "✓" : "✗"} segmented-runtime-records: ${pass} passed, ${fail} failed`);
-process.exit(fail === 0 ? 0 : 1);
+console.log(`\n${failed() === 0 ? "✓" : "✗"} segmented-runtime-records: ${passed()} passed, ${failed()} failed`);
+finish();
+process.exit(failed() === 0 ? 0 : 1);

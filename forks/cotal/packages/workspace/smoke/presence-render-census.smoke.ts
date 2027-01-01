@@ -5,6 +5,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { assertSmokeProofCoverage } from "./presence-render-proofs.js";
 const counted = countedAssert(nodeAssert);
 const assert: typeof nodeAssert = counted.assert;
 const cells = counted.cells;
@@ -16,13 +17,14 @@ type Entry = {
   kind: CandidateKind;
   anchor: string;
   class: Classification;
-  rationale: string;
+  rationale?: string;
   proof?: { path: string; anchor: string };
 };
 type Renderer = { name: string; path: string; anchor: string; rationale: string };
 type Manifest = {
   expected: Record<"total" | Classification, number>;
   renderers: Renderer[];
+  classRationales: Partial<Record<Classification, string>>;
   entries: Entry[];
 };
 type Candidate = { path: string; kind: CandidateKind; anchor: string };
@@ -45,7 +47,36 @@ const renderRoots = [
 ];
 const skipDirs = new Set(["dist", "smoke", "test", "tests", "fixtures", "node_modules"]);
 const sourceExt = /\.(?:ts|tsx|js|mjs|mts)$/;
-const statusTokens = new Set(["working", "waiting", "idle", "offline"]);
+const typeFile = "packages/core/src/types.ts";
+const statusUnion = readFileSync(join(root, typeFile), "utf8").match(/export type PresenceStatus\s*=([^;]+);/)?.[1];
+assert.ok(statusUnion, `${typeFile}: missing PresenceStatus`);
+const statuses = [...statusUnion.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+assert.ok(statuses.length > 0, `${typeFile}: empty PresenceStatus`);
+const statusTokens = new Set(statuses);
+
+function checkStatusLists(): void {
+  const expected = [...statuses].sort();
+  const ticks = /`([a-z]+)`/g;
+  const lists: [string, RegExp, RegExp][] = [
+    ["SPEC.md", /\| `status` \| `PresenceStatus` \| MUST \| ([^|\n]+) \|/, ticks],
+    ["docs/embedding-endpoints.mdx", /and `status` is one of ([^.]+)\./, ticks],
+    ["docs/mesh-view.mdx", /in the order ([^\n]+), then by name/, /\b(?!and\b)([a-z]+)\b/g],
+    ["docs/mesh-view.mdx", /counts: \{([^}\n]+)\}/, /\b([a-z]+): number/g],
+    ["docs/mesh-view.mdx", /The glyphs are ([^\n]+)/, /\bfor ([a-z]+)/g],
+    ["docs/concepts.mdx", /and see whether it is ([^.]+)\./, ticks],
+    ["docs/cli-agent-control.mdx", /from the roster \(([^,\n]+)/, /`(?:mesh )?([a-z]+)`/g],
+    ["examples/01-lateral-coordination/README.md", /and live state\s*\(([^)]+)\)/, ticks],
+  ];
+  for (const [path, anchor, tokens] of lists) {
+    const list = readFileSync(join(root, path), "utf8").match(anchor)?.[1];
+    assert.ok(list, `${path}: missing status list (${anchor})`);
+    const values = [...list.matchAll(tokens)].map((match) => match[1]);
+    assert.deepEqual(values.sort(), expected, `${path}: status values differ from PresenceStatus (${anchor})`);
+  }
+  const schema = "spec/cotal.schema.json";
+  const values = JSON.parse(readFileSync(join(root, schema), "utf8")).definitions.PresenceStatus.enum as string[];
+  assert.deepEqual([...values].sort(), expected, `${schema}: status values differ from PresenceStatus`);
+}
 const probeDir = join(root, "implementations/cli/src/commands");
 const webProbeDir = join(root, "implementations/web/src");
 // A probe is [id, fileName, expectedKind, source, dir?]. expectedKind "none" marks a negative
@@ -304,6 +335,7 @@ if (selectedProbe) {
 
 const probeOnly = process.env.COTAL_PRESENCE_RENDER_SINGLE_PROBE;
 const probeKind = process.env.COTAL_PRESENCE_RENDER_EXPECT_KIND as CandidateKind | "none" | undefined;
+if (!probeOnly) checkStatusLists();
 const activeRenderRoots = probeOnly ? [join(root, probeOnly)] : renderRoots;
 const candidates = activeRenderRoots.flatMap((path) => [...shippedSources(path)]).flatMap(collectCandidates);
 if (probeOnly) {
@@ -346,10 +378,28 @@ const proofAnchors = new Map<string, string>([
   ["implementations/tui/src/screen.ts", tuiOverviewStatusAnchor],
 ]);
 
+// Entries with the same exclusion mechanics inherit their class reason. An exception
+// supplies its own reason instead. Repeated wording is allowed and has no count limit.
+function exclusionRationale(entry: Pick<Entry, "class" | "rationale">, defaults: Manifest["classRationales"]): string {
+  const rationale = entry.rationale ?? defaults[entry.class];
+  assert.ok(typeof rationale === "string" && rationale.trim().length >= 12, `manifest rationale is missing or too short for ${entry.class}`);
+  return rationale;
+}
+const sharedReason = "Status routing does not assert human work progress.";
+assert.equal(exclusionRationale({ class: "non-render/control" }, { "non-render/control": sharedReason }), sharedReason);
+assert.equal(exclusionRationale({ class: "non-render/control", rationale: "HTTP response status is not peer progress." }, { "non-render/control": sharedReason }), "HTTP response status is not peer progress.");
+assert.throws(() => exclusionRationale({ class: "non-render/control" }, {}), /rationale is missing or too short/);
+assert.throws(() => exclusionRationale({ class: "non-render/control", rationale: " " }, { "non-render/control": sharedReason }), /rationale is missing or too short/);
+assert.throws(() => exclusionRationale({ class: "non-render/control" }, { "non-render/control": "short" }), /rationale is missing or too short/);
+for (const [classification, rationale] of Object.entries(manifest.classRationales)) {
+  assert.ok(Object.hasOwn(manifest.expected, classification) && classification !== "total", `unknown rationale class: ${classification}`);
+  exclusionRationale({ class: classification as Classification, rationale }, {});
+}
+
 const entryKeys = new Set<string>();
 const counts: Record<Classification, number> = { "honest-text": 0, "presence-only-glyph/count": 0, "command-ack": 0, "non-render/control": 0 };
 for (const entry of manifest.entries) {
-  assert.ok(entry.rationale.trim().length >= 12, `manifest rationale is missing or too short for ${entry.path}: ${entry.anchor}`);
+  exclusionRationale(entry, manifest.classRationales);
   const key = candidateKey(entry);
   assert.ok(!entryKeys.has(key), `manifest duplicates candidate ${entry.path}: ${entry.anchor}`);
   entryKeys.add(key);
@@ -360,13 +410,16 @@ for (const entry of manifest.entries) {
   counts[entry.class]++;
   if (entry.class === "honest-text") {
     assert.ok(entry.proof, `honest-text entry lacks output/shared-renderer proof: ${entry.path}: ${entry.anchor}`);
-    const proofBody = readFileSync(join(root, entry.proof!.path), "utf8");
-    const proofCount = proofBody.split(entry.proof!.anchor).length - 1;
-    assert.equal(proofCount, 1, `honest-text proof anchor must exist exactly once in ${entry.proof!.path} but occurs ${proofCount} time(s): ${entry.proof!.anchor}`);
-    if (entry.proof!.path.includes("/smoke/")) assert.ok(/assert|check|ok\(/.test(entry.proof!.anchor), `smoke proof is not an output assertion: ${entry.proof!.path}: ${entry.proof!.anchor}`);
-    else assert.equal(proofAnchors.get(entry.proof!.path), entry.proof!.anchor, `honest-text source proof is not a checked honest renderer: ${entry.proof!.path}: ${entry.proof!.anchor}`);
+    if (!entry.proof!.path.includes("/smoke/")) {
+      const proofBody = readFileSync(join(root, entry.proof!.path), "utf8");
+      const proofCount = proofBody.split(entry.proof!.anchor).length - 1;
+      assert.equal(proofCount, 1, `honest-text proof anchor must exist exactly once in ${entry.proof!.path} but occurs ${proofCount} time(s): ${entry.proof!.anchor}`);
+      assert.equal(proofAnchors.get(entry.proof!.path), entry.proof!.anchor, `honest-text source proof is not a checked honest renderer: ${entry.proof!.path}: ${entry.proof!.anchor}`);
+    }
   } else assert.equal(entry.proof, undefined, `${entry.class} entry must not carry honest-text proof: ${entry.path}: ${entry.anchor}`);
 }
+
+assertSmokeProofCoverage(manifest.entries, (path) => readFileSync(join(root, path), "utf8"));
 
 const unclassified = candidates.filter((candidate) => !entryKeys.has(candidateKey(candidate)));
 assert.deepEqual(unclassified, [], `unclassified shipped presence-render candidate(s):\n${unclassified.map((candidate) => `  ${candidate.path} [${candidate.kind}]`).join("\n")}\nClassify each narrow sink in ${relative(root, manifestPath)}.`);

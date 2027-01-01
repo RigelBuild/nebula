@@ -35,6 +35,7 @@ import { fromPublic, fromSeed } from "@nats-io/nkeys";
 import {
   isReachable, createSpaceAuth, mintCreds, mintMembershipObserverCreds, newIdentity, serverConfig,
   setupSpaceStreams, startMembershipFeed, credsFingerprint, credsClaims, idFromCreds, membershipBucket,
+  reconcileSpaceMemoryBuckets, membershipStoreDefinition, isStreamNotFound, isPermissionDenied,
   MEMBERSHIP_FEED_KEY, type MembershipFeedHandle,
 } from "../src/index.js";
 import { pickFreePort } from "./_free-port.js";
@@ -182,7 +183,7 @@ try {
 
   const feedLog: string[] = [];
   const log = (m: string): void => { feedLog.push(m); console.error(`! membership: ${m}`); };
-  feed = await startMembershipFeed({ servers: SERVERS, space, accountId, observerCreds, rwCreds: source, intervalMs: 60_000, log });
+  feed = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: source, intervalMs: 60_000, log });
   let hb = await provesLive(feed, initial, 0);
   check("feed starts on the initial proven cred (source read exactly once)", reads === 1, reads);
   check("conn B is live (heartbeat stamped via a real broker round-trip)", hb > 0, hb);
@@ -193,7 +194,9 @@ try {
   check("a valid re-sign has a DIFFERENT fingerprint (distinct generation)", credsFingerprint(renewed) !== credsFingerprint(initial));
   served = renewed;
   const logBeforeAdopt = feedLog.length;
+  const reconnectPolls = setInterval(() => { void feed?.poll(); }, 20);
   const adopt = await feed.reloadRwCreds(credsFingerprint(renewed)).then((w) => ({ ok: true, w }), (e: Error) => ({ ok: false, e: e.message }));
+  try { await wait(2_500); } finally { clearInterval(reconnectPolls); }
   check("explicit reload ADOPTS a validly re-signed cred (broker-accepted window returned)", adopt.ok && (adopt as { w: { identity: string } }).w.identity === feedId.id, adopt);
   const afterAdopt = await provesLive(feed, renewed, hb);
   check("conn B works on the ADOPTED cred (heartbeat advanced, read back with the new generation)", afterAdopt > hb, { afterAdopt, hb });
@@ -242,8 +245,34 @@ try {
   await wait(500);
   srv = startBroker();
   await waitReachable();
-  // conn B reconnects (maxReconnectAttempts:-1) + JetStream recovers from the persisted store; a REAL
-  // heartbeat advance past `hb` proves conn B did KV work again — not just that poll() swallowed an error.
+  // The host must restore Memory stores after a broker restart, as `cotal up` does. The feed's
+  // standing credential cannot do that itself; credential renewal must not grant stream creation.
+  let missing = false;
+  try { await heartbeatAt(renewed); } catch (error) { if (!isStreamNotFound(error)) throw error; missing = true; }
+  check("a broker restart really loses the Memory membership store", missing);
+  const recoveryCommand = `cotal up --space ${space}`;
+  const runningFeed = feed;
+  check("the running feed names the missing store and its privileged recovery command", await until(async () => {
+    await runningFeed.poll();
+    return feedLog.some(line => line.includes(`KV_${membershipBucket(space)}`) && line.includes(recoveryCommand));
+  }, 7_000, 200));
+  let missingStartup = "";
+  try {
+    const unexpected = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds,
+      rwCreds: await mintCreds(auth, newIdentity(), "membership-rw"), log: () => {} });
+    await unexpected.stop();
+  } catch (error) { missingStartup = (error as Error).message; }
+  check("a new feed refuses missing storage with the same recovery command", missingStartup.includes(`KV_${membershipBucket(space)}`) && missingStartup.includes(recoveryCommand), missingStartup);
+  const reader = await connect({ servers: SERVERS, authenticator: credsAuthenticator(enc(renewed)), inboxPrefix: `_INBOX_${feedId.id}`, maxReconnectAttempts: 0 });
+  try {
+    const definition = membershipStoreDefinition(space);
+    const denied = await new Kvm(reader).create(definition.bucket, definition.createOptions)
+      .then(() => false, error => { if (!isPermissionDenied(error)) throw error; return true; });
+    check("the renewed membership-rw credential cannot recreate its missing stream", denied);
+  } finally { await reader.close(); }
+  const restored = await reconcileSpaceMemoryBuckets({ servers: SERVERS, space, creds: await mintCreds(auth, newIdentity(), "provisioner") });
+  check("the privileged restart reconcile restores the Memory membership store", restored.some(row => row.stream === `KV_${membershipBucket(space)}` && row.recreated));
+  // A native heartbeat advance proves the still-running feed rebuilt its view after reconciliation.
   const afterRestart = await provesLive(feed, renewed, hb);
   check("feed RECOVERS after a broker restart (incidental reconnect used the proven cache)", afterRestart > hb, { afterRestart, hb });
   check("the incidental reconnect did NOT re-read the source (authenticator reads the proven cache only)", reads === readsBeforeRestart, `${reads} vs ${readsBeforeRestart}`);
@@ -260,7 +289,7 @@ try {
   const longRenew = await mintCreds(auth, feedId, "membership-rw", { expiresInSeconds: 3600 });
   let tReads = 0;
   const tSource = async (): Promise<string> => { tReads++; return tReads === 1 ? shortInitial : longRenew; };
-  const feed2 = await startMembershipFeed({ servers: SERVERS, space, accountId, observerCreds, rwCreds: tSource, intervalMs: 60_000 });
+  const feed2 = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: tSource, intervalMs: 60_000 });
   feed = feed2;
   const hb2 = await provesLive(feed2, shortInitial, 0);
   check("timer feed starts (source read once)", tReads === 1, tReads);
@@ -288,7 +317,7 @@ try {
     if (hReads === 1) return Promise.resolve(hangInitial);
     return new Promise<string>((resolve) => { setTimeout(() => resolve(""), 30_000).unref?.(); });
   };
-  const feed3 = await startMembershipFeed({ servers: SERVERS, space, accountId, observerCreds, rwCreds: hSource, intervalMs: 60_000 });
+  const feed3 = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: hSource, intervalMs: 60_000 });
   feed = feed3;
   const t0 = Date.now();
   const rA = feed3.reloadRwCreds().then(() => ({ ok: true, ms: Date.now() - t0, e: "" }), (e: Error) => ({ ok: false, ms: Date.now() - t0, e: e.message }));
@@ -311,7 +340,7 @@ try {
   const churnCred = await mintCreds(auth, feedId, "membership-rw", { expiresInSeconds: churnTtl });
   let churnReads = 0;
   const churnSource = async (): Promise<string> => { churnReads++; return churnCred; }; // NEVER changes
-  const feed4 = await startMembershipFeed({ servers: SERVERS, space, accountId, observerCreds, rwCreds: churnSource, intervalMs: 60_000 });
+  const feed4 = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: churnSource, intervalMs: 60_000 });
   feed = feed4;
   check("churn feed starts (source read once)", churnReads === 1, churnReads);
   await wait(8_500);              // just past 75% (9s) minus setup slack — the timer has not fired yet
@@ -334,7 +363,7 @@ try {
   const unboundedJwt = await encodeUser("mrw-unbounded", fromPublic(feedId.id), fromPublic(auth.account.pub), { pub: { deny: [">"] }, sub: { allow: [`_INBOX_${feedId.id}.>`] } }, { signer: fromSeed(enc(auth.account.signingSeed)) });
   const unboundedCred = `-----BEGIN NATS USER JWT-----\n${unboundedJwt}\n------END NATS USER JWT------\n\n-----BEGIN USER NKEY SEED-----\n${feedId.seed}\n------END USER NKEY SEED------\n`;
   let h2Served = boundedInit;
-  const feed5 = await startMembershipFeed({ servers: SERVERS, space, accountId, observerCreds, rwCreds: async () => h2Served, intervalMs: 60_000 });
+  const feed5 = await startMembershipFeed({ servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: async () => h2Served, intervalMs: 60_000 });
   feed = feed5;
   const h2hb = await provesLive(feed5, boundedInit, 0);
   check("H2 feed live on the bounded cred", h2hb > 0, h2hb);
@@ -348,6 +377,8 @@ try {
   await wait(500);
   srv = startBroker();
   await waitReachable();
+  const h2restored = await reconcileSpaceMemoryBuckets({ servers: SERVERS, space, creds: await mintCreds(auth, newIdentity(), "provisioner") });
+  check("H2 restart restores the Memory store under host authority", h2restored.some(row => row.stream === `KV_${membershipBucket(space)}` && row.recreated));
   const h2after = await provesLive(feed5, boundedInit, h2hb);
   check("post-validation-failure the cache is UNCHANGED — bounded cred still presented after reconnect (H2)", h2after > h2hb, { h2after, h2hb });
   await feed5.stop();
@@ -370,7 +401,7 @@ try {
   const revivedRw = await mintCreds(auth, expiringId, "membership-rw", { expiresInSeconds: 3600 });
   const rogueExpiring = await mintCreds(rogue, expiringId, "membership-rw", { expiresInSeconds: 3600 });
   const expiringFeed = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000,
     log: (m) => { expiringLog.push(m); },
     rwCreds: async () => {
       expiringReads++;
@@ -456,7 +487,7 @@ try {
   // ACCEPT CONTROL first: a probe that cannot see a LIVE observer would make the leak assertion below
   // vacuous — "zero before, zero after" passes whether or not the connection was drained.
   const controlFeed = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000,
     rwCreds: await mintCreds(auth, newIdentity(), "membership-rw", { expiresInSeconds: 600 }),
   });
   feed = controlFeed;
@@ -467,7 +498,7 @@ try {
 
   const observersBefore = await countObserverConns();
   const startupFailure = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000,
     rwCreds: async () => { throw new Error("fixture rw source offline at startup"); },
   }).then(() => ({ ok: true, e: "" }), (e: Error) => ({ ok: false, e: e.message }));
   check(
@@ -515,7 +546,7 @@ try {
     return reformatReads === 1 ? reformatCred : reformatEnvelope(reformatCred, reformatReads);
   };
   const feed6 = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, rwCreds: reformatSource, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, rwCreds: reformatSource, intervalMs: 60_000,
     log: (m) => { reformatLog.push(m); },
   });
   feed = feed6;
@@ -570,7 +601,7 @@ try {
   // ACCEPT CONTROL: the counters must be able to SEE a live conn B, or "back to baseline" below is
   // vacuous - zero before and zero after passes whether or not anything was drained.
   const liveFeed = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000,
     rwCreds: await mintCreds(auth, newIdentity(), "membership-rw", { expiresInSeconds: 600 }),
   });
   feed = liveFeed;
@@ -607,7 +638,7 @@ try {
   const lateBeforeA = await countObserverConns();
   const lateBeforeB = await countRwConns();
   const lateFailure = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000,
     rwCreds: async () => noExpCred,
   }).then(() => ({ ok: true, e: "" }), (e: Error) => ({ ok: false, e: e.message }));
   check(
@@ -636,7 +667,7 @@ try {
   // string skip the arm (`rwIsSource` is false), so that startup must NOT reject. Without it,
   // "rejects" above could be any unrelated failure of this cred rather than the renewal window.
   const staticOk = await startMembershipFeed({
-    servers: SERVERS, space, accountId, observerCreds, intervalMs: 60_000, rwCreds: noExpCred,
+    servers: SERVERS, tls: false, space, accountId, observerCreds, intervalMs: 60_000, rwCreds: noExpCred,
   }).then((h) => ({ ok: true, h }), () => ({ ok: false, h: undefined }));
   check("the SAME cred as a static string does NOT reject (refuse control: the arm is the site)", staticOk.ok, staticOk.ok);
   if (staticOk.h) await staticOk.h.stop();

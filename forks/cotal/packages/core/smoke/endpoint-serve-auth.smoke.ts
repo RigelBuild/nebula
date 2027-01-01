@@ -27,6 +27,7 @@
  * Run: pnpm smoke:ep-serve:auth   (needs nats-server on PATH; part of smoke:ci)
  */
 import { randomUUID } from "node:crypto";
+import { matchesMainPermissions } from "./_off-channel-main.js";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,16 +36,17 @@ import { connect, credsAuthenticator, type NatsConnection } from "@nats-io/trans
 import type { KV } from "@nats-io/kv";
 import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import {
-  isReachable, createSpaceAuth, mintCreds, serverConfig, newIdentity, EpEnvelopeError,
+  isReachable, createSpaceAuth, mintCreds, serverConfig, newIdentity, EpEnvelopeError, mintGeneration,
   serveEndpoint, compileContract, contractDigest, registerServiceInstance, authorizeServeGrant,
   completeFrozenRegistrationFromSpec,
   finalizeServeIssuance, credentialIdOf,
   epRequestSubject, epCallerReplyFilter, epServeFilter, epClassQueueGroup, spacePrefix,
   type EpCaller, type EndpointReply, type EpCommandDef,
   type DescribeAnswer, type ServiceNameAuthority, type EpServeGrant,
-  type EpIssuanceGate, type EpIssuanceBarrier,
+  type EpIssuanceGate, type EpIssuanceBarrier, type IssuedStore,
 } from "../src/index.js";
 import { makeIssuanceGate, type IssuanceGateInit } from "./_issuance-gate.js";
+import { PLUGIN_CHANNEL_ROOT, pluginChannelSubject } from "../src/plugin-channel-route.js";
 
 let ok = 0, fail = 0;
 const c = (n: string, v: boolean, extra?: unknown) => { if (v) { ok++; console.log(`  ✓ ${n}`); } else { fail++; console.log("  ✗ FAIL:", n, extra ?? ""); } };
@@ -198,8 +200,13 @@ try {
   // ---- mint the restricted profiles (each mint wins its own CAS on the open gate) ----
   const serveId = newIdentity();
   const serveCreds = await mintCreds(auth, serveId, "endpoint-serve", {
-    principal: { owner: "u_op", actor: "mgr" }, endpointServe: serveGrant, serveIssuance: gate.seam,
+    principal: { owner: "u_op", actor: "mgr" }, endpointServe: serveGrant, serveIssuance: gate.seam, pluginChannelsEnabled: true,
   });
+  const pluginChannel = `${PLUGIN_CHANNEL_ROOT}.linear.inbox`;
+  c("a routed serve-only login cannot publish on a plugin channel",
+    await probe(serveCreds, serveId.id, (nc) => nc.publish(pluginChannelSubject(space, "u_op", "mgr", pluginChannel))) === "denied");
+  c("a routed serve-only login cannot subscribe to a plugin channel",
+    await probe(serveCreds, serveId.id, (nc) => { nc.subscribe(pluginChannelSubject(space, "*", "*", pluginChannel)); }) === "denied");
   c("the mint STAGED its credential-ledger row and WON the gate CAS (one active row)",
     gate.active() === 1 && gate.revoked() === 0);
   c("the staged ledger row carries the NORMATIVE §13.1 fields (per-JWT credentialId + nkey credentialKey, holderPrincipal, lifecycleUid, ['root'] lineage, state, exp)",
@@ -210,6 +217,13 @@ try {
       && r.registrationRevision === reg.registrationRevision && r.nameAuthorityRevision === NAR; })());
   c("a SECOND mint from the same artifact writes a DISTINCT per-JWT ledger row (renewal never overwrites)",
     (await mintServe()).includes("USER JWT") && gate.active() === 2 && new Set([...gate.rows.keys()]).size === 2);
+  {
+    const creds = await mintServe({ pluginChannelsEnabled: false });
+    const jwt = /BEGIN NATS USER JWT-+\s+(\S+)/.exec(creds)![1];
+    const { nats, sub: connectionId } = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString("utf8"));
+    const rows = JSON.parse(JSON.stringify({ pub: nats.pub, sub: nats.sub }).replaceAll(space, "FIXTURE_SPACE").replaceAll(connectionId, "FIXTURE_CONN"));
+    c("off-state endpoint-serve JWT matches main's complete permission rows", matchesMainPermissions("endpointServe", rows));
+  }
   c("the issuance gate stage is create-only/idempotent (re-staging the SAME row keeps ONE row; a differing row for the same id conflicts)",
     (() => {
       const before = gate.rows.size; const r = [...gate.rows.values()][0];
@@ -729,6 +743,11 @@ try {
     c("sourceChain ['root'] is accepted (root serve mint)", await accepts(["root"]));
     c("sourceChain ['handle.<issuer>.<id>'] with UPPERCASE record-grammar ids is accepted", await accepts(["handle.Issuer_1.Id-2"]));
     c("sourceChain ['session.<sessionId>'] with a 64-char id is accepted", await accepts(["session." + "S".repeat(64)]));
+    // Each member below is well formed, so only the shape of the whole chain can refuse it. The accepted
+    // chain of two handles is the control: more than one member is not a fault by itself.
+    c("sourceChain with two different handles is accepted (a full handle chain)", await accepts(["handle.k1.parent", "handle.k1.leaf"]));
+    for (const chain of [["root", "root"], ["root", "handle.k1.leaf"], ["root", "session.s1"], ["handle.k1.leaf", "session.s1"], ["session.s1", "session.s2"], ["handle.k1.leaf", "handle.k1.leaf"]])
+      await rejects(`sourceChain ${JSON.stringify(chain)} refuses (none of the three §13.1 lineages)`, () => finalizeWith(freshGate(), chain), "failed-precondition");
   }
 
   const callerId = newIdentity();
@@ -740,6 +759,15 @@ try {
       { endpoint: "manager", command: "describe", routes: ["one"] },
     ],
   });
+
+  for (const rail of ["ep", "ep.v1"]) {
+    for (const route of ["all.manager.status", `inst.manager.${IID}.status`]) {
+      c(`unqualified serve grant permits native queue subscription: ${rail}.${route}`,
+        (await probe(serveCreds, serveId.id, (nc) => {
+          nc.subscribe(`${spacePrefix(space)}.${rail}.${route}.>`, { queue: `manager.${IID}.${EPOCH}`, callback: () => {} });
+        })) === "allowed");
+    }
+  }
 
   // ---- POSITIVE: the instance serves and the caller calls, both through restricted creds.
   // The serve connection is WATCHED: a granted-rows serve loop must produce zero async
@@ -762,6 +790,24 @@ try {
   };
   const handle = serveEndpoint(serveNc, space, serveGrant, [statusDef], { public: true });
   await serveNc.flush();
+  let boundOk = false;
+  try { await handle.bound(); boundOk = true; } catch (e) { boundOk = false; console.log("    bound() refused:", (e as Error).message); }
+  c("bound() resolves when the broker accepted every serve subscription of the real serve credential", boundOk);
+  // The control: the same branded grant served on a connection whose credential holds no serve row.
+  // The broker refuses each subscription, and bound() must say so rather than read as served.
+  const bareId = newIdentity();
+  const bareNc = await connect({
+    servers: SERVERS,
+    authenticator: credsAuthenticator(new TextEncoder().encode(await mintCreds(auth, bareId, "probe", {}))),
+    inboxPrefix: `_INBOX_${bareId.id}`,
+  });
+  const bareHandle = serveEndpoint(bareNc, space, serveGrant, [statusDef], { public: true });
+  let bareRefusal: unknown;
+  try { await bareHandle.bound(); } catch (e) { bareRefusal = e; }
+  c("bound() rejects with permission-denied when the broker refused a serve subscription",
+    bareRefusal instanceof EpEnvelopeError && bareRefusal.code === "permission-denied", bareRefusal);
+  await bareHandle.stop();
+  await bareNc.close();
 
   const callerNc = await connect({
     servers: SERVERS,
@@ -800,7 +846,65 @@ try {
     rDesc?.ok === true && (rDesc.data as DescribeAnswer).public === true
     && (rDesc.data as DescribeAnswer).descriptor.clusters[0].commands.includes("status"),
     JSON.stringify(rDesc));
+  // Renewal overlap: two connections for A and one distinct instance B.
+  const overlapConnections: NatsConnection[] = [];
+  const overlapHandles: ReturnType<typeof serveEndpoint>[] = [];
+  const dispatched = { a: 0, b: 0 };
+  const startOverlap = async (creds: string, grant: EpServeGrant, which: "a" | "b") => {
+    const nc = await connect({ servers: SERVERS, authenticator: credsAuthenticator(new TextEncoder().encode(creds)) });
+    overlapConnections.push(nc);
+    void (async () => {
+      for await (const s of nc.status()) {
+        if (/permission|authorization/i.test(JSON.stringify(s))) serveViolations.push(JSON.stringify(s));
+      }
+    })().catch(() => {});
+    overlapHandles.push(serveEndpoint(nc, space, grant, [{ ...statusDef, handler: () => {
+      dispatched[which]++;
+      return { n: 1 };
+    } }], { public: true }));
+    await nc.flush();
+  };
   await handle.stop();
+  await startOverlap(serveCreds, serveGrant, "a");
+  await startOverlap(serveCreds, serveGrant, "a");
+  const bRegGate = makeGate({ endpoint: "manager", lifecycleUid: IID_B, generation: 0, processEpoch: EPOCH, registrationRevision: 0, nameAuthorityRevision: NAR });
+  const bReg = await regSvc(kv, { space, spec: svcSpec, instanceId: IID_B, registrant: { owner: "u_op" }, authority, barrier: bRegGate.barrier });
+  const bGrant = await authorizeServeGrant(kv, { space, endpoint: "manager", instanceId: IID_B, epoch: EPOCH, holder: { owner: "u_op" }, authority, readProcessEpoch: () => EPOCH, readClusterArtifact });
+  const bGate = makeGate({ endpoint: "manager", lifecycleUid: IID_B, generation: 1, processEpoch: EPOCH, registrationRevision: bReg.registrationRevision, nameAuthorityRevision: NAR });
+  const bCreds = await mintCreds(auth, newIdentity(), "endpoint-serve", { principal: { owner: "u_op", actor: "mgr" }, endpointServe: bGrant, serveIssuance: bGate.seam });
+  await startOverlap(bCreds, bGrant, "b");
+  // The trusted issuance seam is fixture-local, like the registry above. Broker permissions
+  // still come from the actual agent profile, with no manually widened rows.
+  const generation = mintGeneration(Math.floor(Date.now() / 1000) + 3600);
+  const issuedCreds = await mintCreds(auth, newIdentity(), "agent", {
+    principal: { owner: caller.owner, actor: caller.actor }, lifecycleUid: UID,
+    expiresInSeconds: 600,
+    endpointCapabilities: [{ endpoint: "manager", command: "status", routes: ["one", "all"], instanceId: IID }],
+    issued: { generation, acceptedToken: "2".repeat(32) },
+    issuance: { mode: "renew", store: { confirm: async () => {} } as unknown as IssuedStore, accepted: memKv(), sources: [] },
+  });
+  const fixturePublisher = await connect({ servers: SERVERS, authenticator: credsAuthenticator(new TextEncoder().encode(issuedCreds)) });
+  try {
+  for (const versioned of [false, true]) {
+  for (const mode of ["all", "inst", "one"] as const) {
+    dispatched.a = 0;
+    dispatched.b = 0;
+    const requestCaller = versioned ? { ...caller, generation } : caller;
+    const publisher = versioned ? fixturePublisher : callerNc;
+    publisher.publish(epRequestSubject(space, { route: mode === "inst" ? { mode, instanceId: IID } : { mode }, endpoint: "manager", command: "status", caller: requestCaller, nonce: nonce() }), new TextEncoder().encode(statusReq()));
+    await publisher.flush();
+    await wait(300);
+    c(`overlap ${versioned ? "v1" : "legacy"} ${mode}: native distribution dispatch counts ${JSON.stringify(dispatched)}`,
+      mode === "all" ? dispatched.a === 1 && dispatched.b === 1
+        : mode === "inst" ? dispatched.a === 1 && dispatched.b === 0
+          : dispatched.a + dispatched.b === 1, JSON.stringify(dispatched));
+  }
+  }
+  } finally {
+    await fixturePublisher.close();
+    for (const h of overlapHandles) await h.stop();
+    for (const nc of overlapConnections) await nc.close();
+  }
   await wait(200);
   c("the positive serve connection observed ZERO async permission violations",
     serveViolations.length === 0, serveViolations[0]);

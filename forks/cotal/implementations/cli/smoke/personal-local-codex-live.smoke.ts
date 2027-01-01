@@ -51,7 +51,8 @@ const check = (name: string, condition: unknown, observed?: string) => {
 };
 
 // The loopback model. It never sees a credential. A prompt `COTAL_CALL <label> <tool> <json>` makes
-// it call that tool once; a Cotal wake notice makes it read the inbox of the connection it names.
+// it call that tool once; a Cotal wake notice makes it read the inbox of the connection it names. It
+// answers `USED_UP_QUOTA` as a provider whose usage limit is reached.
 type Item = { type?: string; role?: string; content?: unknown; output?: unknown; call_id?: string };
 const outputs = new Map<string, string>();
 const labels = new Map<string, string>();
@@ -81,6 +82,12 @@ const model = createServer(async (req, res) => {
   } else {
     const prompt = text([...input].reverse().find((i) => i.role === "user")?.content);
     prompts.push(prompt);
+    if (prompt === "USED_UP_QUOTA") {
+      await wait(2_000);
+      res.writeHead(429, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { type: "usage_limit_reached", plan_type: "plus", resets_at: Math.floor(Date.now() / 1000) + 3_600 } }));
+      return;
+    }
     const directive = /COTAL_CALL (\S+) (\S+) (\{.*\})\s*$/.exec(prompt);
     const wake = /Cotal messages are waiting for connection_id ([0-9a-f-]{36})\. Read them/.exec(prompt);
     const call: [string, string, Record<string, unknown>] | undefined = directive ? [directive[1]!, directive[2]!, JSON.parse(directive[3]!)]
@@ -133,12 +140,15 @@ const appServer = async (root: string) => {
     const thread = (await call("thread/start", { cwd: root })).thread.id as string;
     let k = 0;
     const turns = () => events.filter((e) => e.method === "turn/started" && e.params.threadId === thread).length;
+    const say = async (text: string): Promise<void> => {
+      const turn = (await call("turn/start", { threadId: thread, input: [{ type: "text", text }] })).turn.id as string;
+      await until(() => events.some((e) => e.method === "turn/completed" && e.params.turn?.id === turn), `${who}: the turn for "${text.slice(0, 60)}" did not complete`, 60_000);
+    };
     return {
-      thread, turns,
+      thread, turns, say,
       async call(tool: string, args: Record<string, unknown>): Promise<string> {
         const label = `${who}-${++k}-${tool}`;
-        const turn = (await call("turn/start", { threadId: thread, input: [{ type: "text", text: `COTAL_CALL ${label} ${tool} ${JSON.stringify(args)}` }] })).turn.id as string;
-        await until(() => events.some((e) => e.method === "turn/completed" && e.params.turn?.id === turn), `${who}: ${tool} turn did not complete`, 60_000);
+        await say(`COTAL_CALL ${label} ${tool} ${JSON.stringify(args)}`);
         const out = outputs.get(label);
         assert(out !== undefined, `${who}: ${tool} produced no tool output`);
         return out;
@@ -148,13 +158,14 @@ const appServer = async (root: string) => {
   return { p, conversation };
 };
 
-/** The credential directories a static provision made for `space`, with their records. */
-const identities = (space: string) => readdirSync(tmpdir()).filter((n) => n.startsWith("cotal-app-identity-")).flatMap((n) => {
+/** The credential directories a static provision made for `space`, with their records: under the
+ *  Cotal home, where provision makes them, or in the temp dir, where earlier versions did. */
+const identities = (space: string) => [join(cotalHome, "app-identities"), tmpdir()].flatMap((parent) => (existsSync(parent) ? readdirSync(parent) : []).filter((n) => n.startsWith("cotal-app-identity-")).flatMap((n) => {
   try {
-    const record = JSON.parse(readFileSync(join(tmpdir(), n, "identity.json"), "utf8")) as { space: string; id: string; lifecycleUid: string; owner: number; session?: string };
-    return record.space === space ? [{ dir: join(tmpdir(), n), ...record }] : [];
+    const record = JSON.parse(readFileSync(join(parent, n, "identity.json"), "utf8")) as { space: string; id: string; lifecycleUid: string; owner: number; session?: string };
+    return record.space === space ? [{ dir: join(parent, n), ...record }] : [];
   } catch { return []; }
-});
+}));
 const pidAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const secretShaped = /BEGIN NATS|NKEY SEED|-----BEGIN|\bSU[A-Z2-7]{50,}|COTAL_CREDS|agent\.creds/;
 
@@ -278,6 +289,14 @@ ${readFileSync(join(codexHome, "config.toml"), "utf8")}`);
     await reader.stop();
     check("A's own activity reaches its event channel", frames.some((f) => f.includes("RUN_STARTED")));
 
+    // The roster follows B's own turns.
+    await until(() => online("codex_b")[0]?.status === "idle", "B did not read idle after its turn");
+    const refused = b.say("USED_UP_QUOTA");
+    await until(() => online("codex_b")[0]?.status === "working", "B did not read working during its turn");
+    await refused;
+    await until(() => online("codex_b")[0]?.condition?.code === "billing" && online("codex_b")[0]?.status === "idle", "B's used-up quota was not shown");
+    check("a conversation reads working during its turn, and says so when its quota is used up", true);
+
     // Channel selection: A joins and posts on its selected channel; B reads it there.
     const joinedA = await a.call("cotal_join", { connection_id: idA, channel: "general" });
     check("A joins its selected channel", /general/.test(joinedA) && !/refus|not permitted|cannot/i.test(joinedA), joinedA);
@@ -310,6 +329,9 @@ ${readFileSync(join(codexHome, "config.toml"), "utf8")}`);
     const remaining = identities(space).find((r) => r.session === b.thread)!;
     await stopped(codex.p);
     await until(() => online("codex_b").length === 0, "B stayed on the mesh after Codex exited", 30_000);
+    // Leaving the mesh precedes process exit. Under concurrent load the server can still be
+    // finishing shutdown when presence disappears, so observe its exit independently.
+    await until(() => !pidAlive(remaining.owner), "B's server stayed alive after Codex exited", 30_000);
     check("Codex exiting ends B's server, and B leaves the mesh", !pidAlive(remaining.owner));
     const later = await appServer(root);
     const c = await later.conversation(`${kind}-c`);
@@ -322,7 +344,7 @@ ${readFileSync(join(codexHome, "config.toml"), "utf8")}`);
     await stopped(later.p);
     check("no conversation identity is left on this mesh", identities(space).length === 0);
     await observer.stop();
-    const down = cotal(s, "down");
+    const down = cotal(s, "down", "--yes");
     check(`the ${kind} mesh stops`, down.status === 0);
     s.up = false;
   }
@@ -333,7 +355,7 @@ ${readFileSync(join(codexHome, "config.toml"), "utf8")}`);
   // A plugin server retires what it holds as Codex ends it; let that finish before its mesh stops,
   // then remove only this suite's own records that a failed run left.
   await until(() => sandboxes.every((s) => identities(s.space).length === 0), "", 15_000).catch(() => {});
-  for (const s of sandboxes) if (s.up) cotal(s, "down");
+  for (const s of sandboxes) if (s.up) cotal(s, "down", "--yes");
   for (const s of sandboxes) for (const r of identities(s.space)) rmSync(r.dir, { recursive: true, force: true });
   model.closeAllConnections();
   await new Promise<void>((resolve) => model.close(() => resolve()));

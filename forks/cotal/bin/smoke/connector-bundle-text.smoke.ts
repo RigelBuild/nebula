@@ -26,18 +26,39 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Each package whose bundles load into a long-running process, with how many bundles it emits. */
 const PACKAGES: ReadonlyArray<readonly [string, number]> = [
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   ["extensions/connector-claude-code", 5],
   ["extensions/connector-codex", 3],
+=======
+  ["extensions/connector-claude-code", 8],
+  // index, host, the host's worker and the personal-session entry.
+  ["extensions/connector-codex", 4],
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   ["extensions/connector-hermes", 3],
   ["extensions/connector-jcode", 3],
-  ["extensions/connector-opencode", 4],
-  ["extensions/pi", 2],
+  ["extensions/connector-opencode", 7],
+  // index, extension, standalone, the entry for the person's own Pi, and the six transpile-only files named in TRANSPILE_ONLY.
+  ["extensions/pi", 10],
 ];
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 const EXPECTED_BUNDLES = 20;
+=======
+const EXPECTED_BUNDLES = 35;
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
 /** A step that copies one of connector-core's prebuilt docs data files beside the bundles. It emits
  *  no JavaScript, so it is neither a bundle nor a way for another bundler to slip in. */
 const DOCS_DATA_COPY = /^node -e "require\('node:fs'\)\.copyFileSync\('\.\.\/connector-core\/src\/docs-(?:index|bundle)\.bin','[^']+\.bin'\)"$/;
+
+/** The one esbuild call that transpiles without bundling or minifying, with the files it writes. The
+ *  pi connector loads these six small files unbundled, as an extension and as a Node preload. The
+ *  call is matched whole, so any change to it, or any other call without the flag, is still a problem.
+ *  Its outputs are read for characters above U+00FF like every bundle's, so the exemption is not a
+ *  way around the check. */
+const TRANSPILE_ONLY = new Map<string, readonly string[]>([
+  ["esbuild src/spawn-entry.ts src/entry.ts src/spawn-discovery.ts src/skill-session.ts src/trust-entry.ts src/trust.ts --platform=node --format=esm --target=node22 --outdir=dist",
+    ["dist/spawn-entry.js", "dist/entry.js", "dist/spawn-discovery.js", "dist/skill-session.js", "dist/trust-entry.js", "dist/trust.js"]],
+]);
 
 /** Every esbuild call in a package's `bundle` script: its `--outfile`, plus what is wrong with it. */
 function bundleCalls(pkgDir: string): { outs: string[]; problems: string[] } {
@@ -48,6 +69,11 @@ function bundleCalls(pkgDir: string): { outs: string[]; problems: string[] } {
   const problems: string[] = [];
   for (const call of script.split(" && ")) {
     if (DOCS_DATA_COPY.test(call.trim())) continue;
+    const transpiled = TRANSPILE_ONLY.get(call.trim());
+    if (transpiled !== undefined) {
+      outs.push(...transpiled);
+      continue;
+    }
     if (!call.trimStart().startsWith("esbuild")) problems.push(`${pkgDir}: bundle runs something other than esbuild: ${call}`);
     if (!call.includes(" --minify-whitespace ")) problems.push(`${pkgDir}: esbuild call without --minify-whitespace: ${call}`);
     const out = /--outfile=(\S+)/.exec(call);

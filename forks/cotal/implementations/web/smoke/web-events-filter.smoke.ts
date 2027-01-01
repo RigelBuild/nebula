@@ -39,7 +39,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CotalMessage } from "@cotal-ai/core";
-import { chatSubject, eventChannelPrincipal } from "@cotal-ai/core";
+import { chatStream, chatSubject, eventChannelPrincipal, HISTORY_READERS, historyReaderConsumer } from "@cotal-ai/core";
+import { fixedReaderActivity } from "../src/web-read.js";
 import { activityBackfill, chatOnly, classifyTap, type ActivitySource } from "../src/web.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -83,13 +84,15 @@ class Source implements ActivitySource {
   readonly historyAsked: string[] = [];
   readonly limitsSeen: number[] = [];
   historyCalls = 0;
+  batch?: number;
   dmAsked = 0;
   constructor(private readonly rows = CHANNELS) {}
   async listChannels() {
     return this.rows.map((r) => ({ ...r }));
   }
-  async multiChannelHistory(channels: readonly string[], opts: { limit: number }): Promise<{ channel: string; msg: CotalMessage }[]> {
+  async multiChannelHistory(channels: readonly string[], opts: { limit: number; batch?: number }): Promise<{ channel: string; msg: CotalMessage }[]> {
     this.historyCalls++;
+    this.batch = opts.batch;
     this.historyAsked.push(...channels);
     this.limitsSeen.push(opts.limit);
     // Two messages per channel, timestamps spread so the merge order is observable. The tag comes
@@ -149,6 +152,22 @@ console.log("web-events-filter smoke");
   ok("2.10 the DM is newest, so it survives the cap", out[out.length - 1]?.mode === "unicast");
 }
 
+// A dashboard with a fixed, named-reader credential must use filter-bearing creates.
+{
+  const space = "filter-test", reader = "testreader", create = `$JS.API.CONSUMER.CREATE.${chatStream(space)}`;
+  const route = (i: number, channel: string) => `${create}.${historyReaderConsumer(reader, i)}.${chatSubject(space, "*", "*", channel)}`;
+  const allow = Array.from({ length: HISTORY_READERS }, (_, i) => route(i, ">"));
+  const deny = Array.from({ length: HISTORY_READERS }, (_, i) => route(i, "fix-lane"));
+  const src = new Source();
+  const page = await activityBackfill(fixedReaderActivity(src, space, { sub: reader, nats: { pub: { allow, deny } } }), 200);
+  ok("named reads omit a denied channel before requesting history", !page.partial && JSON.stringify(src.historyAsked) === JSON.stringify(KEPT.filter(c => c !== "fix-lane")), src.historyAsked);
+  ok("named channels use single-filter creates even when several are readable", src.batch === 1, src.batch);
+  ok("the ordinary unfiltered reader keeps its combined read", fixedReaderActivity(src, space, { sub: reader, nats: { pub: { allow: [create] } } }) === src);
+  const inconsistent = new Source();
+  const partial = await activityBackfill(fixedReaderActivity(inconsistent, space, { sub: reader, nats: { pub: { allow: [route(0, "general")] } } }), 200);
+  ok("inconsistent reader slots do not produce a successful incomplete chat page", partial.missing.includes("chat") && inconsistent.historyCalls === 0 && inconsistent.dmAsked === 1, partial.missing);
+}
+
 // ── 3. the cap keeps the NEWEST, which is what a top-N means ─────────────────────────────────────
 {
   const src = new Source();
@@ -177,15 +196,16 @@ console.log("web-events-filter smoke");
   const mentions = src.split("chatOnly").length - 1;
   ok("5.1 SOURCE-SHAPE: chatOnly has exactly two call sites", mentions === 3, mentions);
 
-  // The route runs to its own closing brace at the guard's indentation. Both cells require the
-  // window to reach the page the route returns, so a restructured route fails them instead of
-  // shrinking what they read.
-  const byName = src.slice(src.indexOf('path.startsWith("/api/channels/")'));
-  const routeEnd = byName.indexOf("\n    }\n");
-  const routeBody = routeEnd < 0 ? "" : byName.slice(0, routeEnd);
+  // The GET-only guard shares the path predicate. Match the handler through its name extraction
+  // and stop at its own closing brace, not an inner block's.
+  const routeStart = src.indexOf(
+    '\n    if (path.startsWith("/api/channels/") && path.endsWith("/history")) {\n      const name = channelNameFromPath(',
+  );
+  const routeEnd = src.indexOf("\n    }\n", routeStart);
+  const routeBody = routeStart < 0 || routeEnd < 0 ? "" : src.slice(routeStart, routeEnd);
   const returnsPage = routeBody.includes("json(res, page)");
   ok("5.2 SOURCE-SHAPE: the by-name history route applies no filter", returnsPage && !routeBody.includes("chatOnly"), routeBody.slice(-300));
-  ok("5.3 SOURCE-SHAPE: it still serves whatever channel is named", returnsPage && routeBody.includes("channelHistory("));
+  ok("5.3 SOURCE-SHAPE: it still serves whatever channel is named", returnsPage && routeBody.includes("channelHistory(name,"));
 
   // Every channel in the fixture, as the live tap would receive it on the chat plane. An event
   // channel is published by its own principal, since the tap drops a frame from anyone else; a

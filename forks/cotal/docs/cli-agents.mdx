@@ -1,25 +1,25 @@
 ---
-title: "Agent launch reference"
-description: "Launch modes, persona definitions, model catalogs, runtimes, and retained PTY seats."
+title: Agent commands
+description: CLI reference for spawning, attaching, inspecting, and stopping agents, managing personas, and deploying teams.
 kind: Reference
-audience: operators
+audience: developers and operators
 ---
 
-import { Callout } from "fumadocs-ui/components/callout";
+Use these commands to start and control agent seats, edit personas, check available models and runtimes, and deploy declarative teams.
 
-`spawn`, `models`, `persona`, `runtimes`, and `seats` describe agent launches and local catalogs.
+## Running agents
 
+### `cotal spawn`
 
-## runtimes [#runtimes]
+Start an agent seat in the current terminal or through a Manager.
 
 ```bash
-cotal runtimes [--json | --plain]
+cotal spawn [<persona> | --file <persona-file>] [-d | --foreground] [--dry-run] [options]
 ```
 
-Lists every agent runtime the manager can spawn through: the built-in `pty`, the official providers
-(`orca`, `tmux`, `cmux`, `herdr`), and any custom provider installed via `cotal ext add`. Each installed
-provider is probed so you can see what is actually reachable on this machine before selecting it:
+Aliases: `sp`.
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 ```
 RUNTIME  STATE                  PACKAGE
 pty      built in
@@ -646,24 +646,222 @@ exited stays resident while a manager still holds its connection. This command l
 records under `COTAL_SEAT_ROOT` (default `~/.cotal/seats`), one line per seat:
 
 | State | Meaning |
+=======
+| Flag | Description |
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 |---|---|
-| `live-child` | The agent process still runs. The seat is never signalled, and a manager can still adopt it |
-| `childless` | The agent has exited, or the record comes from an earlier boot. `--drain` retires the seat |
-| `drained` | `--drain` proved the custodian and the agent gone and removed the record |
-| `refused` | The record cannot be read, carries no start or boot identity, this host publishes no boot identity, or the reap could not prove the processes gone. The record stays on disk |
+| `--file <path>` | Launch from a specific `.md` persona file instead of looking up `.cotal/agents/<name>.md`. |
+| `-d` | Launch through a Manager in the background and return once the agent joins the space. |
+| `--foreground` | Run the agent directly in the current terminal. |
+| `--on <manager-instance>` | Launch through a specific Manager instance and attach to its terminal. |
+| `--dry-run` | Resolve the persona, harness, and permissions without starting a process. |
+| `-H`, `--harness <connector>` | Override the agent connector (`claude`, `opencode`, `codex`, `hermes`, `jcode`, `pi`). |
+| `--model <id>` | Override the model declared in the persona file. |
+| `--variant <id>` | Override the connector model variant. |
+| `--cwd <dir>` | Set the working directory for the agent session. |
+| `--prompt <text>` | Send an initial prompt as soon as the agent joins. |
 
-A drain signals only a custodian whose recorded start identity still matches the live process, so
-a reused pid is never touched. No process outlives a reboot, so a record from an earlier boot is
-reported childless and `--drain` removes it without signalling anything. A record with no start or
-boot identity is refused with or without `--drain`, and is never reported as running or exited.
-On a host that publishes no boot identity (`/proc/sys/kernel/random/boot_id`) every record is
-refused the same way, because no record can be tied to this boot.
-That refusal and an unreadable record signal nothing. A refusal from the reap itself can come after the drain already
-sent `SIGKILL` to the custodian. Its detail names the pid or process group the reap could not prove
-gone, so check those processes before you retry. The command exits non-zero when any record is
-refused. It is Linux-only, and on other platforms it refuses `UNSUPPORTED`.
+A managed `cotal spawn` run from an agent's own shell acts as that agent, never as the operator. It refuses `--creds` and any target the agent can't act on as itself. That refusal starts nothing and points the agent to its `cotal_spawn` tool, which acts as the agent in its own space.
 
+### `cotal ps`
 
-### Persona resolution [#persona-resolution]
+List managed agent seats and their mesh status.
 
-See the [current command contract](cli-agents.mdx#spawn) for this behavior.
+```bash
+cotal ps [--json|--plain] [--wide | --slots] [--on <instance>]
+```
+
+- `--wide` includes lifecycle UIDs and full instance identifiers.
+- `--slots` lists durable static slot rows. It requires a static-auth space and cannot be combined with `--wide`.
+
+The process column of an agent kept after an unexpected exit or `cotal sleep --now` says when and why
+it stopped. `cotal status <agent>` says the same. Start the agent again with `cotal wake <name>`.
+
+### Live agent sessions
+
+```bash
+cotal attach [<name>] [--on <instance>] [--space <space>]
+cotal input <agent> <text> [--no-enter] [--on <instance>] [--json|--plain]
+cotal stop <name> [--force] [--json|--plain]
+cotal stop --self [--force] [--json|--plain]
+```
+
+| Command | Alias | Description |
+|---|---|---|
+| `attach` | `a` | Attach your terminal to a running agent seat. Detach with `Ctrl-]` (or your configured `detach-key`) without stopping the agent. |
+| `input` | none | Write raw terminal input to a managed agent without attaching. Pass `--no-enter` to omit the trailing newline. |
+| `stop` | none | Stop one managed agent by name, or stop the current seat with `--self`. Pass `--force` to force termination. |
+
+### Put an agent to sleep [#sleep-and-wake]
+
+```bash
+cotal sleep <name> [--now] [--on <instance>] [--json|--plain]
+cotal wake <name> [--on <instance>] [--json|--plain]
+```
+
+Sleep stops an agent and keeps its name and lifecycle so its owner can start it again with `wake`.
+Waiting messages stay within their retention and the agent's current rights. A sleeping agent
+uses no live slot. `cotal stop` ends its lifecycle for good.
+Both commands accept `--name <name>`, `--space` and `--server` like `stop`.
+
+Sleep normally requires an idle agent and a runtime that can continue its conversation. With
+`--now`, sleep can end an active turn. That turn fails and is never run again. Failing it does not
+undo what it already did. A Manager that cannot end the turn this way refuses before it changes the agent.
+
+Work can also go on outside a turn: a command that the agent left running in the background, or a
+wake-up that it scheduled. Both end with the process. Sleep without `--now` refuses while the agent's
+connector reports such work, and says so. With `--now` the agent sleeps and that work is lost.
+
+A wake-up that repeats comes back with the conversation on Claude Code 2.1.330 or later, and does not
+hold sleep there. It does when Cotal cannot read the version.
+
+| Connector | What it reports |
+| --- | --- |
+| Claude Code | Background commands and wake-ups, at the end of each turn. Not known after a turn that ended in an error, or after Cotal's connector restarted, until the next turn ends. |
+| Claude Code without a terminal | Background commands and tasks. Not known once the agent has asked for a wake-up. |
+| Codex | Background commands and subagents. Not known while a thread that is no subagent of the agent is loaded. |
+| OpenCode 2 | Background commands and subagents. Not known on a version whose server does not list them. |
+| OpenCode 1 | Subagents that work in the background. |
+| Pi | Pi's own tools leave nothing running. Not known when another extension adds a tool or a command. |
+| Hermes | Background commands, delegated work and scheduled jobs. |
+| Jcode | Background commands. Not known for schedules and swarms. |
+
+Where a connector cannot tell, sleep goes ahead and such work ends without a warning.
+
+After you install a new version, a manager from before it can still put an agent to sleep and can't wake
+it. `cotal wake` then names both versions. Run `cotal update` to move the manager, then wake the agent.
+
+`cotal invoke manager sleep --name <name> --admin --args '{"check":true}'` asks whether an agent could
+sleep now. It gives the same refusal, except for running agents that this one started: it lists those
+you may put to sleep. It leaves the agent as it is.
+
+Managed Hermes agents on Linux and macOS can sleep with their conversation profiles. A Hermes wake
+refuses if it cannot reopen the recorded profile.
+
+Claude Code agents can sleep on Linux and macOS. On Windows, `cotal sleep` refuses and the agent keeps
+running. On macOS, an agent neither sleeps nor wakes while its Claude project folder or its conversation
+file has an access list, because such a list can let another account write there. The refusal names
+which of the two has one. `ls -led` shows the list and `chmod -N` removes it.
+
+An agent also keeps running when Cotal couldn't find its conversation again: the path of its folder has more
+than 200 characters, or `CLAUDE_CODE_PROJECT_DIR_NAME` or `CLAUDE_ENV_FILE` is set for it. `--now` still ends it.
+
+Claude Code saves nothing of a conversation before its first turn. An agent that has had no turn can
+sleep too, and `cotal wake` then starts it in a new conversation. It refuses sleep while its `--prompt`
+has not begun, or when it was forked from another conversation and has had no turn since.
+
+An agent started with `--opt` comes back with the same options. The Manager keeps their values in the
+secret store of its computer until the agent is removed, and checks them again at each wake. If a value
+is missing there or was changed, the wake is refused and the agent stays asleep. An agent whose values
+weren't kept, such as one that an earlier version of Cotal started, can't sleep. Each refusal names the
+options and no value.
+
+After ordinary sleep, Pi can reopen a saved conversation in a custom session folder even if the
+Manager restarted. If the recorded file is missing, Pi starts a new conversation and gets a notice.
+If the Manager cannot verify the recorded file, the agent stays asleep. Pi seats put to sleep by an
+older Manager ask Pi to reopen the conversation by ID; if it cannot, the seat stays asleep.
+
+On a user-auth mesh, `cotal sleep` records the lifecycle's current grant when it stops the agent.
+`cotal wake` starts it with the capabilities and channel permissions it holds then. It joins only
+channels it may still read. A removed role stays removed. A new or different role needs a new seat.
+Sleep reports a deadline that wake must meet. Wake can also
+refuse if there is no room to start another agent. After ordinary sleep the receipt says whether
+the conversation is the same or fresh. After a forced sleep or an unexpected exit that the Manager
+keeps, wake must reopen the same conversation. For each run, the Manager checks that what it
+started has ended. Linux, macOS and Windows can verify a run they recorded at launch. A verified
+later boot of the same computer also counts. The warning before `cotal wake` explains what can
+still be running if the earlier run handed work off.
+
+When the Manager keeps an interrupted agent asleep after a verified host restart, its boot log
+names the agent and tells its owner to use `cotal wake`.
+
+A server that was restored from a backup does not know the agents that are younger than the backup.
+Such an agent stays asleep with its record and sign-in files. `cotal wake` says that the space does not
+know it, and can be tried again later.
+
+If the Manager dropped an agent's seat record after a host restart, `cotal wake` can report why to
+a caller whose current authorization the Manager can verify. The refusal does not open a new
+conversation. When a new agent takes the same name on that Manager, it clears the old reason.
+
+## Personas
+
+### `cotal persona`
+
+Manage local persona files in `.cotal/agents/` or caller-owned remote personas on a Manager.
+
+```bash
+cotal persona [--on <manager-instance>] [--json|--plain]
+cotal persona show <name> [--on <manager-instance>] [--json|--plain]
+cotal persona create <name> (--file <persona.md> | (--prompt <text> | --from <path>) (--subscribe <a,b> | --subscribe=)) [--on <manager-instance>]
+cotal persona edit <name>
+cotal persona remove <name> [--yes]
+```
+
+Aliases: `p`.
+
+| Subcommand | Description |
+|---|---|
+| Bare `cotal persona` | List local personas or use `--on <manager-instance>` to list remote personas. |
+| `show <name>` | Print one local persona file or remote persona card. |
+| `create <name>` | Save a new persona from an existing file, an inline `--prompt`, or a body file (`--from`). Use `--subscribe=` for a DM-only agent. |
+| `edit <name>` | Open the persona in your configured `editor` and validate frontmatter before saving. |
+| `remove <name>` | Delete a local persona file. Pass `--yes` to skip confirmation. |
+
+See [Agent files](agent-files.mdx) for the complete frontmatter schema.
+
+## Teams
+
+### `cotal team`
+
+Validate, boot, deploy, inspect, and retire teams defined in `cotal.yaml`.
+
+```bash
+cotal team [list] [--space <s>] [--json|--plain]
+cotal team show <deployment-id> [--space <s>] [--json|--plain]
+cotal team check <file> [--graph] [--space <s>] [--json|--plain]
+cotal team boot <file> [--dry-run|--yes] [--space <s>] [--json|--plain]
+cotal team deploy <file> [--dry-run] [--space <s>] [--json|--plain]
+cotal team remove <deployment-id> [--dry-run] [--space <s>] [--json|--plain]
+```
+
+Aliases: `t`.
+
+| Subcommand | Description |
+|---|---|
+| `list` (default) | List local fresh and additive team deployment records. |
+| `show <id>` | Show one recorded boot summary or additive deployment ledger. |
+| `check <file>` | Validate a `cotal.yaml` manifest and all referenced persona files offline. Pass `--graph` to inspect channel access relationships. |
+| `boot <file>` | Boot a controller-owned stack from a manifest, or start its team again after `cotal down`. |
+| `deploy <file>` | Add new channels and agents to a running space through a Manager. |
+| `remove <id>` | Retire a recorded static agent-only deployment. Pass `--dry-run` to preview impact. |
+
+See [Mesh manifest](manifest.mdx) for the `cotal.yaml` schema.
+
+## Runtime models
+
+### `cotal models`
+
+List connector model catalogs and variants reported by a Manager.
+
+```bash
+cotal models [--json|--plain] [-H|--harness <connector>] [--refresh] [--on <manager-instance>]
+```
+
+Authenticated spaces must be registered locally. Raw `--creds` files are not accepted for `models`.
+
+Pick a result with `cotal spawn --model <id> --variant <v> --mode <mode>=<value>`, where `<id>` is
+the model id as the catalog printed it. A launch is refused a model the catalog does not list, and
+a variant or mode its model's row does not list. A row's aliases count as listed, such as the
+model a Claude alias resolves to, and so does a value Claude runs as a listed model, such as `best`
+or `opusplan`. Codex ids are bare (`gpt-6.2-sol`, not `openai/gpt-6.2-sol`). Do not prepend the
+separately reported provider. OpenCode ids are `provider/model`, and pi ids are `provider/id`.
+For Jcode, keep any slash that is part of the listed ID. Do not prepend a provider name, because
+Jcode's configuration selects the provider.
+
+### `cotal runtimes`
+
+List the agent runtimes the Manager can spawn through (`pty` is built in, others install with `cotal ext add`) and whether each runtime is reachable.
+
+```bash
+cotal runtimes [--json|--plain]
+```

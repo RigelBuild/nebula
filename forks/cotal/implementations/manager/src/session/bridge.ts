@@ -48,6 +48,11 @@ export interface ServeSessionBridgeOpts {
   session: AttachSession;
   /** Fires once with the distinct end reason when the session tears down (either side). */
   onEnd?(reason: AttachEndReason): void;
+  /** The §13.6 reason to report when the PTY EXITS. A pty exit alone cannot tell the caller whether
+   *  the agent's own process ended or this manager killed it, and both look identical from here, so
+   *  the owner of that knowledge supplies it. Defaults to `process-exit`, which is what an exit
+   *  nobody asked for is. */
+  exitReason?(): AttachEndReason;
   /** Passthrough rail timer knobs (testability). */
   idleCreditMs?: number;
   stallTimeoutMs?: number;
@@ -197,14 +202,17 @@ export function serveSessionBridge(opts: ServeSessionBridgeOpts): SessionBridge 
     // Before the first `ready`, the session's canonical backlog is the bounded source of truth. No
     // raw pre-ready byte queue is needed: goLive snapshots it, then buffers only post-boundary bytes.
   });
-  // The pty exit surfaces `process-exit`, deferred through an opening/repaint snapshot so the caller
+  // The pty exit surfaces its reason, deferred through an opening/repaint snapshot so the caller
   // receives the final canonical screen before the distinct terminal reason.
+  // The reason is ASKED FOR at exit rather than fixed at `process-exit`: when this manager stops a
+  // seat it also kills the pty, so this handler fires for a despawn too. A fixed reason would report
+  // the despawn as the agent's own exit, and the `target-despawn` of the manager's free-slot path
+  // would come after the end, where the caller never sees it.
+  const exitReason = opts.exitReason ?? (() => "process-exit" as const);
   let pendingExit = false;
   const offExit = session.onExit(() => {
-    if (live && !repainting) {
-      flushOutput();
-      end("process-exit");
-    } else pendingExit = true;
+    if (live && !repainting) end(exitReason());
+    else pendingExit = true;
   });
 
   // Initial `ready` and repeat repaint use the same ordered cut: discard only UNSENT coalesced bytes
@@ -241,7 +249,7 @@ export function serveSessionBridge(opts: ServeSessionBridgeOpts): SessionBridge 
     if (droppedBytes > 0) scheduleDropNotice();
     // The pty exited before/during reconstruction: surface the reason only after the final image.
     if (pendingExit) {
-      end("process-exit");
+      end(exitReason());
       return;
     }
     if (repaintQueued) void goLive();
@@ -280,6 +288,11 @@ export function serveSessionBridge(opts: ServeSessionBridgeOpts): SessionBridge 
   };
 
   function end(reason: AttachEndReason): void {
+    if (ended) return;
+    // The manager's exit watcher can end the session before this bridge's own exit handler runs,
+    // so the seat's last output may still sit in the coalescing buffer. A flush that finds the rail
+    // broken ends the session `closed` itself.
+    if (live && !repainting) flushOutput();
     if (ended) return;
     ended = true;
     if (outputTimer) clearTimeout(outputTimer);

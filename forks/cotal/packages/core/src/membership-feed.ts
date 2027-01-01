@@ -1,3 +1,6 @@
+import { drainAndClose } from "./connection-cleanup.js";
+import { MembershipConnectionCount, type ConnectionDistribution, type ConnzConnection, type ConnzReply } from "./membership-connection-count.js";
+import { watchNativeConnection, type NativeConnectionBinding } from "./native-connection.js";
 /**
  * Authoritative channel-membership feed — the broker-sourced "who is subscribed to each channel"
  * the graph view draws (incl. silent readers and `live` channels that keep no enumerable roster).
@@ -29,6 +32,7 @@
  */
 import { credsAuthenticator, type NatsConnection } from "@nats-io/transport-node";
 import { dialerFor } from "./endpoint.js";
+import { OBSERVER_CONN_NAME_PREFIX, OBSERVER_INBOX_NONCE_PREFIX, isBoundObserverInbox } from "./endpoint-identity.js";
 import { Kvm, type KV } from "@nats-io/kv";
 import {
   membershipBucket,
@@ -40,14 +44,19 @@ import {
   accountDisconnectSubject,
   channelFromChatSubscription,
   principalFromConnz,
+  parseMemberKey,
   isChannelFamily,
   subjectMatches,
 } from "./subjects.js";
-import { openMembersRegistry, listMembers } from "./members.js";
-import { liveKvEntries } from "./kv-scan.js";
+import { openMembersRegistry } from "./members.js";
+import { KvReadView } from "./kv-read-view.js";
 import { credsClaims, credsFingerprint, credsRenewalDelayMs, idFromCreds } from "./identity.js";
+import { standaloneConnectOpts } from "./standalone-connect.js";
 import { withDeadline } from "./deadline.js";
-import type { ChannelMembership } from "./types.js";
+import { isStreamNotFound } from "./jetstream-missing.js";
+import type { ChannelMembership, MembershipRecord } from "./types.js";
+
+export { CONNECTION_BUCKET_MAX, type ConnectionDistribution } from "./membership-connection-count.js";
 
 /** Whether a feed record's `durable` list covers `channel`: the channel's own row, or a family row
  *  above it (`team.>`, #5404). A family stores copies only for the durable-class channels under it, so
@@ -59,6 +68,8 @@ export function durableCovers(durable: readonly string[], channel: string, famil
 
 export interface MembershipFeedOpts {
   servers: string;
+  /** Whether the feed and its credential renewal probes must require TLS. */
+  tls: boolean;
   space: string;
   /** DATA account public key — the CONNZ request + CONNECT/DISCONNECT event subjects pin this account. */
   accountId: string;
@@ -90,6 +101,8 @@ export interface MembershipFeedOpts {
   pageLimit?: number;
   /** Structured log sink (defaults to a `! membership:`-prefixed console.error). */
   log?: (msg: string) => void;
+  /** Aggregate observation from each CONNZ sweep, or undefined when completeness is unproven. */
+  onConnectionSweep?: (distribution: ConnectionDistribution | undefined) => void;
 }
 
 export interface MembershipFeedHandle {
@@ -106,10 +119,28 @@ export interface MembershipFeedHandle {
    *  preflight, the deadline elapses, or a closed conn B cannot be revived on the proven cache.
    *  Symmetric with the endpoint's {@link CotalEndpoint.reloadCreds}. */
   reloadRwCreds(expected?: string): Promise<{ identity: string; iat?: number; exp?: number }>;
+  /** The native binding of the feed's data-account connection (conn B), for a host that compares
+   *  the account's connections with a native census. Conn A is in the system account and has no
+   *  place in that comparison. A stopped feed whose conn B closed reports none. Throws while conn B
+   *  is down or redialing, while an rw credential transaction runs (its proof opens a second
+   *  data-account connection, and its adoption redials conn B), and while a stop has not closed
+   *  conn B. */
+  nativeDataConnections(): NativeConnectionBinding[];
   stop(): Promise<void>;
 }
 
 const enc = (s: string) => new TextEncoder().encode(s);
+
+function missingFeedStore(space: string, cause: unknown): Error {
+  return new Error(`membership store KV_${membershipBucket(space)} is missing; the feed cannot rebuild until the host restores it. ` +
+    `From the deployment's project root, run \`cotal up --space ${space}\`. ` +
+    "Embedded hosts must call reconcileSpaceMemoryBuckets with provisioner authority after broker restart or wake; membership-rw cannot create streams.", { cause });
+}
+
+async function requireFeedStore(kv: KV, space: string): Promise<void> {
+  try { await kv.status(); }
+  catch (error) { if (isStreamNotFound(error)) throw missingFeedStore(space, error); throw error; }
+}
 
 /** The disposable-preflight connect bound for the rw-cred adoption proof — mirrors the endpoint's: a
  *  rogue/unreachable candidate must resolve fast, well under the manager's delivery-admin request bound. */
@@ -128,9 +159,9 @@ const MEMBERSHIP_CREDS_RETRY_MS = 60_000;
  *  proof-of-record for conn B. `reconnect:false` + `maxReconnectAttempts:0` so a refused cred
  *  REJECTS fast instead of entering a retry loop; a genuine accept returns true. Presents exactly
  *  the candidate, so the proof is unambiguous. */
-async function brokerAcceptsCreds(servers: string, creds: string, timeoutMs: number): Promise<boolean> {
+async function brokerAcceptsCreds(servers: string, creds: string, timeoutMs: number, transport: ReturnType<typeof standaloneConnectOpts>): Promise<boolean> {
   try {
-    const probe = await dialerFor(servers)({ servers, timeout: timeoutMs, reconnect: false, maxReconnectAttempts: 0, authenticator: credsAuthenticator(enc(creds)) });
+    const probe = await dialerFor(servers)({ servers, ...transport, timeout: timeoutMs, reconnect: false, maxReconnectAttempts: 0, authenticator: credsAuthenticator(enc(creds)) });
     await probe.close();
     return true;
   } catch {
@@ -170,7 +201,7 @@ export async function startMembershipFeed(opts: MembershipFeedOpts): Promise<Mem
     return await startFeed(opts, opened);
   } catch (err) {
     // `allSettled`: a drain that itself fails must not replace the startup error the caller needs.
-    await Promise.allSettled(opened.map((c) => c.drain()));
+    await Promise.allSettled(opened.map((c) => drainAndClose(c)));
     throw err;
   }
 }
@@ -183,6 +214,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   const maxWaitMs = opts.maxWaitMs ?? 1_500;
   const pageLimit = opts.pageLimit ?? 1024;
   const { space, accountId } = opts;
+  const transport = standaloneConnectOpts({ tls: opts.tls });
 
   // ---- conn A (observer) credential: the last BROKER-PROVEN cache, renewed like conn B's ----
   const obsIsSource = typeof opts.observerCreds === "function";
@@ -214,6 +246,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   };
   const connectObs = () => dialerFor(opts.servers)({
     servers: opts.servers,
+    ...transport,
     authenticator: (nonce?: string) => { refuseExpiredObsCreds(); return credsAuthenticator(enc(currentObsCreds))(nonce); },
     name: "cotal-membership-observer",
     inboxPrefix: MEMBERSHIP_INBOX_PREFIX, // scoped reply inboxes — the cred only allows `<prefix>.>`
@@ -265,6 +298,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   // advance `currentRwCreds` only AFTER a disposable preflight proves the broker accepts the candidate.
   const connectRw = () => dialerFor(opts.servers)({
     servers: opts.servers,
+    ...transport,
     authenticator: (nonce?: string) => { refuseExpiredRwCreds(); return credsAuthenticator(enc(currentRwCreds))(nonce); },
     name: "cotal-membership-rw",
     // The rw cred's sub.allow is `_INBOX_<id>.>`, so the connection's inbox prefix MUST match it — else
@@ -280,6 +314,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   // miss connections.
   let connBDown = false;
   let connBDrops = 0;
+  let connBNative = watchNativeConnection(connB, "membership conn B");
   const watchConnB = (nc: NatsConnection): void => {
     void (async () => {
       for await (const s of nc.status()) {
@@ -292,7 +327,9 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
 
   const kvm = new Kvm(connB);
   let feedKv: KV = await kvm.open(membershipBucket(space));
-  let membersKv: KV = await openMembersRegistry(connB, space);
+  await requireFeedStore(feedKv, space); // Bind is lazy; refuse missing storage before arming timers.
+  let membersView = new KvReadView(await openMembersRegistry(connB, space));
+  let feedView = new KvReadView(feedKv);
 
   // ---- conn B standing renewal (D5 class-2): the 75% timer + the explicit reload, both proven ----
   // Mirrors the endpoint's delivery.creds renewal (adoptFreshCreds / renewCredsOnTimer / runCredsTxn).
@@ -312,8 +349,13 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   // an explicit reload is proving B and then reporting B adopted. Runs `fn` after any in-flight txn
   // settles, whatever its outcome; the internal chain never rejects.
   let rwTxn: Promise<unknown> = Promise.resolve();
+  let rwTxnsRunning = 0;
   const runRwTxn = <T,>(fn: () => Promise<T>): Promise<T> => {
-    const next = rwTxn.then(fn, fn);
+    const counted = async (): Promise<T> => {
+      rwTxnsRunning++;
+      try { return await fn(); } finally { rwTxnsRunning--; }
+    };
+    const next = rwTxn.then(counted, counted);
     rwTxn = next.then(() => undefined, () => undefined);
     return next;
   };
@@ -351,7 +393,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     // differing only in their seed block are the same generation too.
     if (credsFingerprint(candidate) === credsFingerprint(currentRwCreds) && delay <= 0)
       throw new Error("reloadRwCreds: the rw source still holds the previous generation past its renewal point (the renewal owner has not re-signed it - run `cotal doctor auth --fix` or restart the manager); nothing adopted");
-    if (!(await brokerAcceptsCreds(opts.servers, candidate, Math.max(500, Math.min(MEMBERSHIP_PREFLIGHT_MS, a.deadline - Date.now())))))
+    if (!(await brokerAcceptsCreds(opts.servers, candidate, Math.max(500, Math.min(MEMBERSHIP_PREFLIGHT_MS, a.deadline - Date.now())), transport)))
       throw new Error("reloadRwCreds: the broker did not accept the re-signed rw credential; nothing adopted");
     if (Date.now() > a.deadline)
       throw new Error("reloadRwCreds: the proof exceeded the daemon deadline; nothing adopted"); // fence a late commit
@@ -379,21 +421,24 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     try {
       const nextKvm = new Kvm(next);
       const nextFeed = await nextKvm.open(membershipBucket(space));
+      await requireFeedStore(nextFeed, space);
       const nextMembers = await openMembersRegistry(next, space);
       connB = next;
       feedKv = nextFeed;
-      membersKv = nextMembers;
+      membersView = new KvReadView(nextMembers);
+      feedView = new KvReadView(nextFeed);
       connB.closed().then((err) => { if (err) log(`conn B (data) closed: ${err.message}`); });
       connBDown = false;
       watchConnB(connB);
+      connBNative = watchNativeConnection(connB, "membership conn B");
       // Assign first so a concurrent stop() drains THIS connection rather than the already-closed
       // predecessor. If stop already ran, drain the fresh dial here.
       if (rwStopped) {
-        await connB.drain().catch(() => {});
+        await drainAndClose(connB).catch(() => {});
         return;
       }
     } catch (e) {
-      await next.drain().catch(() => {});
+      await drainAndClose(next).catch(() => {});
       throw new Error(`reloadRwCreds: could not rebind the feed on the fresh rw connection: ${(e as Error).message}`);
     }
   };
@@ -440,7 +485,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     const delay = credsRenewalDelayMs(candidate);
     if (credsFingerprint(candidate) === credsFingerprint(currentObsCreds) && delay <= 0)
       throw new Error("observer creds refresh: the source still holds the previous generation past its renewal point (the signer owner has not re-minted it); nothing adopted");
-    if (!(await brokerAcceptsCreds(opts.servers, candidate, Math.max(500, Math.min(MEMBERSHIP_PREFLIGHT_MS, deadline - Date.now())))))
+    if (!(await brokerAcceptsCreds(opts.servers, candidate, Math.max(500, Math.min(MEMBERSHIP_PREFLIGHT_MS, deadline - Date.now())), transport)))
       throw new Error("observer creds refresh: the broker did not accept the candidate; nothing adopted");
     if (Date.now() > deadline) throw new Error("observer creds refresh: the proof exceeded the deadline; nothing adopted");
     if (rwStopped) throw new Error("observer creds refresh: the feed stopped during the proof; nothing adopted");
@@ -464,7 +509,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     connA = next;
     connA.closed().then((err) => { if (err) log(`conn A (system) closed: ${err.message}`); });
     if (rwStopped) {
-      await connA.drain().catch(() => {});
+      await drainAndClose(connA).catch(() => {});
       return;
     }
     bindTriggers();
@@ -492,48 +537,25 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
   let reqSeq = 0;
   let clusterWarned = false; // log the multi-server completeness limit at most once (never fires at N=1)
 
-  /** One CONNZ round: publish the account request, collect every server's reply within the window. */
-  async function connzRound(offset: number): Promise<ConnzReply[]> {
-    return new Promise<ConnzReply[]>((resolve) => {
-      const inbox = `${MEMBERSHIP_INBOX_PREFIX}.${reqSeq++}`;
-      const out: ConnzReply[] = [];
-      let settle: ReturnType<typeof setTimeout> | undefined;
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        if (settle) clearTimeout(settle);
-        clearTimeout(hard);
-        try { sub.unsubscribe(); } catch { /* draining */ }
-        resolve(out);
-      };
-      const sub = connA.subscribe(inbox, {
-        callback: (err, msg) => {
-          if (err) return;
-          try { out.push(msg.json<ConnzReply>()); } catch { /* skip undecodable */ }
-          if (settle) clearTimeout(settle);
-          settle = setTimeout(finish, settleMs);
-        },
-      });
-      const hard = setTimeout(finish, maxWaitMs);
-      connA.publish(connzRequestSubject(accountId), enc(JSON.stringify({ subscriptions: true, auth: true, offset, limit: pageLimit })), { reply: inbox });
-    });
-  }
-
   /** Fan-out + per-server pagination + union-dedupe → nkey → live channel-subscription patterns.
    *  God-view taps (a connection holding the whole-chat/space wildcard) are excluded entirely. Returns
    *  `complete:false` for a sweep that didn't fully drain (zero replies = broker unreachable/denied, or a
    *  MAX_PAGES truncation) so the caller can skip the write — a PARTIAL CONNZ read must never prune real
    *  members or stamp a fresh heartbeat (truthium). */
-  async function liveFromConnz(): Promise<{ live: Map<string, Set<string>>; complete: boolean }> {
+  async function liveFromConnz(): Promise<{ live: Map<string, Set<string>>; complete: boolean; distribution?: ConnectionDistribution }> {
     const live = new Map<string, Set<string>>();
+    const count = opts.onConnectionSweep ? new MembershipConnectionCount() : undefined;
+    let invalidReply = false;
     const serverMore = new Set<string>(); // server ids still reporting a full page this round
     const serversSeen = new Set<string>(); // distinct responders across the whole sweep
     let gotReply = false, exhausted = false, seenSelf = false;
     const dropsBefore = connBDrops;
+    const downBefore = connBDown;
     for (let page = 0; page < MAX_PAGES; page++) {
       const offset = page * pageLimit;
-      const replies = await connzRound(offset);
+      const round = await connzRound(connA, { accountId, offset, pageLimit, settleMs, maxWaitMs, seq: reqSeq++ });
+      const replies = round.replies;
+      invalidReply ||= round.invalidReply;
       if (replies.length === 0) {
         if (page === 0) log(`CONNZ returned no replies (offset 0) - broker unreachable or cred denied; keeping last membership this tick`);
         break;
@@ -541,10 +563,12 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
       gotReply = true;
       serverMore.clear();
       for (const r of replies) {
+        count?.page(r, offset, pageLimit);
         const sid = r.server?.id ?? r.data?.server_id ?? "?";
         serversSeen.add(sid);
         const conns = r.data?.connections ?? [];
         for (const c of conns) {
+          count?.row(c);
           if (c.authorized_user === rwSelfId) seenSelf = true; // our own conn B must be in a complete read
           addConn(space, live, c);
         }
@@ -569,7 +593,7 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     // of multi-broker support — a conscious deferral, not a single-server bake-in.
     // A sweep that ran while conn B itself was down (its own reconnect) is still incomplete, but it
     // missed nothing: conn B's return emits a CONNECT event, which polls again.
-    if (gotReply && exhausted && !seenSelf && !connBDown && connBDrops === dropsBefore)
+    if (gotReply && exhausted && !seenSelf && !downBefore && !connBDown && connBDrops === dropsBefore)
       log(`CONNZ sweep omitted our own rw connection - treating as incomplete (keeping last membership)`);
     // NO-SILENT-DEGRADATION (socrates): in a real cluster the conn-B floor only proves conn B's OWN server
     // answered — a DIFFERENT silent server would still pass `complete` yet under-report its agents. Until
@@ -578,26 +602,27 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
       clusterWarned = true;
       log(`multi-server cluster detected (${serversSeen.size} responders) - membership completeness uses the conn-B floor only; a silent peer server can under-report (multi-broker accounting deferred, see core-sub-fabric.md)`);
     }
-    return { live, complete: gotReply && exhausted && seenSelf };
+    const complete = gotReply && exhausted && seenSelf;
+    return { live, complete, distribution: complete && !invalidReply ? count?.distribution() : undefined };
   }
 
-  /** The durable arm: open, activated (non-tombstoned) members from the privileged registry. Mirrors
-   *  endpoint `channelMembers()` so the daemon's union and the manager surface agree. */
-  async function durableFromMembers(): Promise<Map<string, Set<string>>> {
-    const durable = new Map<string, Set<string>>();
-    for (const r of await listMembers(membersKv)) {
-      if (r.leaveCursor !== undefined || r.activated !== true) continue;
-      (durable.get(r.owner) ?? durable.set(r.owner, new Set()).get(r.owner)!).add(r.channel);
+  async function observeConnz(): ReturnType<typeof liveFromConnz> {
+    let distribution: ConnectionDistribution | undefined;
+    try {
+      const result = await liveFromConnz();
+      distribution = result.distribution;
+      return result;
+    } finally {
+      try { opts.onConnectionSweep?.(distribution); } catch { /* observation must not interrupt membership writes */ }
     }
-    return durable;
   }
 
   async function reconcile(): Promise<void> {
-    const { live, complete } = await liveFromConnz();
+    const { live, complete } = await observeConnz();
     // A partial CONNZ sweep (unreachable / truncated) would prune real members and lie about freshness —
     // keep the last good state untouched and don't stamp the heartbeat. Self-heals on the next full poll.
     if (!complete) return;
-    const durable = await durableFromMembers();
+    const durable = durableFromMembers(await membersView.refresh());
     const observedAt = Date.now();
 
     // Merge per agent: CONNZ live patterns ∪ durable concrete channels. An agent with neither is omitted.
@@ -613,7 +638,11 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
     // quiet poll bumps no revision and wakes no watcher. Feed-wide freshness rides the heartbeat key below.
     const existing = new Set<string>();
     const current = new Map<string, ChannelMembership>();
-    for (const e of await liveKvEntries(feedKv)) {
+    const view = await feedView.refresh().catch(error => {
+      if (isStreamNotFound(error)) throw missingFeedStore(space, error);
+      throw error;
+    });
+    for (const e of view.entries()) {
       if (e.key === MEMBERSHIP_FEED_KEY) continue;
       existing.add(e.key);
       try {
@@ -698,6 +727,14 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
       });
       return { identity: rwSelfId, iat, exp };
     },
+    nativeDataConnections() {
+      if (rwTxnsRunning > 0) throw new Error("membership conn B has no settled native binding: an rw credential transaction is in flight");
+      if (rwStopped) {
+        if (!connB.isClosed()) throw new Error("membership conn B has no settled native binding: the feed stopped but conn B has not closed");
+        return [];
+      }
+      return [connBNative.binding()];
+    },
     async stop() {
       stopped = true;
       rwStopped = true;
@@ -714,24 +751,67 @@ async function startFeed(opts: MembershipFeedOpts, opened: NatsConnection[]): Pr
       // free: it reads as a leak to whoever greps the log next, and it has already cost one
       // investigation. A teardown must not invent evidence.
       //
-      // Unbounded on purpose, and stated rather than hidden: a `reconcile()` that never settles hangs
-      // `stop()`. The drain below is already unbounded in exactly the same way, so this adds no new class
-      // of risk, and a timeout here would silently resume tearing down underneath a live poll, which is
-      // the behaviour being removed. `inFlight` never rejects (the poll catches internally), so no
+      // A `reconcile()` that never settles still hangs `stop()`: a timeout here would tear down
+      // underneath a live poll. Connection draining below has a separate, bounded grace period.
+      // `inFlight` never rejects (the poll catches internally), so no
       // `.catch` is needed to keep `stop()` from throwing.
       await inFlight;
       // A refresh already past its stop fence may be opening a replacement conn A or conn B; wait it
       // out so the drain below sees the connection that is actually live. Both chains never reject.
       await Promise.allSettled([obsTxn, rwTxn]);
-      await Promise.allSettled([connA.drain(), connB.drain()]);
-      // A disconnected drain can reject without closing its reconnect loop. Stop owns both
-      // connections even when the broker is gone; neither may reappear after stop resolves.
-      await Promise.all([connA.close(), connB.close()]);
+      await Promise.all([drainAndClose(connA), drainAndClose(connB)]);
     },
   };
 }
 
 // ---- internals ----
+
+/** Publish one CONNZ page request and collect every server's reply within the window. */
+async function connzRound(
+  observer: NatsConnection,
+  { accountId, offset, pageLimit, settleMs, maxWaitMs, seq }: {
+    accountId: string; offset: number; pageLimit: number; settleMs: number; maxWaitMs: number; seq: number;
+  },
+): Promise<{ replies: ConnzReply[]; invalidReply: boolean }> {
+  return new Promise((resolve) => {
+    const inbox = `${MEMBERSHIP_INBOX_PREFIX}.${seq}`;
+    const out: ConnzReply[] = [];
+    let invalidReply = false;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (settle) clearTimeout(settle);
+      clearTimeout(hard);
+      try { sub.unsubscribe(); } catch { /* draining */ }
+      resolve({ replies: out, invalidReply });
+    };
+    const sub = observer.subscribe(inbox, {
+      callback: (err, msg) => {
+        if (err) { invalidReply = true; return; }
+        try { out.push(msg.json<ConnzReply>()); } catch { invalidReply = true; }
+        if (settle) clearTimeout(settle);
+        settle = setTimeout(finish, settleMs);
+      },
+    });
+    const hard = setTimeout(finish, maxWaitMs);
+    observer.publish(connzRequestSubject(accountId), enc(JSON.stringify({ subscriptions: true, auth: true, offset, limit: pageLimit })), { reply: inbox });
+  });
+}
+
+/** The durable arm of the feed includes only open, activated memberships. */
+function durableFromMembers(view: KvReadView): Map<string, Set<string>> {
+  const members = new Map<string, Set<string>>();
+  for (const entry of view.entries()) {
+    if (!parseMemberKey(entry.key)) continue;
+    let record: MembershipRecord;
+    try { record = entry.json<MembershipRecord>(); } catch { continue; }
+    if (record.leaveCursor !== undefined || record.activated !== true) continue;
+    (members.get(record.owner) ?? members.set(record.owner, new Set()).get(record.owner)!).add(record.channel);
+  }
+  return members;
+}
 
 /** The parts of an observer cred a renewal must keep: its issuer and its whole permission block
  *  (which names the CONNZ account). Unverified claims; the broker preflight is the acceptance proof. */
@@ -741,17 +821,6 @@ function observerProfile(creds: string): { iss: string; perms: string } {
   const p = c.nats ?? {};
   const norm = (x?: { allow?: string[]; deny?: string[] }) => ({ allow: [...(x?.allow ?? [])].sort(), deny: [...(x?.deny ?? [])].sort() });
   return { iss: c.iss, perms: JSON.stringify({ pub: norm(p.pub), sub: norm(p.sub), issuer_account: p.issuer_account ?? null }) };
-}
-
-interface ConnzConnection {
-  authorized_user?: string;
-  subscriptions_list?: string[];
-  name?: string;
-  tags?: string[];
-}
-interface ConnzReply {
-  server?: { id?: string };
-  data?: { server_id?: string; total?: number; offset?: number; limit?: number; connections?: ConnzConnection[] };
 }
 
 /** Fold one CONNZ connection into the live map: keyed by the connection's PRINCIPAL dot-form
@@ -771,12 +840,14 @@ interface ConnzReply {
  *  delivery cred / the manager hold no chat sub at all. The ONLY subscription that yields the whole-chat
  *  `>` pattern is an AGENT's own `chat.*.*.>` (allowSubscribe `[">"]` — e.g. the default persona), which is
  *  a legitimate broad reader the feed MUST surface (the source-of-truth goal), NOT drop. So no shape-based
- *  exclusion: a `>` pattern is recorded as-is and the dashboard renders it as a "reads-all" node (a badge,
- *  not a spoke to every hub) rather than expanding it. */
+ *  exclusion of broad participant reads: a `>` pattern is recorded as-is and the dashboard renders
+ *  it as a "reads-all" node (a badge, not a spoke to every hub) rather than expanding it. */
 function addConn(space: string, live: Map<string, Set<string>>, c: ConnzConnection): void {
+  // Scoped taps can use the same subjects as joins. The client-chosen marker is for display only.
+  if (c.name?.startsWith(OBSERVER_CONN_NAME_PREFIX) || c.name?.startsWith(OBSERVER_INBOX_NONCE_PREFIX)) return;
   const subs = c.subscriptions_list ?? [];
   const id = principalFromConnz(c); // tag (static) OR authorized_user name-form (callout) — see doc above
-  if (!id) return; // no attributable principal (open mode / legacy / infra) — not a member here
+  if (!id || isBoundObserverInbox(c.name, id)) return;
   const patterns = subs
     .map((s) => channelFromChatSubscription(space, s))
     .filter((x): x is string => x !== null);

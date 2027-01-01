@@ -47,7 +47,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@nats-io/transport-node";
 import { jetstreamManager } from "@nats-io/jetstream";
-import { Kvm } from "@nats-io/kv";
 const betterAuthRoot = new URL("../../auth/node_modules/better-auth/", import.meta.url);
 const { betterAuth } = await import(new URL("dist/index.mjs", betterAuthRoot).href);
 const { memoryAdapter } = await import(new URL("dist/adapters/memory-adapter/index.mjs", betterAuthRoot).href);
@@ -81,8 +80,9 @@ import {
 } from "@cotal-ai/auth";
 import { persistRemoteUserEntry } from "../../cli/src/commands/meshes-add.js";
 import { pickFreePort } from "../../auth/smoke/_free-port.js";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
 import { approveDevice } from "../../auth/smoke/_device-approval.js";
+privateUserHome();
 
 const self = process.argv[1]!;
 const participantHome = mkdtempSync(join(tmpdir(), "cotal-registered-manager-home-"));

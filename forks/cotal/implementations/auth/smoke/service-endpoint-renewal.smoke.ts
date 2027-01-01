@@ -31,6 +31,8 @@
  *      fixed text, and recovers once signed in again;
  *  L13 a store read or write failure and a corrupt record are fixed text and `unavailable`, and
  *      the source recovers under the same ids once they are restored.
+ *  L14 a renewal proof that expires at the authority first triggers one shared reactivation;
+ *      if sign-in is missing, the next pull retries the activation with the same request id.
  */
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -48,12 +50,14 @@ import { deriveOwnerForIdpSubject } from "../src/derive.js";
 import { grantActor } from "../src/ledger.js";
 import { deleteIdpSession, saveIdpSession } from "../src/login.js";
 import { openAuthorityClient } from "../src/authority-client.js";
-import { ensurePinnedIdp, loadOwnerSecret, saveAuthServiceInfo } from "../src/store.js";
+import { ensurePinnedIdp, loadIssuer, loadOwnerSecret, saveAuthServiceInfo } from "../src/store.js";
 import type { ServiceEndpointHost, ServiceHostRequest, ServiceHostResult } from "../src/service-host-contract.js";
 import { parseServiceRequestIntentIndexRecord } from "../src/service-host-ops.js";
-import { startAuthService, type AuthServiceHandle } from "../src/service.js";
+import { startAuthService, type AuthServiceHandle } from "../src/service-host.js";
 import { checks } from "./_service-custody-fixture.js";
 import { MemoryStore, startHostedAuthFixture } from "./_hosted-auth-fixture.js";
+import { privateUserHome } from "@cotal-ai/smoke-kit";
+privateUserHome();
 
 const c = checks();
 const rid = () => randomBytes(16).toString("hex");
@@ -261,7 +265,7 @@ try {
     let thrown = "";
     try {
       try { await s1!.bearer(); } catch (e) { thrown = e instanceof Error ? e.message : String(e); }
-      c.check("L5 the pull fails and state is unavailable", thrown !== "" && s1!.state().state === "unavailable", { thrown, state: s1!.state() });
+      c.check("L5 the pull fails without blaming the store", thrown !== "" && s1!.state().state === "unavailable" && !("cause" in s1!.state()), { thrown, state: s1!.state() });
       c.check("L5 the error carries no token", !jwtLike.test(thrown));
     } finally { doorDown = false; }
     const b = await s1!.bearer(); tokensSeen.push(b);
@@ -295,7 +299,7 @@ try {
     const five = await registeredWitness(ep);
     const s = source(five.witness);
     tokensSeen.push(await s.bearer());
-    // A non-owner cause takes an operator granter (stock rule, service-host-ops.ts revoke V0).
+    // A non-owner cause takes an operator granter (stock rule, service-host-decisions.ts revoke V0).
     const r = await call(host, { v: 1, kind: "service-endpoint-host", requestId: rid(), operation: "revoke", granter: operator,
       input: { endpoint: ep, instanceId: five.instanceId, expectedAssignmentDigest: five.assignmentDigest, cause: "restore-quarantine" } });
     for (let i = 0; i < 20 && s.state().state !== "ended"; i++) {
@@ -353,6 +357,45 @@ try {
     c.check("L12 once signed in again, the same source recovers to current", s2.state().state === "current" && await count(ep, seven.instanceId, "activate") === 1);
   });
 
+  await cell("L14 an unauthenticated renewal reactivates under the persisted activate id", async () => {
+    const [online, signedOut] = [await registeredWitness(ep), await registeredWitness(ep)];
+    const live = source(online.witness), retry = source(signedOut.witness);
+    tokensSeen.push(await live.bearer(), await retry.bearer());
+    const issuer = (await loadIssuer(a.store, space))!;
+    const expiresAt = nowS() + 2;
+    const onlineRecord = (await recordOf(online.witness))!, retryRecord = (await recordOf(signedOut.witness))!;
+    for (const [witness, { key, ...rec }] of [[online.witness, onlineRecord], [signedOut.witness, retryRecord]] as const) {
+      // The authority sees the signed deadline. The caller still sees a future expiry, as with clock skew.
+      rec.material.renewalProof = await issuer.issueServiceRenewal({ witness, expiresAt });
+      clientStore.values.set(key, JSON.stringify(rec));
+    }
+    await new Promise((resolve) => setTimeout(resolve, expiresAt * 1000 - Date.now()));
+
+    const posts0 = doorPosts;
+    const [bearer, credential] = await Promise.all([live.bearer(), live.credential()]);
+    tokensSeen.push(bearer, credential.accessBearer);
+    c.check("L14 concurrent pulls share one refused renew and one successful activate", doorPosts === posts0 + 2
+      && live.state().state === "current" && bearer === credential.accessBearer && await dialOk(bearer));
+    c.check("L14 reactivation adds no request intent", await count(ep, online.instanceId, "activate") === 1 && await count(ep, online.instanceId, "renew") === 0);
+
+    deleteIdpSession(home, idpUrl);
+    const posts1 = doorPosts;
+    let thrown = "";
+    try { await retry.bearer(); } catch (e) { thrown = e instanceof Error ? e.message : String(e); }
+    finally { saveIdpSession(home, idpUrl, { token: "session-a", expiresAt: nowS() + 3600, sub: "user-a" }); }
+    c.check("L14 a refused renewal and missing sign-in leave the source unavailable", doorPosts === posts1 + 1
+      && retry.state().state === "unavailable" && /sign-in/.test(thrown), { state: retry.state(), thrown });
+
+    const posts2 = doorPosts;
+    tokensSeen.push(await retry.bearer());
+    const restored = await recordOf(signedOut.witness);
+    c.check("L14 sign-in recovery replays activate without resending the refused proof", doorPosts === posts2 + 1
+      && retry.state().state === "current" && await count(ep, signedOut.instanceId, "renew") === 0
+      && restored?.activateRequestId === retryRecord.activateRequestId && restored?.renewRequestId === retryRecord.renewRequestId);
+    tokensSeen.push(await retry.bearer());
+    c.check("L14 the next pull renews with the replacement proof", await count(ep, signedOut.instanceId, "renew") === 1);
+  });
+
   await cell("L13 store and record failures are fixed text and unavailable", async () => {
     const eight = await registeredWitness(ep);
     const s = source(eight.witness);
@@ -365,20 +408,20 @@ try {
     };
     const onRecord = (k: string) => k.includes("/service-renewal/");
     const gotErr = await fail(() => { clientStore.get = async (k) => { if (onRecord(k)) throw new Error(marker); return get(k); }; });
-    const stGet = s.state().state;
+    const stGet = s.state();
     const putErr = await fail(() => { clientStore.put = async (k, v) => { if (onRecord(k)) throw new Error(marker); return put(k, v); }; });
-    const stPut = s.state().state;
+    const stPut = s.state();
     const { key: k, ...rec } = (await recordOf(eight.witness))!;
     clientStore.values.set(k, `not-json ${marker}`);
     let corrupt = "";
     try { await s.bearer(); } catch (e) { corrupt = e instanceof Error ? e.message : String(e); }
-    const stCorrupt = s.state().state;
+    const stCorrupt = s.state();
     clientStore.values.set(k, JSON.stringify(rec));
     const texts = [gotErr, putErr, corrupt];
     c.check("L13 3 failures, each rejected with fixed text (no store or record bytes)", texts.every((t) => t !== "" && !t.includes(marker) && !t.includes("not-json")), texts);
-    c.check("L13 each failure leaves the source unavailable, not idle or current", stGet === "unavailable" && stPut === "unavailable" && stCorrupt === "unavailable", { stGet, stPut, stCorrupt });
+    c.check("L13 each failure identifies the store without ending the source", [stGet, stPut, stCorrupt].every((st) => st.state === "unavailable" && st.cause === "store"), { stGet, stPut, stCorrupt });
     tokensSeen.push(await s.bearer());
-    c.check("L13 with the store and record restored, the same source recovers under the same ids", s.state().state === "current" && await count(ep, eight.instanceId, "renew") === 1);
+    c.check("L13 with the store and record restored, the same source recovers under the same ids", s.state().state === "current" && !("cause" in s.state()) && await count(ep, eight.instanceId, "renew") === 1);
   });
 
   await cell("L8 close aborts a pull in flight and rejects new pulls", async () => {

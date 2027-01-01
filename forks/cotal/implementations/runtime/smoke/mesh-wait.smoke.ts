@@ -159,12 +159,14 @@ const ctx = (requestId: string, resume?: Record<string, unknown>) => {
   return { ctx: value as never, bound, cancel };
 };
 
+/** Post as the dev principal `local.<from>`, named `from`, on that principal's own subject: an
+ *  authentic message, since a wait drops one whose `from.id` is not its subject's sender. */
 const sayOn = async (channel: string, text: string, from = "ann") => {
   const msg: CotalMessage = {
     id: `m-${Date.now()}-${text.length}-${from}`, ts: now(), space: SPACE,
-    from: { id: "x".repeat(26), name: from }, channel, parts: [{ kind: "text", text }],
+    from: { id: `local.${from}`, name: from }, channel, parts: [{ kind: "text", text }],
   };
-  await js.publish(chatSubject(SPACE, "o", "a", channel), new TextEncoder().encode(JSON.stringify(msg)));
+  await js.publish(chatSubject(SPACE, "local", from, channel), new TextEncoder().encode(JSON.stringify(msg)));
 };
 const say = async (text: string, from = "ann") => await sayOn(CHANNEL, text, from);
 
@@ -188,7 +190,15 @@ const tok = (n: string) => `w${n}`.padEnd(20, "0");
 // ── 2) `from` and `matches` select; everything else is traffic ────────────────────────────────
 {
   const { ctx: k } = ctx(tok("filter"));
-  const awaited = handler.wait({ event: { event: "message", channel: CHANNEL, from: "bob", matches: "^.*ship it" } }, k);
+  // `from` is a handle this run spawned. Its roster entry, seeded the way an adopted run reads its
+  // settled spawn, records `bob` at the principal `local.bob`.
+  const bob = { agent: `bob#${"b".repeat(26)}`, persona: "dev" };
+  await handler.adopted([{
+    v: 1, seq: 1, run: "r-wait", scope: "", kind: "spawn", name: "bob", occurrence: 0,
+    inputHash: "sha256:0", requestId: tok("bobspawn"), state: "settled", status: "ok",
+    result: bob, external: { goalId: tok("bobspawn"), name: "bob", owner: "local", actor: "bob", uid: "b".repeat(26) },
+  }] as unknown as JournalEntry[]);
+  const awaited = handler.wait({ event: { event: "message", channel: CHANNEL, from: bob.agent, matches: "^.*ship it" } }, k);
   await wait(300);
   await say("ship it", "ann");        // right words, wrong sender
   await say("not yet", "bob");        // right sender, wrong words
@@ -388,6 +398,26 @@ const tok = (n: string) => `w${n}`.padEnd(20, "0");
   console.log("• 7 — the idle window was pushed out by traffic and is now past due");
   const got = (await withDeadline(awaited, 25_000, "the idle wait")) as { channel?: string };
   c("and when the traffic stops, the idle window closes and the wait resolves", got?.channel === CHANNEL, JSON.stringify(got));
+}
+
+// A push that reaches the record after its window has ended, as after an outage longer than the window.
+{
+  const id = tok("push-late");
+  const late = new MeshHandler(
+    nc, kv, js, jsm,
+    { space: SPACE, endpoint: EP, runId: "r-push-late", caller: CALLER, instanceId: IID, epoch: EPOCH, holder: HOLDER, defaultCheckpointTimeout: "1h" },
+    new EpfSettleWatcher(jsm, SPACE, 3_000),
+    now,
+  );
+  const held = late as unknown as { push(...args: unknown[]): Promise<void> }, { push } = held;
+  let pushes = 0;
+  held.push = async function (...args) { pushes += 1; await wait(1_500); return push.apply(this, args); };
+  const awaited = late.wait({ event: { event: "idle", channel: CHANNEL, duration: "1s" } }, ctx(id).ctx).catch((e: Error) => e);
+  await wait(200);
+  await say("one last message");
+  await armPending();
+  const got = await withDeadline(awaited, 25_000, "the wait whose push came late") as { channel?: string };
+  c("an idle window that ended before its push was recorded ends the wait as idle", pushes === 1 && got?.channel === CHANNEL, { pushes, got });
 }
 
 // ── 7b) a wait that is over claims BOTH of its deadlines ──────────────────────────────────────
@@ -631,7 +661,7 @@ log("winner", r.index);
   let dirtyId: string | undefined;
   const dirty = {
     now: () => handler.now(),
-    discharge: (entries: readonly JournalEntry[]) => handler.discharge(entries),
+    discharge: (entries: readonly JournalEntry[]) => handler.discharge(entries, "discharge"),
     sleep: (r: never, kc: never) => handler.sleep(r, kc),
     checkpoint: (r: never, kc: never) => handler.checkpoint(r, kc),
     notify: (r: never, kc: never) => handler.notify(r, kc),
@@ -683,7 +713,7 @@ log("winner", r.index);
   let holdId: string | undefined;
   const dirty = {
     now: () => handler.now(),
-    discharge: (entries: readonly JournalEntry[]) => handler.discharge(entries),
+    discharge: (entries: readonly JournalEntry[]) => handler.discharge(entries, "discharge"),
     sleep: (r: never, kc: never) => handler.sleep(r, kc),
     checkpoint: (r: never, kc: never) => handler.checkpoint(r, kc),
     notify: (r: never, kc: never) => handler.notify(r, kc),
@@ -935,7 +965,7 @@ log("released", r.index);
   }
 }
 
-const EXPECTED_CELLS = 73;
+const EXPECTED_CELLS = 74;
 const ran = ok + fail;
 console.log(`mesh-wait.smoke: ${ok} passed, ${fail} failed`);
 if (ran !== EXPECTED_CELLS) {

@@ -14,7 +14,7 @@
  *     senders heard on a DM and on a channel;
  *   - grantRefusal (native-session.ts): the pre-effect refusal for a channel outside the grant;
  *   - transcript times, shown in local time as `history` shows them;
- *   - the inbox bound (engine.ts MAX_BUFFER): a replay past it keeps the newest, and docs/cli-messaging.mdx
+ *   - the inbox bound (engine.ts MAX_BUFFER): a replay past it keeps the newest, and docs/cli-messaging-reference.mdx
  *     states the same number.
  * It constructs plain data values (SessionIdentity, SessionMessage, PublishResult, CloseReport,
  * Presence) and NEVER an AdmittedChatSession: no fake session, no factory, no authority claim.
@@ -34,6 +34,7 @@ import { listChoices } from "../src/chat/picker.js";
 import { rosterLines, runSlash } from "../src/chat/controller.js";
 import { cliWords } from "../src/commands/chat.js";
 import { MAX_BUFFER, MAX_DRAFT, ParticipantEngine, grantRefusal, resolveDmTarget, type RosterView, type SessionIdentity, type SessionMessage } from "@cotal-ai/workspace/chat";
+import { offlineRecipientNotice } from "@cotal-ai/workspace";
 import type { Presence } from "@cotal-ai/core";
 import type { ManagedRow, PsReply } from "@cotal-ai/workspace/control";
 
@@ -78,6 +79,15 @@ function frame(chunks: (string | Buffer)[], close = true): { lines: string[]; ov
   check("a line of exactly MAX_REQUEST_LINE code units is accepted", r.lines.length === 1 && r.lines[0].length === MAX_REQUEST_LINE && r.oversize === 0);
 }
 {
+  const line = "x".repeat(MAX_REQUEST_LINE);
+  const split = frame([line + "\r", "\n"]);
+  check("a line at the limit accepts CRLF split across chunks", split.lines[0] === line && split.oversize === 0);
+  const eof = frame([line + "\r"]);
+  check("a CR without LF counts toward the limit at end of input", eof.lines.length === 0 && eof.oversize === 1);
+  const over = frame([line + "\r", "\r\nok\n"]);
+  check("only the CR next to LF is excluded from the limit", JSON.stringify(over.lines) === '["ok"]' && over.oversize === 1);
+}
+{
   const r = frame(["x".repeat(MAX_REQUEST_LINE + 1) + "\nok\n"]);
   check("an oversize line in one chunk is dropped, reported once, and the next line survives", JSON.stringify(r.lines) === '["ok"]' && r.oversize === 1, { n: r.lines.length, o: r.oversize });
 }
@@ -113,7 +123,11 @@ check("not JSON → refused with id null", refused("{nope", null, /not valid JSO
 check("a JSON array → refused with id null", refused("[]", null, /JSON object/));
 check("a JSON string → refused with id null", refused('"x"', null, /JSON object/));
 check("missing id → id null", refused(JSON.stringify({ schemaVersion: 1, type: "roster" }), null, /request id/));
-check("id with a space → id null", refused(JSON.stringify({ schemaVersion: 1, id: "a b", type: "roster" }), null));
+check("an ASCII space is valid anywhere in an id", ["a b", " a ", " "].every((id) => {
+  const parsed = parseRequestLine(req({ type: "roster", id }));
+  return parsed.ok && parsed.request.id === id;
+}));
+check("empty, control and non-ASCII ids → id null", ["", "a\t", "a\n", "\x7f", "é"].every((id) => refused(req({ type: "roster", id }), null, /request id/)));
 check("id longer than MAX_REQUEST_ID → id null", refused(JSON.stringify({ schemaVersion: 1, id: "a".repeat(MAX_REQUEST_ID + 1), type: "roster" }), null));
 check("id of exactly MAX_REQUEST_ID is accepted", parseRequestLine(JSON.stringify({ schemaVersion: 1, id: "a".repeat(MAX_REQUEST_ID), type: "roster" })).ok);
 check("schemaVersion 2 → refused, id kept", refused(JSON.stringify({ schemaVersion: 2, id: "r1", type: "roster" }), "r1", /schemaVersion/));
@@ -205,6 +219,18 @@ const keys = (s: ChatState, ks: Parameters<typeof applyKey>[1][], distinct = tru
   check("a second Enter while pending does not send", again.intent === undefined && again.state.draft === "more");
 }
 check("whitespace-only drafts do not send", keys(s0(), [{ kind: "char", text: "  \n " }, { kind: "enter", shift: false }]).intent === undefined);
+for (const text of [":to", ":to @ana", ":to #general", ":to role:reviewer", ":to invalid", ":to\t@ana", ":to @ana\nprivate hi ana"]) {
+  const r = keys(initialState(identity, { kind: "channel", channel: "general" }), [{ kind: "paste", text }, { kind: "enter", shift: false }]);
+  check(`${JSON.stringify(text)} refuses, clears the previous destination and opens the picker`,
+    r.intent?.kind === "pick-recipient" && r.state.recipient === undefined && r.state.draft === "" && r.state.pending === undefined
+    && r.state.transcript.some((e) => e.kind === "notice" && e.text.startsWith(":to is only available in --plain")));
+  const next = keys(r.state, [{ kind: "char", text: "private hi ana" }, { kind: "enter", shift: false }]);
+  check("the next private line is held until a recipient is chosen", next.intent?.kind === "pick-recipient" && next.state.draft === "private hi ana" && next.state.pending === undefined);
+}
+{
+  const r = keys(s0(), [{ kind: "char", text: ":today is sunny" }, { kind: "enter", shift: false }]);
+  check("ordinary colon-prefixed text is still message data", r.intent?.kind === "publish" && r.intent.text === ":today is sunny");
+}
 {
   const r = keys(s0(), [{ kind: "char", text: "//etc" }, { kind: "enter", shift: false }]);
   check("//text sends a message beginning with /", r.intent?.kind === "publish" && r.intent.text === "/etc");
@@ -273,8 +299,8 @@ check("Ctrl-D with no draft leaves at once", keys(s0(), [{ kind: "ctrl-d" }]).in
   check("unknown keeps the draft and warns not to resend blindly", unk.draft === "hi" && unk.transcript.some((e) => e.kind === "notice" && /not resent/.test(e.text)));
   const toBob = (status: "offline" | "idle") => applyPublishResult(sent, { outcome: "stored", messageId: "m9", seq: 4, recipient: { id: "BOBID", name: "bob" }, recipientStatusAtSend: status });
   check(
-    "a DM stored for an offline recipient adds a notice that bob gets it when he reconnects",
-    toBob("offline").transcript.some((e) => e.kind === "notice" && e.tone === "waiting" && e.text === "bob is offline. The message is stored and delivered when bob reconnects; a new agent spawned as bob does not receive it."),
+    "a DM stored for an offline recipient explains the lifecycle and inbox limits",
+    toBob("offline").transcript.some((e) => e.kind === "notice" && e.tone === "waiting" && e.text === "bob is offline. The message is stored, but delivery is not confirmed. Only the same lifecycle can receive it, while its inbox still exists. If the session ended or its inbox was removed, it cannot receive this message. A new session or agent named bob does not receive it."),
   );
   check("...and a DM to a live recipient adds no such notice", !toBob("idle").transcript.some((e) => e.kind === "notice" && /is offline/.test(e.text)));
 }
@@ -289,7 +315,7 @@ check("Ctrl-D with no draft leaves at once", keys(s0(), [{ kind: "ctrl-d" }]).in
 console.log("5. /help lists every slash command");
 {
   // /help talks to no one, so a session that answers nothing is enough.
-  const { state: helped } = await runSlash({} as never, s0(), { name: "help" });
+  const { state: helped } = await runSlash({} as never, s0, { name: "help" });
   const shown = transcriptRows(helped, 1000).map((r) => r.text).join("\n");
   check("/help lists every slash command with its arguments", ["/who", "/history [n]", "/leave <channel>", "/help", "/quit"].every((c) => shown.includes(c)), shown);
 }
@@ -344,6 +370,9 @@ const task = msg({ id: "t1", kind: "anycast", service: "reviewer", from: { id: "
 {
   let s = applyEvent(s0(), { type: "message", message: msg({ id: "a1", from: { id: "u_a.alice", name: "alice" } }) });
   check("a name one principal carries shows alone", transcriptRows(s, 200)[0].text.includes(" DM alice: "), transcriptRows(s, 200));
+  const blank = applyEvent(s0(), { type: "message", message: msg({ id: "blank1", from: { id: "local.blank", name: " \n" } }) });
+  check("a blank sender name is shown as the principal", transcriptRows(blank, 200)[0].text.includes(" DM local.blank: ") && !transcriptRows(blank, 200)[0].text.includes("\n"), transcriptRows(blank, 200));
+  check("a reply to a blank sender is addressed by principal", headerRows(replyToLatest(blank)).some((row) => row.text.includes("to DM local.blank (reply)")), headerRows(replyToLatest(blank)));
   s = applyEvent(s, { type: "message", message: msg({ id: "a2", from: { id: "u_b.alice", name: "ALICE" } }) });
   const rows = transcriptRows(s, 200).map((row) => row.text);
   check("two principals sharing a name, compared case-insensitively, each show their principal",
@@ -542,9 +571,20 @@ console.log("10. a session's inbox keeps the newest MAX_BUFFER replayed channel 
   const held = engine.inbox();
   check(`a replay of ${MAX_BUFFER + 100} channel messages leaves the newest ${MAX_BUFFER} in the inbox, the oldest dropped`,
     held.length === MAX_BUFFER && held[0]?.text === "msg-101" && held.at(-1)?.text === `msg-${MAX_BUFFER + 100}`, { held: held.length, first: held[0]?.text, last: held.at(-1)?.text });
-  const doc = (await readDocument(fileURLToPath(new URL("../../../docs/cli-messaging.mdx", import.meta.url)))).markdown.replace(/\s+/g, " ");
-  check(`docs/cli-messaging.mdx states the inbox bound as MAX_BUFFER (${MAX_BUFFER})`,
+  const doc = (await readDocument(fileURLToPath(new URL("../../../docs/cli-messaging-reference.mdx", import.meta.url)))).markdown.replace(/\s+/g, " ");
+  check(`docs/cli-messaging-reference.mdx states the inbox bound as MAX_BUFFER (${MAX_BUFFER})`,
     doc.includes(`The inbox keeps at most ${MAX_BUFFER} unread messages, so a channel that holds more replays only its newest ${MAX_BUFFER}`));
+}
+
+console.log("11. an offline notice does not print a blank name");
+{
+  const bob = "bob is offline. The message is stored, but delivery is not confirmed. Only the same lifecycle can receive it, while its inbox still exists. If the session ended or its inbox was removed, it cannot receive this message. A new session or agent named bob does not receive it.";
+  check("a real name keeps the offline notice", offlineRecipientNotice("bob") === bob);
+  for (const name of [" ", "", "\n", " \n\t"]) {
+    const text = offlineRecipientNotice(name);
+    check(`a name ${JSON.stringify(name)} does not break the offline notice`, text.startsWith("This participant is offline.") && !text.includes("\n") && !text.includes("named"));
+  }
+  check("a name with a newline in it stays one line", !offlineRecipientNotice("ada\nbob").includes("\n") && offlineRecipientNotice("ada\nbob").includes("ada bob"));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

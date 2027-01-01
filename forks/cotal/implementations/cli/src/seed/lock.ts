@@ -1,20 +1,21 @@
 import { existsSync, renameSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 import { acquireLock, inspectLock, processStartToken, type HeldLock } from "@cotal-ai/workspace";
 import { SEED_BUILTINS, reconcileChildPath, reconcileCursorPath, reconcileLockPath, reconcileRecoveryPath, readJsonFile, writeJsonAtomic } from "./paths.js";
 
 /**
  * The reconcile-wide lock and the crash cursor.
  *
- * ONE lock guards a whole reconcile (not each `ext add` child) so an operator `ext add`/`remove`
- * cannot interleave between seed children and strand a half-applied refresh decision. It rides the
+ * ONE lock guards a whole reconcile so an operator `ext add`/`remove` cannot interleave with it and
+ * strand a half-applied refresh decision. It rides the
  * shared crash-safe advisory-lock primitive (atomic link publish so a racer never sees a canonical
  * lock before its owner record; serialized reclaim so no inspect→remove targets a later generation;
  * PID + process-start liveness so a recycled PID isn't mistaken for the holder; a bounded wait on a
  * live holder rather than a false "interrupted"; nonce-guarded release).
  *
- * The cursor is the SIGKILL floor: before each connector mutation the reconcile journals
- * `{nonce, package, phase}`, and clears it only after the stamp commits. A crash mid-reconcile leaves
+ * The cursor is the SIGKILL floor: before it stages a payload and before it installs the set, the reconcile
+ * journals `{nonce, package, phase}`, and clears it only after the stamp commits. A crash mid-reconcile leaves
  * the cursor behind; the next boot distinguishes a LIVE reconcile (lock still actively held → wait)
  * from a DEAD one (lock stale + cursor present → fail loud, `--repair`).
  */
@@ -26,8 +27,8 @@ export interface ReconcileLock {
 
 /** Acquire the reconcile lock, waiting (bounded) on a live reconcile and reclaiming a dead owner's.
  *  A reconcile installs four connectors via npm, so the wait bound is generous. */
-export function acquireReconcileLock(): ReconcileLock {
-  const held: HeldLock = acquireLock(reconcileLockPath(), {
+export function acquireReconcileLock(config?: string): ReconcileLock {
+  const held: HeldLock = acquireLock(config === undefined ? reconcileLockPath() : join(config, "seed", "reconcile.lock"), {
     label: "a connector reconcile",
     waitMs: 300000,
     onTimeout: (owner) =>
@@ -44,25 +45,14 @@ export function reconcileLockActive(): boolean {
   return inspectLock(reconcileLockPath()).state === "active";
 }
 
-/**
- * True iff THIS process is a genuine seed child: it carries `COTAL_EXT_SEEDING=<nonce>` +
- * `COTAL_EXT_SEEDING_PARENT=<pid>`, and a LIVE reconcile actually holds the lock under exactly that
- * PID and nonce. A user cannot forge this to skip the mutation lock for an arbitrary `ext add` — the
- * bare-`=1` bypass is gone; the marker must match the live lock the parent published.
- */
-export function isAuthenticSeedChild(): boolean {
-  const nonce = process.env.COTAL_EXT_SEEDING;
-  const parent = Number(process.env.COTAL_EXT_SEEDING_PARENT);
-  if (!nonce || nonce === "1" || !Number.isInteger(parent) || parent <= 0) return false;
-  const found = inspectLock(reconcileLockPath());
-  return found.state === "active" && found.owner.pid === parent && found.owner.nonce === nonce;
-}
-
 /** The mid-reconcile journal: which package is being mutated, in which phase, under which lock nonce.
- *  `failed` is why the run that wrote it failed; a cursor without it was left by a run that stopped. */
+ *  `packages` is every package of the set that run was installing, so a repair finishes all of them; a
+ *  release that installed one package at a time wrote none. `failed` is why the run that wrote it failed;
+ *  a cursor without it was left by a run that stopped. */
 export interface ReconcileCursor {
   readonly nonce: string;
   readonly package: string;
+  readonly packages?: readonly string[];
   readonly phase: "copy" | "add";
   readonly failed?: string;
 }
@@ -87,6 +77,8 @@ export function readCursor(): ReconcileCursor | undefined {
   if (
     typeof cursor.nonce !== "string" ||
     !SEED_BUILTINS.includes(cursor.package) ||
+    (cursor.packages !== undefined && !(Array.isArray(cursor.packages) && cursor.packages.includes(cursor.package) &&
+      cursor.packages.every((name, at, all) => SEED_BUILTINS.includes(name) && all.indexOf(name) === at))) ||
     (cursor.phase !== "copy" && cursor.phase !== "add") ||
     (cursor.failed !== undefined && typeof cursor.failed !== "string")
   ) {
@@ -100,15 +92,23 @@ export function clearCursor(): void {
 }
 
 /**
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
  * A seed child's liveness marker. The PARENT records `pending` BEFORE it spawns (so the window never
  * opens ownerless); the CHILD upgrades it to `live` with its own PID + start token as its first act;
  * the parent clears it after the child exits. A `pending` marker whose parent has died is `orphaned`:
  * a child authenticates only against its live parent's lock, so none can still start under it.
+=======
+ * The liveness marker of a seed child. Earlier releases installed each connector in a child process: the
+ * parent recorded `pending` before it spawned one, and the child replaced it with `live`, its PID and its
+ * start token. Nothing writes one now. A child of an earlier release can still be installing, or can have
+ * left its marker behind, so a seed keeps reading it.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
  */
 export type ChildMarker =
   | { readonly state: "pending"; readonly parentPid: number; readonly parentStart?: string; readonly nonce: string; readonly ts: number }
   | { readonly state: "live"; readonly childPid: number; readonly childStart?: string; readonly parentPid: number; readonly nonce: string; readonly ts: number };
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 /** Run one read-compare-write of the shared marker under its own short lock, so a delayed child and
  *  a repair's newer reconcile can never interleave between the read and the write. */
 function withChildMarker<T>(transition: (marker: ChildMarker | undefined) => T): T {
@@ -158,36 +158,60 @@ export function clearChildMarker(nonce: string): void {
   withChildMarker((marker) => {
     if (marker?.nonce === nonce) rmSync(reconcileChildPath(), { force: true });
   });
+=======
+export function clearChildMarker(): void {
+  rmSync(reconcileChildPath(), { force: true });
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 }
 
 export type SeedChildStatus =
   | { readonly kind: "none" }
+  | { readonly kind: "stale" }
   | { readonly kind: "live"; readonly pid: number }
   | { readonly kind: "orphaned"; readonly nonce: string; readonly path: string }
   | { readonly kind: "ambiguous"; readonly path: string };
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 /** The state of any recorded seed child, for the orphan-vs-repair decision. A `live` child (its parent
  *  SIGKILL'd mid-install → orphan) must not be raced. A `pending` marker whose parent is gone is
  *  `orphaned`: recoverable under the reconcile lock. A corrupt marker is `ambiguous` and fails loud.
  *  A dead/recycled child is `none` (safe to proceed). */
+=======
+/** Pending custody follows the process-pinned reconcile lock, including for released markers.
+ * After custody ends, wait out the publication grace and reread in case the child published live. */
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 export function seedChildStatus(): SeedChildStatus {
   const path = reconcileChildPath();
   let marker: ChildMarker | undefined;
   try {
     marker = readJsonFile<ChildMarker>(path);
   } catch {
-    return { kind: "ambiguous", path }; // corrupt marker — never silently ignore
+    return { kind: "ambiguous", path };
   }
   if (!marker) return { kind: "none" };
+  if (!Number.isInteger(marker.parentPid) || marker.parentPid <= 0 ||
+      typeof marker.nonce !== "string" || !marker.nonce) return { kind: "ambiguous", path };
   if (marker.state === "live") {
-    if (typeof marker.childPid !== "number") return { kind: "ambiguous", path };
+    if (!Number.isInteger(marker.childPid) || marker.childPid <= 0) return { kind: "ambiguous", path };
     return pidAliveMatching(marker.childPid, marker.childStart) ? { kind: "live", pid: marker.childPid } : { kind: "none" };
   }
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   if (marker.state === "pending" && typeof marker.parentPid === "number" && typeof marker.nonce === "string") {
     // Parent still alive ⇒ a reconcile is starting (the caller waits on the lock).
     return pidAliveMatching(marker.parentPid, marker.parentStart) ? { kind: "live", pid: marker.parentPid } : { kind: "orphaned", nonce: marker.nonce, path };
+=======
+  if (marker.state !== "pending" || !Number.isFinite(marker.ts) || marker.ts < 0)
+    return { kind: "ambiguous", path };
+  const lock = inspectLock(reconcileLockPath());
+  if (lock.state === "active" && lock.owner.pid === marker.parentPid && lock.owner.nonce === marker.nonce)
+    return { kind: "live", pid: marker.parentPid };
+  const remaining = Math.min(10000, marker.ts + 10000 - Date.now());
+  if (remaining > 0) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, remaining);
+    return seedChildStatus();
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   }
-  return { kind: "ambiguous", path };
+  return { kind: "stale" };
 }
 
 function pidAliveMatching(pid: number, start: string | undefined): boolean {
@@ -207,9 +231,9 @@ function pidAliveMatching(pid: number, start: string | undefined): boolean {
 /**
  * The durable maintenance-recovery obligation. A `--repair`/`--reset` writes it BEFORE it
  * destructively quarantines a corrupt manifest/cursor, and clears it only at the final commit — so a
- * SIGKILL after the quarantine but before the reinstalls is not forgotten: the next boot fails loud
+ * SIGKILL after the quarantine but before repair commits is not forgotten: the next boot fails loud
  * and the next repair re-derives the same obligation (rebuild the built-ins from on-disk truth, and/or
- * reinstall+verify every seeded built-in) instead of stamping success over missing connectors.
+ * check every seeded built-in for damage) instead of stamping success over missing connectors.
  */
 export interface RecoveryObligation {
   readonly rebuildFromDisk?: boolean;

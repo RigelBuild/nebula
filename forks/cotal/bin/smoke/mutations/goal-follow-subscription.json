@@ -48,7 +48,7 @@
     },
     {
       "name": "the spawn mint branch drops the `sub` half again, so a spawn-capable credential may submit a goal it cannot hear",
-      "file": "packages/core/src/provision.ts",
+      "file": "packages/core/src/provision-permissions.ts",
       "find": "  if (opts.capabilities?.includes(\"spawn\")) {\n    const rows = epCallerGrantRows(space, spawnCallerCapabilities(pr.owner), epCaller);\n    pubAllow.push(...rows.pub);\n    for (const s of rows.sub) if (!epSub.includes(s)) epSub.push(s);\n  }",
       "replace": "  if (opts.capabilities?.includes(\"spawn\"))\n    pubAllow.push(...epCallerGrantRows(space, spawnCallerCapabilities(pr.owner), epCaller).pub);",
       "expectRed": "a spawn-scope caller HEARS its own goal's terminal",
@@ -60,7 +60,7 @@
     },
     {
       "name": "the admin mint branch drops the `sub` half, so an admin-capable credential may submit a goal it cannot hear",
-      "file": "packages/core/src/provision.ts",
+      "file": "packages/core/src/provision-permissions.ts",
       "find": "      const rows = epCallerGrantRows(space, operatorInstrumentCapabilities(\"admin\", pr.owner), epCaller);\n      pubAllow.push(...rows.pub);\n      for (const s of rows.sub) if (!epSub.includes(s)) epSub.push(s);",
       "replace": "      pubAllow.push(...epCallerGrantRows(space, operatorInstrumentCapabilities(\"admin\", pr.owner), epCaller).pub);",
       "expectRed": "an admin-scope caller HEARS its own goal's terminal",
@@ -85,7 +85,7 @@
     {
       "name": "the diagnosis stops discriminating, so a transport failure is reported as a grant refusal",
       "file": "packages/core/src/endpoint-goal-follow.ts",
-      "find": "    if (!terminal && subError) return subError instanceof PermissionViolationError",
+      "find": "    if (!terminal && subError) return isPermissionViolation(subError)",
       "replace": "    if (!terminal && subError) return Boolean(subError)",
       "expectRed": "is not mislabelled a grant refusal",
       "cell": "...and is not mislabelled a grant refusal",
@@ -98,7 +98,7 @@
       "name": "the SURFACE narrows to the permission class, so every other subscription error becomes a timeout again",
       "file": "packages/core/src/endpoint-goal-follow.ts",
       "find": "        if (err) { subError ??= err; wake?.(); return; }",
-      "replace": "        if (err) { if (!(err instanceof PermissionViolationError)) return; subError ??= err; wake?.(); return; }",
+      "replace": "        if (err) { if (!isPermissionViolation(err)) return; subError ??= err; wake?.(); return; }",
       "expectRed": "a non-permission subscription failure is NOT swallowed into a deadline",
       "cell": "a non-permission subscription failure is NOT swallowed into a deadline",
       "note": "THE TEMPTING WRONG FIX, graded so it cannot be made quietly. Narrowing the surface rather than the diagnosis looks like precision and is this whole defect again in miniature: a non-permission subscription error stops being surfaced, falls through to the wait, and is reported as a deadline about a goal that may have settled on time. Whether the subscription failed is knowable from `err` being present; only the CAUSE and the REMEDY may key on its class.",

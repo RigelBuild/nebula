@@ -119,7 +119,7 @@ export function deferralExhausted(unsettledRunDispatches: number, blockedForMs: 
  * redelivers elsewhere, and the reported connection state stops calling the seat `ready`. Terminal
  * for the SEAT's queued-turn tier, never for the MESSAGE.
  */
-export type ExhaustedDeferralAction = "replace-bridge" | "stop-attempting";
+type ExhaustedDeferralAction = "replace-bridge" | "stop-attempting";
 
 export function exhaustedDeferralAction(bridgeRecoveryAvailable: boolean): ExhaustedDeferralAction {
   return bridgeRecoveryAvailable ? "replace-bridge" : "stop-attempting";
@@ -140,7 +140,7 @@ export const FALLBACK_MAX_MS = 60_000;
  * - `wait` — nothing can be attempted right now; stay armed and look again later.
  * - `stop` — this host is shutting down; disarm.
  */
-export type FallbackAction = "drive" | "steer" | "queue-turn" | "wait" | "stop";
+type FallbackAction = "drive" | "steer" | "queue-turn" | "wait" | "stop";
 
 export interface FallbackState {
   /** The host is shutting down. */
@@ -151,7 +151,7 @@ export interface FallbackState {
   queuedTurnTierStopped: boolean;
   /** A bridge replacement owns the session; it redrives the durable batch itself. */
   reconnecting: boolean;
-  /** Startup has finished its readiness proof and post-join notice. */
+  /** Startup has finished its readiness proof and joined the mesh. */
   initialized: boolean;
   /** A live Harness client and session id are both held. */
   hasSession: boolean;
@@ -169,9 +169,11 @@ export interface FallbackState {
   consecutiveFailures: number;
   /** The #790 bound itself, passed in so this module owns no copy of it. */
   giveUpAfter: number;
+  /** A failed turn's paced retry is scheduled and starts the next turn. */
+  retryPlanned: boolean;
 }
 
-export interface FallbackDecision {
+interface FallbackDecision {
   action: FallbackAction;
   /** Why, so a refusal is attributable rather than an unexplained `wait`. */
   reason:
@@ -181,6 +183,7 @@ export interface FallbackDecision {
     | "reconnecting"
     | "turn-work"
     | "gave-up"
+    | "retry-planned"
     | "mid-turn-handoff"
     | "soft-interrupt-timed-out"
     | "steer-in-flight"
@@ -206,6 +209,9 @@ export function nextFallbackAction(s: FallbackState): FallbackDecision {
     // The #790 bound. It refuses to re-drive; it does NOT discard. The batch stays un-acked, so it
     // redelivers, and the reported connection state stops calling this seat ready.
     if (s.consecutiveFailures >= s.giveUpAfter) return { action: "wait", reason: "gave-up" };
+    // This loop's timer often fires just before the planned retry. If a turn started here failed too,
+    // the planned one would follow at once and use up a second try.
+    if (s.retryPlanned) return { action: "wait", reason: "retry-planned" };
     return { action: "drive", reason: "turn-work" };
   }
   if (s.unserved <= 0) return { action: "wait", reason: "nothing-owed" };
@@ -221,6 +227,16 @@ export function nextFallbackAction(s: FallbackState): FallbackDecision {
 export function nextFallbackDelay(current: number): number {
   const doubled = current * 2;
   return doubled > FALLBACK_MAX_MS ? FALLBACK_MAX_MS : doubled;
+}
+
+/**
+ * Whether an arriving message starts the pacing over at the first delay, replacing a tick already
+ * scheduled. `nextDelay` is the delay that would follow that tick.
+ *
+ * A pending first tick stays: replacing it on every message would let steady traffic postpone it forever.
+ */
+export function arrivalRestartsPacing(tickPending: boolean, nextDelay: number): boolean {
+  return !tickPending || nextDelay > nextFallbackDelay(FALLBACK_INITIAL_MS);
 }
 
 /**

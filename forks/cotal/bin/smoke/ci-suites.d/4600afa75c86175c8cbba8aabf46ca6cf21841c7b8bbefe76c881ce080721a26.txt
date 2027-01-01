@@ -1,2 +1,9 @@
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 # Live e2e for the manager singleton lease: exactly one manager serves a space across competing supervise processes.
+=======
+# Triaged 2026-12-01, when the UNGATED entry reading "full live stack" hit its recheckBy date.
+# Ran it alone in a private home on current main: MANAGER-SINGLETON LIVE SMOKE OK (13 checks), 82 s.
+# Gated rather than re-explained, which is the exit the gate asks for and the one that takes the
+# untriaged count down instead of resetting its clock.
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 smoke:manager-singleton:live

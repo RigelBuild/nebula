@@ -10,13 +10,16 @@ const FILES = [
   "journal",
   "fuzz-journal",
   "pins",
+  "kind-ceilings",
   "scopes",
   "sim",
   "participant",
+  "agent-arguments",
   "interpret",
   "dispatch-failure",
   "fuel",
   "dryrun",
+  "outline",
   "examples",
   "options",
   "notify-fact",
@@ -29,6 +32,7 @@ const FILES = [
   "engine",
   "worker-errors",
   "root-cancellation",
+  "before-effect",
 ].map((n) => `${n}.smoke.ts`);
 
 const { ok } = await runFiles({

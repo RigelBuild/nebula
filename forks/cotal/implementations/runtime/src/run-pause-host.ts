@@ -9,6 +9,7 @@ import {
   readCheckpointSettle,
   readCheckpointSpec,
   readCheckpointStatus,
+  readCheckpointStatusLeader,
   reconcileCheckpointSchedule,
   resumeCheckpoint,
   type CheckpointAnswerValue,
@@ -21,6 +22,9 @@ export interface RunPauseHost {
   arm(token: string, deadline: number): Promise<void>;
   heartbeat(token: string, deadline: number): Promise<void>;
   readSettle(token: string): Promise<CheckpointSettleFact | undefined>;
+  /** The deadline this pause's record names now. */
+  readDeadline(token: string): Promise<number | undefined>;
+  pollSettle(token: string): Promise<CheckpointSettleFact | undefined>;
   readAnswer(token: string): Promise<CheckpointAnswerValue | undefined>;
   takeFire(token: string): Promise<boolean>;
   claim(token: string): Promise<void>;
@@ -79,13 +83,31 @@ export function createRunPauseHost(
     },
     async heartbeat(token: string, deadline: number): Promise<void> {
       await authority.pause(token, "heartbeat");
-      await heartbeatCheckpoint(kv, js, jsm, space, {
-        ref: ref(token), instanceId: pinned.instanceId, epoch: pinned.epoch, deadline, now: clock(),
-      });
+      const coordinates = { ref: ref(token), instanceId: pinned.instanceId, epoch: pinned.epoch };
+      try {
+        await heartbeatCheckpoint(kv, js, jsm, space, { ...coordinates, deadline, now: clock() });
+      } catch (error) {
+        if (!(error instanceof EpEnvelopeError && error.code === "conflict")) throw error;
+        // A write that was made again after an outage loses to itself. Its deadline is recorded, and only the
+        // schedule for it is still missing.
+        const status = await readCheckpointStatusLeader(jsm, space, coordinates.ref);
+        if (status?.value.state !== "waiting" || status.value.deadline !== deadline) throw error;
+        await reconcileCheckpointSchedule(kv, js, jsm, space, coordinates);
+      }
     },
     async readSettle(token: string): Promise<CheckpointSettleFact | undefined> {
       await authority.pause(token, "read");
       return readCheckpointSettle(jsm, space, ref(token));
+    },
+    async readDeadline(token: string): Promise<number | undefined> {
+      await authority.pause(token, "read");
+      return (await readCheckpointStatusLeader(jsm, space, ref(token)))?.value.deadline;
+    },
+    async pollSettle(token: string): Promise<CheckpointSettleFact | undefined> {
+      // The wait checks its token before it starts. Empty polls expose no settlement.
+      const settled = await readCheckpointSettle(jsm, space, ref(token));
+      if (settled !== undefined) await authority.pause(token, "read");
+      return settled;
     },
     async readAnswer(token: string): Promise<CheckpointAnswerValue | undefined> {
       await authority.pause(token, "read");
@@ -94,13 +116,13 @@ export function createRunPauseHost(
       return readCheckpointAnswer(kv, pinned.endpoint, token, settled.answerId);
     },
     async takeFire(token: string): Promise<boolean> {
-      await authority.pause(token, "fire");
       const subject = eptSubject(space, pinned.endpoint, pinned.instanceId, pinned.epoch, token, "fire");
       const fired = await jsm.streams.getMessage(eptStreamName(space), { last_by_subj: subject }).catch((error: unknown) => {
         if ((error as { code?: unknown })?.code === 10037) return null;
         throw error;
       });
       if (fired === null || fired === undefined) return false;
+      await authority.pause(token, "fire");
       const result = await handleCheckpointFire(kv, js, jsm, space, {
         ref: ref(token), instanceId: pinned.instanceId, epoch: pinned.epoch,
         msg: { subject, ...(fired.header === undefined ? {} : { headers: fired.header }), data: fired.data },

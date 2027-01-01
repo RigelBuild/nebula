@@ -1,3 +1,4 @@
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 /** Checks frozen-list scanning and Git-root-relative committed-list lookup.
  * Fixtures cover standalone and nested `forks/cotal` layouts, including an in-fixture symlink.
  * Run: `pnpm smoke:ci-suites-freeze`
@@ -20,18 +21,29 @@ import {
   parseCiSuites,
   CI_SUITES_PATH,
 } from "./ci-suites.mjs";
+=======
+/**
+ * The freeze on `bin/smoke/ci-suites.txt` is a sentence in a comment. Since it landed, main has
+ * appended to that list anyway. A tail append looks correct, is shard-stable, and passes every
+ * existing gate. The cost is a CONFLICTING PR for someone else, which GitHub will not build, so
+ * that branch also gets zero CI.
+ *
+ * This suite grades the scan in `ci-suites.mjs`, not a copy of the rule. The positive control
+ * appends a suite line onto the real file and asserts the SET of names the scan returns.
+ *
+ * The committed-list cell always runs. BASE and HEAD select the two revisions. When they are
+ * absent the cell is red by name; it is not omitted, and the inventory count does not shrink to
+ * match the omission.
+ *
+ * Run: pnpm smoke:ci-suites-freeze
+ */
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { addedLegacySuites, fragmentFileName, parseCiSuites, CI_SUITES_PATH } from "./ci-suites.mjs";
+import { createSuite } from "@cotal-ai/smoke-kit";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 
-let pass = 0;
-let fail = 0;
-const check = (name: string, cond: boolean, extra?: unknown) => {
-  if (cond) {
-    pass++;
-    console.log(`  ✓ ${name}`);
-  } else {
-    fail++;
-    console.log(`  ✗ FAIL: ${name}`, extra ?? "");
-  }
-};
+const { check, finish, passed, failed } = createSuite();
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -211,15 +223,27 @@ for (const layout of ["", "forks/cotal"]) {
 
 const COMMITTED_LIST_CELL = "the committed frozen list added no suite names versus base";
 const zero = "0000000000000000000000000000000000000000";
-const base = process.env.BASE;
+const git = (...args: string[]): string => execFileSync("git", ["--no-replace-objects", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const head = process.env.HEAD;
+let base = process.env.BASE;
+if (head && (base === "" || base === zero)) {
+  // The CI workflow names no commit for a pull request, and a push that creates the branch has none, so the list is
+  // compared with the first parent. A commit that is named and missing from this checkout is not replaced: the cell
+  // below is red and names it.
+  try { base = git("rev-parse", "--verify", `${head}^1`).trim(); console.log(`  .. BASE names no commit, so the list is compared with the first parent ${base}`); }
+  catch { /* no first parent either, so the cell below is red */ }
+}
 if (!base || !head || base === zero || head === zero) {
   check(
     COMMITTED_LIST_CELL,
     false,
-    "BASE and HEAD were unset, so the committed frozen list was not compared",
+    "BASE or HEAD names no commit, so the committed frozen list was not compared",
   );
 } else {
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
+=======
+  const show = (sha: string): string => git("show", `${sha}:bin/smoke/ci-suites.txt`);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   let live: string[] | string;
   try {
     live = committedSuites(CI_SUITES_PATH, base, head);
@@ -240,9 +264,9 @@ if (!base || !head || base === zero || head === zero) {
 const EXPECTED = 14;
 check(
   `every cell ran - ${EXPECTED} expected, so a cell that stops existing is not mistaken for one that passed`,
-  pass + fail === EXPECTED,
-  `${pass + fail} cells reported`,
+  passed() + failed() === EXPECTED,
+  `${passed() + failed()} cells reported`,
 );
 
-console.log(`CI SUITES FREEZE SMOKE ${fail === 0 ? "OK" : "FAILED"} (${pass} passed, ${fail} failed)`);
-if (fail) process.exitCode = 1;
+console.log(`CI SUITES FREEZE SMOKE ${failed() === 0 ? "OK" : "FAILED"} (${passed()} passed, ${failed()} failed)`);
+finish();

@@ -13,8 +13,16 @@
  *
  * Run: `pnpm smoke:send-channel-receipt`
  */
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { EpEnvelopeError, MAX_CHANNEL_LENGTH } from "@cotal-ai/core";
 import { closeChannelNames, MeshAgent, type MeshAgent as MeshAgentType } from "../src/agent.js";
+=======
+import { declaredChannelAccess, MAX_CHANNEL_LENGTH, type ChannelAccess } from "@cotal-ai/core";
+import { MeshAgent, type MeshAgent as MeshAgentType } from "../src/agent.js";
+import { AgentMessaging, closeChannelNames, type AgentMessagingDeps } from "../src/agent-messaging.js";
+import type { LogicPort } from "../src/agent-port.js";
+import { holdLogicPort } from "../src/agent-port-held.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { cotalToolSpecs } from "../src/tool-specs.js";
 import type { AgentConfig } from "../src/config.js";
 
@@ -37,8 +45,11 @@ check("the known name itself is not listed as a suggestion", closeChannelNames("
 function stubAgent(opts: {
   joined: string[];
   listed: { channel: string }[];
+  access?: ChannelAccess;
   listThrows?: boolean;
   registered?: string[];
+  mediatedChannels?: boolean;
+  channelRoutingMode?: "legacy" | "isolated";
 }): MeshAgentType {
   const registered = new Set(opts.registered ?? []);
   const ep = {
@@ -49,16 +60,32 @@ function stubAgent(opts: {
     },
     getChannelConfig: (channel: string) => (registered.has(channel) ? { description: "from registry" } : undefined),
   };
-  return {
+  // MeshAgent.describeSendChannel delegates to its messaging member, and cotal_send / cotal_channel_info
+  // read channel mediation and routing through the held logic port. The port answers from the endpoint
+  // stand-in at each call, so a cell that swaps one of the stand-in's members is read through.
+  const port = {
+    read: {
+      channelConfig: (channel: string) => ep.getChannelConfig(channel),
+      joinedChannels: () => ep.joinedChannels(),
+      listChannels: () => ep.listChannels(),
+      mediatedChannels: () => opts.mediatedChannels === true,
+      channelRoutingMode: (): "legacy" | "isolated" | undefined => opts.channelRoutingMode ?? "legacy",
+    },
+  };
+  const agent = {
     ep,
+    messaging: new AgentMessaging({ port: () => port } as unknown as AgentMessagingDeps),
     joinedChannels: () => opts.joined,
+    settledChannelAccess: async () => opts.access ?? declaredChannelAccess(opts.joined, [], "open"),
     readChannels: async () => {},
     connected: true,
     channelInfo: (channel: string) => ({ replay: true, registered: registered.has(channel) }),
   } as unknown as MeshAgentType;
+  holdLogicPort(agent, port as unknown as LogicPort);
+  return agent;
 }
 
-type Receipt = { known: boolean; hints: string[] };
+type Receipt = { known: boolean; hints: string[]; unchecked?: string };
 const proto = MeshAgent.prototype as unknown as {
   describeSendChannel: (this: MeshAgentType, c: string) => Promise<Receipt>;
 };
@@ -73,6 +100,7 @@ const proto = MeshAgent.prototype as unknown as {
     !invented.known && invented.hints.includes("lane.ci"),
     invented,
   );
+  check("a new name under a list read that succeeded carries no unchecked error", !("unchecked" in invented), invented);
 }
 
 {
@@ -80,9 +108,10 @@ const proto = MeshAgent.prototype as unknown as {
   const fromRegistry = await proto.describeSendChannel.call(agent, "ops");
   const invented = await proto.describeSendChannel.call(agent, "zzz-typo-probe-4471");
   check("a registry entry still counts as existing when listChannels throws", fromRegistry.known, fromRegistry);
+  // #7401: a failed read is not evidence of absence, so the name is not called new; the read's error rides along.
   check(
-    "an unknown name with no list still reports new (create is not refused)",
-    !invented.known && invented.hints.length === 0,
+    "an unknown name under a failed list read is neither known nor new and carries the read's error",
+    !invented.known && invented.hints.length === 0 && invented.unchecked === "no stream",
     invented,
   );
 }
@@ -123,18 +152,19 @@ const proto = MeshAgent.prototype as unknown as {
 
   const known = await send.run(agent, cfg, { text: "hi", channel: "lane.ci" });
   const typo = await send.run(agent, cfg, { text: "hi", channel: "lane.cj" });
+  const withId = (text: string) => `${text}\nmessage_id: m`;
   check("cotal_send still succeeds on a new name (create is allowed)", !typo.isError, typo.text);
   check("cotal_send on a known name does not say new channel", !known.text.includes("new channel"), known.text);
   check("cotal_send on a typo says new channel so the caller can TELL", typo.text.includes("new channel"), typo.text);
   // #5490: the result says where the post went and the next move, and claims nothing about who woke.
   check(
     "cotal_send on a known channel says who sees it and how to make one act",
-    known.text === "Posted to #lane.ci. Agents on it see it; mention one to make it act.",
+    known.text === withId("Posted to #lane.ci. Agents on it see it; mention one to make it act."),
     known.text,
   );
   check(
     "cotal_send on a typo names the close match and tells the sender to point others at it",
-    typo.text === "Posted to #lane.cj, a new channel. Did you mean #lane.ci? Others see it once they join; tell them where it is.",
+    typo.text === withId("Posted to #lane.cj, a new channel. Did you mean #lane.ci? Others see it once they join; tell them where it is."),
     typo.text,
   );
   replays = false;
@@ -144,12 +174,12 @@ const proto = MeshAgent.prototype as unknown as {
   const mentionedNew = await send.run(agent, cfg, { text: "hi", channel: "lane.cj", mentions: ["bob"] });
   check(
     "cotal_send with a mention names it and says the channel sees the post too",
-    mentioned.text === "Posted to #lane.ci and mentioned @bob. Agents on it see it too.",
+    mentioned.text === withId("Posted to #lane.ci and mentioned @bob. Agents on it see it too."),
     mentioned.text,
   );
   check(
     "cotal_send with a mention on a new channel keeps the new-channel guidance",
-    mentionedNew.text === "Posted to #lane.cj, a new channel, and mentioned @bob. Did you mean #lane.ci? Others see it once they join; tell them where it is.",
+    mentionedNew.text === withId("Posted to #lane.cj, a new channel, and mentioned @bob. Did you mean #lane.ci? Others see it once they join; tell them where it is."),
     mentionedNew.text,
   );
   check(
@@ -161,6 +191,34 @@ const proto = MeshAgent.prototype as unknown as {
     "cotal_send on a new channel that does not replay says a later joiner won't see the post",
     unreplayed.text.includes("doesn't replay history, so agents who join later won't see this post") && !unreplayed.text.includes("Others see it once they join"),
     unreplayed.text,
+  );
+
+  // #7401: right after a space restart the list read failed while the post went out, and an existing
+  // channel was reported as new. The line now says the check failed and why, and keeps the close match.
+  const ep = (agent as unknown as { ep: { listChannels: () => Promise<{ channel: string }[]> } }).ep;
+  const listed = ep.listChannels;
+  ep.listChannels = async () => {
+    throw new Error("reconnecting - try again shortly");
+  };
+  const unread = await send.run(agent, cfg, { text: "hi", channel: "lane.cj" });
+  const unreadMentioned = await send.run(agent, cfg, { text: "hi", channel: "lane.cj", mentions: ["bob"] });
+  const unreadJoined = await send.run(agent, cfg, { text: "hi", channel: "lane.ci" });
+  ep.listChannels = listed;
+  check("cotal_send still succeeds when the channel list read fails", !unread.isError, unread.text);
+  check(
+    "cotal_send under a failed list read does not call the name new and gives the read's error",
+    unread.text === withId("Posted to #lane.cj. Whether #lane.cj already existed could not be checked: reconnecting - try again shortly. Did you mean #lane.ci?"),
+    unread.text,
+  );
+  check(
+    "cotal_send with a mention under a failed list read names the mention and does not call the name new",
+    unreadMentioned.text === withId("Posted to #lane.cj and mentioned @bob. Whether #lane.cj already existed could not be checked: reconnecting - try again shortly. Did you mean #lane.ci?"),
+    unreadMentioned.text,
+  );
+  check(
+    "cotal_send to a joined name under a failed list read still reports it as existing",
+    unreadJoined.text === withId("Posted to #lane.ci. Agents on it see it; mention one to make it act."),
+    unreadJoined.text,
   );
 
   const knownInfo = await Promise.resolve(info.run(agent, cfg, { channel: "lane.ci" }));
@@ -197,7 +255,10 @@ const proto = MeshAgent.prototype as unknown as {
     const a = new MeshAgent({ ...cfg1229 });
     a.on("error", () => {});
     (a as unknown as { _connected: boolean })._connected = true;
-    (a as unknown as { ep: Record<string, unknown> }).ep = ep;
+    (a as unknown as { ep: Record<string, unknown> }).ep = {
+      channelAccess: () => declaredChannelAccess(cfg1229.allowSubscribe, cfg1229.allowPublish, "open"),
+      ...ep,
+    };
     return a;
   }
 
@@ -320,12 +381,19 @@ const proto = MeshAgent.prototype as unknown as {
     const { peer, ack } = await agent.dm("otto", "x");
     check("1229:h dm to a peer in the last roster still publishes under a failed read", unicast.length === 1 && peer?.card.name === "otto", unicast);
     check("1229:h dm passes through the attributed ack sequence", ack.seq === 7, ack);
+    const { text: receipt } = await cotalToolSpecs(cfg1229, "smoke").find((s) => s.name === "cotal_dm")!.run(agent, cfg1229, { to: "otto", text: "x" });
+    check("cotal_dm says that delivery is not confirmed when presence could not be read", receipt.startsWith("Sent to otto. The message is stored; delivery is not confirmed."), receipt);
   }
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   // (i) The roster snapshot supplies presence, while the broker ack confirms only publication.
   const noReceiptClaim = (text: string): boolean =>
     !/\bSent to\b|\bdelivered\b|\breceived\b|\b(?:otto|foreman|recipient|peer)\s+(?:has\s+)?read\b|\b(?:read|received)\s+(?:the\s+)?(?:DM|message)\b|\b(?:DM|message)\s+(?:was|has been)\s+(?:read|received|delivered)\b/i.test(text);
   for (const status of ["offline", "idle", "working", "waiting"] as const) {
+=======
+  // The receipt uses the status from the roster snapshot at send and keeps the broker sequence.
+  for (const status of ["offline", "idle", "asleep"] as const) {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
     const peerCard = { card: { id: "OTTOID0000000000000000000000000000000000000", name: "otto", role: "worker" }, status };
     const agent = agentOverEp({
       card: { id: "ALICEID0000000000000000000000000000000000000", name: "alice" },
@@ -346,6 +414,7 @@ const proto = MeshAgent.prototype as unknown as {
     const dmTool = specsDm.find((s) => s.name === "cotal_dm")!;
     (agent as unknown as { dm: MeshAgentType["dm"] }).dm = async () => dmResult;
     const dmText = await Promise.resolve(dmTool.run(agent, cfgDm, { to: "otto", text: "x" }));
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     check(
       `1229:i cotal_dm reports publication for a ${status} recipient and points shared facts at the channel`,
       dmText.text.startsWith("Published a DM for otto.") &&
@@ -363,6 +432,21 @@ const proto = MeshAgent.prototype as unknown as {
     const notice = "otto is offline: the DM is stored until otto reconnects, and a new agent spawned as otto does not get it.";
     check(
       `1229:i cotal_dm text for a ${status} recipient ${status === "offline" ? "says" : "does not say"} otto is offline and when the DM is available`,
+=======
+    check(`cotal_dm warns of unconfirmed delivery to a sleeper only (${status})`,
+      dmText.text.includes("The recipient is asleep. Delivery is not confirmed.") === (status === "asleep"), dmText.text);
+    // #5490: where the DM went, who can't read it, and when the channel is the better place.
+    check(
+      `1229:i cotal_dm text for a ${status} recipient says where it went and points shared facts at the channel`,
+      dmText.text.startsWith("Sent to otto.") &&
+        dmText.text.endsWith(`Other agents can't read it. If others could use it, post it on the task's channel.\nmessage_id: ${dmResult.msg.id}`),
+      dmText.text,
+    );
+    // Only an offline recipient gets the notice of what happens to the stored DM.
+    const notice = "otto is offline. The message is stored, but delivery is not confirmed. Only the same lifecycle can receive it, and only if its inbox still exists. A new session with the same name does not receive it.";
+    check(
+      `1229:i cotal_dm text for a ${status} recipient ${status === "offline" ? "includes" : "omits"} the qualified offline notice`,
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       status === "offline" ? dmText.text.includes(notice) : !dmText.text.includes("is offline"),
       dmText.text,
     );
@@ -570,16 +654,28 @@ const proto = MeshAgent.prototype as unknown as {
 {
   const userAuth = { owner: "u_x", actor: "alice", sentinelCreds: "creds", bearerCmd: ["true"] };
   const base = { space: "demo", name: "alice", servers: "nats://127.0.0.1:4222", kind: "agent", tls: false } as const;
-  const run = async (cfg: AgentConfig, joined: string[]) => {
+  const run = async (
+    cfg: AgentConfig,
+    joined: string[],
+    channel?: string,
+    opts?: { mediatedChannels?: boolean; sendError?: string },
+  ) => {
     const sent: (string | undefined)[] = [];
-    const agent = stubAgent({ joined, listed: joined.map((channel) => ({ channel })) });
+    const access = declaredChannelAccess(cfg.allowSubscribe, cfg.allowPublish, cfg.userAuth ? "last-known" : "open");
+    const agent = stubAgent({
+      joined,
+      listed: joined.map((channel) => ({ channel })),
+      access,
+      ...(opts?.mediatedChannels !== undefined ? { mediatedChannels: opts.mediatedChannels } : {}),
+    });
     (agent as unknown as { send: MeshAgentType["send"] }).send = async (_t, channel) => {
       sent.push(channel);
+      if (opts?.sendError !== undefined) throw new Error(opts.sendError);
       return { id: "m", ts: 1, space: "demo", from: { id: "a", name: "alice", kind: "agent" }, channel: channel ?? joined[0], parts: [] } as never;
     };
     (agent as unknown as { describeSendChannel: MeshAgentType["describeSendChannel"] }).describeSendChannel = async () => ({ known: true, hints: [] });
     const send = cotalToolSpecs(cfg, "smoke").find((s) => s.name === "cotal_send")!;
-    const result = await send.run(agent, cfg, { text: "hi" });
+    const result = await send.run(agent, cfg, channel === undefined ? { text: "hi" } : { text: "hi", channel });
     const described = (send.schema.shape.channel as { description?: string } | undefined)?.description ?? "";
     return { result, sent, described };
   };
@@ -587,12 +683,13 @@ const proto = MeshAgent.prototype as unknown as {
   const authed = { ...base, subscribe: ["announce", "team.rocket"], allowSubscribe: ["announce", "team.rocket"], allowPublish: ["team.rocket", "team.rocket.>"], userAuth } as AgentConfig;
   const skip = await run(authed, ["announce", "team.rocket"]);
   check("an omitted channel goes to the first channel the agent may post to", !skip.result.isError && skip.sent[0] === "team.rocket", skip);
-  check("the advertised default is the first channel the agent may post to", skip.described.includes("default: team.rocket"), skip.described);
+  check("the schema explains how the default is chosen without baking in a channel",
+    skip.described.includes("first concrete channel you follow and may post to") && !skip.described.includes("team.rocket"), skip.described);
 
   const readOnly = { ...base, subscribe: ["announce"], allowSubscribe: ["announce"], allowPublish: [], userAuth } as AgentConfig;
   const none = await run(readOnly, ["announce"]);
   check("with no channel it may post to, an omitted channel is refused before sending", none.result.isError === true && none.sent.length === 0 && none.result.text.includes("post to none"), none);
-  check("the advertised text says there is no default to post to", none.described.includes("post to none"), none.described);
+  check("the advertised schema does not freeze whether the agent has a default", none.described === skip.described, none.described);
   check(
     "with nowhere to post, the refusal says an operator widens the grant and names cotal_dm meanwhile",
     none.result.text.includes("ask an operator to widen it") && none.result.text.includes("cotal_dm"),
@@ -609,7 +706,7 @@ const proto = MeshAgent.prototype as unknown as {
       && fresh.result.text.includes('cotal_send with channel: "team.rocket"') && fresh.result.text.includes("cotal_join team.rocket"),
     fresh.result.text,
   );
-  check("the advertised text carries the same next call", fresh.described.includes('cotal_send with channel: "team.rocket"'), fresh.described);
+  check("the remedy names a concrete next call only at runtime", fresh.described === skip.described, fresh.described);
 
   const elsewhere = { ...base, subscribe: ["announce"], allowSubscribe: ["announce", "team.rocket"], allowPublish: ["team.rocket"], userAuth } as AgentConfig;
   const other = await run(elsewhere, ["announce"]);
@@ -623,6 +720,84 @@ const proto = MeshAgent.prototype as unknown as {
   const open = { ...base, subscribe: ["announce", "lobby"], allowSubscribe: ["announce", "lobby"], allowPublish: [] } as AgentConfig;
   const unchanged = await run(open, ["announce", "lobby"]);
   check("an open mesh, which enforces no post ACL, keeps the first channel read", !unchanged.result.isError && unchanged.sent[0] === "announce", unchanged);
+
+  // A named channel outside the post ACL is refused in plain words before the mesh, as cotal_join
+  // refuses one outside the read ACL. Live repro (#7374): a read-only `cotal mcp` connection got the
+  // broker's raw "Permissions Violation for Publish to cotal.<space>.chat.<principal>.lab".
+  const readOnlyNamed = await run(readOnly, ["announce"], "announce");
+  check(
+    "a named channel outside the post ACL is refused before sending, naming the channel and the ACL",
+    readOnlyNamed.result.isError === true && readOnlyNamed.sent.length === 0
+      && readOnlyNamed.result.text.startsWith("Can't post to #announce: it's outside your post ACL (allowPublish: none). Nothing was sent.")
+      && readOnlyNamed.result.text.includes("Using last-known channel rights"),
+    readOnlyNamed.result.text,
+  );
+  const outside = await run(authed, ["announce", "team.rocket"], "ops");
+  check(
+    "the refusal lists the post ACL when it names channels",
+    outside.result.isError === true && outside.sent.length === 0
+      && outside.result.text.startsWith("Can't post to #ops: it's outside your post ACL (allowPublish: #team.rocket, #team.rocket.>). Nothing was sent.")
+      && outside.result.text.includes("Using last-known channel rights"),
+    outside.result.text,
+  );
+  const inside = await run(authed, ["announce", "team.rocket"], "team.rocket.ci");
+  check("control: a channel a pattern in the post ACL covers is sent", !inside.result.isError && inside.sent[0] === "team.rocket.ci", inside);
+  const openNamed = await run(open, ["announce", "lobby"], "announce");
+  check("an open mesh, which enforces no post ACL, sends to a named channel outside it", !openNamed.result.isError && openNamed.sent[0] === "announce", openNamed);
+
+  // Mediated channels enforce channel rights on the server, so the client skips the sign-in post
+  // list, uses the first concrete joined channel as the omitted-channel default, and surfaces the
+  // server's refusal verbatim.
+  const mediatedOutside = await run(authed, ["announce", "team.rocket"], "ops", { mediatedChannels: true });
+  check(
+    "mediated send to a named channel outside the post ACL reaches agent.send",
+    !mediatedOutside.result.isError &&
+      mediatedOutside.sent.length === 1 &&
+      mediatedOutside.sent[0] === "ops" &&
+      !mediatedOutside.result.text.startsWith("Can't post to"),
+    mediatedOutside,
+  );
+  const mediatedReadOnly = await run(readOnly, ["announce"], "announce", { mediatedChannels: true });
+  check(
+    "mediated send to a named channel with an empty post ACL reaches agent.send",
+    !mediatedReadOnly.result.isError &&
+      mediatedReadOnly.sent.length === 1 &&
+      mediatedReadOnly.sent[0] === "announce" &&
+      !mediatedReadOnly.result.text.startsWith("Can't post to"),
+    mediatedReadOnly,
+  );
+  const serverRefusal = "the current channel right does not permit this request";
+  const mediatedRefused = await run(authed, ["announce", "team.rocket"], "ops", { mediatedChannels: true, sendError: serverRefusal });
+  check(
+    "mediated send surfaces the server's refusal verbatim",
+    mediatedRefused.result.isError === true &&
+      mediatedRefused.sent.length === 1 &&
+      mediatedRefused.sent[0] === "ops" &&
+      mediatedRefused.result.text === `Couldn't send: ${serverRefusal}`,
+    mediatedRefused,
+  );
+  const mediatedDefault = await run(readOnly, ["team.>", "announce"], undefined, { mediatedChannels: true });
+  check(
+    "mediated send with no channel named skips a leading pattern and sends to the first concrete joined channel",
+    !mediatedDefault.result.isError && mediatedDefault.sent.length === 1 && mediatedDefault.sent[0] === "announce",
+    mediatedDefault,
+  );
+  const unmediatedDefault = await run(readOnly, ["team.>", "announce"]);
+  check(
+    "non-mediated twin with a leading pattern and unpostable concrete channel refuses before sending",
+    unmediatedDefault.result.isError === true &&
+      unmediatedDefault.sent.length === 0 &&
+      unmediatedDefault.result.text.includes("post to none"),
+    unmediatedDefault,
+  );
+  const mediatedNoConcrete = await run(readOnly, ["team.>"], undefined, { mediatedChannels: true });
+  check(
+    "mediated send with no channel named and nothing concrete joined refuses with the no-default error",
+    mediatedNoConcrete.result.isError === true &&
+      mediatedNoConcrete.sent.length === 0 &&
+      mediatedNoConcrete.result.text.startsWith("Couldn't send: you are on no channel, so there is no default and an omitted channel is refused"),
+    mediatedNoConcrete,
+  );
 }
 
 // A pattern as the channel is refused before any read or publish, and the refusal names the two ways
@@ -806,12 +981,36 @@ const proto = MeshAgent.prototype as unknown as {
       !send.description.includes("Every agent on the channel receives the post"),
     send.description,
   );
-  // The manager refuses once for a connector without supportsTurnRelay.
   const spawn = cotalToolSpecs(cfg, "smoke").find((s) => s.name === "cotal_spawn")!;
   check(
-    "the cotal_spawn description names the harnesses once works on",
-    spawn.description.includes("For a single job on a Claude Code, jcode, OpenCode or pi helper, pass once: true"),
+    "the cotal_spawn description gives short channel and grants guidance",
+    spawn.description.includes("Give a helper only the channels its job needs. On a mesh that checks grants, a spawn that asks for more than you hold is refused.") &&
+      !spawn.description.includes("You can give it only channels, capabilities and endpoint commands you hold."),
     spawn.description,
+  );
+  check(
+    "the cotal_spawn description delegates capabilities without a named list",
+    spawn.description.includes("It gets one of your capabilities only if its persona lists it in capabilities, with one exception: when the persona names no capabilities, or has fileAccess: starter beside its list, the helper gets your file permission") &&
+      !spawn.description.includes("It can spawn agents or run workflows only if its persona lists spawn or run."),
+    spawn.description,
+  );
+  // Unsupported connectors are refused by the manager, so do not maintain a harness list here.
+  check(
+    "the cotal_spawn description offers once without a harness list",
+    spawn.description.includes("For a single job, pass once: true with the prompt, as in the example, and the helper is stopped when it ends that turn"),
+    spawn.description,
+  );
+  const persona = cotalToolSpecs(cfg, "smoke").find((s) => s.name === "cotal_persona")!;
+  check(
+    "the cotal_persona description explains wildcards after all three channel fields",
+    persona.description.includes("subscribe for where it starts, allowSubscribe for what it may read, and allowPublish for what it may post to. A wildcard works in all three. For example, review.> covers every channel under review, including ones opened later, and review.* covers one level."),
+    persona.description,
+  );
+  check(
+    "the cotal_persona description points to orientation instead of naming capabilities",
+    persona.description.includes("To give its agent one of your capabilities, list it in capabilities. cotal_orientation shows the ones you hold.") &&
+      !persona.description.includes("To let its agent spawn others or run workflows, list spawn or run in capabilities."),
+    persona.description,
   );
 }
 

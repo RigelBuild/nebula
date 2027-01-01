@@ -4,11 +4,12 @@ import { writeFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { SMOKE_BROKER_TOKEN, killAndAwaitExit, teardownOnSignal } from "@cotal-ai/smoke-kit";
 import { pickFreePort } from "./_free-port.js";
 import {
   createSpaceAuth, serverConfig, mintCreds, newIdentity, isReachable,
-  setupSpaceStreams, seedChannelRegistry, provisionAgent, CotalEndpoint,
+  setupSpaceStreams, seedChannelRegistry, deleteChannels, provisionAgent, deprovisionAgent, CotalEndpoint,
   principalKey, DEV_OWNER, mintLifecycleUid,
   type CotalMessage, type Delivery, type MessageMeta,
 } from "../src/index.js";
@@ -143,6 +144,86 @@ assert.ok(!agent.joinedChannels().includes("secret"), "rejected join leaves the 
 const list = await agent.listChannels();
 assert.ok(list.some((c) => c.channel === "log" && c.config?.replay === true), "listChannels reads stream + registry under scoped creds");
 assert.deepEqual(errors, [], `still no permission errors after join/leave/list: ${errors.join("; ")}`);
+
+// every channel's settings at once, from the memory of an endpoint that watches the registry
+const until = async (ok: () => boolean) => { for (const end = Date.now() + 10_000; !ok() && Date.now() < end;) await sleep(50); return ok(); };
+const seeded = new Map<string, unknown>([["incident", { replay: true }], ["log", { replay: true }]]);
+const setUp = new Map<string, unknown>([...seeded, ["set-up", { description: "no post yet" }]]);
+const holds = (ep: CotalEndpoint, want: ReadonlyMap<string, unknown>) => isDeepStrictEqual(new Map(ep.channelConfigs()), want);
+assert.ok(await until(() => holds(dlv, seeded)), `a watching endpoint answers the settings of every channel at once: ${JSON.stringify([...dlv.channelConfigs()])}`);
+const copy = dlv.channelConfigs();
+await seedChannelRegistry({ servers: server, space, creds: mgrCreds, file: { channels: { "set-up": { description: "no post yet" } } } });
+assert.ok(await until(() => holds(dlv, setUp)), `a channel that is only set up is in the next answer: ${JSON.stringify([...dlv.channelConfigs()])}`);
+assert.deepEqual(copy, seeded, `an earlier answer doesn't change: ${JSON.stringify([...copy])}`);
+assert.ok(await until(() => holds(agent, setUp)), `an agent with its own credential answers the same: ${JSON.stringify([...agent.channelConfigs()])}`);
+await deleteChannels({ servers: server, space, creds: mgrCreds, channels: ["set-up"] });
+assert.ok(await until(() => holds(dlv, seeded)), `a removed channel is gone from the next answer: ${JSON.stringify([...dlv.channelConfigs()])}`);
+
+await agent.joinChannel("incident");
+await agent.stop();
+const successor = new CotalEndpoint({ space, servers: server, creds: agentCreds, card: { name: "ag1", kind: "agent", id: ident.id }, channels: [], lifecycleUid: UID });
+successor.on("error", (e: Error) => console.log("successor err:", e.message));
+await successor.start();
+try {
+  const before = await dlv.ownerMemberships(agentPrincipal, UID);
+  assert.ok(before.some((m) => m.channel === "incident"), "earlier session left a durable incident membership");
+  const left = await successor.leaveChannel("incident");
+  console.log("reconnected leave:", JSON.stringify(left));
+  assert.deepEqual(left, { left: true }, "a reconnected session leaves a channel absent from its live subscriptions");
+  assert.ok(!(await dlv.ownerMemberships(agentPrincipal, UID)).some((m) => m.channel === "incident"), "reconnected leave retires the earlier durable membership");
+} finally {
+  await successor.stop();
+}
+
+const nextUid = mintLifecycleUid();
+await dlv.durableJoinFor(agentPrincipal, "incident", UID);
+// One live lifecycle per alias (SPEC 13.1): tear down the earlier one before its successor starts,
+// or every durable join by `next` refuses on two live ACL rows. The teardown names no member
+// channels, so the earlier lifecycle's membership row survives it.
+const dpvCreds = await mintCreds(auth, newIdentity(), "deprovisioner", { deprovisionTarget: { principal: ident.id, lifecycleUid: UID } });
+await deprovisionAgent({ servers: server, space, targetId: ident.id, lifecycleUid: UID, creds: dpvCreds });
+const nextCreds = await provisionAgent(mgr, auth, ident, { subscribe: [], allowSubscribe: allowSub, lifecycleUid: nextUid });
+const next = new CotalEndpoint({ space, servers: server, creds: nextCreds, card: { name: "ag1", kind: "agent", id: ident.id }, channels: [], lifecycleUid: nextUid });
+next.on("error", (e: Error) => console.log("next err:", e.message));
+await next.start();
+try {
+  const result = await next.leaveChannel("incident");
+  console.log("new lifecycle leave:", JSON.stringify(result));
+  assert.deepEqual(result, { left: true }, "a new lifecycle can retire the principal's earlier membership");
+  assert.ok(!(await dlv.ownerMemberships(agentPrincipal, UID)).some((m) => m.channel === "incident"), "new lifecycle leave retires the predecessor row");
+  assert.deepEqual(await next.leaveChannel("incident"), { left: false }, "leaving an absent membership reports false");
+  await dlv.durableJoinFor(agentPrincipal, "incident", UID);
+  const joined = await next.joinChannel("incident");
+  assert.equal(joined.durable, true, `the new lifecycle's join is durable: ${joined.reason ?? ""}`);
+  assert.ok((await dlv.ownerMemberships(agentPrincipal, nextUid)).some((m) => m.channel === "incident"), "the new lifecycle's join writes its own row");
+  assert.deepEqual(await next.leaveChannel("incident"), { left: true }, "join then leave succeeds across lifecycle rows");
+  for (const uid of [UID, nextUid]) {
+    assert.ok(!(await dlv.ownerMemberships(agentPrincipal, uid)).some((m) => m.channel === "incident"), "join then leave retires every lifecycle row");
+  }
+  // A daemon before 0.166.0 answers discovery with this lifecycle's rows and no lifecycleUid.
+  await dlv.durableJoinFor(agentPrincipal, "incident", UID);
+  assert.equal((await next.joinChannel("incident")).durable, true, "the new lifecycle joins durably again");
+  const nextBoot = (next as unknown as { bootMemberships: Pick<CotalEndpoint, "fetchMemberships"> }).bootMemberships;
+  const discover = nextBoot.fetchMemberships.bind(nextBoot);
+  nextBoot.fetchMemberships = async () => [{ channel: "incident", generation: 1, activated: true }];
+  try {
+    await assert.rejects(next.leaveChannel("incident"), /predates lifecycle-aware membership discovery.*restart the daemon at this version/, "an older daemon's answer refuses the leave and names the remedy");
+    const hostedMessage = "this space's host runs an older delivery service, so this durable leave was not applied and the channel stays joined; the host must update the delivery service";
+    await assert.rejects(next.leaveChannel("incident", hostedMessage), { message: hostedMessage }, "the caller selects the remedy without changing the refusal");
+  } finally {
+    nextBoot.fetchMemberships = discover;
+  }
+  assert.ok(next.joinedChannels().includes("incident"), "a refused leave keeps the channel joined");
+  for (const uid of [UID, nextUid]) {
+    assert.ok((await dlv.ownerMemberships(agentPrincipal, uid)).some((m) => m.channel === "incident"), "a refused leave keeps every lifecycle row open");
+  }
+  assert.deepEqual(await next.leaveChannel("incident"), { left: true }, "the leave succeeds once discovery reports lifecycles");
+  for (const uid of [UID, nextUid]) {
+    assert.ok(!(await dlv.ownerMemberships(agentPrincipal, uid)).some((m) => m.channel === "incident"), "that leave retires every lifecycle row");
+  }
+} finally {
+  await next.stop();
+}
 
 console.log("AUTH GRANT CHECKS PASSED");
 await agent.stop();

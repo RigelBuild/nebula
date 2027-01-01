@@ -6,7 +6,9 @@ import { availableParallelism, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { reapSmokeBrokers, reportReaped } from "./reap-smoke-brokers.mjs";
 import { reapRunCustodians, reportCustodians } from "./reap-seat-custodians.mjs";
-import { parseSentinel } from "./sentinel.mjs";
+import { hasPostTallyAssertions, parseSentinel } from "./sentinel.mjs";
+import { realUserCotalDir, snapshotUserFolder, userFolderChanges } from "./user-folder-guard.mjs";
+import { smokeTelemetryEnv } from "../../packages/smoke-kit/src/telemetry-env.mjs";
 
 const COHORT = new Map([
   ["pnpm smoke:attach-stdin", "tsx implementations/manager/smoke/attach-stdin.smoke.ts"],
@@ -46,7 +48,7 @@ function spawnWithState(bin, args, state) {
   const previous = Object.fromEntries(Object.keys(state).map((key) => [key, process.env[key]]));
   try {
     for (const [key, value] of Object.entries(state)) process.env[key] = value;
-    return spawn(bin, args, { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    return spawn(bin, args, { detached: true, stdio: ["ignore", "pipe", "pipe"], env: smokeTelemetryEnv() });
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
@@ -55,8 +57,13 @@ function spawnWithState(bin, args, state) {
   }
 }
 
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 export async function runPool(commands, { jobs, runMarker, indices, onStart, keepGoing = false, timeoutSeconds = 1200 }) {
+=======
+export async function runPool(commands, { jobs, runMarker, indices, onStart, keepGoing = false }) {
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   const root = mkdtempSync(join(tmpdir(), "csp-"));
+  const userFolder = realUserCotalDir();
   // Corepack otherwise changes its cache when HOME/XDG_CACHE_HOME changes for a suite.
   const corepackHome = process.env.COREPACK_HOME ?? join(
     process.env.XDG_CACHE_HOME ?? process.env.LOCALAPPDATA ?? join(homedir(), ".cache"), "node/corepack",
@@ -66,8 +73,13 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart, kee
   let next = 0;
   let printed = 0;
   let failure;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
   const failures = new Map();
   const fail = (found) => { if (!failures.has(found.cmd)) failures.set(found.cmd, found); if (!keepGoing) failure ??= found; };
+=======
+  const failures = [];
+  const fail = (found) => { if (keepGoing) failures.push(found); else failure ??= found; };
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   let interrupted;
   const stop = (entry, reason) => {
     entry.stopped ??= reason;
@@ -114,6 +126,7 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart, kee
     state.TMP = state.TEMP = state.TMPDIR;
     const [bin, ...args] = cmd.split(/\s+/);
     const start = performance.now();
+    const userFolderBefore = snapshotUserFolder(userFolder);
     onStart(cmd);
     console.log(`[pool] start ${cmd}`);
     // Suppress pnpm's own progress rows, which the legacy sentinel reader could count as cells.
@@ -128,8 +141,14 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart, kee
       if (bytes > OUTPUT_LIMIT) return;
       bytes += chunk.length;
       if (bytes > OUTPUT_LIMIT) {
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
         stop(entry, "output exceeded 32 MiB");
         if (!keepGoing) { failure ??= { cmd, reason: "output exceeded 32 MiB", status: 1 }; stopOthers(`failure of ${cmd}`); }
+=======
+        fail({ cmd, reason: "output exceeded 32 MiB", status: 1 });
+        if (keepGoing) stop(entry, "output exceeded 32 MiB");
+        else stopOthers(`failure of ${cmd}`);
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
       } else chunks.push(chunk);
     };
     child.stdout.on("data", take);
@@ -148,11 +167,19 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart, kee
         const sentinel = parseSentinel(out);
         r.cells = sentinel?.cells ?? 0;
         r.skipped = sentinel?.kind === "skipped" ? sentinel.reason : undefined;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
         const brokerFailure = r.brokers.failed[0];
         const custodianFailure = r.seats.failed[0];
         const failedReap = brokerFailure ? `broker reaper could not kill pid ${brokerFailure.pid}` : custodianFailure ? `custodian reaper could not kill pid ${custodianFailure.pid}` : undefined;
         const reason = r.stopped || failedReap || (r.status !== 0 ? `exit ${r.status}` : !sentinel ? "no sentinel" : sentinel.kind !== "skipped" && sentinel.cells === 0 ? "zero cells" : keepGoing && (r.brokers.reaped.length || r.seats.reaped.length) ? "leaked process" : undefined);
         if (reason) fail({ cmd, reason, status: r.status || 1 });
+=======
+        // Pooled suites overlap, so a write fails every suite that was running when it happened.
+        const wrote = userFolderChanges(userFolderBefore, snapshotUserFolder(userFolder));
+        const reason = wrote.length > 0 ? `the real user folder changed while it ran: ${wrote.join(", ")}`
+          : r.status !== 0 ? `exit ${r.status}` : !sentinel ? "no sentinel" : hasPostTallyAssertions(out) ? "assertion results after final tally" : sentinel.kind !== "skipped" && sentinel.cells === 0 ? "zero cells" : undefined;
+        if (!r.stopped && reason) fail({ cmd, reason, status: r.status || 1 });
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
         if (r.stopped) r.status = r.status || 1;
         // Reap and record attributable leaks before sweeping the remaining process group.
         killGroup(child, "SIGKILL");
@@ -186,7 +213,11 @@ export async function runPool(commands, { jobs, runMarker, indices, onStart, kee
     const workers = await Promise.allSettled(Array.from({ length: jobs }, worker));
     const failed = workers.find((r) => r.status === "rejected");
     if (failed) throw failed.reason;
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
     return { results: results.filter(Boolean), failure, failures: [...failures.values()], interrupted };
+=======
+    return { results: results.filter(Boolean), failure, failures, interrupted };
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
   } finally {
     clearInterval(heartbeat);
     onExit();

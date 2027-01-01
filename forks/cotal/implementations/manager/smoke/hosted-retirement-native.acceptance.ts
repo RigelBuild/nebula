@@ -136,8 +136,6 @@ import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "@nats-io/transport-node";
-import { jetstreamManager } from "@nats-io/jetstream";
-import { Kvm } from "@nats-io/kv";
 const betterAuthRoot = new URL("../../auth/node_modules/better-auth/", import.meta.url);
 const { betterAuth } = await import(new URL("dist/index.mjs", betterAuthRoot).href);
 const { memoryAdapter } = await import(new URL("dist/adapters/memory-adapter/index.mjs", betterAuthRoot).href);
@@ -154,12 +152,9 @@ import {
   mintLifecycleUid,
   mintMembershipObserverCreds,
   newIdentity,
-  principalKey,
   provisionAgentDurables,
   rawDigest,
-  recordsBucket,
   remoteManagerActors,
-  type RemoteManagerMaintenanceResult,
   serverConfig,
   setupSpaceStreams,
   standaloneConnectOpts,
@@ -211,12 +206,14 @@ import {
   remoteManagerAuthorityRequest,
   remoteRetainedAgentValidationRequest,
   retainedAgentAuthority,
+  RetainedAgentRefusalError,
 } from "../src/remote-authority.js";
 import { registerRemoteManagerAuthority } from "../src/remote-register.js";
 import { managerClusterArtifacts } from "../src/manager-service-contract.js";
 import { openLifecycleRegistry, readLifecycleHeadForOperation } from "../../auth/src/lifecycle-registry.js";
-import { SMOKE_BROKER_TOKEN, teardownOnSignal } from "@cotal-ai/smoke-kit";
+import { SMOKE_BROKER_TOKEN, teardownOnSignal, privateUserHome } from "@cotal-ai/smoke-kit";
 import { approveDevice } from "../../auth/smoke/_device-approval.js";
+privateUserHome();
 
 const self = process.argv[1]!;
 const participantHome = mkdtempSync(join(tmpdir(), "cotal-registered-manager-home-"));
@@ -272,7 +269,6 @@ class ChildHandle implements AgentHandle {
   readonly kind = "native-acceptance";
   private exited = false;
   private code: number | null = null;
-  private signal: NodeJS.Signals | null = null;
   private diagnostics: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   private readonly exits = new Set<() => void>();
   private readonly closed: Promise<void>;
@@ -287,8 +283,8 @@ class ChildHandle implements AgentHandle {
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
     child.once("error", (error) => append(`[spawn error] ${error.message}\n`));
-    this.closed = new Promise((resolve) => child.once("close", (code, signal) => {
-      this.exited = true; this.code = code; this.signal = signal;
+    this.closed = new Promise((resolve) => child.once("close", (code) => {
+      this.exited = true; this.code = code;
       for (const listener of this.exits) listener();
       resolve();
     }));
@@ -874,7 +870,7 @@ try {
 
   async function provisionRetained(actor: string, lifecycleUid: string): Promise<ManagerResumeAgent> {
     const grant = await cotalAuthProvider.grantAgent({ custody: { kind: "foreground" },
-      store: hostStore, dir: hostDir, space, owner, actor, scope: [], allowSubscribe: [], allowPublish: [],
+      store: hostStore, dir: hostDir, space, broker: { server }, owner, actor, scope: [], allowSubscribe: [], allowPublish: [],
       parent: `${owner}.cli`, lifecycleUid,
     });
     const provisioner = new CotalEndpoint({
@@ -974,23 +970,38 @@ try {
   const revokeResult = await cotalAuthProvider.revokeAgent({ dir: hostDir, owner, actor: "validation_negative" });
   const { findManagedActor } = await import("@cotal-ai/auth");
   const rowAfterRevoke = findManagedActor(hostDir, owner, "validation_negative");
+  const revokedRequest = remoteRetainedAgentValidationRequest(
+    state, "cli", retainedRegistrationProof, registered.processEpoch,
+    { owner, actor: "validation_negative", lifecycleUid: validationUid },
+    validationActorToken, validationSentinel,
+  );
+  const revokedAnswer = await cotalAuthProvider.validateRemoteRetainedAgent!({ store: participantStore, dir: participantDir, request: revokedRequest });
   let revokedOutcome: "accepted" | "threw" = "accepted";
-  let revokedError: { name?: string; code?: string; message?: string } = {};
+  let revokedError: { name?: string; code?: string; reason?: string; message?: string } = {};
   try {
-    await validateRemote({ owner, actor: "validation_negative", lifecycleUid: validationUid });
+    retainedAgentAuthority(revokedAnswer, revokedRequest);
   } catch (error) {
     revokedOutcome = "threw";
     revokedError = error instanceof Error
-      ? { name: error.name, code: (error as Error & { code?: string }).code, message: error.message.slice(0, 512) }
+      ? {
+          name: error.name,
+          code: (error as Error & { code?: string }).code,
+          ...(error instanceof RetainedAgentRefusalError ? { reason: error.reason } : {}),
+          message: error.message.slice(0, 512),
+        }
       : { message: String(error).slice(0, 512) };
   }
   check("revoked retained authority is refused through registry-pinned HTTPS",
-    revokeResult === true && rowAfterRevoke === undefined && revokedOutcome === "threw" &&
-      /manager retained-agent validation was refused: agent exchange refused: unknown agent or wrong secret/.test(revokedError.message ?? ""),
+    revokeResult === true && rowAfterRevoke === undefined &&
+      revokedAnswer.kind === "manager-retained-agent-refusal" && revokedAnswer.reason === "revoked" &&
+      revokedOutcome === "threw" && revokedError.reason === "revoked",
     {
       outcome: revokedOutcome,
+      answerKind: revokedAnswer.kind,
+      answerReason: revokedAnswer.kind === "manager-retained-agent-refusal" ? revokedAnswer.reason : undefined,
       errorName: revokedError.name,
       errorCode: revokedError.code,
+      errorReason: revokedError.reason,
       errorMessage: revokedError.message,
       revokeResult: typeof revokeResult === "object" && revokeResult !== null
         ? Object.fromEntries(Object.entries(revokeResult).filter(([, value]) => typeof value === "string" || typeof value === "number" || typeof value === "boolean"))
@@ -998,14 +1009,16 @@ try {
       rowPresentAfterRevoke: rowAfterRevoke !== undefined,
       rowLifecycleUidAfterRevoke: rowAfterRevoke?.lifecycleUid,
     });
+  const restoredUid = mintLifecycleUid();
   const restoredGrant = await cotalAuthProvider.grantAgent({ custody: { kind: "foreground" },
-    store: hostStore, dir: hostDir, space, owner, actor: "validation_negative", lifecycleUid: validationUid,
+    store: hostStore, dir: hostDir, space, broker: { server }, owner, actor: "validation_negative", lifecycleUid: restoredUid,
     scope: [], allowSubscribe: [], allowPublish: [], parent: `${owner}.cli`,
   });
   validationActorToken = restoredGrant.actorToken;
   validationSentinel = restoredGrant.sentinelCreds;
+  const restoredAnswer = await validateRemote({ owner, actor: "validation_negative", lifecycleUid: restoredUid });
   check("current retained authority validates through registry-pinned HTTPS after negative controls",
-    Boolean(await validateRemote({ owner, actor: "validation_negative", lifecycleUid: validationUid })));
+    restoredAnswer.kind === "manager-retained-agent-validation" && restoredAnswer.authority.lifecycleUid === restoredUid);
 
   console.log("\ncell 4/7: managed grant and lifecycle-keyed durables");
   const blockedUid = mintLifecycleUid();

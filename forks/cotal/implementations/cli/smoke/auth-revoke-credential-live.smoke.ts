@@ -14,7 +14,8 @@
  *  3. After `up`, the broker refuses the revoked credential, and the refusal names the revocation and
  *     a new key with the file's grants, for `who` and `send`; `whoami --creds` reports when the key
  *     was revoked. Another minted credential still reads, and the channel history is kept. `auth mint
- *     --identity` refuses the revoked key, CONFLICT, and a fresh mint works. A post that fresh file
+ *     --identity` refuses the revoked key, CONFLICT, and a fresh mint works; it also refuses a key recorded
+ *     single-use, as a daemon's serve key is. A post that fresh file
  *     may not make names its post grant, read from the file. A label's own revoked standing file is a
  *     revoked finding in doctor auth, whose repair is --replace with its grants, and --replace gives
  *     the label a new key that posts.
@@ -27,10 +28,15 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { join, resolve } from "node:path";
 import { accountRevocations, createSpaceAuth, credsClaims, identityFromCreds, mintCreds, mintLifecycleUid, newIdentity } from "@cotal-ai/core";
+=======
+import { delimiter, join, resolve } from "node:path";
+import { accountRevocations, createSpaceAuth, mintCreds, mintLifecycleUid, newIdentity } from "@cotal-ai/core";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff
 import { assertSmokeSandboxDown, createSuite, freePort, recordSmokeSandbox, type SmokeSandboxAnchor } from "@cotal-ai/smoke-kit";
 
 const WT = resolve(import.meta.dirname, "..", "..", "..");
@@ -42,14 +48,14 @@ const configDir = join(home, "xdg");
 // suite; they get only the private home and the values set below.
 for (const key of Object.keys(process.env)) if (key.startsWith("COTAL_")) delete process.env[key];
 process.env.COTAL_HOME = home;
-const env = { ...process.env, COTAL_HOME: home, XDG_CONFIG_HOME: configDir, COTAL_SKIP_CONNECTOR_SEED: "1" };
-const { codeSpan, getSpaceAuth, shellPath, workspaceSecretStore } = await import("@cotal-ai/workspace");
+const env: NodeJS.ProcessEnv = { ...process.env, COTAL_HOME: home, XDG_CONFIG_HOME: configDir, COTAL_SKIP_CONNECTOR_SEED: "1" };
+const { authDir, codeSpan, getSpaceAuth, recordSingleUseKey, shellPath, spaceSegment, workspaceSecretStore } = await import("@cotal-ai/workspace");
 
 const { check, finish } = createSuite();
 const anchors = new Map<string, SmokeSandboxAnchor>();
 const roots: string[] = [];
 
-type Envelope = { outcome: string; error?: { code: string; message: string; remedy?: string }; result?: Record<string, unknown> };
+type Envelope = { outcome: string; error?: { code: string; message: string; remedy?: string }; result?: Record<string, unknown>; warnings?: { code: string; message: string }[] };
 type Run = { status: number | null; signal: NodeJS.Signals | null; spawnError: string | null; stdout: string; stderr: string; env?: Envelope };
 const cli = (cwd: string, ...args: string[]): Run => {
   const options = { cwd, env, encoding: "utf8" as const, timeout: 180_000 };
@@ -73,6 +79,10 @@ const folder = (name: string) => {
   roots.push(root);
   return root;
 };
+// A remedy printed for another folder names the `cotal` on PATH, else this process's own node and loader, so the children run with a launcher first on PATH.
+const launcher = folder("launcher");
+writeFileSync(join(launcher, "cotal"), `#!/bin/sh\nexec ${shellPath(process.execPath)} --import ${shellPath(TSX_IMPORT)} ${shellPath(CLI)} "$@"\n`, { mode: 0o700 });
+env.PATH = `${launcher}${delimiter}${process.env.PATH ?? ""}`;
 
 process.on("exit", () => { for (const path of [home, ...roots]) rmSync(path, { recursive: true, force: true }); });
 
@@ -89,14 +99,20 @@ try {
   const sent = cli(root, "send", "-c", "general", "kept through the revocation", "--json");
   check("a message is stored on general", sent.status === 0, shown(sent));
   const leaked = join(creds, "leaked.creds"), kept = join(creds, "kept.creds");
-  const mintLeaked = cli(root, "auth", "mint", "leaked", "--no-expiry", "--allow-subscribe", "general", "--allow-publish", "general", "--role", "rev", "--out", leaked, "--json");
+  const mintLeaked = cli(root, "auth", "mint", "leaked", "--no-expiry", "--provision", "--allow-subscribe", "general", "--allow-publish", "general", "--role", "rev", "--out", leaked, "--json");
   const mintKept = cli(root, "auth", "mint", "kept", "--no-expiry", "--out", kept, "--json");
   const key = String(mintLeaked.env?.result?.identity ?? "");
   check("auth mint writes two credentials", mintLeaked.status === 0 && mintKept.status === 0 && /^U[A-Z2-7]{55}$/.test(key), { leaked: shown(mintLeaked), kept: shown(mintKept) });
+  for (const command of ["console", "watch"]) {
+    const observed = cli(root, command, "--creds", kept, "--plain");
+    check(`${command} refuses an agent credential before announcing a feed`, observed.status === 2 && !observed.stdout.includes("watching space") && observed.stderr.includes("agent-profile credential") && observed.stderr.includes("--profile observer") && !observed.stderr.includes("Permissions Violation"), shown(observed));
+  }
   // A label's own standing file, at the path auth mint writes without --out.
   const mintLabel = cli(root, "auth", "mint", "standing", "--allow-subscribe", "general", "--allow-publish", "general", "--json");
   const labelFile = String(mintLabel.env?.result?.output ?? ""), labelKey = String(mintLabel.env?.result?.identity ?? "");
   check("auth mint writes a label's standing credential", mintLabel.status === 0 && existsSync(labelFile) && /^U[A-Z2-7]{55}$/.test(labelKey), shown(mintLabel));
+  const blockedFile = join(creds, "history-blocked.creds");
+  const blockedMint = cli(root, "auth", "mint", "history_blocked", "--out", blockedFile, "--json");
 
   // 1. A running stack refuses, naming the route, and changes nothing.
   {
@@ -131,7 +147,7 @@ try {
     const listed = exported.find((row) => row.path === leaked);
     check("doctor auth lists the revoked file, and its repair is a mint with a new key and the file's grants, since --identity refuses that key",
       listed?.state === "revoked" && listed.repair?.includes("auth mint --identity refuses that key; mint a new key with the grants this file holds:") === true
-        && listed.repair.includes("auth mint leaked --allow-subscribe general --allow-publish general --role rev --out <new file>")
+        && listed.repair.includes("auth mint leaked --provision --allow-subscribe general --allow-publish general --role rev --no-persona --out <new file>")
         && exported.find((row) => row.path === kept)?.state === "unbounded", { exported, doctor: shown(doctor) });
     const heading = cli(root, "doctor", "auth");
     check("  and its heading says there are no findings and that one exported file needs attention",
@@ -174,6 +190,30 @@ try {
     check("a revoked unmarked observer credential is recognized as revoked", legacyRevoked.status === 0 && legacyRevoked.env?.result?.publicKey === legacySeed.id, shown(legacyRevoked));
     const labelRevoked = cli(root, "auth", "revoke-credential", labelFile, "--yes", "--json");
     check("the label's standing file is revoked by its path", labelRevoked.status === 0 && labelRevoked.env?.result?.publicKey === labelKey, shown(labelRevoked));
+
+    const history = join(authDir(root), spaceSegment(space), "account-history.json");
+    const blockedKey = blockedMint.env?.result?.identity;
+    const name = "auth revoke-credential saves the revocation and warns once when account-history.json is a directory";
+    try {
+      renameSync(history, `${history}.kept`);
+      let blocked: Run;
+      try {
+        mkdirSync(history, { mode: 0o700 });
+        blocked = cli(root, "auth", "revoke-credential", blockedFile, "--yes", "--json");
+      } finally {
+        rmSync(history, { recursive: true, force: true });
+        renameSync(`${history}.kept`, history);
+      }
+      const saved = await getSpaceAuth(workspaceSecretStore(root), space);
+      const warnings = blocked.env?.warnings?.filter((warning) => warning.code === "ACCOUNT_HISTORY_NOT_RECORDED") ?? [];
+      check(name, blockedMint.status === 0 && typeof blockedKey === "string" && blocked.status === 0 && blocked.env?.outcome === "ok" &&
+        blocked.env.result?.publicKey === blockedKey && typeof blocked.env.result.revokedAt === "number" && saved !== undefined &&
+        accountRevocations(saved.account.jwt)[blockedKey] === blocked.env.result.revokedAt && warnings.length === 1 &&
+        warnings[0]?.message.includes("full backups taken before this revocation will not restore") === true,
+        { mintExit: blockedMint.status, revokeExit: blocked.status, warnings: warnings.length });
+    } catch {
+      check(name, false, "the fixture could not complete");
+    }
   }
 
   // 3. The next up loads it: the one credential is refused, the rest and the store stay.
@@ -194,7 +234,9 @@ try {
     check("doctor auth reports the revoked label file as a revoked finding, with when it was revoked",
       labelRow?.state === "revoked" && typeof labelRow.revokedAt === "number" && labelRow.problem?.startsWith(`REVOKED - its key ${labelKey} was revoked at `) === true && labelDoctor.env?.outcome === "failed", { labelRow, doctor: shown(labelDoctor) });
     check("  and its repair is --replace with a new key and the file's grants",
-      labelRow?.repair?.includes(`auth mint standing --replace --space ${space} --allow-subscribe general --allow-publish general\``) === true && labelRow.repair.startsWith("a revoked key is not signed again"), labelRow);
+      labelRow?.repair?.includes(`auth mint standing --replace --space ${space} --allow-subscribe general --allow-publish general --no-persona\``) === true && labelRow.repair.startsWith("a revoked key is not signed again"), labelRow);
+    check("  the standing replacement can stay file-only or use --provision before joining",
+      /file-only replacement.*join-ready replacement.*`--provision`/.test(labelRow?.repair ?? ""), labelRow);
     const replaced = cli(root, "auth", "mint", "standing", "--replace", "--allow-subscribe", "general", "--allow-publish", "general", "--json");
     const replacedBy = replaced.env?.result as { identity?: string; replaced?: { state?: string; publicKey?: string; revokedAt?: number } } | undefined;
     check("auth mint --replace replaces the revoked label credential under a new key, naming the revocation",
@@ -202,9 +244,15 @@ try {
     const labelSend = cli(root, "send", "-c", "general", "with the new label key", "--json", "--creds", labelFile, "--space", space, "--server", server);
     check("  and the label's file posts again", labelSend.status === 0, shown(labelSend));
     check("  and its Next is a new key with the grants the file held",
-      refused.env?.error?.remedy === "a revoked key is not signed again; mint a new key with the grants it held: `cotal auth mint <label> --allow-subscribe general --allow-publish general --role rev --out <new file>`", refused.env?.error);
+      refused.env?.error?.remedy === "a revoked key is not signed again; mint a new key with the grants it held: `cotal auth mint <label> --allow-subscribe general --allow-publish general --role rev --no-persona --out <new file>`", refused.env?.error);
     const sendRevoked = cli(root, "send", "-c", "general", "after the revocation", "--json", "--creds", leaked, "--space", space, "--server", server);
     check("send with the revoked file names the revocation too", sendRevoked.status === 2 && sendRevoked.env?.error?.message === refused.env?.error?.message, shown(sendRevoked));
+    const joined = cli(root, "join", "--space", space, "--name", "leaked", "--creds", leaked, "--lifecycle-uid", String(mintLeaked.env?.result?.lifecycleUid));
+    check("join with the revoked file names its space and revocation and gives a provisioned replacement",
+      joined.status === 2 && /Code: +PERMISSION_DENIED/.test(joined.stderr) && joined.stderr.includes(`Space:   ${space}`) &&
+      joined.stderr.includes(refused.env?.error?.message ?? "missing one-shot diagnosis") &&
+      joined.stderr.includes(`cotal auth mint <label> --space ${space} --provision --allow-subscribe general --allow-publish general --role rev --no-persona --out <new file>`) &&
+      joined.stderr.includes("join with the lifecycle UID that mint reports"), shown(joined));
     const whoRevoked = cli(root, "whoami", "--creds", leaked, "--json");
     const whoKept = cli(root, "whoami", "--creds", kept, "--json");
     check("whoami --creds reports when the file's key was revoked, and null for a key that was not",
@@ -219,10 +267,18 @@ try {
       reuse.status === 2 && reuse.env?.error?.code === "CONFLICT" && reuse.env.error.message.includes(`${key} was revoked at`) && reuse.env.error.remedy === "mint a fresh key: run auth mint without --identity", shown(reuse));
     const fresh = cli(root, "auth", "mint", "fresh", "--out", join(creds, "fresh.creds"), "--json");
     check("a fresh mint works", fresh.status === 0 && fresh.env?.result?.identity !== key, shown(fresh));
+    // A key recorded single-use, as a daemon records each serve key it mints, is never signed a second time.
+    const freshKey = String(fresh.env?.result?.identity ?? "");
+    await recordSingleUseKey(workspaceSecretStore(root), space, freshKey, Math.floor(Date.now() / 1000) + 3600);
+    const second = cli(root, "auth", "mint", "twice", "--identity", join(creds, "fresh.creds"), "--out", join(creds, "twice.creds"), "--json");
+    check("auth mint --identity refuses a key recorded single-use, CONFLICT, and writes nothing",
+      second.status === 2 && second.env?.error?.code === "CONFLICT" && second.env.error.message.includes(`${freshKey} is a serve key that signs exactly one JWT`) && !existsSync(join(creds, "twice.creds")), shown(second));
     // A --creds agent file holds its own post grant, so a refused post names it.
     const unposted = cli(root, "send", "-c", "general", "no post grant", "--json", "--creds", join(creds, "fresh.creds"), "--space", space, "--server", server);
     check("a post the fresh file may not make names its post grant, read from the file",
-      unposted.status === 2 && unposted.env?.error?.code === "PERMISSION_DENIED" && unposted.env.error.remedy === `this identity may post to no channel in ${space}`, shown(unposted));
+      unposted.status === 2 && unposted.env?.outcome === "refused" && unposted.env.error?.code === "PERMISSION_DENIED"
+        && unposted.env.error.message.includes("it was not stored")
+        && unposted.env.error.remedy?.startsWith(`this identity may post to no channel in ${space}.`) === true, shown(unposted));
   }
 } finally {
   if (anchors.has(root)) cli(root, "down", "--yes", "--json");
@@ -256,9 +312,21 @@ try {
         && shellPath(credsFile).startsWith("'") && shellPath(ownRoot).startsWith("'"), shown(running));
     const stoppedOwn = cli(ownRoot, "down", "--yes", "--json");
     check("down --yes stops the folder's own space and leaves the selection", stoppedOwn.status === 0, shown(stoppedOwn));
+    const beforeConfirm = accountDigest(ownRoot);
+    const outside = folder("outside");
+    const plainConfirm = cli(outside, "auth", "revoke-credential", credsFile, "--space", own, "--plain");
+    const jsonConfirm = cli(outside, "auth", "revoke-credential", credsFile, "--space", own, "--json");
+    const retry = `cotal auth revoke-credential ${shellPath(credsFile)} --space ${own}`;
+    check("confirmation from outside the issuing root keeps the explicit space, quoted path and output format without revoking",
+      plainConfirm.status === 1 && plainConfirm.stderr.replace(/\s+/g, " ").includes(codeSpan(`${retry} --plain --yes`)) &&
+      jsonConfirm.status === 1 && jsonConfirm.env?.error?.code === "USAGE_INVALID" && jsonConfirm.env.error.remedy === `run ${codeSpan(`${retry} --json --yes`)}` &&
+      accountDigest(ownRoot) === beforeConfirm, { plain: shown(plainConfirm), json: shown(jsonConfirm) });
+    const explicit = cli(outside, "auth", "revoke-credential", credsFile, "--space", own, "--plain", "--yes");
+    check("the confirmed retry revokes the credential in the explicitly named issuing space",
+      explicit.status === 0 && explicit.stdout.includes("Credential revoked") && explicit.stdout.includes(ownKey), shown(explicit));
     const revokedOwn = cli(ownRoot, "auth", "revoke-credential", credsFile, "--yes", "--json");
-    check("after down, the revoke in that folder revokes its own space, not the selected one",
-      revokedOwn.status === 0 && revokedOwn.env?.result?.space === own && revokedOwn.env.result.publicKey === ownKey && revokedOwn.env.result.takesEffect === "next-up", shown(revokedOwn));
+    check("after down, the revoke in that folder finds its own space's revocation, not the selected space",
+      revokedOwn.status === 0 && revokedOwn.env?.result?.space === own && revokedOwn.env.result.publicKey === ownKey && revokedOwn.env.result.alreadyRevoked === true, shown(revokedOwn));
     const restartedOwn = cli(ownRoot, "up", "--server", ownServer, "--json");
     check("the folder's own space starts again", restartedOwn.status === 0, shown(restartedOwn));
     const refusedOwn = cli(ownRoot, "who", "--json", "--creds", credsFile, "--space", own, "--server", ownServer);
@@ -278,6 +346,33 @@ try {
   } finally {
     if (anchors.has(ownRoot)) cli(ownRoot, "down", "--yes", "--json");
     if (anchors.has(selectedRoot)) cli(selectedRoot, "down", "--yes", "--json");
+  }
+}
+
+{
+  const name = "revoke-retained", project = folder(name);
+  const broker = `nats://127.0.0.1:${await freePort()}`;
+  const key = "UAQGWOEVJKMIO4WXSYOTLARXYOZTCXFK67JASEH6AFFFYK6FOPSKQCAD";
+  mkdirSync(join(project, ".cotal"), { mode: 0o700 });
+  anchors.set(project, recordSmokeSandbox({ root: project, cotalHome: home, xdgConfigHome: configDir }));
+  try {
+    const started = cli(project, "up", "--no-manager", "--space", name, "--server", broker);
+    check("an unprepared static stack starts", started.status === 0, shown(started));
+    const stopped = cli(project, "down", "--yes");
+    check("the unprepared static stack stops", stopped.status === 0, shown(stopped));
+    const digest = accountDigest(project);
+    const args = ["auth", "revoke-credential", key];
+    const named = cli(project, ...args, "--space", name, "--plain");
+    const retry = `cotal auth revoke-credential ${key} --space ${name} --plain --yes`;
+    check("named offline revocation reaches confirmation without changing the account",
+      named.status === 1 && named.stderr.includes("USAGE_INVALID") && named.stderr.replace(/\s+/g, " ").includes(codeSpan(retry)) && accountDigest(project) === digest, shown(named));
+    const wrong = cli(project, ...args, "--space", "other-space", "--plain");
+    check("a different name does not resolve or recommend starting the broker",
+      wrong.status === 2 && wrong.stderr.includes("TARGET_NOT_FOUND") && !wrong.stderr.includes("cotal up"), shown(wrong));
+    const confirmed = cli(project, ...retry.split(" ").slice(1));
+    check("the printed retry revokes the key offline", confirmed.status === 0 && confirmed.stdout.includes("Credential revoked") && accountDigest(project) !== digest, shown(confirmed));
+  } finally {
+    cli(project, "down", "--yes");
   }
 }
 

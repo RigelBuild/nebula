@@ -14,6 +14,7 @@
  * Every credential kind is classified in {@link CREDENTIAL_LIFETIMES}: its lifetime class, default
  * expiry and renewal owner.
  */
+<<<<<<< 06759718a1562939e2a506af0dbf2e11794d05c8
 import { PROFILES } from "./credential-profiles.js";
 import { TTL_RECONCILE_CANARY_KEY, ttlBuckets } from "./streams.js";
 import { decodeNatsJwt, nativeNkeySigner } from "./nkey-signer.js";
@@ -3498,3 +3499,13 @@ ${spaces.map((s) => `  ${s.account.pub}: ${s.account.jwt}`).join("\n")}
 }
 `;
 }
+=======
+export { capabilityRole, taskRoles, permissionsFor, mintPermissionsFor, listingGrantRows, type SeeActivation } from "./provision-permissions.js";
+export type { Profile } from "./provision-permissions.js";
+export { MAX_CONTROL_LINE_BYTES, CONNECT_ENVELOPE_OVERHEAD_BYTES, MAX_MINTED_JWT_BYTES, STANDING_RENEWABLE_TTL_SEC, ROTATION_RENEWED_TTL_SEC, CREDENTIAL_LIFETIMES, credentialLifetime, inspectCredHealth, composeSpaceAuth, assertAccountSignedByBroker, stripSpaceAuth, accountRevocations, revokeAccountUser, retireAccountClaim, rotateSystemAccount, createBrokerAuth, createSpaceAccountAuth, createSpaceAuth, mintCreds, mintPublicUserJwt, mintServiceCalloutJwt, mintMembershipObserverCreds, mintAccountCensusCreds, mintConnectionEvictorCreds, mintClaimsUpdaterCreds, addAccountRevocations } from "./provision-jwt.js";
+export type { CredentialLifetimeClass, CredentialKind, CredentialLifetimePolicy, CredHealthState, CredHealth, BrokerAuth, SpaceAccountAuth, SpaceAuth, IssuedBinding, MintOpts, MintPrincipal } from "./provision-jwt.js";
+export { provisionAgent, provisionAgentDurables } from "./provision-resources.js";
+export type { ProvisionOpts, ProvisionDurablesOpts, DurableProvisioner } from "./provision-resources.js";
+export { openServerConfig, brokerJetStreamBlock, serverConfig } from "./provision-server-config.js";
+export type { AccountResolver } from "./provision-server-config.js";
+>>>>>>> 69523c378f20847c172e7d8f611e78fe2b74d0ff

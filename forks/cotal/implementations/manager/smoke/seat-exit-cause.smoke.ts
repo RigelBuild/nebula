@@ -136,8 +136,12 @@ async function captureAsync<T>(fn: () => Promise<T>): Promise<{ lines: string[];
 function reap(handle: AgentHandle, cause: FreeSlotCause): { lines: string[]; seat: string | undefined } {
   const { manager } = managerWith(handle);
   const lines = capture(() =>
-    (manager as unknown as { freeSlot(a: unknown, f: boolean, c: FreeSlotCause): void })
-      .freeSlot((manager as unknown as { agents: Map<string, ManagedLike> }).agents.get(handle.name), true, cause),
+    (manager as unknown as {
+      namesCapacity: {
+        freeSlot(a: unknown, f: boolean, c: FreeSlotCause): void;
+      };
+    })
+      .namesCapacity.freeSlot((manager as unknown as { agents: Map<string, ManagedLike> }).agents.get(handle.name), true, cause),
   );
   return { lines, seat: lines.find((l) => /seat reaped/i.test(l)) };
 }
@@ -241,6 +245,9 @@ function reap(handle: AgentHandle, cause: FreeSlotCause): { lines: string[]; sea
 {
   const { seat } = reap(fakeHandle("worker", { exitInfo: () => ({ code: 1 }) }), "pi-crash-loop");
   check("a crash-loop retirement names that cause specifically", /crash loop/i.test(seat ?? ""), seat);
+  // Every agent program that can continue its conversation is recovered this way, so neither sentence names one.
+  const failed = reap(fakeHandle("worker", { exitInfo: () => ({ code: 1 }) }), "pi-recovery-failed").seat;
+  check("a failed session recovery is named without naming an agent program", /after its session recovery failed/.test(failed ?? "") && !/\bPi\b/.test(`${seat} ${failed}`), { seat, failed });
 }
 
 // ── Cells 4-6 — WHAT THE RUNTIME SAW ─────────────────────────────────────────────────────────

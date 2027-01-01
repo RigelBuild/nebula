@@ -21,8 +21,9 @@ import { spawnSync } from "node:child_process";
 import { nativeWin32CreationToken } from "./win32-process.js";
 import { darwinProcessBinding, type DarwinProcessBinding } from "./darwin-process.js";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync } from "node:fs";
-import { createPrivateRecord, writePrivateRecord } from "@cotal-ai/core";
+import { existsSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync } from "node:fs";
+import { basename } from "node:path";
+import { createPrivateRecord, fileReplacer, statRuns, writePrivateRecord, type ReplaceFileIo } from "@cotal-ai/core";
 import { acquireLock, processStartToken as posixStartToken } from "./advisory-lock.js";
 import { probeLiveness, type LivenessProbe } from "./liveness.js";
 
@@ -113,6 +114,12 @@ export function stoppedLoopbackListener(server: string): number | undefined {
   return undefined;
 }
 
+/** True only when Linux identifies the listener's executable as something other than nats-server. */
+export function hasNonNatsExecutable(pid: number): boolean {
+  if (process.platform !== "linux") return false;
+  try { return basename(readlinkSync(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, "") !== "nats-server"; } catch { return false; }
+}
+
 /** Every process of this account that listens where a loopback `server` dials, so a report can name
  *  what holds an address. Linux only; elsewhere, and for a host that is not loopback, none. */
 export function loopbackListeners(server: string): number[] {
@@ -125,13 +132,19 @@ export function loopbackListeners(server: string): number[] {
   });
 }
 
-/** The state, ppid and pgrp fields of `/proc/<pid>/stat`, which follow the parenthesised name, or
+/** The fields of `/proc/<pid>/stat` that follow the parenthesised name, from state, ppid and pgrp on, or
  *  `undefined` when the process is gone. */
-function statFields(pid: number): string[] | undefined {
+function statFields(pid: number, strict = false): string[] | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ", 3);
-  } catch { return undefined; }
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    // A process that is just ending is out of its group already: Linux then shows it as `X` with group -1.
+    if (strict && (fields.length < 3 || !/^(\d+|-1)$/.test(fields[2]!))) throw new Error("a process group entry is unreadable");
+    return fields;
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    return undefined;
+  }
 }
 
 /** The process group `pid` belongs to, or `undefined` when it is gone or this is neither Linux nor
@@ -142,9 +155,10 @@ export function processGroupOf(pid: number): number | undefined {
   return parsePid(statFields(pid)?.[2] ?? "");
 }
 
-/** The live processes in process group `pgid`. A zombie has exited and holds nothing, so it is not
- *  one. Linux and macOS; elsewhere none. A macOS read that fails throws rather than read as empty. */
-export function processGroupMembers(pgid: number): number[] {
+/** The live processes in process group `pgid`. A zombie with no thread left running has exited and
+ *  holds nothing, so it is not one. Linux and macOS; elsewhere none. A macOS read that fails throws
+ *  rather than read as empty. */
+export function processGroupMembers(pgid: number, strict = false): number[] {
   if (process.platform === "darwin") {
     const members = darwinProcessBinding().groupMembers(pgid);
     if (members === undefined) throw new Error(`process group ${pgid} is not a readable process group ID`);
@@ -153,8 +167,8 @@ export function processGroupMembers(pgid: number): number[] {
   if (process.platform !== "linux") return [];
   return readdirSync("/proc").flatMap((entry) => {
     const pid = parsePid(entry);
-    const fields = pid === undefined ? undefined : statFields(pid);
-    return fields && fields[0] !== "Z" && fields[0] !== "X" && parsePid(fields[2] ?? "") === pgid ? [pid!] : [];
+    const fields = pid === undefined ? undefined : statFields(pid, strict);
+    return fields && statRuns(fields) && parsePid(fields[2] ?? "") === pgid ? [pid!] : [];
   });
 }
 
@@ -206,6 +220,37 @@ export function readProcessCommand(pid: number): ProcessCommand {
   if (r.status === 0 && out !== "") return { kind: "command", command: out };
   if (r.status === 1) return { kind: "gone" }; // ps exits 1 when no process matches
   return { kind: "unreadable", why: `ps exited ${String(r.status)}${out ? `: ${out}` : ""}` };
+}
+
+/**
+ * The live processes of this account, other than this one, whose command line contains `token`.
+ * Only the pids are returned. Linux reads `/proc`, and other POSIX hosts list `ps -U <uid>`. A
+ * command line of this account that cannot be read, or a host with no source, is `unreadable`, so a
+ * caller never takes "could not look" for "none runs".
+ */
+export function processesNaming(token: string): { kind: "pids"; pids: number[] } | { kind: "unreadable"; why: string } {
+  if (process.platform === "win32" || !process.getuid) return { kind: "unreadable", why: "no process-argv source on win32" };
+  const uid = process.getuid();
+  const pids: number[] = [];
+  if (process.platform === "linux") {
+    for (const entry of readdirSync("/proc")) {
+      const pid = parsePid(entry);
+      if (pid === undefined || pid === process.pid) continue;
+      try { if (statSync(`/proc/${pid}`).uid !== uid) continue; } catch { continue; }
+      const command = readProcessCommand(pid);
+      if (command.kind === "unreadable") return { kind: "unreadable", why: command.why };
+      if (command.kind === "command" && command.command.includes(token)) pids.push(pid);
+    }
+    return { kind: "pids", pids };
+  }
+  const r = spawnSync("ps", ["-U", String(uid), "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.status !== 0) return { kind: "unreadable", why: r.error ? `ps: ${r.error.message}` : `ps exited ${String(r.status)}` };
+  for (const line of (r.stdout ?? "").split("\n")) {
+    const match = /^\s*(\d+)\s(.*)$/.exec(line);
+    const pid = match ? parsePid(match[1]!) : undefined;
+    if (pid !== undefined && pid !== process.pid && match![2]!.includes(token)) pids.push(pid);
+  }
+  return { kind: "pids", pids };
 }
 
 /**
@@ -554,54 +599,13 @@ function lockPidRecord(pidfilePath: string): { release(): void } {
   return acquireLock(`${pidfilePath}.publish.lock`, { label: `the publish lock for ${pidfilePath}`, waitMs: 30_000, pollMs: 20 });
 }
 
-/** How {@link writePidPair} moves a temporary over the record. Production passes none; tests inject a
- *  rename that refuses, a sleep that records and the platform, to drive the Windows retry without
- *  Windows or a real wait. */
-export interface RecordReplaceIo {
-  rename?: (from: string, to: string) => void;
-  sleep?: (ms: number) => void;
-  platform?: NodeJS.Platform;
-}
-
-/** The codes Windows gives a rename over a file another handle holds open, until that handle closes. */
-const WIN32_HELD_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+/** How {@link writePidPair} moves a temporary over the record, see {@link fileReplacer}. */
+export type RecordReplaceIo = ReplaceFileIo;
 
 /** The total backoff one publish may spend across all its renames. The wait is synchronous and taken
  *  under the publish lock, so it blocks the publishing process and any writer queued for the lock;
  *  5 s keeps both far inside the lock's 30 s wait. */
 const PUBLISH_REPLACE_BUDGET_MS = 5_000;
-
-/** The rename one publish uses to move each temporary over the record. On Windows a rename fails with
- *  EPERM, EACCES or EBUSY while another handle holds either file open, such as a reader of the record,
- *  which the publish lock does not serialize, or a virus scanner (#4168). As graceful-fs does for
- *  `fs.rename` on Windows, those codes are retried with a backoff that grows from 0 by 10 ms to 100 ms.
- *  graceful-fs gives up when the destination exists; here the destination is always the record being
- *  replaced, so the retry goes on until the publish has spent {@link PUBLISH_REPLACE_BUDGET_MS} of
- *  backoff, counted across every rename it makes, and then the last error is thrown. Any other error,
- *  and any error on another platform, is thrown at once. */
-function publishRenamer(io: RecordReplaceIo = {}): (from: string, to: string) => void {
-  const rename = io.rename ?? renameSync;
-  const sleep = io.sleep ?? sleepSync;
-  const platform = io.platform ?? process.platform;
-  let spent = 0;
-  return (from, to) => {
-    for (let backoff = 0; ; backoff = Math.min(backoff + 10, 100)) {
-      try {
-        rename(from, to);
-        return;
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (platform !== "win32" || code === undefined || !WIN32_HELD_RENAME_CODES.has(code) || spent + backoff > PUBLISH_REPLACE_BUDGET_MS) throw e;
-        sleep(backoff);
-        spent += backoff;
-      }
-    }
-  };
-}
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 /** Publish the pidfile and its identity pin as ONE transition (issue #1238). The pidfile rename is the
  *  single commit point. Just before it, a BRIDGE pin is renamed into place holding the old record's
@@ -630,7 +634,7 @@ function sleepSync(ms: number): void {
  *  record under the same lock ({@link removePidPair}). A crashed holder's lock is reclaimed by the
  *  next writer.
  *
- *  Its renames go through one {@link publishRenamer}, which retries the brief refusal Windows gives a
+ *  Its renames go through one {@link fileReplacer}, which retries the brief refusal Windows gives a
  *  rename over a record another handle holds open, on one backoff budget for the whole publish. A
  *  refusal that outlasts the budget throws like any other step, leaving the state the previous step
  *  reached.
@@ -652,7 +656,7 @@ export function writePidPair(
   const bridgeTemp = `${pinPath}.publish.${suffix}.bridge`;
   const rec = identityRecord(pid, tokenAt);
   const line: ProcessIdentityRecord = "token" in rec ? rec : { pid, token: NO_START_TOKEN };
-  const replace = publishRenamer(opts.replaceIo);
+  const replace = fileReplacer(PUBLISH_REPLACE_BUDGET_MS, opts.replaceIo);
   // Each temporary is created owner-private and exclusively, never through a symlink, then renamed
   // onto a record under `.cotal`. Only the names this call created are removed afterwards: an EEXIST
   // means the name belongs to someone else.
@@ -748,10 +752,13 @@ export function verifyIdentityPin(pidfilePath: string, tokenAt: ProcessStartToke
  *  stop: the preserved record keeps its pin so the next attempt re-adjudicates. It holds the lock
  *  {@link writePidPair} holds and removes only while the pidfile still reads `recorded` (trimmed), the
  *  record the caller adjudicated. A publish that committed a successor meanwhile is left whole, never
- *  stripped to a pidfile with no pin (#1238). With no pidfile, a stray pin is removed. */
-export function removePidPair(pidfilePath: string, recorded: string): void {
+ *  stripped to a pidfile with no pin (#1238). When given a creation pin, also compare that pin under
+ *  the lock: a successor can publish the same numeric PID with a different start. The `gone` and
+ *  `stale` guards recheck liveness instead (`stale` also accepts a mismatched pin). Returns false
+ *  when the guard fails. With no pidfile, a stray pin is removed. */
+export function removePidPair(pidfilePath: string, recorded: string, expected?: ProcessIdentityRecord | "gone" | "stale"): boolean {
   const pinPath = identityPinPath(pidfilePath);
-  if (!existsSync(pidfilePath) && !existsSync(pinPath)) return; // nothing recorded: take no lock, create no directory
+  if (!existsSync(pidfilePath) && !existsSync(pinPath)) return true; // nothing recorded: take no lock, create no directory
   const held = lockPidRecord(pidfilePath);
   try {
     let now: string | undefined;
@@ -760,7 +767,16 @@ export function removePidPair(pidfilePath: string, recorded: string): void {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
-    if (now !== undefined && now !== recorded) return; // a successor's record: not this removal's
+    if (now !== undefined && now !== recorded) return false;
+    if (now !== undefined && expected) {
+      if (typeof expected === "string") {
+        const current = verifyIdentityPin(pidfilePath).kind;
+        if (current !== "gone" && !(expected === "stale" && current === "mismatch")) return false;
+      } else {
+        const current = currentPinLine(pidfilePath);
+        if (current?.pid !== expected.pid || current.token !== expected.token) return false;
+      }
+    }
     try {
       rmSync(pinPath, { force: true });
     } catch (e) {
@@ -774,6 +790,7 @@ export function removePidPair(pidfilePath: string, recorded: string): void {
       );
     }
     rmSync(pidfilePath, { force: true });
+    return true;
   } finally {
     held.release();
   }

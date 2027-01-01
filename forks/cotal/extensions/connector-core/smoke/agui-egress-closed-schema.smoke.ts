@@ -13,8 +13,8 @@
  * 3. Unknown field nested inside an allowed event (`events[0].leaked: "<bytes>"`)
  *
  * THE TOOL RESULT MARKER'S VALUE IS CLOSED TOO. `cotal.toolResult` stands in for the result the
- * fence drops, so its `value` holds `toolCallId` and `isError` and nothing else. A marker carrying
- * content, or missing a key, or carrying a non-boolean `isError`, is `extra-property`.
+ * fence drops, so its `value` holds `toolCallId`, at most `isError`, and nothing else. A marker
+ * carrying content, or missing `toolCallId`, or carrying a non-boolean `isError`, is `extra-property`.
  *
  * POSITIVE CONTROLS:
  * - A well-formed frame with only known keys passes.
@@ -41,9 +41,6 @@ import {
   aguiFrame,
   extraPropertyPath,
   frozenBodyEgressVerdict,
-  type FrozenBodyEgressVerdict,
-  isAguiFramePart,
-  parseAguiFrame,
   runStarted,
   runFinished,
   textMessageContent,
@@ -64,7 +61,6 @@ import {
 } from "../src/agui-emitter.js";
 import { JsonlFileSource } from "../src/durable-source.js";
 import { EventWal } from "../src/event-wal.js";
-import { createClaudeMapper, type ClaudeEntry } from "../../connector-claude-code/src/agui-map.js";
 
 let pass = 0;
 let fail = 0;
@@ -81,7 +77,7 @@ const PRINCIPAL = { owner: "local", actor: "aaa" };
 const PRINCIPAL_KEY = "local.aaa";
 const SPACE = "main";
 const THREAD = "thread-1";
-const CHANNEL = eventChannel(PRINCIPAL);
+eventChannel(PRINCIPAL);
 
 const SIBLING_TOOL_BYTES = "SYNTHETIC-PLACEHOLDER-1432-SIBLING-TOOL-BYTES-NOT-A-SECRET";
 const SMUGGLED_SECRET = "SYNTHETIC-PLACEHOLDER-1432-SMUGGLED-SECRET-NOT-A-SECRET";
@@ -151,9 +147,6 @@ const fresh = async (name: string) => {
   return { d, src, walPath, wal, source: new JsonlFileSource<unknown>(src) };
 };
 
-const append = (path: string, ...recs: unknown[]) => {
-  writeFileSync(path, recs.map((r) => JSON.stringify(r)).join("\n") + "\n", { flag: "a" });
-};
 
 const publishedWire = (ep: FakeEndpoint): string => JSON.stringify(ep.publishes);
 
@@ -289,7 +282,7 @@ try {
   }
 
   // ── THE TOOL RESULT MARKER ─────────────────────────────────────────────────────────────────
-  // The marker's value is checked as a closed shape: a call id and a boolean, no more.
+  // The marker's value is checked as a closed shape: a call id and at most a boolean, no more.
   const markerFrame = (value: unknown) => ({
     kind: "ag-ui.frame" as const,
     protocol: "ag-ui/0.0.57",
@@ -321,8 +314,8 @@ try {
     const frame = markerFrame({ toolCallId: "tc1" });
     const verdict = frozenBodyEgressVerdict([frame]);
     const path = extraPropertyPath(frame as Record<string, unknown>);
-    c("closed-schema:marker a marker with no isError is refused at events[0].value",
-      verdict === "extra-property" && path === "events[0].value", { verdict, path });
+    c("closed-schema:marker a marker with no isError, for a harness that did not say, is clean",
+      verdict === "clean" && path === undefined, { verdict, path });
   }
 
   {
@@ -360,7 +353,7 @@ try {
   // An AguiEmitter.start() against a WAL with a sent_unacked body carrying a
   // sibling property must halt with egress-extra-property, not republish.
   {
-    const { wal, walPath, source, src } = await fresh("recover-extra-prop");
+    const { wal, walPath, source } = await fresh("recover-extra-prop");
     const sf = memorySubjectFrontier();
     await wal.bindSubjectFrontier(sf);
 

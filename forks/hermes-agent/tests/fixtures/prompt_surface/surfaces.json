@@ -15,6 +15,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -25,6 +26,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -67,6 +71,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -77,6 +82,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -119,6 +127,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1245
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -129,6 +138,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -186,8 +198,12 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1243
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
     "tool_tokens": 10539,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10575,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -230,6 +246,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1246
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -240,6 +257,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -282,6 +302,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -292,6 +313,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -334,6 +358,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 11140,
@@ -344,6 +369,9 @@
 =======
     "tool_tokens": 11114,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 11150,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -387,6 +415,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1247
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -397,6 +426,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -439,6 +471,7 @@
 >>>>>>> be85f02a4269bd039b40ed249258f8bfabc18d2a
       "volatile": 1248
     },
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 0dc929b731355d9b255756eb2d21cabe71087b47
 <<<<<<< 35aff743c1677f04ed6037da99f3649ec4439ea9
     "tool_tokens": 10485,
@@ -449,6 +482,9 @@
 =======
     "tool_tokens": 10459,
 >>>>>>> 822db97d231183b6ce4604e89af978cfaa461873
+=======
+    "tool_tokens": 10494,
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     "tools": [
       "browser_cdp",
       "browser_dialog",

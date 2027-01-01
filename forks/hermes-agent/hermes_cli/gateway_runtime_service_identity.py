@@ -13,6 +13,8 @@ import shlex
 import stat
 from typing import NoReturn
 
+from hermes_cli.gateway_runtime_presocket import OlderLaunchdJob
+
 
 SYSTEMD_IDENTITY_PROPERTIES = (
     "User", "DynamicUser", "ExecStart", "Environment", "EnvironmentFiles",
@@ -268,6 +270,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
     verify_gateway_argv(argv, home)
 
 
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 def _verify_launchd_argv(argv: list[str], home: Path, *, home_manager: bool = False) -> None:
     command, wrapped = _launchd_command(argv)
     if home_manager:
@@ -279,7 +282,17 @@ def _verify_launchd_argv(argv: list[str], home: Path, *, home_manager: bool = Fa
             # Its extraArgs follow a bare `gateway`, which the CLI runs as `gateway run` (gateway.py
             # `_GATEWAY_SUBCOMMANDS[None]`). Verify the spelled-out form.
             command = [command[0], "gateway", "run", *command[2:]]
+=======
+def _verify_launchd_job(argv: list[str], env: dict, home: Path) -> None:
+    supervised = bool(env.get("HERMES_SUPERVISED_CHILD"))
+    older = not supervised and "--replace" in argv
+    command, wrapped = _launchd_command([arg for arg in argv if arg != "--replace"] if older else argv)
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     verify_gateway_argv(command, home, wrapped=wrapped)
+    if older:
+        raise OlderLaunchdJob
+    if home.parent.name != "profiles" and not supervised:
+        _unverified("the job does not set HERMES_SUPERVISED_CHILD")
 
 
 def _launchd_command(argv: list[str]) -> tuple[list[str], bool]:
@@ -327,6 +340,7 @@ def verify_launchd_loaded(output: str, home: Path, *, uid: int, username: str, h
             _unverified("the job environment has a malformed or repeated entry")
         env[key] = value
     verify_home(home, env.get("HERMES_HOME", ""))
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
 <<<<<<< 8755e97d210da5ef7ea4c9b52abcf55e530ef5a3
     # Home Manager's job is supervised by its own KeepAlive and names itself HERMES_MANAGED, not HERMES_SUPERVISED_CHILD.
     managed = home_manager and env.get("HERMES_MANAGED") == "home-manager"
@@ -340,12 +354,18 @@ def verify_launchd_loaded(output: str, home: Path, *, uid: int, username: str, h
 =======
     if home.parent.name != "profiles" and not env.get("HERMES_SUPERVISED_CHILD"):
         _unverified("the job does not set HERMES_SUPERVISED_CHILD")
+=======
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
     argv = [line.strip() for line in block("arguments")]
     programs = re.findall(r"^\tprogram = (.+)$", output, re.MULTILINE)
     if len(programs) != 1 or not argv or programs[0] != argv[0]:
         _unverified("the job's program and arguments disagree")
+<<<<<<< 254fcaa3cfaa77ac9889e3264d62e66baa7a43cc
     _verify_launchd_argv(argv, home)
 >>>>>>> e5df6616938757c14d4646ff6aef194cc968fcc5
+=======
+    _verify_launchd_job(argv, env, home)
+>>>>>>> 9f2c754a3d092e444393af22a895bddbf80fe27d
 
 
 def verify_launchd_plist(definition: dict, label: str, home: Path) -> None:
@@ -364,9 +384,7 @@ def verify_launchd_plist(definition: dict, label: str, home: Path) -> None:
         _unverified("the plist ProgramArguments is not a list of strings")
     if definition.get("Program", argv[0] if argv else None) != (argv[0] if argv else None):
         _unverified("the plist Program differs from ProgramArguments[0]")
-    _verify_launchd_argv(argv, home)
-    if home.parent.name != "profiles" and not env.get("HERMES_SUPERVISED_CHILD"):
-        _unverified("the job does not set HERMES_SUPERVISED_CHILD")
+    _verify_launchd_job(argv, env, home)
 
 
 def read_definition(path: Path) -> bytes:

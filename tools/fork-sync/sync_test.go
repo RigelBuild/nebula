@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -363,8 +364,9 @@ func TestSyncSecondRunAdvancesSyncBranch(t *testing.T) {
 	}
 }
 
-// TestSyncExistingBranchBase seeds sync/widget with a commit unrelated to main. Without an open PR the sync must
-// restart from main; with one it must build on the branch. A later sync with an open PR keeps the pushed history.
+// TestSyncExistingBranchBase seeds sync/widget with an automation commit that holds only main's tree. Without an
+// open PR the sync must restart from main; with one it must build on the branch. A later sync with an open PR keeps
+// the pushed history.
 func TestSyncExistingBranchBase(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -384,7 +386,7 @@ func TestSyncExistingBranchBase(t *testing.T) {
 			t.Setenv("GIT_AUTHOR_EMAIL", "mintaka@rigel.build")
 			t.Setenv("GIT_COMMITTER_NAME", "mintaka")
 			t.Setenv("GIT_COMMITTER_EMAIL", "mintaka@rigel.build")
-			stale := strings.TrimSpace(string(gitOutput(t, fixture.root, "commit-tree", "main^{tree}", "-m", "sync(widget): stale")))
+			stale := strings.TrimSpace(string(gitOutput(t, fixture.root, "commit-tree", "main^{tree}", "-p", "main", "-m", "sync(widget): 00000000..11111111")))
 			gitTest(t, fixture.root, "push", "origin", stale+":refs/heads/sync/widget")
 			wantParent := outboxBranch(t, fixture.outbox, "main")
 			if test.existingPR {
@@ -481,9 +483,16 @@ func TestSyncRefreshesConflictingBranch(t *testing.T) {
 // TestSyncLeavesForeignCommits: a sync branch with a commit that sync did not make is not rewritten and its PR is
 // not written, even on an explicit refresh with a newer upstream tip. Agents share sync's commit identity.
 func TestSyncLeavesForeignCommits(t *testing.T) {
-	for _, test := range []struct{ name, author, email string }{
-		{name: "another identity", author: "Reviewer", email: "reviewer@example.invalid"},
-		{name: "agent with the automation identity", author: "mintaka", email: "mintaka@rigel.build"},
+	const generated = "sync(widget): 00000000..11111111"
+	for _, test := range []struct {
+		name, author, email, subject string
+		merge, noPR                  bool
+	}{
+		{name: "another identity", author: "Reviewer", email: "reviewer@example.invalid", subject: generated},
+		{name: "agent with the automation identity", author: "mintaka", email: "mintaka@rigel.build", subject: "fix(widget): reviewer fix"},
+		{name: "agent with a sync subject prefix", author: "mintaka", email: "mintaka@rigel.build", subject: "sync(widget): reviewer fix"},
+		{name: "merge commit", author: "mintaka", email: "mintaka@rigel.build", subject: generated, merge: true},
+		{name: "no open PR", author: "Reviewer", email: "reviewer@example.invalid", subject: "fix(widget): reviewer fix", noPR: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newSyncFixture(t, false)
@@ -493,13 +502,15 @@ func TestSyncLeavesForeignCommits(t *testing.T) {
 			if err := syncFork(t.Context(), fixture.config, false); err != nil {
 				t.Fatalf("first sync: %v", err)
 			}
-			writeTestFile(t, fixture.root, "forks/widget/value.txt", "reviewer fix\n")
-			gitTest(t, fixture.root, "-c", "user.name="+test.author, "-c", "user.email="+test.email, "commit", "-am", "fix(widget): reviewer fix")
-			gitTest(t, fixture.root, "push", "origin", "sync/widget")
+			args := []string{"-c", "user.name=" + test.author, "-c", "user.email=" + test.email, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", test.subject}
+			if test.merge {
+				args = append(args, "-p", "main")
+			}
+			foreign := strings.TrimSpace(string(gitOutput(t, fixture.root, args...)))
+			gitTest(t, fixture.root, "push", "origin", foreign+":refs/heads/sync/widget")
 			gitTest(t, fixture.root, "switch", "main")
-			foreign := outboxBranch(t, fixture.outbox, "sync/widget")
 			fixture.advanceUpstream(t)
-			fixture.existingPR = true
+			fixture.existingPR = !test.noPR
 			fixture.config.Refresh = true
 			var output strings.Builder
 			fixture.config.Output = &output
@@ -516,7 +527,170 @@ func TestSyncLeavesForeignCommits(t *testing.T) {
 			if !strings.Contains(output.String(), errForeignCommits.Error()) {
 				t.Fatalf("output = %q, want it to report %q", output.String(), errForeignCommits)
 			}
+			if !strings.Contains(output.String(), "\n::warning::widget: sync/widget ") {
+				t.Fatalf("output = %q, want a warning annotation", output.String())
+			}
 		})
+	}
+
+	t.Run("different author and committer timestamps", func(t *testing.T) {
+		fixture := newSyncFixture(t, false)
+		server := fixture.github(t)
+		defer server.Close()
+		fixture.config.Client = newGitHubClient(t, server.URL)
+		if err := syncFork(t.Context(), fixture.config, false); err != nil {
+			t.Fatalf("first sync: %v", err)
+		}
+
+		generated := strings.TrimSpace(string(gitOutput(t, fixture.root, "rev-parse", "HEAD")))
+		if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != generated {
+			t.Fatalf("generated sync/widget = %s, local sync commit = %s", short(got), short(generated))
+		}
+
+		const (
+			authorDate    = "2000-01-01T00:00:00+00:00"
+			committerDate = "2000-01-01T00:00:01+00:00"
+		)
+		t.Setenv("GIT_AUTHOR_NAME", "mintaka")
+		t.Setenv("GIT_AUTHOR_EMAIL", "mintaka@rigel.build")
+		t.Setenv("GIT_COMMITTER_NAME", "mintaka")
+		t.Setenv("GIT_COMMITTER_EMAIL", "mintaka@rigel.build")
+		t.Setenv("GIT_AUTHOR_DATE", authorDate)
+		t.Setenv("GIT_COMMITTER_DATE", committerDate)
+		gitTest(t, fixture.root, "commit", "--amend", "--no-edit", "--date", authorDate)
+		metadata := strings.Split(strings.TrimSpace(string(gitOutput(t, fixture.root, "show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%aI%x00%cI", "HEAD"))), "\x00")
+		if len(metadata) != 6 || metadata[0] != "mintaka" || metadata[1] != "mintaka@rigel.build" || metadata[2] != "mintaka" || metadata[3] != "mintaka@rigel.build" {
+			t.Fatalf("amended sync commit metadata = %q, want automation identity", metadata)
+		}
+		for i, want := range []string{authorDate, committerDate} {
+			got, err := time.Parse(time.RFC3339, metadata[i+4])
+			if err != nil {
+				t.Fatalf("parse amended sync commit date %q: %v", metadata[i+4], err)
+			}
+			wantTime, err := time.Parse(time.RFC3339, want)
+			if err != nil {
+				t.Fatalf("parse expected sync commit date %q: %v", want, err)
+			}
+			if !got.Equal(wantTime) {
+				t.Errorf("amended sync commit date %q = %s, want %s", metadata[i+4], got, wantTime)
+			}
+		}
+		foreign := strings.TrimSpace(string(gitOutput(t, fixture.root, "rev-parse", "HEAD")))
+		gitTest(t, fixture.root, "push", "--force", "origin", "HEAD:refs/heads/sync/widget")
+		gitTest(t, fixture.root, "switch", "main")
+		fixture.advanceUpstream(t)
+		fixture.existingPR = true
+		fixture.config.Refresh = true
+		var output strings.Builder
+		fixture.config.Output = &output
+
+		if err := syncFork(t.Context(), fixture.config, false); err != nil {
+			t.Fatalf("sync with a foreign commit: %v", err)
+		}
+		if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != foreign {
+			t.Fatalf("sync/widget moved from %s to %s", short(foreign), short(got))
+		}
+		if !strings.Contains(output.String(), errForeignCommits.Error()) {
+			t.Fatalf("output = %q, want it to report %q", output.String(), errForeignCommits)
+		}
+		if !strings.Contains(output.String(), "\n::warning::widget: sync/widget ") {
+			t.Fatalf("output = %q, want a warning annotation", output.String())
+		}
+	})
+}
+
+// TestSyncRefreshRebuildsMovedTip: an explicit refresh rebuilds the open sync branch from main even when the
+// upstream tip moved, where a scheduled sync would build on the branch.
+func TestSyncRefreshRebuildsMovedTip(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	gitTest(t, fixture.root, "switch", "main")
+	next := fixture.advanceUpstream(t)
+	fixture.existingPR = true
+	fixture.config.Refresh = true
+
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	requireSyncCommit(t, fixture.outbox, outboxBranch(t, fixture.outbox, "sync/widget"), outboxBranch(t, fixture.outbox, "main"), "third")
+	if got := fixture.recordedCommit(t); got != next {
+		t.Fatalf("recorded commit = %s, want %s", got, next)
+	}
+	if fixture.createdPRs != 1 || fixture.updatedPRs != 1 {
+		t.Fatalf("PR operations = create %d, update %d; want create 1, update 1", fixture.createdPRs, fixture.updatedPRs)
+	}
+}
+
+// TestSyncCommandPassesRefresh: at an unchanged tip with no conflict, only --refresh makes the command write the PR.
+func TestSyncCommandPassesRefresh(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	gitTest(t, fixture.root, "switch", "main")
+	fixture.existingPR = true
+	getenv := func(key string) string {
+		if key == "GITHUB_API_URL" {
+			return server.URL
+		}
+		return ""
+	}
+	var output strings.Builder
+	command := newRootCommand(t.Context(), getenv, &output)
+	command.SetArgs([]string{"sync", "--name", "widget", "--root", fixture.root, "--refresh"})
+
+	if err := command.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("sync --refresh: %v\n%s", err, output.String())
+	}
+	if fixture.createdPRs != 1 || fixture.updatedPRs != 1 {
+		t.Fatalf("PR operations = create %d, update %d; want create 1, update 1", fixture.createdPRs, fixture.updatedPRs)
+	}
+}
+
+// TestSyncStaleLeaseDoesNotUpdatePR: the sync branch advances after sync fetched it, so the push must be refused
+// and the PR left alone.
+func TestSyncStaleLeaseDoesNotUpdatePR(t *testing.T) {
+	fixture := newSyncFixture(t, false)
+	server := fixture.github(t)
+	defer server.Close()
+	fixture.config.Client = newGitHubClient(t, server.URL)
+	if err := syncFork(t.Context(), fixture.config, false); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	gitTest(t, fixture.root, "switch", "main")
+	fixture.advanceUpstream(t)
+	fixture.existingPR = true
+	var concurrent string
+	// Sync lists pull requests between its fetch and its push.
+	fixture.onListPulls = func() {
+		commit, err := git(t.Context(), fixture.outbox, nil, "-c", "user.name=Reviewer", "-c", "user.email=reviewer@example.invalid",
+			"commit-tree", "sync/widget^{tree}", "-p", "sync/widget", "-m", "concurrent fix")
+		if err != nil {
+			t.Errorf("create concurrent commit: %v", err)
+			return
+		}
+		concurrent = strings.TrimSpace(string(commit))
+		if _, err := git(t.Context(), fixture.outbox, nil, "update-ref", "refs/heads/sync/widget", concurrent); err != nil {
+			t.Errorf("advance sync branch: %v", err)
+		}
+	}
+
+	if err := syncFork(t.Context(), fixture.config, false); err == nil || !strings.Contains(err.Error(), "push sync branch") {
+		t.Fatalf("sync error = %v, want a refused push", err)
+	}
+	if got := outboxBranch(t, fixture.outbox, "sync/widget"); got != concurrent {
+		t.Fatalf("sync/widget = %s, want the concurrent commit %s", short(got), short(concurrent))
+	}
+	if fixture.createdPRs != 1 || fixture.updatedPRs != 0 {
+		t.Fatalf("PR operations = create %d, update %d; want create 1, update 0", fixture.createdPRs, fixture.updatedPRs)
 	}
 }
 
@@ -677,6 +851,8 @@ type syncFixture struct {
 	title, body, branch, label                 string
 	existingPR                                 bool
 	createdPRs, updatedPRs                     int
+	// onListPulls, when set, runs before the fake GitHub answers a pull request listing.
+	onListPulls func()
 }
 
 func newSyncFixture(t *testing.T, conflict bool) *syncFixture {
@@ -758,6 +934,9 @@ func (fixture *syncFixture) github(t *testing.T) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/RigelBuild/nebula/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		if fixture.onListPulls != nil {
+			fixture.onListPulls()
+		}
 		if fixture.existingPR {
 			reply(t, w, `[{"number":1,"title":"old sync title"}]`)
 			return

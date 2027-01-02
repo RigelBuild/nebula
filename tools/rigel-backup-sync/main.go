@@ -48,8 +48,10 @@ func newRootCommand(ctx context.Context, getenv func(string) string, stdout, std
 		Use:   "rigel-backup-sync",
 		Short: "Fast-forward the local mirror of the upstream main branch",
 		Long: "Fast-forwards the local mirror of the upstream main branch.\n\n" +
-			"Env: RIGEL_BACKUP_KEY_FILE, RIGEL_BACKUP_KNOWN_HOSTS, RIGEL_BACKUP_MIRROR, RIGEL_BACKUP_UPSTREAM.\n" +
-			"Exit codes: 0 success; 1 fetch or mirror update failure; 2 missing configuration.",
+			"Env: RIGEL_BACKUP_MIRROR, RIGEL_BACKUP_UPSTREAM and exactly one login:\n" +
+			"  RIGEL_BACKUP_TOKEN_FILE (the upstream must be an https:// URL without user info), or\n" +
+			"  RIGEL_BACKUP_KEY_FILE with RIGEL_BACKUP_KNOWN_HOSTS (SSH).\n" +
+			"Exit codes: 0 success; 1 token read, fetch or mirror update failure; 2 bad configuration.",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,

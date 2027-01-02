@@ -101,14 +101,12 @@ func TestReadSyncConfig(t *testing.T) {
 
 func TestReadSyncConfigRequiresEnvironment(t *testing.T) {
 	for _, name := range []string{
-		"RIGEL_BACKUP_KEY_FILE",
-		"RIGEL_BACKUP_KNOWN_HOSTS",
 		"RIGEL_BACKUP_MIRROR",
 		"RIGEL_BACKUP_UPSTREAM",
 	} {
 		t.Run(name, func(t *testing.T) {
 			getenv := func(key string) string {
-				if key == name {
+				if key == name || key == "RIGEL_BACKUP_TOKEN_FILE" {
 					return ""
 				}
 				return "set"
@@ -185,7 +183,7 @@ func TestSyncCommand(t *testing.T) {
 		wantText string
 	}{
 		{name: "help", args: []string{"--help"}, wantText: "Exit codes:"},
-		{name: "missing configuration", wantCode: 2, wantText: "RIGEL_BACKUP_KEY_FILE is not set"},
+		{name: "missing configuration", wantCode: 2, wantText: "RIGEL_BACKUP_TOKEN_FILE"},
 		{name: "rejects arguments", args: []string{"extra"}, wantCode: 1, wantText: "extra"},
 		{name: "rejects completion command", args: []string{"completion", "bash"}, wantCode: 1, wantText: "completion"},
 	} {

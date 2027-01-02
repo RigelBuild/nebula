@@ -18,7 +18,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/linode/linodego/v3 v3.1.0
 	github.com/oracle/oci-go-sdk/v65 v65.134.1
-	github.com/rs/zerolog v1.35.1
+	github.com/rs/zerolog v1.36.0
 	github.com/scaleway/scaleway-sdk-go v1.45.0
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.17.1
@@ -70,8 +70,12 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
+<<<<<<< 2b9e14d13e7316d1576fe87ff3e6db3afe286e6a
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
+=======
+	github.com/mattn/go-colorable v0.1.16 // indirect
+>>>>>>> 7d454c3f77c47513d847b79bcbb0912ca366086f
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.3-0.20250322232337-35a7c28c31ee // indirect

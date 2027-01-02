@@ -21,9 +21,11 @@ Set exactly one login. Neither, both, or half of the SSH pair exits 2.
 | --- | --- |
 | `RIGEL_BACKUP_TOKEN_FILE` | Path to a file that holds exactly one access token. Trailing newlines are ignored; other whitespace and control characters are refused. |
 
-The upstream must be an `https://` URL without user info, for example `https://rigel.example.com/git/<codebase_id>`.
+The token file must not be accessible by group or others (use mode `0400` or `0600`), or the run fails.
 
-The token is read on each run. Git gets it as the HTTP Basic password, with the username `rigel`, from a credential helper that reads the tool's child environment. It is never put in arguments or Git config. Configured credential helpers and prompts are ignored for the fetch, and redirects are not followed.
+The upstream must be an `https://` URL without user info, query, fragment or `=`, for example `https://rigel.example.com/git/<codebase_id>`.
+
+The token is read on each run. Git gets it as the HTTP Basic password, with the username `rigel`, from a credential helper that reads the tool's child environment. It is never put in arguments or Git config. Configured credential helpers, prompts and hooks are ignored for the fetch, and redirects are not followed.
 
 ### SSH key
 

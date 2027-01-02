@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -62,8 +63,20 @@ type commandResult struct {
 }
 
 func git(ctx context.Context, args []string, env map[string]string) commandResult {
+	return gitWithEnvironment(ctx, args, env, os.Environ())
+}
+
+func gitWithoutLogin(ctx context.Context, args []string, env map[string]string) commandResult {
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, ok := strings.Cut(entry, "=")
+		return ok && name == helperVariable
+	})
+	return gitWithEnvironment(ctx, args, env, base)
+}
+
+func gitWithEnvironment(ctx context.Context, args []string, env map[string]string, base []string) commandResult {
 	command := exec.CommandContext(ctx, "git", args...) //nolint:gosec // G204: Git arguments come from this tool's fixed internal calls.
-	command.Env = mergedEnvironment(os.Environ(), env)
+	command.Env = mergedEnvironment(base, env)
 	if _, tokenMode := env[helperVariable]; tokenMode {
 		// Git disables TLS checks when this is present, whatever its value.
 		command.Env = slices.DeleteFunc(command.Env, func(entry string) bool {
@@ -142,14 +155,16 @@ func fetchUpstreamMain(ctx context.Context, config syncConfig) (commandResult, e
 
 // fetchRef fetches upstream main with the configured login.
 func fetchRef(ctx context.Context, config syncConfig) (commandResult, error) {
-	args := []string{
-		gitDirFlag, config.mirror,
-		"fetch", "--no-tags", config.upstream,
-		"+" + canonicalRef + ":" + fetchedRef,
-	}
+	fetch := []string{gitDirFlag, config.mirror, "fetch", "--no-tags"}
+	source := []string{config.upstream, "+" + canonicalRef + ":" + fetchedRef}
 	if config.tokenFile == "" {
-		return git(ctx, args, config.env), nil
+		return git(ctx, append(fetch, source...), config.env), nil
 	}
+	// Auto maintenance would inherit the login and can outlive the fetch.
+	return fetchWithToken(ctx, config, slices.Concat(fetch, []string{"--no-auto-maintenance"}, source))
+}
+
+func fetchWithToken(ctx context.Context, config syncConfig, args []string) (commandResult, error) {
 	token, err := readToken(config.tokenFile)
 	if err != nil {
 		return commandResult{}, err
@@ -167,11 +182,16 @@ func fetchRef(ctx context.Context, config syncConfig) (commandResult, error) {
 	// The empty helper drops every system, user and repository helper before ours.
 	// The full upstream URL is the most specific scope, so no inherited setting outranks it.
 	result := git(ctx, append([]string{
+		"-c", "core.hooksPath=/dev/null",
 		"-c", "credential.helper=",
 		"-c", "credential." + config.origin + ".helper=" + helperScript,
 		"-c", "http." + config.upstream + ".followRedirects=false",
 		"-c", "http." + config.upstream + ".sslVerify=true",
 	}, args...), env)
+	if result.code == 0 {
+		// Best effort, as in Git's own fetch: a maintenance failure leaves the fetch valid.
+		gitWithoutLogin(ctx, []string{gitDirFlag, config.mirror, "maintenance", "run", "--auto"}, config.env)
+	}
 	// The server controls part of Git's output and could echo the login back.
 	redact := strings.NewReplacer(
 		token, "[redacted]",
@@ -183,7 +203,7 @@ func fetchRef(ctx context.Context, config syncConfig) (commandResult, error) {
 }
 
 func readToken(path string) (string, error) {
-	content, err := os.ReadFile(path) //nolint:gosec // G304: the operator names the token file.
+	content, err := readPrivateFile(path)
 	if err != nil {
 		// The path stays out of the message: a token pasted in its place would be printed.
 		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
@@ -201,6 +221,27 @@ func readToken(path string) (string, error) {
 			loginFileVariable)
 	}
 	return token, nil
+}
+
+// readPrivateFile checks the mode on the open handle, so the file checked is the file read.
+func readPrivateFile(path string) ([]byte, error) {
+	file, err := os.Open(path) //nolint:gosec // G304: the operator names the token file.
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := file.Stat()
+	if statErr != nil {
+		return nil, errors.Join(statErr, file.Close())
+	}
+	if mode := info.Mode().Perm(); mode&0o077 != 0 {
+		modeErr := fmt.Errorf("mode %#o allows group or other access", mode)
+		return nil, errors.Join(modeErr, file.Close())
+	}
+	content, readErr := io.ReadAll(file)
+	if closeErr := file.Close(); closeErr != nil {
+		return nil, errors.Join(readErr, closeErr)
+	}
+	return content, readErr
 }
 
 func verifyFastForward(ctx context.Context, config syncConfig, current, fetched string) error {
@@ -291,9 +332,11 @@ func readSyncConfig(getenv func(string) string) (syncConfig, error) {
 	}
 	parsed, err := url.Parse(upstream)
 	// The parse error and the URL can hold a secret, so neither is reported.
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return syncConfig{}, fmt.Errorf("%s must be an https:// URL without user info when %s is set",
-			upstreamVariable, loginFileVariable)
+	// Git splits "-c key=value" at the first "=", which would drop the URL-scoped settings.
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		strings.ContainsAny(upstream, "=?#") {
+		return syncConfig{}, fmt.Errorf("%s must be an https:// URL without user info, query, fragment or %q when %s is set",
+			upstreamVariable, "=", loginFileVariable)
 	}
 	config.tokenFile = tokenFile
 	config.origin = "https://" + parsed.Host

@@ -16,8 +16,12 @@ package compiler
 
 import (
 	"fmt"
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 
 	pipeline_errors "go.woodpecker-ci.org/woodpecker/v3/pipeline/errors"
+=======
+	"strings"
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 )
 
 type ErrExtraHostFormat struct {
@@ -79,7 +83,7 @@ type ErrStepDependencyCycle struct {
 }
 
 func (err *ErrStepDependencyCycle) Error() string {
-	return fmt.Sprintf("cycle detected: %v", err.path)
+	return fmt.Sprintf("step dependency cycle: %s -> %s", strings.Join(err.path, " -> "), err.path[0])
 }
 
 func (*ErrStepDependencyCycle) Is(target error) bool {

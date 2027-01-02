@@ -16,8 +16,8 @@ package cron
 
 import (
 	"context"
-	"html/template"
 	"os"
+	"text/template"
 
 	"github.com/urfave/cli/v3"
 
@@ -33,7 +33,7 @@ var cronUpdateCmd = &cli.Command{
 	Action:    cronUpdate,
 	Flags: []cli.Flag{
 		common.RepoFlag,
-		&cli.StringFlag{
+		&cli.Int64Flag{
 			Name:     "id",
 			Usage:    "cron id",
 			Required: true,
@@ -51,24 +51,16 @@ var cronUpdateCmd = &cli.Command{
 			Usage: "cron schedule",
 		},
 		&cli.BoolFlag{
-			Name:  "enabled",
-			Usage: "whether cron is enabled",
-			Value: true,
+			Name:        "enabled",
+			Usage:       "whether cron is enabled",
+			DefaultText: "current setting",
 		},
 		common.FormatFlag(tmplCronList, true),
 	},
 }
 
 func cronUpdate(ctx context.Context, c *cli.Command) error {
-	var (
-		repoIDOrFullName = c.String("repository")
-		cronID           = c.Int64("id")
-		jobName          = c.String("name")
-		branch           = c.String("branch")
-		schedule         = c.String("schedule")
-		format           = c.String("format") + "\n"
-		enabled          = c.Bool("enabled")
-	)
+	repoIDOrFullName := c.String("repository")
 	if repoIDOrFullName == "" {
 		repoIDOrFullName = c.Args().First()
 	}
@@ -80,20 +72,39 @@ func cronUpdate(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	cron := &woodpecker.Cron{
-		ID:       cronID,
-		Name:     jobName,
-		Branch:   branch,
-		Schedule: schedule,
-		Enabled:  enabled,
-	}
-	cron, err = client.CronUpdate(repoID, cron)
+	cron, err := updateCron(c, client, repoID)
 	if err != nil {
 		return err
 	}
-	tmpl, err := template.New("_").Parse(format)
+	tmpl, err := template.New("_").Parse(c.String("format") + "\n")
 	if err != nil {
 		return err
 	}
 	return tmpl.Execute(os.Stdout, cron)
+}
+
+func updateCron(c *cli.Command, client woodpecker.Client, repoID int64) (*woodpecker.Cron, error) {
+	cronID := c.Int64("id")
+	branch := c.String("branch")
+	enabled := c.Bool("enabled")
+	if !c.IsSet("branch") || !c.IsSet("enabled") {
+		// CronUpdate always sends both fields, so keep the values of omitted flags.
+		current, err := client.CronGet(repoID, cronID)
+		if err != nil {
+			return nil, err
+		}
+		if !c.IsSet("branch") {
+			branch = current.Branch
+		}
+		if !c.IsSet("enabled") {
+			enabled = current.Enabled
+		}
+	}
+	return client.CronUpdate(repoID, &woodpecker.Cron{
+		ID:       cronID,
+		Name:     c.String("name"),
+		Branch:   branch,
+		Schedule: c.String("schedule"),
+		Enabled:  enabled,
+	})
 }

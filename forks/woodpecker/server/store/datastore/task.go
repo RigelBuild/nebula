@@ -28,6 +28,7 @@ func (s storage) TaskInsert(task *model.Task) error {
 	return wrapInsert(s.engine.Insert(task))
 }
 
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 // TaskInsertBatch inserts tasks in multi-row statements. The string primary
 // key is set by the caller, so no ID back-fill is needed.
 func (s storage) TaskInsertBatch(tasks []*model.Task) error {
@@ -47,8 +48,21 @@ func (s storage) TaskInsertBatch(tasks []*model.Task) error {
 		return err
 	}
 	return sess.Commit()
+=======
+func (s storage) TaskSetAgent(id string, agentID int64) error {
+	return retryWrite(func() error {
+		count, err := s.engine.Where("id = ?", id).Cols("agent_id").Update(&model.Task{AgentID: agentID})
+		if err != nil || count > 0 {
+			return wrapUpdate(count, err)
+		}
+		// MySQL only counts changed rows, so an unchanged agent also reports zero.
+		return wrapGet(s.engine.Exist(&model.Task{ID: id}))
+	})
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 }
 
 func (s storage) TaskDelete(id string) error {
-	return wrapDelete(s.engine.Where("id = ?", id).Delete(new(model.Task)))
+	return retryWrite(func() error {
+		return wrapDelete(s.engine.Where("id = ?", id).Delete(new(model.Task)))
+	})
 }

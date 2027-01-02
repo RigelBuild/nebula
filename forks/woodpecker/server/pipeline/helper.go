@@ -25,6 +25,7 @@ import (
 	"go.woodpecker-ci.org/woodpecker/v3/server/store"
 )
 
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 func updatePipelineStatus(ctx context.Context, _forge forge.Forge, _store store.Store, pipeline *model.Pipeline, repo *model.Repo, user *model.User) {
 	// Per-workflow status is opt-out (StatusPerWorkflow, default on). On an
 	// affected-aware fan-out a pipeline can carry dozens of workflows, each an
@@ -81,6 +82,13 @@ func updatePipelineStatus(ctx context.Context, _forge forge.Forge, _store store.
 				Str("stored", string(stored.Status)).
 				Msg("skipping stale non-terminal status post: the stored pipeline is already terminal")
 			return
+=======
+func updatePipelineStatusOnForge(ctx context.Context, forge forge.Forge, pipeline *model.Pipeline, repo *model.Repo, user *model.User) {
+	for _, workflow := range pipeline.Workflows {
+		err := forge.Status(ctx, user, repo, pipeline, workflow)
+		if err != nil {
+			log.Error().Err(err).Msgf("error setting commit status for %s/%d workflow %s", repo.FullName, pipeline.Number, workflow.Name)
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 		}
 	}
 

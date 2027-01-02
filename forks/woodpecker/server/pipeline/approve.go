@@ -71,6 +71,7 @@ func Approve(
 	// derives workflow and step state from the pipeline status, so the status
 	// must already be pending when the new workflows are persisted.
 	currentPipeline.Status = model.StatusPending
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 	// Drop the approval errors from the blocked parse; this parse records its own.
 	currentPipeline.Errors = nil
 	// Claim the pipeline only while it is still blocked, so an approval racing a
@@ -78,6 +79,13 @@ func Approve(
 	if err := store.UpdatePipelineIfStatus(currentPipeline, model.StatusBlocked); err != nil {
 		if errors.Is(err, types.ErrUpdateConflict) {
 			return nil, ErrBadRequest{Msg: "cannot approve a pipeline that is no longer blocked"}
+=======
+
+	currentPipeline, pipelineItems, parseErr, err := createPipelineItems(ctx, forge, store, currentPipeline, user, repo, yamls, true)
+	if handleParseErrors(currentPipeline, parseErr) {
+		if err := updatePipelineWithErr(ctx, forge, store, currentPipeline, repo, user, parseErr); err != nil {
+			log.Error().Err(err).Msgf("error setting error status of pipeline for %s#%d after approval", repo.FullName, currentPipeline.Number)
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 		}
 		return nil, fmt.Errorf("error claiming blocked pipeline. %w", err)
 	}

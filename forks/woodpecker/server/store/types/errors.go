@@ -26,6 +26,11 @@ var (
 	// ErrInsertDuplicateDetected is returned when an insert fails because of unique constrains.
 	ErrInsertDuplicateDetected = errors.New("on insert duplicate based on constraints was detected")
 
+<<<<<<< a390e896fd94936cbd791a2590acd776249f185c
 	// ErrUpdateConflict a conditional update found the row changed since it was read.
 	ErrUpdateConflict = errors.New("record changed since it was read")
+=======
+	// ErrDatabaseLocked is returned when an operation failed because the database is locked (usually a transitory state).
+	ErrDatabaseLocked = errors.New("database is locked")
+>>>>>>> 18d544d359cf671b74fdffc8cff393f872061038
 )

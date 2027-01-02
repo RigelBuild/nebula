@@ -24,7 +24,13 @@ import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import { formatOutputIncompleteNotice, formatTimeoutNotice } from "../tools/details/bash";
 import { formatRawOutputNotice } from "../tools/output-meta-format";
 import { $env } from "@oh-my-pi/pi-utils/env";
-import { isCmdShell, isExecutable, type ShellConfig } from "@oh-my-pi/pi-utils/procmgr";
+import {
+	applyShellPrefix,
+	isCmdShell,
+	isExecutable,
+	type ShellConfig,
+	type ShellPrefix,
+} from "@oh-my-pi/pi-utils/procmgr";
 import { TerminalQueryResponder } from "@oh-my-pi/pi-utils/vterm";
 import { Settings } from "../config/settings";
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
@@ -427,7 +433,7 @@ export interface DirenvPreflightOptions {
 	direnvSetting: "auto" | "off";
 	/** Shell wrapper prefix (profiler/strace) to place *after* the unset prefix,
 	 *  matching `executeBash`'s ordering. */
-	commandPrefix?: string | undefined;
+	commandPrefix?: ShellPrefix | undefined;
 }
 
 /**
@@ -447,7 +453,7 @@ export async function applyDirenvPreflight(
 	cwd: string,
 	opts: DirenvPreflightOptions,
 ): Promise<{ command: string; env: Record<string, string> | undefined }> {
-	const withPrefix = (line: string): string => (opts.commandPrefix ? `${opts.commandPrefix} ${line}` : line);
+	const wrapped = applyShellPrefix(opts.commandPrefix, command);
 	// A positive caller deadline clamps the direnv load below its full budget so
 	// a cold `.envrc` can't outlast a short-timeout command; `0`/undefined means
 	// "no caller clamp" (a disabled command deadline is not a 0 ms load). Every
@@ -459,7 +465,7 @@ export async function applyDirenvPreflight(
 	const direnvDiff =
 		opts.direnvSetting === "off" ? null : await loadDirenvEnv(cwd, { timeoutMs: loadTimeoutMs, signal: opts.signal });
 	if (!direnvDiff) {
-		return { command: withPrefix(command), env: opts.callerEnv };
+		return { command: wrapped, env: opts.callerEnv };
 	}
 	// The caller's explicit env still wins over direnv-provided values.
 	const mergedEnv = { ...direnvDiff.set, ...opts.callerEnv };
@@ -471,7 +477,7 @@ export async function applyDirenvPreflight(
 		name => !(opts.callerEnv && Object.hasOwn(opts.callerEnv, name)) && SAFE_ENV_NAME.test(name),
 	);
 	const unsetPrefix = direnvUnsets.length > 0 ? `unset -v ${direnvUnsets.join(" ")}; ` : "";
-	return { command: `${unsetPrefix}${withPrefix(command)}`, env: mergedEnv };
+	return { command: `${unsetPrefix}${wrapped}`, env: mergedEnv };
 }
 
 const shellSessions = new Map<string, Shell>();
@@ -1424,7 +1430,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 
 function buildSessionKey(
 	shell: string,
-	prefix: string | undefined,
+	prefix: ShellPrefix | undefined,
 	snapshotPath: string | null,
 	env: Record<string, string>,
 	agentSessionKey?: string,
@@ -1434,7 +1440,12 @@ function buildSessionKey(
 	entries.sort(([a], [b]) => a.localeCompare(b));
 	const envSerialized = entries.map(([key, value]) => `${key}=${value}`).join("\n");
 	const minimizerSerialized = minimizer ? JSON.stringify(minimizer) : "";
-	return [agentSessionKey ?? "", shell, prefix ?? "", snapshotPath ?? "", envSerialized, minimizerSerialized].join(
-		"\n",
-	);
+	return [
+		agentSessionKey ?? "",
+		shell,
+		prefix?.text ?? "",
+		snapshotPath ?? "",
+		envSerialized,
+		minimizerSerialized,
+	].join("\n");
 }

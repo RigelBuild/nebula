@@ -8,11 +8,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
 	"os/exec" //nolint:depguard // This tool invokes Git directly without a shell.
+	"slices"
 	"strings"
+	"unicode"
 )
 
 const successPrefix = "rigel-backup-sync: ok"
@@ -61,6 +64,12 @@ type commandResult struct {
 func git(ctx context.Context, args []string, env map[string]string) commandResult {
 	command := exec.CommandContext(ctx, "git", args...) //nolint:gosec // G204: Git arguments come from this tool's fixed internal calls.
 	command.Env = mergedEnvironment(os.Environ(), env)
+	if _, tokenMode := env[helperVariable]; tokenMode {
+		// Git disables TLS checks when this is present, whatever its value.
+		command.Env = slices.DeleteFunc(command.Env, func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_SSL_NO_VERIFY=")
+		})
+	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -156,11 +165,12 @@ func fetchRef(ctx context.Context, config syncConfig) (commandResult, error) {
 		env[name] = "0"
 	}
 	// The empty helper drops every system, user and repository helper before ours.
+	// The full upstream URL is the most specific scope, so no inherited setting outranks it.
 	result := git(ctx, append([]string{
 		"-c", "credential.helper=",
 		"-c", "credential." + config.origin + ".helper=" + helperScript,
-		"-c", "http.followRedirects=false",
-		"-c", "http." + config.origin + ".followRedirects=false",
+		"-c", "http." + config.upstream + ".followRedirects=false",
+		"-c", "http." + config.upstream + ".sslVerify=true",
 	}, args...), env)
 	// The server controls part of Git's output and could echo the login back.
 	redact := strings.NewReplacer(
@@ -175,11 +185,20 @@ func fetchRef(ctx context.Context, config syncConfig) (commandResult, error) {
 func readToken(path string) (string, error) {
 	content, err := os.ReadFile(path) //nolint:gosec // G304: the operator names the token file.
 	if err != nil {
-		return "", fmt.Errorf("cannot read token file: %w", err)
+		// The path stays out of the message: a token pasted in its place would be printed.
+		if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+			err = pathErr.Err
+		}
+		return "", fmt.Errorf("cannot read token file from %s: %w", loginFileVariable, err)
 	}
 	token := strings.TrimRight(string(content), "\r\n")
 	if token == "" {
-		return "", fmt.Errorf("token file %s is empty", path)
+		return "", fmt.Errorf("token file from %s is empty", loginFileVariable)
+	}
+	// Git warns about a malformed credential line by quoting it, which redaction would miss.
+	if strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "", fmt.Errorf("token file from %s must hold one token without whitespace or control characters",
+			loginFileVariable)
 	}
 	return token, nil
 }

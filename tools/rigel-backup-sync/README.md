@@ -19,7 +19,7 @@ Set exactly one login. Neither, both, or half of the SSH pair exits 2.
 
 | Variable | Value |
 | --- | --- |
-| `RIGEL_BACKUP_TOKEN_FILE` | Path to a file that holds the access token. Trailing newlines are ignored. |
+| `RIGEL_BACKUP_TOKEN_FILE` | Path to a file that holds exactly one access token. Trailing newlines are ignored; other whitespace and control characters are refused. |
 
 The upstream must be an `https://` URL without user info, for example `https://rigel.example.com/git/<codebase_id>`.
 
@@ -38,7 +38,7 @@ The mirror sync never pushes to the upstream.
 
 ## Rotation
 
-- **Token:** issue a new token for the service account, replace the contents of the file that `RIGEL_BACKUP_TOKEN_FILE` names, run the tool once to confirm, then revoke the old token. The next run reads the new file; nothing needs a restart.
+- **Token:** the file holds exactly one token. Issue a new token for the service account, replace the whole contents of the file that `RIGEL_BACKUP_TOKEN_FILE` names (never append), run the tool once to confirm, then revoke the old token. The next run reads the new file; nothing needs a restart.
 - **Deploy key:** replace the deploy key on the upstream repository, write the new private key to the file that `RIGEL_BACKUP_KEY_FILE` names, then run the tool once to confirm.
 
 ## Usage

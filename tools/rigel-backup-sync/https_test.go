@@ -232,14 +232,41 @@ func TestSyncHTTPS(t *testing.T) {
 		assertNoToken(t, result, testToken)
 	})
 
+	t.Run("refuses a token file with two lines without printing either", func(t *testing.T) {
+		const oldToken, newToken = "rigel_sa_old-secret-1111111111", "rigel_sa_new-secret-2222222222"
+		fixture := newBackupFixture(t)
+		fixture.commit(t, "one", "")
+		server := newTLSUpstream(t, requireToken(gitBackend(t, fixture.root)))
+		env := tokenEnvironment(t, fixture, server.URL+"/git/factory.git", oldToken+"\n"+newToken)
+		result := runTool(t, env)
+		if result.code != 1 || !strings.Contains(result.stderr, "without whitespace or control characters") {
+			t.Fatalf("run = %+v, want token refusal", result)
+		}
+		assertNoToken(t, result, oldToken)
+		assertNoToken(t, result, newToken)
+	})
+
+	t.Run("does not write the token to an inherited trace file", func(t *testing.T) {
+		trace := filepath.Join(t.TempDir(), "curl.trace")
+		t.Setenv("GIT_TRACE_CURL", trace)
+		t.Setenv("GIT_TRACE_REDACT", "0")
+		synced(t)
+		content, err := os.ReadFile(trace)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertNoToken(t, commandRun{stdout: string(content)}, testToken)
+	})
+
 	t.Run("does not send the token to a redirect target", func(t *testing.T) {
 		fixture := newBackupFixture(t)
 		fixture.commit(t, "one", "")
 		var received atomic.Int32
-		other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "" {
-				received.Add(1)
-			}
+		other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			received.Add(1)
 			w.Header().Set("WWW-Authenticate", "Basic")
 			w.WriteHeader(http.StatusUnauthorized)
 		}))
@@ -257,7 +284,7 @@ func TestSyncHTTPS(t *testing.T) {
 			t.Error("upstream host never received the token")
 		}
 		if got := received.Load(); got != 0 {
-			t.Errorf("redirect target received the token %d times", got)
+			t.Errorf("redirect target received %d requests", got)
 		}
 		assertNoToken(t, result, testToken)
 	})
@@ -335,6 +362,9 @@ func TestSyncHTTPSConfigurationErrors(t *testing.T) {
 			})
 			if result.code != 1 || !strings.Contains(result.stderr, test.want) {
 				t.Errorf("run = %+v, want exit 1 with %q", result, test.want)
+			}
+			if !strings.Contains(result.stderr, tokenFile) || strings.Contains(result.stderr, path) {
+				t.Errorf("stderr = %q, want %s and not the path", result.stderr, tokenFile)
 			}
 		})
 	}

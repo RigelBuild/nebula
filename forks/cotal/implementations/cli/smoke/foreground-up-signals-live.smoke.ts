@@ -3,6 +3,8 @@
  * is replaced. POSIX process-group signals model terminal Ctrl-C, unlike CLI-only kill().
  * Ready static stacks are probed through public status/ps. A bounded startup-refusal cell suspends
  * only its pinned manager before natural capability publication and always resumes it for cleanup.
+ * The early-interrupt cell holds the CLI's readiness wait (`COTAL_SMOKE_HOLD_MANAGER_READY`) until
+ * its manager is gone, so the interrupted startup always sees the manager exit before readiness.
  * A controller-route cell interrupts a prepared root's foreground `up` while it is still starting,
  * and again as it writes its start receipt, and another cuts a ready one's stop as a closed terminal
  * does. A third shows that a second foreground `up` refuses while one holds the stack, and that one
@@ -55,7 +57,7 @@ function token(path: string): ProcessIdentityRecord | undefined {
   return pin.kind === "match" ? pin.record : undefined;
 }
 
-async function cell(name: string, options: { auth?: boolean; ready?: boolean; refusal?: boolean; signal?: "SIGINT" | "SIGTERM"; twice?: boolean; crash?: boolean }): Promise<boolean> {
+async function cell(name: string, options: { auth?: boolean; ready?: boolean; refusal?: boolean; signal?: "SIGINT" | "SIGTERM"; twice?: boolean; crash?: boolean; early?: boolean; managerCrash?: boolean }): Promise<boolean> {
   const root = join(base, name), home = join(root, "home"), mesh = join(root, "mesh");
   for (const p of [root, home, mesh, join(mesh, ".cotal"), join(home, "xdg"), join(home, "machine")]) mkdirSync(p, { recursive: true, mode: 0o700 });
   const sandbox = recordSmokeSandbox({ root: mesh, cotalHome: join(home, "machine"), xdgConfigHome: join(home, "xdg") });
@@ -63,7 +65,7 @@ async function cell(name: string, options: { auth?: boolean; ready?: boolean; re
   const markerIdentity = statSync(join(mesh, ".cotal"), { bigint: true });
   const port = await freePort(); assert.notEqual(port, 4222);
   const space = `foreground-${name}`;
-  const env = { ...cleanEnv, HOME: home, COTAL_HOME: join(home, "machine"), XDG_CONFIG_HOME: join(home, "xdg"), XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), COTAL_SKIP_CONNECTOR_SEED: "1", NO_COLOR: "1" };
+  const env = { ...cleanEnv, HOME: home, COTAL_HOME: join(home, "machine"), XDG_CONFIG_HOME: join(home, "xdg"), XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), COTAL_SKIP_CONNECTOR_SEED: "1", NO_COLOR: "1", ...(options.early ? { COTAL_SMOKE_HOLD_MANAGER_READY: "1" } : {}) };
   const args = ["--import", tsx, cliEntry, "up", "--foreground", "--server", `nats://127.0.0.1:${port}`, "--space", space, ...(options.auth ? [] : ["--open", "--no-manager"])];
   const child: ChildProcess = spawn(process.execPath, args, { cwd: mesh, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   let out = "", err = "", timeline = "";
@@ -89,9 +91,25 @@ async function cell(name: string, options: { auth?: boolean; ready?: boolean; re
       if (state.error) throw state.error;
       if (state.exited) throw new Error(`CLI exited before readiness: ${err}`);
       // Normal signal cells wait for postStart's durable registration, not merely a bound socket.
-      // The auth cell deliberately interrupts earlier at the natural manager birth record.
+      // The early cell waits for the capability, which its CLI is held from observing until the
+      // manager is gone. Other auth cells act at the natural manager birth record.
+      if (options.early) return token(managerPath) !== undefined && existsSync(capabilityPath);
       return options.auth ? token(managerPath) !== undefined : token(brokerPath) !== undefined && existsSync(join(home, "machine", "meshes", `space.${spaceKey(space)}.json`)) && await portOpen(port);
-    }, 90_000, () => err.slice(-3000), options.refusal ? 2 : 20);
+    }, 90_000, () => err.slice(-3000), options.refusal || options.managerCrash ? 2 : 20);
+    if (options.managerCrash) {
+      const manager = token(managerPath); assert.ok(manager && live(manager));
+      process.kill(manager.pid, "SIGKILL");
+      assert.equal(existsSync(capabilityPath), false, "the manager died before it was ready"); passed++;
+      await until(() => /control plane degraded:\s+the manager\s+started/.test(err), 60_000, () => err.slice(-3000));
+      assert.equal(state.exited, false, "a manager startup crash leaves the foreground owner running"); passed++;
+      assert.ok(child.pid); process.kill(-child.pid, "SIGINT");
+      await until(() => state.exited, 60_000, () => err.slice(-3000));
+      await waitForOwnedChild(() => state.closed, 3_000, `${root}: manager-crash owner streams drained`);
+      assert.equal(state.code, 130, `the stop after a manager crash exits 130: ${err}`); passed++;
+      assert.equal(await portOpen(port), false, "the owned broker listener closed"); passed++;
+      console.log(`PASS foreground-up-signals ${name}`);
+      return true;
+    }
     let refusalBoundary = false;
     if (options.refusal) {
       const manager = token(managerPath); assert.ok(manager && live(manager));
@@ -462,7 +480,8 @@ passed += 10;
 await cell("group", {});
 await cell("term", { signal: "SIGTERM" });
 await cell("double", { twice: true });
-await cell("auth-early", { auth: true, twice: true });
+await cell("auth-early", { auth: true, twice: true, early: true });
+await cell("auth-manager-crash", { auth: true, managerCrash: true });
 await cell("auth-ready", { auth: true, ready: true });
 let refusalObserved = false;
 for (let attempt = 1; attempt <= 3 && !refusalObserved; attempt++) {

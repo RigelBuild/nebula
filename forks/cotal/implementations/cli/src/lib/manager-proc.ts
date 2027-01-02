@@ -265,7 +265,10 @@ export type ManagerStartOpts = {
   wsPort?: number;
   /** Live-session ceiling forwarded as `supervise --max-sessions`. */
   maxSessions?: number;
+  /** True after this foreground owner's SIGINT/SIGTERM begins its guarded stop. */
+  stopRequested?: () => boolean;
 };
+
 
 export function startManagerDetached(
   o: ManagerStartOpts = {},
@@ -379,16 +382,26 @@ export function assertManagerRecordReplaceable(
     );
 }
 
+/** The started manager exited before readiness after its foreground owner requested a stop. */
+export class ManagerExitedBeforeReadyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ManagerExitedBeforeReadyError";
+  }
+}
+
 /** Wait for the manager this process just started to come up. The manager publishes its spare
  *  capability only after `start()` returns, bound to its own process identity, so only a capability
  *  for the started identity proves that process came up. A concurrent `supervise` that takes over the
  *  record publishes its own capability, which says nothing about the started process, so losing the
  *  record refuses. No deadline: the manager bounds its own boot waits (the delivery-admin one alone
  *  runs to a minute), so a deadline here could only misreport a slow boot. */
-async function awaitManagerUp(space: string, started: ProcessIdentityRecord | { pid: number }, logStart?: LogStart): Promise<void> {
+async function awaitManagerUp(space: string, started: ProcessIdentityRecord | { pid: number }, logStart?: LogStart, stopRequested?: () => boolean): Promise<void> {
   const manager = `the manager started for space "${space}" (pid ${started.pid})`;
   if (!("token" in started))
     throw new Error(`cannot read the start identity of ${manager}, so its readiness cannot be told apart from another manager's. Its log is ${managerLogPath(space)}`);
+  // Smoke only: observe no readiness while the started manager lives, so a stop ends it between polls.
+  while (process.env.COTAL_SMOKE_HOLD_MANAGER_READY === "1" && assertRecordIdentity(started).kind === "match") await sleep(20);
   for (;;) {
     try {
       assertManagerCanSpare(ctx(space), undefined, started);
@@ -401,7 +414,9 @@ async function awaitManagerUp(space: string, started: ProcessIdentityRecord | { 
       const recorded = parsePid(readPidfile(PID_PATH(space)) ?? "");
       const reason = logStart && (recorded === undefined || recorded === started.pid)
         ? lastLoggedLine(managerLogPath(space), logStart.offset, logStart) : undefined;
-      throw new Error(`${manager} exited before it came up.${reason ? `\n${reason}` : ""}\nIt logged its reason to ${managerLogPath(space)}`);
+      const message = `${manager} exited before it came up.${reason ? `\n${reason}` : ""}\nIt logged its reason to ${managerLogPath(space)}`;
+      if (identity === "gone" && stopRequested?.()) throw new ManagerExitedBeforeReadyError(message);
+      throw new Error(message);
     }
     if (parsePid(readPidfile(PID_PATH(space)) ?? "") !== started.pid)
       throw new Error(`${manager} lost ${PID_PATH(space)} to another process before it came up, so it is not the manager serving the space. Its log is ${managerLogPath(space)}`);
@@ -425,8 +440,9 @@ export async function ensureManager(
   await seedBeforeLaunch();
   let logStart: LogStart | undefined;
   const pid = startManagerDetached(o, (start) => { logStart = start; });
-  await awaitManagerUp(space, identityRecord(pid), logStart);
+  await awaitManagerUp(space, identityRecord(pid), logStart, o.stopRequested);
   return { running: true, started: true, pid };
+
 }
 
 /** A signal, injectable for the same reason the probe is: `EPERM` from `kill` is producible only by

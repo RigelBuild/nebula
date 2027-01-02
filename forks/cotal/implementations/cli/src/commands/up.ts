@@ -220,7 +220,7 @@ import { deliveryStoppedByDown, deliveryUp, ensureControlPlane, ensureDelivery, 
 import { RESPONDER_UNBOUND_CONSEQUENCE } from "../lib/delivery-responder.js";
 import { displayCmd } from "../lib/self-exec.js";
 import { shellWord } from "../lib/endpoint-errors.js";
-import { clearManagerArtifacts, liveManagerWouldApplyMaxSessions, managerHasDeliveryMarker, managerLogDisplayPath, managerRecordState, managerUp, stopManager } from "../lib/manager-proc.js";
+import { clearManagerArtifacts, liveManagerWouldApplyMaxSessions, managerHasDeliveryMarker, managerLogDisplayPath, managerRecordState, managerUp, ManagerExitedBeforeReadyError, stopManager } from "../lib/manager-proc.js";
 import { ManifestError, formatIssue, loadManifest, type PreparedManifest } from "../lib/manifest/index.js";
 import { UnusableFile } from "../lib/unusable-file.js";
 import { buildLaunchSpec, genRunId, manifestToChannels, preflightConnectors, writeLaunchSpec } from "../lib/manifest/apply.js";
@@ -2362,6 +2362,7 @@ async function runUp(args: ParsedArgs, inheritedLock?: MaintenanceLock, onAdopt?
         console.error(c.red(`! teardown: ${(e as Error).message}`));
         console.error(c.red(`the stack is still running; to take managed agents with it, run: \`cotal down --with-agents\``));
         stopping = false;
+        stopSignal = undefined; // refused: nothing was stopped, so a later startup failure is real
         return;
       }
       await stopDelivery(space).catch((e: Error) => console.error(`! delivery teardown: ${e.message}`));
@@ -2490,6 +2491,7 @@ async function runUp(args: ParsedArgs, inheritedLock?: MaintenanceLock, onAdopt?
       runtime: values.runtime,
       noManager,
       onDeliveryExit,
+      stopRequested: () => stopSignal !== undefined,
     });
     if (noManager && setup && controlPlane) recordOperationWarning(await noManagerCredentialWarning(cotalRoot(), space));
     if (restored && process.env.COTAL_SMOKE_FAIL_AFTER_RESTORE_LISTENER_READY === "1")
@@ -3908,9 +3910,11 @@ async function startDeliveryWithBroker(
     onDeliveryExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
   },
   afterDelivery?: () => Promise<void>,
+  /** True once a foreground owner took SIGINT or SIGTERM: the startup failure is its own teardown. */
+  stopRequested?: () => boolean,
 ): Promise<Awaited<ReturnType<typeof ensureControlPlane>> | undefined> {
   try {
-    const plane = await ensureControlPlane({ space, server, tls: tlsRequired, ...(mgr ?? {}) }, afterDelivery);
+    const plane = await ensureControlPlane({ space, server, tls: tlsRequired, stopRequested, ...(mgr ?? {}) }, afterDelivery);
     // #1576: `up` either BINDS the responder or SAYS SO HERE. The delivery daemon is a hard
     // dependency of spawn, retirement and the durable backstop, and this function used to return `true` for a boot
     // that started a daemon whose responder never bound — so `cotal up` printed its success banner
@@ -3927,7 +3931,7 @@ async function startDeliveryWithBroker(
     // Non-fatal (live messaging is unaffected) — but never SILENT: without the manager,
     // `spawn --detach` / cotal_spawn have no responder, and the operator must hear it here,
     // not as an unexplained "no manager reachable" later.
-    reportDegradedControlPlane((e as Error).message);
+    if (!(stopRequested?.() && e instanceof ManagerExitedBeforeReadyError)) reportDegradedControlPlane((e as Error).message);
     return undefined;
   }
 }
@@ -4058,6 +4062,7 @@ async function serveReadyListener(l: {
   noManager?: boolean;
   quietBoot?: boolean;
   onDeliveryExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+  stopRequested?: () => boolean;
 }): Promise<{ authService: boolean; controlPlane: Awaited<ReturnType<typeof ensureControlPlane>> | undefined }> {
   const { child, server, space, setup, transport } = l;
   if (l.resumeAttempt) await recreateMemoryBuckets(server, space, setup);
@@ -4127,7 +4132,7 @@ async function serveReadyListener(l: {
   }, async () => {
     svc = await startUserAuthService(space, server, setup, [...(l.publicExchange ?? []), ...authTimeoutArgs(setup?.authTimeout)], l.quietBoot);
     if (svc.userAuth) recordOurMesh({ space, server, root: cotalRoot(), mode: "user", userAuth: svc.userAuth, ts: new Date().toISOString() }, "refresh", true);
-  });
+  }, l.stopRequested);
   seedPersonaAfterUp(cotalRoot(), l.quietBoot);
   return { authService: svc.ok, controlPlane };
 }

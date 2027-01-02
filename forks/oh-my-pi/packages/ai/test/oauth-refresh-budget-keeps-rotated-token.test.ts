@@ -121,11 +121,19 @@ describe("OAuth refresh budget", () => {
 
 		let exchangeSignal: AbortSignal | undefined;
 		const failures: unknown[] = [];
+<<<<<<< f7ecdd1ef20365b65db0292439c085c37788eed0
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		const frozenNow = Date.now();
 		const dateNow = vi.spyOn(Date, "now").mockReturnValue(frozenNow);
 		const refresh = authStorage.oauth.refreshStored(PROVIDER, {
 =======
+=======
+		// The budget counts from the call, and under load the row reads and lease write before the
+		// exchange can spend all of it: the caller then rightly gives up without exchanging. Hold
+		// the clock still until the exchange starts.
+		const frozenAt = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(frozenAt);
+>>>>>>> d33c4421c7d932bed129454a730717f084d3f5f9
 		const refresh = auth.oauth.refreshStored(PROVIDER, {
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
 			credentialId,
@@ -134,6 +142,7 @@ describe("OAuth refresh budget", () => {
 			refreshTimeoutMs: 50,
 			onRefreshFailure: error => failures.push(error),
 			refresh: async (credential, signal) => {
+				clock.mockRestore();
 				exchangeSignal = signal;
 				const grant = await fetch(TOKEN_URL, {
 					method: "POST",
@@ -180,6 +189,9 @@ describe("OAuth refresh budget", () => {
 
 	test("a peer waiting on a held lease gives up at its budget", async () => {
 		const [credentialId] = await seed(oauth("r0"));
+		// Held still as above: a first caller out of budget before its exchange would free the lease.
+		const frozenAt = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(frozenAt);
 		const hung = Promise.withResolvers<never>();
 <<<<<<< 57e7760c92a29b64cdb18ef9c46dbad2dc73d25c
 		const firstStarted = Promise.withResolvers<void>();
@@ -206,7 +218,11 @@ describe("OAuth refresh budget", () => {
 		dateNow.mockRestore();
 =======
 		await expect(first).rejects.toMatchObject(TIMED_OUT);
+<<<<<<< f7ecdd1ef20365b65db0292439c085c37788eed0
 >>>>>>> 9e4b1f6f5079f6c9833ae47b2726c779de32da8a
+=======
+		clock.mockRestore();
+>>>>>>> d33c4421c7d932bed129454a730717f084d3f5f9
 
 		const started = Date.now();
 		const peer = budgetedRefresh(credentialId!, 50);

@@ -1,1045 +1,1045 @@
 {
   "akiflow": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/akiflow-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/akiflow-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "17b35103b7f040f6dd416db5708a33dd7f551a6bc03ad7f3e444723764f4beb4"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/akiflow-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/akiflow-0.1.0-aarch64-linux.tar.zst",
       "sha256": "96278801ed3b0cbcad10c989022da4ff30f461c4ab34b3c382e965bc5965e17f"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/akiflow-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/akiflow-0.1.0-x86_64-linux.tar.zst",
       "sha256": "3119f49ebc4987836201157ae4ee3d4b5097e2c642f0e672400374fe68a34593"
     }
   },
   "alloy-event-feed": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-event-feed-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-event-feed-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "0991b42a226e089ad8c428855b26222f623691eda16184419889c50b8f34ec3a"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-event-feed-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-event-feed-0.1.0-aarch64-linux.tar.zst",
       "sha256": "84d4d353e1ecd11d465910402f20df844bf2749a13e4bd12b2f6ccd3578ab809"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-event-feed-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-event-feed-0.1.0-x86_64-linux.tar.zst",
       "sha256": "8f3db96731e09cac7e01697e41cc33eef1a1bf2513930d799f5fbb76493720c8"
     }
   },
   "alloy-log-caps": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-log-caps-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-log-caps-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "a42aab70a639926dc1fffc1381b16eda2b192777ba49b9198f6ce7d6dc94e32b"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-log-caps-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-log-caps-0.1.0-aarch64-linux.tar.zst",
       "sha256": "551210fb50d0927ee46a72722e47a37096bf419715c1a94a3e3b7f40819cd159"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-log-caps-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-log-caps-0.1.0-x86_64-linux.tar.zst",
       "sha256": "d209ee814088fb1b5c42aa47c63f644db5a904b9628d4efb542f5319f6ec28ae"
     }
   },
   "alloy-scrape-limits": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-scrape-limits-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-scrape-limits-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "3dccd48dd412b1245d795e2a03826b21aa9412d2b9c14e7d9dc9cecf31d1fe68"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-scrape-limits-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-scrape-limits-0.1.0-aarch64-linux.tar.zst",
       "sha256": "f0d0f33b47efffe6c6ac21e99c728c94e3577e50b01de1e9d2b6cf09946b862e"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/alloy-scrape-limits-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/alloy-scrape-limits-0.1.0-x86_64-linux.tar.zst",
       "sha256": "5b7bb3dbb0d7cf600564b14df49cc0a9a65752548c2ad71888d86b336bad5871"
     }
   },
   "caddy-cloudflare": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/caddy-cloudflare-2.11.9-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/caddy-cloudflare-2.11.9-aarch64-darwin.tar.zst",
       "sha256": "3d7392f17fd48c31bd933a9106ebe3b9bbeccc644e448fca9a465b154217c21e"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/caddy-cloudflare-2.11.9-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/caddy-cloudflare-2.11.9-aarch64-linux.tar.zst",
       "sha256": "80d8fb9f507c50299ecde934f5b332c155a36f688f45d5203d0b44a4b4f78cf8"
     },
     "version": "2.11.9",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/caddy-cloudflare-2.11.9-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/caddy-cloudflare-2.11.9-x86_64-linux.tar.zst",
       "sha256": "1677cab791d4c58a1b407079774112cf6e7e8d4f7b9ce8ca9743a0d94081dccb"
     }
   },
   "ci-queue": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ci-queue-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ci-queue-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "ae41fd27fe62f935f7acf1b925246c31358d497a73c28f0dc4f244c4ff4e0b40"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ci-queue-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ci-queue-0.1.0-aarch64-linux.tar.zst",
       "sha256": "d53a225950020d92a9e3c07bf39143a95a1e5854c9c117bb20a7ab6d2d5ca2f9"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ci-queue-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ci-queue-0.1.0-x86_64-linux.tar.zst",
       "sha256": "281230c9f859857314184002edac8b8e1bc4bad1b58d4084c3d5a4931b861d7c"
     }
   },
   "code-shape-gate": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/code-shape-gate-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/code-shape-gate-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "a19d4ef8697203295544457086f82cf827eb021d89da34e2b4b70207d7039118"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/code-shape-gate-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/code-shape-gate-0.4.0-aarch64-linux.tar.zst",
       "sha256": "eb8d8ee059c4f99647e125f1a8ab146bacef3ddcc7fcce5759a945a18a988351"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/code-shape-gate-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/code-shape-gate-0.4.0-x86_64-linux.tar.zst",
       "sha256": "88e048f322f2675baff406a72a87c50cac8e3e1118f0f4f85ccd39695e130daa"
     }
   },
   "cotal-presence-probe": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-presence-probe-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-presence-probe-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "b1f1eae0348a65f6a7288dd916bc29bcbdea82bcacf5deadc7e0256ef8f33c21"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-presence-probe-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-presence-probe-0.1.0-aarch64-linux.tar.zst",
       "sha256": "2590e10c740e58626aa8f2bec06b70ae0d2adae4cbc72330cd66014d4484a9e8"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-presence-probe-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-presence-probe-0.1.0-x86_64-linux.tar.zst",
       "sha256": "84014573c7ad0edb6f1ae04be743cd97313728db4efeefdce5b81c45cf7959a1"
     }
   },
   "cotal-sys-creds-check": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-sys-creds-check-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-sys-creds-check-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "761a0e8ac1e2c4c7263a14d713e080bfa460b9081bb62641618d8e012e5f118a"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-sys-creds-check-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-sys-creds-check-0.4.0-aarch64-linux.tar.zst",
       "sha256": "6ec055ea9f467d54f902a3e89cd20bbfae1104d8fc18e45d6fc8d8496a15a7a0"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/cotal-sys-creds-check-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/cotal-sys-creds-check-0.4.0-x86_64-linux.tar.zst",
       "sha256": "2f4473322b02e065e9e0dfa7009717df497e881492717adf2a01226876d7206f"
     }
   },
   "deploy-output": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/deploy-output-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/deploy-output-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "60cb69111510df8b4ac13872bb646b9f6a14210af7c0421572655c205c27509a"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/deploy-output-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/deploy-output-0.1.0-aarch64-linux.tar.zst",
       "sha256": "a5082b6385acbc0d4b05ad0a13245e7bead8d406a34f63dd9a7df41c1fa7a638"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/deploy-output-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/deploy-output-0.1.0-x86_64-linux.tar.zst",
       "sha256": "eebd80721fe0531f32661780c115d546226b2e5f9054cb9bc3425cfeac25f54a"
     }
   },
   "depsupdate-wake": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/depsupdate-wake-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/depsupdate-wake-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "3ad1ada3b0d3bebbaae499d06e1a764ee03e1cae1cb3669ac5cc8c16d11edfec"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/depsupdate-wake-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/depsupdate-wake-0.4.0-aarch64-linux.tar.zst",
       "sha256": "e7de409c2103ccbd6ea6d8ac3aab05417201c6248fe81c8c3042bc10ee090d66"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/depsupdate-wake-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/depsupdate-wake-0.4.0-x86_64-linux.tar.zst",
       "sha256": "be664cda632daf2207d2db5ab58b395545ef12c6277f3e6c53963a29629fa2b6"
     }
   },
   "design-ledger-gate": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/design-ledger-gate-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/design-ledger-gate-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "f686cc8ac0f6484c58b785ee6769d96bcede8f58dbfb8b8aff21837fc7b5cb85"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/design-ledger-gate-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/design-ledger-gate-0.4.0-aarch64-linux.tar.zst",
       "sha256": "cb60a7c025532129de8d426e3065e7b3634e887222163869acca8cb327a0de8b"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/design-ledger-gate-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/design-ledger-gate-0.4.0-x86_64-linux.tar.zst",
       "sha256": "f77c10a7f272e7bb85edde26424abb67c3f7239d43d29f63616aad29f2ba3929"
     }
   },
   "dev-hygiene": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dev-hygiene-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dev-hygiene-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "3162b3bc594601e9b22355fe763769fc9408541670ee9adb29891644b8565b90"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dev-hygiene-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dev-hygiene-0.4.0-aarch64-linux.tar.zst",
       "sha256": "3882719def4f3b7bf87b5bb760e0da68feec8efa7f93debca3715014b62770fe"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dev-hygiene-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dev-hygiene-0.4.0-x86_64-linux.tar.zst",
       "sha256": "facf53e003cf2d8244b38f6bd5d4bc740465d33f64d01779c220f4a1fdc9bacc"
     }
   },
   "devenv": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/devenv-2.4.1-rigel.1-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/devenv-2.4.1-rigel.1-aarch64-darwin.tar.zst",
       "sha256": "48447e8db9c2414666b3ae630405754f1ae0dcddd6bb2695890bc15d7b852ca5"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/devenv-2.4.1-rigel.1-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/devenv-2.4.1-rigel.1-aarch64-linux.tar.zst",
       "sha256": "4a853237512c79c6b147d68c4c6c50167bdbe8025f462f6465493198e02ecb8b"
     },
     "upstreamRev": "f1c52ba49db3ad0eb9d8005912b506da4ce61fd6",
     "version": "2.4.1-rigel.1",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/devenv-2.4.1-rigel.1-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/devenv-2.4.1-rigel.1-x86_64-linux.tar.zst",
       "sha256": "809c04e9ba4c65656038aa923e74a849d352c3d5700d3bfa11e1c45d47b648b8"
     }
   },
   "direnv": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/direnv-2.38.2-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/direnv-2.38.2-aarch64-darwin.tar.zst",
       "sha256": "9bfc369f860a66e2e434c7c99636fb16117b5d87950a97fb3ca4d7f0f236648e"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/direnv-2.38.2-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/direnv-2.38.2-aarch64-linux.tar.zst",
       "sha256": "eeb51c331436ba6bdc90347fe7a7944a2f907ae960c5bb87838c7d120c275fa2"
     },
     "version": "2.38.2",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/direnv-2.38.2-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/direnv-2.38.2-x86_64-linux.tar.zst",
       "sha256": "1fd750ecc3da4126938709e3a533b50228754bcee2c2fb3da302a057c3ab8d51"
     }
   },
   "dl-claim": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-claim-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-claim-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "af13b927311cb61a945e2580d3528b2210ef2a46f72227e39fda8dfb10880556"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-claim-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-claim-0.4.0-aarch64-linux.tar.zst",
       "sha256": "7994ea1414e1917172611ebf3124cbd76d9531cdd13aef1e8fcfffedaff889f0"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-claim-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-claim-0.4.0-x86_64-linux.tar.zst",
       "sha256": "694bb66c59b6b0b3fb539a8dfe294fb051518f450de702c6830744c0baedf576"
     }
   },
   "dl-list": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-list-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-list-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "8f12ad7dba59211fd043201ce1527b6b1d0694b743de0842a310bd0d4cc1afee"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-list-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-list-0.4.0-aarch64-linux.tar.zst",
       "sha256": "3e105fc23d354136f76526616f347f16d04abb5ad067f85c3248443f1838d7d9"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-list-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-list-0.4.0-x86_64-linux.tar.zst",
       "sha256": "707732f67f4d5bba49d004c22cd475f140671384f3bb9f342633b20a4990a0d1"
     }
   },
   "dl-reconcile": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-reconcile-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-reconcile-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "caba10ceabf4c511c4449b5f960474cdaa7155e7f8e45b2471efe2e83d577f7a"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-reconcile-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-reconcile-0.4.0-aarch64-linux.tar.zst",
       "sha256": "4a0e666939a9ad4c852f1221536844e64ddd6b14af77a51574e38adaf1fa6dd1"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/dl-reconcile-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/dl-reconcile-0.4.0-x86_64-linux.tar.zst",
       "sha256": "49f250071c1ecb7bbb438496be25f18ac386e71ec38f7eb36267528fd9a9a085"
     }
   },
   "filevault-unlock": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/filevault-unlock-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/filevault-unlock-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "8f9b570aa41600225399b7a5c947df5930c895c5104121c5039fc580e24a6198"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/filevault-unlock-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/filevault-unlock-0.4.0-aarch64-linux.tar.zst",
       "sha256": "660dfe8343a8764e8c771464c6529fc98309fb5c0fbd9d7cb0ec0035e4a3f5b9"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/filevault-unlock-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/filevault-unlock-0.4.0-x86_64-linux.tar.zst",
       "sha256": "79264e3f8c9719a16bb7980e0b7199f878f5059076a2cdcc1d613f242d627ba6"
     }
   },
   "fleet-gc-roots": {
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/fleet-gc-roots-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/fleet-gc-roots-0.4.0-aarch64-linux.tar.zst",
       "sha256": "c7e4ee659c5c394ede59e6ff7dbef70513ddf523f82eeffc2055042f57a675fc"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/fleet-gc-roots-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/fleet-gc-roots-0.4.0-x86_64-linux.tar.zst",
       "sha256": "e2dafc98a04b0c4ecb788a0bf8c177787cd99fb24851e530028ef861a9cc22e1"
     }
   },
   "fleet-switch": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/fleet-switch-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/fleet-switch-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "6031dc34cb3402ab8b10d29ca0585bcced15cfcd5f74b9acedfd0cf873f9c3bb"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/fleet-switch-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/fleet-switch-0.4.0-aarch64-linux.tar.zst",
       "sha256": "c06f42fd9e83d604e65d9ff9c064565c0f4fe036d25f98ba6999ab16760957bc"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/fleet-switch-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/fleet-switch-0.4.0-x86_64-linux.tar.zst",
       "sha256": "9f7d1f41a5ef9ac423c0c919de2463d252f8747f057e6f637d16a9ae5f129860"
     }
   },
   "garage-admin-token-mint": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-admin-token-mint-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-admin-token-mint-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "489c39847fa61c6eccf678026456e4b6c567501ee4f4038a4dee0402f4044257"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-admin-token-mint-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-admin-token-mint-0.1.0-aarch64-linux.tar.zst",
       "sha256": "76607b17c3a067cf4e9fa98c11333cc16b3ad888e9f16a4253fae8d404afb102"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-admin-token-mint-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-admin-token-mint-0.1.0-x86_64-linux.tar.zst",
       "sha256": "2d2a867dd90d81ab78b1e1079615ce0f28a04df458dea949d376215662d58747"
     }
   },
   "garage-bucket-reconcile": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-bucket-reconcile-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-bucket-reconcile-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "b8afd626e9053d845045b8c8d801dd3d5d7251baddb336094ea68fbfcab3cd46"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-bucket-reconcile-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-bucket-reconcile-0.1.0-aarch64-linux.tar.zst",
       "sha256": "868f8b121af89bdd39105d617647dec4d3fd87923a8845d15e219ca7bbcca983"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/garage-bucket-reconcile-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/garage-bucket-reconcile-0.1.0-x86_64-linux.tar.zst",
       "sha256": "ecb81e2a2bcd8a4b3949bd3b49f0783e6fefdd500cb3f7b52e84b26d30a8f0a4"
     }
   },
   "get-pr-diff": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/get-pr-diff-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/get-pr-diff-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "3185b6345abb87b905e700f53f6ae73c713e02fce8295a1a0f7ae59fa13a2c56"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/get-pr-diff-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/get-pr-diff-0.1.0-aarch64-linux.tar.zst",
       "sha256": "2ecb2b8881d131cc325a696c056204e5e5ed77bf4b04edcb5f08731016337e7b"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/get-pr-diff-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/get-pr-diff-0.1.0-x86_64-linux.tar.zst",
       "sha256": "86dc215b7b676c7c4ad2d93c22ef01831551013e1521b45d763fccfee25399cd"
     }
   },
   "gh-route": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/gh-route-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/gh-route-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "fe727313fab2a20be2f230c7aef01981852d790da7672453dec038d71601e9ce"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/gh-route-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/gh-route-0.4.0-aarch64-linux.tar.zst",
       "sha256": "bed458a081319c4618510ba3873b297bff5027fad05990236f7263a04e508a1f"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/gh-route-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/gh-route-0.4.0-x86_64-linux.tar.zst",
       "sha256": "2287301b5580b6e1d3d54fa5862ddf4381a7786fc93a1b32c140ee0c78152bb9"
     }
   },
   "held": [],
   "hk-hook": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/hk-hook-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/hk-hook-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "62355fcab9854254c9bd49acc2ac20c637008fd04a83258a86457be0cdff7fe8"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/hk-hook-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/hk-hook-0.4.0-aarch64-linux.tar.zst",
       "sha256": "76eb2cc8d60d5f8d26a7cebdb87b63134e8cc9539df9ebaf36fec3b9dd4b2d2b"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/hk-hook-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/hk-hook-0.4.0-x86_64-linux.tar.zst",
       "sha256": "eb841bbe2b4befc9624e5427bc7b2acf7c1d7793940b02c4066c68ff007699b3"
     }
   },
   "host-bao-seal": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-bao-seal-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-bao-seal-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "5615b05649543db0ae2b91496440bf61af0ef5d045555b8711cd876cc34ba52f"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-bao-seal-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-bao-seal-0.4.0-aarch64-linux.tar.zst",
       "sha256": "9cb8bab86cecd8347c7d66f32d9e2df5834932bfce8f895260c87d1484eccdfe"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-bao-seal-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-bao-seal-0.4.0-x86_64-linux.tar.zst",
       "sha256": "d4f3d47993259f93b9e89e86f50febae4374a0e34fb9810eaa4a051104eddd16"
     }
   },
   "host-secret-ready": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-secret-ready-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-secret-ready-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "5964e36826d8e5d838345a92597ce4aa714688d75d860e34537ec4055c003c73"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-secret-ready-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-secret-ready-0.4.0-aarch64-linux.tar.zst",
       "sha256": "767b39e8cb88567c42b4edfaae760fdde311f97f56980823a86fd079fb9f0804"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/host-secret-ready-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/host-secret-ready-0.4.0-x86_64-linux.tar.zst",
       "sha256": "8bac27314baacac36be527eabb2e9ae5d05f3df6734c009825d8fe20b90e1756"
     }
   },
   "images": {
     "autoscaler": {
       "repository": "ghcr.io/rigelbuild/autoscaler",
-      "tag": "nebula-20270102-472",
+      "tag": "nebula-20270102-473",
       "digest": "sha256:067a8bf1e4e11e91dd93d3a2c2cc91059f8dad15f8169696ba64455cff73a8ed"
     },
     "headlamp": {
       "repository": "ghcr.io/rigelbuild/headlamp",
-      "tag": "nebula-20270102-472",
+      "tag": "nebula-20270102-473",
       "digest": "sha256:18d89ac830574f6ff50ae32b5ae434ae7002ebc46c2d482386b41a4c148da7b7"
     },
     "omp": {
       "repository": "ghcr.io/rigelbuild/omp",
-      "tag": "nebula-20270102-472",
+      "tag": "nebula-20270102-473",
       "digest": "sha256:7d3c54e774a63c8a358d0d0ff2597c80a9a1d2e75329f0d65ca9079ecb7181ae"
     },
     "woodpecker-agent-image": {
       "repository": "ghcr.io/rigelbuild/woodpecker-agent",
-      "tag": "nebula-20270102-472",
+      "tag": "nebula-20270102-473",
       "digest": "sha256:ca22e825f660c3e7eb6582cd2ed4c337689d99727943d28baf375c5d401b0025"
     },
     "woodpecker-server-image": {
       "repository": "ghcr.io/rigelbuild/woodpecker-server",
-      "tag": "nebula-20270102-472",
+      "tag": "nebula-20270102-473",
       "digest": "sha256:dfdac3f7f006b127e7ab24b73feea9c600bf3b80962b1597479d2e871416d394"
     }
   },
   "jj-hooks-bin": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-hooks-bin-0.7.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-hooks-bin-0.7.0-aarch64-darwin.tar.zst",
       "sha256": "8bd92620060545dd4d6a2c650e2afe9d513c75b98ba6969a5037ad692b50cc93"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-hooks-bin-0.7.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-hooks-bin-0.7.0-aarch64-linux.tar.zst",
       "sha256": "9f8a21ff89e2b854a7b78401fba8ec88057b443fb4ed496a42982ec566b663f9"
     },
     "version": "0.7.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-hooks-bin-0.7.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-hooks-bin-0.7.0-x86_64-linux.tar.zst",
       "sha256": "07ae26e6e9f366e47cfa916a761b4e4b101bc364784b4661686ff7f662982912"
     }
   },
   "jj-vine": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-vine-0.5.4-rigel.3-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-vine-0.5.4-rigel.3-aarch64-darwin.tar.zst",
       "sha256": "b3c6353ce2ef2ee42e10a377f4ee2f3e9bb6acd9c73e14f48d388c83a5d34d14"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-vine-0.5.4-rigel.3-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-vine-0.5.4-rigel.3-aarch64-linux.tar.zst",
       "sha256": "8f86ea62b6ab0f80048251a7c07f565c2d8967497aac73069d3a249f5b1b179b"
     },
     "upstreamRev": "0c0341846809cada2f8d2a6d30bc9a8097a3409d",
     "version": "0.5.4-rigel.3",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/jj-vine-0.5.4-rigel.3-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/jj-vine-0.5.4-rigel.3-x86_64-linux.tar.zst",
       "sha256": "3f70eb483863918a2ad45f5f2333f0740c2a926b458d9c95c7eb7356e0f79d59"
     }
   },
   "length-gate": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/length-gate-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/length-gate-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "d1305cbaa5a5b5a2224307bb05f782766f71d705c10340f02b93c01877427f03"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/length-gate-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/length-gate-0.4.0-aarch64-linux.tar.zst",
       "sha256": "34d5b567da91522c3a1295297bf7c4cecc65fa7f522e6a7dd4ca7e7eb45dc686"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/length-gate-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/length-gate-0.4.0-x86_64-linux.tar.zst",
       "sha256": "dcf14f712cc6d645f56c78407764d481fe7df30953a1128c56df98873d58a858"
     }
   },
   "linear-acceptance": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-acceptance-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-acceptance-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "9122f357b67ec69954dfede0d6e941431fc3bbae34f31cec17bd90be693998df"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-acceptance-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-acceptance-0.4.0-aarch64-linux.tar.zst",
       "sha256": "1f20e4f04515c23e186ff484a66663d3bade94ed12d71ac3f060cd6c6222bcff"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-acceptance-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-acceptance-0.4.0-x86_64-linux.tar.zst",
       "sha256": "5b3cb1127a98986e119262b34e1fa7fb07461612ba85814a6fb77ed482a9b435"
     }
   },
   "linear-agent-token": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-agent-token-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-agent-token-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "91b20ecd5ea2ea911dbe2326faf8b88b37261edc681be719c6444a944e3b059d"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-agent-token-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-agent-token-0.1.0-aarch64-linux.tar.zst",
       "sha256": "45bb1e850cb6713b9780886201c9a52ed6f4a4e120d5706ff567f5a961a01b1c"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-agent-token-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-agent-token-0.1.0-x86_64-linux.tar.zst",
       "sha256": "45db6ad4da8c5bd6e137fe11e2c327845c8bcf635e6059ff95aa9cb65352af5d"
     }
   },
   "linear-comment-poller": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-comment-poller-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-comment-poller-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "bdb3ccc93d999933b4d60bac3b9ab0766186c3a7b735333618cf35c83cf5ec5f"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-comment-poller-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-comment-poller-0.1.0-aarch64-linux.tar.zst",
       "sha256": "de769a33564794bee1fb66b6f7bb1d37449768727d894d6b7a26bce15c1fb10f"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/linear-comment-poller-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/linear-comment-poller-0.1.0-x86_64-linux.tar.zst",
       "sha256": "0f93be207cdb975d3108d85cf131090eff184c24316458aea615b78476a513f3"
     }
   },
   "longhorn-drain": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/longhorn-drain-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/longhorn-drain-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "d64dfb4c2e8ebdd157a2df03cd08e2b9b73cd8fd440cbdadcffe7da4558aeb46"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/longhorn-drain-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/longhorn-drain-0.4.0-aarch64-linux.tar.zst",
       "sha256": "d8ec675f2d092572461207f2e6ddf38810165d043fc85614054f5022026ee431"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/longhorn-drain-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/longhorn-drain-0.4.0-x86_64-linux.tar.zst",
       "sha256": "efdb6ed3673246b5deea240df36a0fb9348393e9e980912692a4f5c92514dc3d"
     }
   },
   "mem-sampler": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/mem-sampler-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/mem-sampler-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "88d65d631f5d350b155c647d5f1579c7950ca07be34b2057f0e6b0dd1469b8fc"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/mem-sampler-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/mem-sampler-0.1.0-aarch64-linux.tar.zst",
       "sha256": "e2dbe8e16d141f88797279218c0835c0ee6c087e11f8fbc6cebd641655f013cb"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/mem-sampler-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/mem-sampler-0.1.0-x86_64-linux.tar.zst",
       "sha256": "be195521d63a9c1f3193913964f7f1cf939bbc7880b34be0d8fe8402547bbe81"
     }
   },
   "nemo-move": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nemo-move-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nemo-move-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "95683e1a483c66f17f1f554bb408bb9865cb62deffaf49ec4e9d1e3f21c25ced"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nemo-move-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nemo-move-0.1.0-aarch64-linux.tar.zst",
       "sha256": "5d1a366a2ec03611d281dead6189baab4852845edebfe2911575a78d197d930d"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nemo-move-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nemo-move-0.1.0-x86_64-linux.tar.zst",
       "sha256": "174e20f6f1673ba92a6e5a9dfc8b1889c6d4b320e4923d360065af29ce02e554"
     }
   },
   "nix-switch": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix-switch-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix-switch-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "d0130d71c1955057760ab90fb3174a0206820357c29a50612e3c25a189cecd1b"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix-switch-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix-switch-0.4.0-aarch64-linux.tar.zst",
       "sha256": "474b8fb1176308a15b913225e8aff7869c8932642af06590ed3c63dbefbd91ae"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix-switch-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix-switch-0.4.0-x86_64-linux.tar.zst",
       "sha256": "d1de5e462e83fc427e5e6900b3dccddbb84574e53bf80e20dab92ded886a0fcf"
     }
   },
   "nix2container": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix2container-1.1.0-rigel.2-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix2container-1.1.0-rigel.2-aarch64-darwin.tar.zst",
       "sha256": "94a462099308646ed971d2eae50c71fa1374a7292e7bd0e6f25e700796a89550"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix2container-1.1.0-rigel.2-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix2container-1.1.0-rigel.2-aarch64-linux.tar.zst",
       "sha256": "a8ee71f050cc6ab6e24a53767112078a4860863e8ac4632bbbe87429475948cf"
     },
     "upstreamRev": "42d1df94f001a9416ef08be7b305144074aca9d2",
     "version": "1.1.0-rigel.2",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/nix2container-1.1.0-rigel.2-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/nix2container-1.1.0-rigel.2-x86_64-linux.tar.zst",
       "sha256": "8c9cef7fbb7ca73171a1afcc9d48152d1b7792952d092b148b69f27d5d8d6f8e"
     }
   },
   "node-removal": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/node-removal-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/node-removal-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "32cb6c31149607724bb0c2cd6b348429902b86490d7107df9c89441acdebbd50"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/node-removal-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/node-removal-0.1.0-aarch64-linux.tar.zst",
       "sha256": "420f66037891facc5d2e5f06c3a5c46a0b47a2c42796b8914809bffdcc241755"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/node-removal-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/node-removal-0.1.0-x86_64-linux.tar.zst",
       "sha256": "ed6c910ed7d92b5d867e69718b18fdd2c981c12ac33931e78daffbc7856ad275"
     }
   },
   "omp-bin": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-bin-18.22.2-rigel.2-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-bin-18.22.2-rigel.2-aarch64-darwin.tar.zst",
       "sha256": "84a874a9074a5a3acee1aafd1e89fb900fb9808eeef4606e53e7fcc1310056ba"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-bin-18.22.2-rigel.2-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-bin-18.22.2-rigel.2-aarch64-linux.tar.zst",
       "sha256": "239fdc4bc510675bbd9ac682cce0cddc6a9c8f5e29643a084e82d244a4d1f01c"
     },
     "upstreamRev": "e1ae2cc998efd1ca151b46ebefc0e0dab6c23c63",
     "version": "18.22.2-rigel.2",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-bin-18.22.2-rigel.2-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-bin-18.22.2-rigel.2-x86_64-linux.tar.zst",
       "sha256": "c032bf2907adab6aeb78583c014cf4895e158698c9724dbaeaabb54c7be230c5"
     }
   },
   "omp-pool": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-pool-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-pool-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "096cb9f8a15772079927788a62f831f374e96761eb10b9a9c00d003a69bc9bac"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-pool-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-pool-0.4.0-aarch64-linux.tar.zst",
       "sha256": "9bc747515f295ebab1e9c45650700a4e601bc3f3227cd53593fc004861f2b6d7"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/omp-pool-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/omp-pool-0.4.0-x86_64-linux.tar.zst",
       "sha256": "35b32ae424497996796e12f98a3d2c7a833873834b75eb6c1a1993ff0099be5c"
     }
   },
   "openbao-agent-macos-smoke": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/openbao-agent-macos-smoke-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/openbao-agent-macos-smoke-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "cec3f969293457fa20aee2e247e5f6a61d5a216c6d5e0ce1a3886620f7fdf67b"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/openbao-agent-macos-smoke-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/openbao-agent-macos-smoke-0.1.0-aarch64-linux.tar.zst",
       "sha256": "c28d6b72bbe18bd1c6820937c5a9290f3322e8047969d53609f6e6e774cafbc3"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/openbao-agent-macos-smoke-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/openbao-agent-macos-smoke-0.1.0-x86_64-linux.tar.zst",
       "sha256": "dd3cda0b1bf0712a2672fa8e313d3f6662c803417ed89a34b3174509fa64a168"
     }
   },
   "rbuild-workspace-prune": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rbuild-workspace-prune-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rbuild-workspace-prune-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "ee91745444d22efd649d81b18440b60a6c231a6204fad6aed3766f4ac2f3370a"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rbuild-workspace-prune-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rbuild-workspace-prune-0.4.0-aarch64-linux.tar.zst",
       "sha256": "28cdabd188b6af7e588c1b1724ac265f946436bf9773d45420735a470dda026a"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rbuild-workspace-prune-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rbuild-workspace-prune-0.4.0-x86_64-linux.tar.zst",
       "sha256": "6ca62827924570278a07130b523d7fe2e539cb3008b34dda4a60cd847897305d"
     }
   },
   "reddit-fetch": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/reddit-fetch-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/reddit-fetch-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "60ca4d67960bc2bb712303591daa004cb92df1660056304d7800f8afca256fe6"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/reddit-fetch-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/reddit-fetch-0.4.0-aarch64-linux.tar.zst",
       "sha256": "d4902a4f458b36eddc7418f65337ee0b162fd35f59f1464f2723b65aa8fad862"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/reddit-fetch-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/reddit-fetch-0.4.0-x86_64-linux.tar.zst",
       "sha256": "7fda4d0048f1c7e1bc2273e2101d5cf39ece019ad581208c98e765e6b30c6cc2"
     }
   },
   "ref-gate": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ref-gate-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ref-gate-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "949b92f430e638ca8a96110d4e63058f96ac89e851e4c726dcf8ba13a54c7b69"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ref-gate-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ref-gate-0.4.0-aarch64-linux.tar.zst",
       "sha256": "af8b92ff33469dc96a09883b88c2894f086827502e15bca4c580f9d7b65cd43b"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ref-gate-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ref-gate-0.4.0-x86_64-linux.tar.zst",
       "sha256": "6d466dfb2e425b5900d8e50dea8a2d2f06eb821db77b72f2d2c99b1a591f97c6"
     }
   },
   "rigel-backup-sync": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-backup-sync-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-backup-sync-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "fa8c7a1c031802f25fd305ac2a6eea6460964d3b6ef8f1b48e1c62021cd1d8a4"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-backup-sync-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-backup-sync-0.4.0-aarch64-linux.tar.zst",
       "sha256": "e7da07574ce4778401976af30f5ba6bea76841a87bc1a841ee3648305ab6e8c4"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-backup-sync-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-backup-sync-0.4.0-x86_64-linux.tar.zst",
       "sha256": "c229bf51a364a3c04711bddc83993f75e364e710cf4e501572f3566a03bc395e"
     }
   },
   "rigel-storeload-nightly": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-storeload-nightly-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-storeload-nightly-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "c225c59c7bc57ef5955912f99499ab4cef23d69d59005fd3ee4c30a543c1145b"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-storeload-nightly-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-storeload-nightly-0.4.0-aarch64-linux.tar.zst",
       "sha256": "cd45f22d7ac8655d984d9f1b670a7ed30d0ca3f27de3180f888300d7e0386bc7"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rigel-storeload-nightly-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rigel-storeload-nightly-0.4.0-x86_64-linux.tar.zst",
       "sha256": "6a61ba41377361e1b5b8cecdda31f1421ad07e92a7e532cf66b3fce1de145d02"
     }
   },
   "rjc": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "e7724033d357b86fbd6f364ccda3fe48ed833924f09d1c3963338527fd64c9f2"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-0.1.0-aarch64-linux.tar.zst",
       "sha256": "c3d08936292c7277764f89101dcfa4caa18af4ddc80514d7dfbca9f87e8a6603"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-0.1.0-x86_64-linux.tar.zst",
       "sha256": "5043bd7347b85bd301391552b4effe59a3eee54c2dcdbeead1210e2468571ae5"
     }
   },
   "rjc-gates-gc": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-gc-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-gc-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "bc072a592031b5e327b11d3db1b26c0c16d937c0f17ca452cacfd9377214ebae"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-gc-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-gc-0.1.0-aarch64-linux.tar.zst",
       "sha256": "a9f0e33bf3b3b769b237a94734e96d32e69e299cc79e5436ec8aa676361d80c7"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-gc-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-gc-0.1.0-x86_64-linux.tar.zst",
       "sha256": "944d0252aa30088b0c6702b8e60a704a53b294019cb2bdf233077a04b4f829f6"
     }
   },
   "rjc-gates-image": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-image-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-image-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "7258bd31d293977d9d1cf0e5f51802b61587e9b89120e25eb2387afd7ee171fb"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-image-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-image-0.4.0-aarch64-linux.tar.zst",
       "sha256": "86c71002cf7b13c087e56263a4b5847e48511e9bf002516092f2e0e0f47e4c1c"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/rjc-gates-image-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/rjc-gates-image-0.4.0-x86_64-linux.tar.zst",
       "sha256": "82d0feaa89460520f69a6541b0c9298684ffb13776c30d8060248a03c89deac3"
     }
   },
   "run-cd": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/run-cd-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/run-cd-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "7d52e3acc20f3b02455473d531dfbc40f354077f8fc0646d65c7075acc3379d4"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/run-cd-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/run-cd-0.1.0-aarch64-linux.tar.zst",
       "sha256": "051d0dfeca9d3edc2bf70ea5cfed5d8dc87beaf13a33e80944dd2f11e941b9f6"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/run-cd-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/run-cd-0.1.0-x86_64-linux.tar.zst",
       "sha256": "770991d749118f03820e74344515ff54e75587a06c76b5d5f4cdff71743283e3"
     }
   },
   "service-urls": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/service-urls-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/service-urls-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "3aa558ac9b1857b5545efb8ba5b1f175e1415de7d19f97e6df5fac3bd8f91d69"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/service-urls-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/service-urls-0.4.0-aarch64-linux.tar.zst",
       "sha256": "f4ded43dcb8d96636d14ac1e6ce6346de2723b9043b79ceec3120215a312cb9e"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/service-urls-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/service-urls-0.4.0-x86_64-linux.tar.zst",
       "sha256": "93117c5c809e972a3aa53735fa7f36cf0c563ad46e780d1e75802b125915a5c8"
     }
   },
   "sops-install-secrets": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/sops-install-secrets-0.0.1-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/sops-install-secrets-0.0.1-aarch64-darwin.tar.zst",
       "sha256": "8416f5c041ffc2df773f34b13cbb7d9003293ddb67ed03ecefce937ee3ca22b7"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/sops-install-secrets-0.0.1-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/sops-install-secrets-0.0.1-aarch64-linux.tar.zst",
       "sha256": "647255e21742ef2cab1a386e7f37f6721ae023d52209884f83b1f840c5d245b5"
     },
     "version": "0.0.1",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/sops-install-secrets-0.0.1-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/sops-install-secrets-0.0.1-x86_64-linux.tar.zst",
       "sha256": "b61f862d5645e5cafda09b196ce83429014a27b34fbab63cd98cd3412db8f56f"
     }
   },
-  "source": "a1e30b382ab11e9d703fffbf6e60cd6c90021a8f",
+  "source": "6d66421bb36ccc8bc844e9c0f6c73cdabf92cb21",
   "ssh-orphan-reap": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ssh-orphan-reap-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ssh-orphan-reap-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "0923b1ca5c6e66f68235253348a03823b940a011d6ce9bc6dd9dbad5149b7070"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ssh-orphan-reap-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ssh-orphan-reap-0.4.0-aarch64-linux.tar.zst",
       "sha256": "f70451c9d230c5780ae9aa388ae27faa500cd16aae01b8e1f52b870416482ced"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/ssh-orphan-reap-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/ssh-orphan-reap-0.4.0-x86_64-linux.tar.zst",
       "sha256": "ff51f83f358b75147f0f40018117a6e3e57836b5878c9191664e3de5bc9cb946"
     }
   },
-  "tag": "nebula-20270102-472",
+  "tag": "nebula-20270102-473",
   "terraform-provider-googleworkspace": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/terraform-provider-googleworkspace-0.10.1-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/terraform-provider-googleworkspace-0.10.1-aarch64-darwin.tar.zst",
       "sha256": "b1680f4894b342c385f2a5cd9c84ee28f1578e42e1cd606878bbc4cfadc87789"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/terraform-provider-googleworkspace-0.10.1-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/terraform-provider-googleworkspace-0.10.1-aarch64-linux.tar.zst",
       "sha256": "9f19c76700937056aee362e73ca91db35e4d5ab830ea36b6e00f9005b3f709df"
     },
     "version": "0.10.1",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/terraform-provider-googleworkspace-0.10.1-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/terraform-provider-googleworkspace-0.10.1-x86_64-linux.tar.zst",
       "sha256": "614d738b774cfbd930f37d154f50f1d945604ad378d2f56018b71a5589ac62b6"
     }
   },
   "transcript-archive": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/transcript-archive-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/transcript-archive-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "260f7305091efa6a192fd15958a9528b1ce5a353321563c6757f613ac1321938"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/transcript-archive-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/transcript-archive-0.1.0-aarch64-linux.tar.zst",
       "sha256": "ef997fd2a07b5ee69fc77f46872c3a4f9c83379ad19b0067314be19b7fafd283"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/transcript-archive-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/transcript-archive-0.1.0-x86_64-linux.tar.zst",
       "sha256": "c81081d92ed252c7aba81650c23d1c1b7e148f9065bd823c3adec6935235c2ef"
     }
   },
   "trunk-mq-mcp": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/trunk-mq-mcp-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/trunk-mq-mcp-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "041a9171562440d329f4a73f8ac67dbcc41659815514e0bc95d9bfa8fb39287f"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/trunk-mq-mcp-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/trunk-mq-mcp-0.1.0-aarch64-linux.tar.zst",
       "sha256": "29c2e597dde4b24b83bbed4dfcaaa95c46122ae68a595dcd338916853f455ed5"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/trunk-mq-mcp-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/trunk-mq-mcp-0.1.0-x86_64-linux.tar.zst",
       "sha256": "08e943d84c3698632e46259939134ef9e66f7785ced477199f0ecb956e815e7c"
     }
   },
   "wave-dreamer": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-dreamer-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-dreamer-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "c6eeb27f7a198a4e480f70150f670db32b7dc6bd8ae827f31cc90310580c07c9"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-dreamer-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-dreamer-0.4.0-aarch64-linux.tar.zst",
       "sha256": "1b62886555a00e4f6a5d3210d22a2d68551cb6713fedfde74bcc4204a13f0766"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-dreamer-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-dreamer-0.4.0-x86_64-linux.tar.zst",
       "sha256": "699021498f095a724f2060b44771bb2e5db6f8bde3f7b176c5e849677db1c5ba"
     }
   },
   "wave-host": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-host-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-host-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "8738fbc0d0e5ee9e2a692ef5dca654195091ecfc3c0fec4104644bf1f7bd3281"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-host-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-host-0.4.0-aarch64-linux.tar.zst",
       "sha256": "05492991d94d64f35eedd79cda26205288efb8bc0aff576f642fccb67661a715"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-host-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-host-0.4.0-x86_64-linux.tar.zst",
       "sha256": "b3e5da340b6e14bae5436379694df4eef4f8833fbe1529ca05ea14988adaa4e9"
     }
   },
   "wave-ledger": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-ledger-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-ledger-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "87da7b4465cdd82ad2118cd29b409f4266b9f7e32faf45eb99cfa89452a4a1f7"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-ledger-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-ledger-0.1.0-aarch64-linux.tar.zst",
       "sha256": "52b9c95899f6aae930464d1feb3f1e6be177095df7258144762b265e1c565ab2"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-ledger-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-ledger-0.1.0-x86_64-linux.tar.zst",
       "sha256": "68d8cb62c6a2bc85a85bf895f9fad3160dea52dbe3247f9f25d6372181817f58"
     }
   },
   "wave-recall": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-recall-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-recall-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "7444a272aa17780df262575c76e7eb558eefdb35e0b60a81fe639a6382dab48c"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-recall-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-recall-0.4.0-aarch64-linux.tar.zst",
       "sha256": "4d0ce3cd4ee71ce4beb6ee7af51a49917f2ebf1e2cc1733d9f250adbde38bbae"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-recall-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-recall-0.4.0-x86_64-linux.tar.zst",
       "sha256": "5f820696096a7375a6072934310e4f8c921a4165969d7dc65aa1a77819f8cd04"
     }
   },
   "wave-seat-holder": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-seat-holder-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-seat-holder-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "15bcd6b6b3dfe2a48422c96fc4ccd586c20638e4fe4cce8c673bec55f01bcdf7"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-seat-holder-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-seat-holder-0.4.0-aarch64-linux.tar.zst",
       "sha256": "15a92e198317f55aada2b92932e1d337edc518afabc51f744fece7215b122845"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-seat-holder-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-seat-holder-0.4.0-x86_64-linux.tar.zst",
       "sha256": "b2e5a79db64a87c2cb57528982286d2907b9eeb4702037ffc60b5b6bf7567f99"
     }
   },
   "wave-supervisor-relaunch": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-supervisor-relaunch-0.4.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-supervisor-relaunch-0.4.0-aarch64-darwin.tar.zst",
       "sha256": "851190abbbde8073f0db1b8f77de066c5f8a73d25502ed5a6f0b6c65cce47d46"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-supervisor-relaunch-0.4.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-supervisor-relaunch-0.4.0-aarch64-linux.tar.zst",
       "sha256": "99b5fc259c1f3451709036edb9948a2a16c18ffe113c64601a4519868d0a817f"
     },
     "version": "0.4.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/wave-supervisor-relaunch-0.4.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/wave-supervisor-relaunch-0.4.0-x86_64-linux.tar.zst",
       "sha256": "d08405cf0117b66b55672feb5be4fd97aa23ce323b25b0b7b16b3fd32a77dc60"
     }
   },
   "windows-agent-sync": {
     "version": "0.4.0",
     "windows-amd64": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/windows-agent-sync-0.4.0-windows-amd64.exe.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/windows-agent-sync-0.4.0-windows-amd64.exe.tar.zst",
       "sha256": "16db24e28b5b7390027ff6797e8ed741abefc720bdd0a24a568c4192a1c03611"
     }
   },
   "woodpecker-agent": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-agent-3.17.0-rigel.27-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-agent-3.17.0-rigel.27-aarch64-darwin.tar.zst",
       "sha256": "c244d386920c97795f46f2a44e538f8e34cc617fdf5ff1244e96627e843c295c"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-agent-3.17.0-rigel.27-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-agent-3.17.0-rigel.27-aarch64-linux.tar.zst",
       "sha256": "39cdb0c2f9e4d5aca33b75b702d998cae2ec87c352bc10fe01846ff2f40eb85c"
     },
     "upstreamRev": "f4d3d580e7aecb388963f40388678238bb287aad",
     "version": "3.17.0-rigel.27",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-agent-3.17.0-rigel.27-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-agent-3.17.0-rigel.27-x86_64-linux.tar.zst",
       "sha256": "007542baa19f473835072f306b00bcb2ffca0387da7d59e05d0f58a1a5aa939a"
     }
   },
   "woodpecker-autoscaler": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-autoscaler-1.5.0-rigel.5-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-autoscaler-1.5.0-rigel.5-aarch64-darwin.tar.zst",
       "sha256": "806a0de3bd7a648380d28df71abcaf81f46c92859d67c009661187c1f4004a7c"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-autoscaler-1.5.0-rigel.5-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-autoscaler-1.5.0-rigel.5-aarch64-linux.tar.zst",
       "sha256": "fccc68cd7696e0177a09d96c0059fe8dcf4b7ef2d78f102e8b7cb6f191ede432"
     },
     "upstreamRev": "0c3cf2e5e3d048c3a5c3d1da398b9c295d48cb09",
     "version": "1.5.0-rigel.5",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/woodpecker-autoscaler-1.5.0-rigel.5-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/woodpecker-autoscaler-1.5.0-rigel.5-x86_64-linux.tar.zst",
       "sha256": "ae1407f1dc5d25cd51d761dfac4bc7adcd69d43e61d5c6347940e59076ee7761"
     }
   },
   "zellij-rss-watchdog": {
     "aarch64-darwin": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/zellij-rss-watchdog-0.1.0-aarch64-darwin.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/zellij-rss-watchdog-0.1.0-aarch64-darwin.tar.zst",
       "sha256": "4d8d4f358af65b03ddcde7bf3c1eea078d7eb22dea86255f06fba9849e507581"
     },
     "aarch64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/zellij-rss-watchdog-0.1.0-aarch64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/zellij-rss-watchdog-0.1.0-aarch64-linux.tar.zst",
       "sha256": "eca5ba848bad9ba8246fcc7bb68eb9d12bfe48c273e127d6738e8ac9d07a54cc"
     },
     "version": "0.1.0",
     "x86_64-linux": {
-      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-472/zellij-rss-watchdog-0.1.0-x86_64-linux.tar.zst",
+      "url": "https://github.com/RigelBuild/nebula/releases/download/nebula-20270102-473/zellij-rss-watchdog-0.1.0-x86_64-linux.tar.zst",
       "sha256": "09eb18d769938022b8746bc8b1a5cff8d1ebe727fc12af63a9a5e9221cf0ea53"
     }
   }
